@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS tenancy.brands;
+DROP TABLE IF EXISTS tenancy.tenants;
+DROP SCHEMA IF EXISTS tenancy CASCADE;

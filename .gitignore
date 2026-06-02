@@ -1,0 +1,51 @@
+# Binaries and executable files
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+bin/
+dist/
+
+# Test binaries and coverage reports
+*.test
+*.out
+*.prof
+coverage.txt
+
+# Go dependencies / vendor
+# vendor/
+
+# Go Workspace file
+go.work
+go.work.sum
+
+# IDEs and Editors
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.history/
+
+# Local developer agent and LLM workspaces
+.gemini/
+.claude/
+.cursor/
+.zoikonex/
+
+# Operating System files
+Thumbs.db
+db.properties
+desktop.ini
+.DS_Store
+
+# Local Environment Variables and Secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+credentials.json

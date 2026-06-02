@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+package zoikonex.identity.machine.v1;
+
+option go_package = "github.com/zoikonex/platform/proto/zoikonex/identity/machine/v1;machinev1";
+
+import "google/protobuf/timestamp.proto";
+
+service MachineIdentityService {
+  rpc CreateServiceAccount(CreateServiceAccountRequest) returns (CreateServiceAccountResponse);
+  rpc SuspendServiceAccount(SuspendServiceAccountRequest) returns (SuspendServiceAccountResponse);
+  
+  rpc IssueAPIKey(IssueAPIKeyRequest) returns (IssueAPIKeyResponse);
+  rpc RevokeAPIKey(RevokeAPIKeyRequest) returns (RevokeAPIKeyResponse);
+  
+  rpc RegisterOAuthClient(RegisterOAuthClientRequest) returns (RegisterOAuthClientResponse);
+  rpc RotateOAuthSecret(RotateOAuthSecretRequest) returns (RotateOAuthSecretResponse);
+}
+
+message ServiceAccountProfile {
+  string id = 1;
+  string technical_name = 2;
+  string description = 3;
+  string status = 4;
+}
+
+message CreateServiceAccountRequest {
+  string technical_name = 1;
+  string description = 2;
+}
+
+message CreateServiceAccountResponse {
+  string service_account_id = 1;
+  string status = 2;
+  google.protobuf.Timestamp created_at = 3;
+}
+
+message SuspendServiceAccountRequest {
+  string service_account_id = 1;
+  string reason = 2;
+}
+
+message SuspendServiceAccountResponse {
+  google.protobuf.Timestamp suspended_at = 1;
+}
+
+message IssueAPIKeyRequest {
+  string service_account_id = 1;
+  google.protobuf.Timestamp expires_at = 2;
+}
+
+message IssueAPIKeyResponse {
+  string api_key_id = 1;
+  string token_prefix = 2;
+  string plaintext_token = 3; // Returned ONLY once upon creation
+  google.protobuf.Timestamp expires_at = 4;
+}
+
+message RevokeAPIKeyRequest {
+  string api_key_id = 1;
+}
+
+message RevokeAPIKeyResponse {
+  google.protobuf.Timestamp revoked_at = 1;
+}
+
+message RegisterOAuthClientRequest {
+  string service_account_id = 1;
+  repeated string redirect_uris = 2;
+  repeated string allowed_scopes = 3;
+}
+
+message RegisterOAuthClientResponse {
+  string client_id = 1;
+  string plaintext_client_secret = 2; // Returned ONLY once upon creation
+}
+
+message RotateOAuthSecretRequest {
+  string client_id = 1;
+}
+
+message RotateOAuthSecretResponse {
+  string new_plaintext_client_secret = 1;
+}

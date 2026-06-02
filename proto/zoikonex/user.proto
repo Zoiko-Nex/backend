@@ -1,0 +1,75 @@
+syntax = "proto3";
+
+package zoikonex.identity.user.v1;
+
+option go_package = "github.com/zoikonex/platform/proto/zoikonex/identity/user/v1;userv1";
+
+import "google/protobuf/timestamp.proto";
+import "proto/zoikonex/common.proto";
+
+service UserService {
+  rpc RegisterUser(RegisterUserRequest) returns (RegisterUserResponse);
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
+  rpc TerminateUser(TerminateUserRequest) returns (TerminateUserResponse);
+}
+
+service CredentialService {
+  rpc SetPassword(SetPasswordRequest) returns (SetPasswordResponse);
+  rpc RegisterWebAuthnKey(WebAuthnRegisterRequest) returns (WebAuthnRegisterResponse);
+}
+
+message UserProfile {
+  string id = 1;
+  string email = 2;
+  string full_name = 3;
+  string status = 4;
+}
+
+message RegisterUserRequest {
+  string email = 1;
+  string full_name = 2;
+  string brand_id = 3;
+}
+
+message RegisterUserResponse {
+  string user_id = 1;
+  string status = 2;
+  google.protobuf.Timestamp created_at = 3;
+}
+
+message ListUsersRequest {
+  zoikonex.common.v1.PaginationRequest paging = 1;
+}
+
+message ListUsersResponse {
+  repeated UserProfile users = 1;
+  zoikonex.common.v1.PaginationResponse paging = 2;
+}
+
+message TerminateUserRequest {
+  string user_id = 1;
+}
+
+message TerminateUserResponse {
+  google.protobuf.Timestamp anonymized_at = 1;
+}
+
+message SetPasswordRequest {
+  string user_id = 1;
+  string old_password = 2;
+  string new_password = 3;
+}
+
+message SetPasswordResponse {
+  bool success = 1;
+}
+
+message WebAuthnRegisterRequest {
+  string user_id = 1;
+  string credential_id = 2;
+  string public_key = 3;
+}
+
+message WebAuthnRegisterResponse {
+  bool success = 1;
+}

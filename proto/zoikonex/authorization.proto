@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+package zoikonex.identity.authorization.v1;
+
+option go_package = "github.com/zoikonex/platform/proto/zoikonex/identity/authorization/v1;authorizationv1";
+
+import "google/protobuf/timestamp.proto";
+
+service AuthorizationAdminService {
+  rpc CreateRole(CreateRoleRequest) returns (CreateRoleResponse);
+  rpc MapAccessPolicy(MapPolicyRequest) returns (MapPolicyResponse);
+  rpc AssignUserToGroup(GroupAssignmentRequest) returns (GroupAssignmentResponse);
+}
+
+service AccessEvaluatorService {
+  rpc CheckAccess(CheckAccessRequest) returns (CheckAccessResponse);
+  rpc BatchCheckAccess(BatchCheckAccessRequest) returns (BatchCheckAccessResponse);
+}
+
+message PolicyRule {
+  string effect = 1;         // "Allow" or "Deny"
+  string action_pattern = 2;  // e.g. "telecom:cdr:*"
+  string resource_pattern = 3; // e.g. "urn:zoikonex:billing:acme:*"
+  string condition_json = 4;  // Attribute rules for ABAC
+}
+
+message CreateRoleRequest {
+  string name = 1;
+  string description = 2;
+}
+
+message CreateRoleResponse {
+  string role_id = 1;
+  string name = 2;
+  google.protobuf.Timestamp created_at = 3;
+}
+
+message MapPolicyRequest {
+  string subject_id = 1;
+  string subject_type = 2; // "User", "ServiceAccount", "Group"
+  repeated PolicyRule rules = 3;
+}
+
+message MapPolicyResponse {
+  string policy_id = 1;
+  string subject_id = 2;
+  string status = 3;
+  string signature = 4; // Cryptographic validation hash
+}
+
+message GroupAssignmentRequest {
+  string group_id = 1;
+  string user_id = 2;
+}
+
+message GroupAssignmentResponse {
+  bool success = 1;
+}
+
+message CheckAccessRequest {
+  string subject_id = 1;
+  string subject_type = 2;
+  string action = 3;
+  string resource_urn = 4;
+  map<string, string> environment = 5;
+}
+
+message CheckAccessResponse {
+  bool allowed = 1;
+  string evaluation_id = 2;
+}
+
+message BatchCheckAccessRequest {
+  string subject_id = 1;
+  string subject_type = 2;
+  repeated SingleAccessCheck checks = 3;
+}
+
+message SingleAccessCheck {
+  string action = 1;
+  string resource_urn = 2;
+  map<string, string> environment = 3;
+}
+
+message BatchCheckAccessResponse {
+  repeated CheckAccessResponse results = 1;
+}

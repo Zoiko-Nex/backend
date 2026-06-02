@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package zoikonex.identity.tenancy.v1;
+
+option go_package = "github.com/zoikonex/platform/proto/zoikonex/identity/tenancy/v1;tenancyv1";
+
+import "google/protobuf/timestamp.proto";
+
+service TenancyService {
+  rpc ProvisionTenant(ProvisionTenantRequest) returns (ProvisionTenantResponse);
+  rpc SuspendTenant(SuspendTenantRequest) returns (SuspendTenantResponse);
+  rpc CreateBrand(CreateBrandRequest) returns (CreateBrandResponse);
+}
+
+service TenantConfigurationService {
+  rpc ConfigureTenantSSO(ConfigureSSORequest) returns (ConfigureSSOResponse);
+  rpc ConfigureTenantBranding(ConfigureBrandingRequest) returns (ConfigureBrandingResponse);
+}
+
+message Brand {
+  string brand_id = 1;
+  string name = 2;
+  string code_name = 3;
+}
+
+message ProvisionTenantRequest {
+  string name = 1;
+  string domain_suffix = 2;
+  string brand_name = 3;
+  string brand_code = 4;
+}
+
+message ProvisionTenantResponse {
+  string tenant_id = 1;
+  string brand_id = 2;
+  string status = 3;
+  google.protobuf.Timestamp created_at = 4;
+}
+
+message SuspendTenantRequest {
+  string tenant_id = 1;
+  string reason = 2;
+}
+
+message SuspendTenantResponse {
+  google.protobuf.Timestamp suspended_at = 1;
+}
+
+message CreateBrandRequest {
+  string name = 1;
+  string code_name = 2;
+}
+
+message CreateBrandResponse {
+  string brand_id = 1;
+}
+
+message ConfigureSSORequest {
+  string client_id = 1;
+  string issuer_url = 2;
+  repeated string scopes = 3;
+}
+
+message ConfigureSSOResponse {
+  bool success = 1;
+}
+
+message ConfigureBrandingRequest {
+  string brand_id = 1;
+  string theme_primary_color = 2;
+  string logo_url = 3;
+  string smtp_host = 4;
+}
+
+message ConfigureBrandingResponse {
+  bool success = 1;
+}

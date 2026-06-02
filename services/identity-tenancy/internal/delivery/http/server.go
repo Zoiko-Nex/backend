@@ -1,0 +1,101 @@
+package http
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"zoikonex/identity-tenancy/internal/config"
+)
+
+type HTTPServer struct {
+	server *http.Server
+	logger *slog.Logger
+}
+
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, jwtManager *JWTManager) *HTTPServer {
+	mux := http.NewServeMux()
+
+	// ─── Middleware Chains helpers ────────────────────────────────────────────
+	recovery := RecoveryMiddleware(logger)
+	logging := LoggingMiddleware(logger)
+	
+	// Helper to chain standard global middlewares (recovery + logging)
+	standardChain := func(h http.Handler) http.Handler {
+		return recovery(logging(h))
+	}
+
+	// Helper for tenant isolation routes (requires tenant ID header check)
+	tenantChain := func(h http.Handler) http.Handler {
+		return standardChain(TenantContextMiddleware(RequireTenantID(h)))
+	}
+
+	// Helper for authenticated tenant isolation routes (tenant ID + Bearer JWT + scope check)
+	authTenantChain := func(h http.Handler, scope string) http.Handler {
+		auth := AuthMiddleware(jwtManager)
+		scopeCheck := RequireScope(scope)
+		return tenantChain(auth(scopeCheck(h)))
+	}
+
+	// Helper for direct authenticated routes (Bearer JWT check only)
+	authChain := func(h http.Handler, scope string) http.Handler {
+		auth := AuthMiddleware(jwtManager)
+		scopeCheck := RequireScope(scope)
+		return standardChain(auth(scopeCheck(h)))
+	}
+
+	// ─── Route Declarations ───────────────────────────────────────────────────
+
+	// 1. Authentication routes
+	mux.Handle("POST /api/v1/auth/login", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.Login)))))
+	mux.Handle("POST /api/v1/auth/mfa/verify", standardChain(http.HandlerFunc(handler.VerifyMFA)))
+	mux.Handle("POST /api/v1/auth/refresh", standardChain(http.HandlerFunc(handler.RefreshToken)))
+
+	// 2. Tenant administration
+	mux.Handle("POST /api/v1/admin/tenants", authChain(http.HandlerFunc(handler.ProvisionTenant), "platform:admin"))
+
+	// 3. User operations
+	mux.Handle("POST /api/v1/users", authTenantChain(http.HandlerFunc(handler.OnboardUser), "tenant:user:create"))
+	mux.Handle("GET /api/v1/users", authTenantChain(http.HandlerFunc(handler.ListUsers), "tenant:user:read"))
+
+	// 4. Session management
+	mux.Handle("GET /api/v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
+
+	// 5. Authorization mappings
+	mux.Handle("POST /api/v1/roles", authTenantChain(http.HandlerFunc(handler.CreateRole), "tenant:auth:write"))
+	mux.Handle("POST /api/v1/policies", authTenantChain(http.HandlerFunc(handler.MapPolicy), "tenant:policy:write"))
+	mux.Handle("POST /api/v1/groups/{id}/members", authChain(http.HandlerFunc(handler.ManageGroupMembership), "tenant:group:write"))
+
+	// 6. Federated OIDC/OAuth2 specifications
+	mux.Handle("GET /.well-known/openid-configuration", standardChain(http.HandlerFunc(handler.OIDCConfig)))
+	mux.Handle("GET /oauth/v1/jwks", standardChain(http.HandlerFunc(handler.JWKS)))
+	mux.Handle("GET /oauth/v1/authorize", standardChain(http.HandlerFunc(handler.Authorize)))
+	mux.Handle("POST /oauth/v1/token", standardChain(http.HandlerFunc(handler.TokenExchange)))
+
+	srv := &http.Server{
+		Addr:         cfg.HTTPAddr,
+		Handler:      mux,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  30 * time.Second,
+	}
+
+	return &HTTPServer{
+		server: srv,
+		logger: logger,
+	}
+}
+
+func (s *HTTPServer) Start() error {
+	s.logger.Info("REST HTTP Gateway listening", slog.String("addr", s.server.Addr))
+	if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+func (s *HTTPServer) Shutdown(ctx context.Context) error {
+	s.logger.Info("Stopping REST HTTP Gateway...")
+	return s.server.Shutdown(ctx)
+}

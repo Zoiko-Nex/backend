@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package zoikonex.identity.audit.v1;
+
+option go_package = "github.com/zoikonex/platform/proto/zoikonex/identity/audit/v1;auditv1";
+
+import "google/protobuf/timestamp.proto";
+import "proto/zoikonex/common.proto";
+
+service AuditTrailService {
+  rpc ListAuditTrails(AuditQueryRequest) returns (AuditQueryResponse);
+}
+
+message AuditLogEvent {
+  string id = 1;
+  string tenant_id = 2;
+  string event_type = 3; // e.g. "auth.login.success"
+  string actor_id = 4;
+  string actor_type = 5; // "User", "ServiceAccount", "System"
+  string client_ip = 6;
+  string user_agent = 7;
+  string payload_json = 8;
+  google.protobuf.Timestamp timestamp = 9;
+}
+
+message AuditQueryRequest {
+  string actor_id = 1;
+  string event_type = 2;
+  google.protobuf.Timestamp start_time = 3;
+  google.protobuf.Timestamp end_time = 4;
+  zoikonex.common.v1.PaginationRequest paging = 5;
+}
+
+message AuditQueryResponse {
+  repeated AuditLogEvent events = 1;
+  zoikonex.common.v1.PaginationResponse paging = 2;
+}

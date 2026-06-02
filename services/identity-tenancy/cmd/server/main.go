@@ -1,0 +1,183 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
+	googlegrpc "google.golang.org/grpc"
+
+	"zoikonex/identity-tenancy/internal/config"
+	grpcDelivery "zoikonex/identity-tenancy/internal/delivery/grpc"
+	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
+	httpDelivery "zoikonex/identity-tenancy/internal/delivery/http"
+	pgstore "zoikonex/identity-tenancy/internal/repository/postgres"
+	redisRepo "zoikonex/identity-tenancy/internal/repository/redis"
+	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
+	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
+	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
+	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
+)
+
+func main() {
+	// ─── Logger ──────────────────────────────────────────────────────────────
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+	slog.SetDefault(logger)
+
+	// ─── Config ──────────────────────────────────────────────────────────────
+	cfg := config.Load()
+	logger.Info("configuration loaded",
+		slog.String("grpc_addr", cfg.GRPCAddr),
+		slog.String("redis_addr", cfg.RedisAddr),
+	)
+
+	// ─── PostgreSQL ──────────────────────────────────────────────────────────
+	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		logger.Error("failed to create postgres pool", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(context.Background()); err != nil {
+		logger.Error("postgres ping failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	logger.Info("postgres connected")
+
+	// ─── Redis ───────────────────────────────────────────────────────────────
+	redisClient := goredis.NewClient(&goredis.Options{
+		Addr:     cfg.RedisAddr,
+		Password: cfg.RedisPassword,
+		DB:       cfg.RedisDB,
+	})
+	if err := redisClient.Ping(context.Background()).Err(); err != nil {
+		logger.Warn("redis ping failed – cache decorator will bypass L2", slog.String("error", err.Error()))
+	} else {
+		logger.Info("redis connected")
+	}
+
+	// ─── Repositories ────────────────────────────────────────────────────────
+	txManager := pgstore.NewTxManager(pool)
+
+	tenantRepo  := pgstore.NewTenantRepository(pool)
+	userRepo    := pgstore.NewUserRepository(pool)
+	saRepo      := pgstore.NewServiceAccountRepository(pool)
+	credRepo    := pgstore.NewCredentialRepository(pool)
+	outboxRepo  := pgstore.NewOutboxRepository(pool)
+	auditRepo   := pgstore.NewAuditTrailRepository(pool)
+
+	roleRepo    := pgstore.NewRoleRepository(pool)
+	permRepo    := pgstore.NewPermissionRepository(pool)
+	policyPG   := pgstore.NewAccessPolicyRepository(pool)
+	policyRepo := pgstore.NewAccessPolicyCacheDecorator(policyPG, redisClient) // L1+L2 cache
+	groupRepo   := pgstore.NewGroupRepository(pool)
+
+	// ─── Use Cases ───────────────────────────────────────────────────────────
+	tenantUsecase := tenantUC.NewTenantUsecase(tenantRepo, outboxRepo, txManager)
+	userUsecase   := identityUC.NewUserUsecase(userRepo, outboxRepo, txManager)
+	credUsecase   := identityUC.NewCredentialUsecase(credRepo, outboxRepo, txManager)
+	saUsecase     := identityUC.NewServiceAccountUsecase(saRepo, outboxRepo, txManager)
+	authzUsecase  := authzUC.NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, outboxRepo, txManager)
+	auditUsecase  := auditUC.NewAuditUsecase(auditRepo, outboxRepo)
+
+	sessionRepo := redisRepo.NewSessionRepository(redisClient)
+	sessionUsecase := identityUC.NewSessionUsecase(sessionRepo, outboxRepo, txManager)
+
+	// ─── HTTP REST Gateway Wiring ─────────────────────────────────────────────
+	jwtManager, err := httpDelivery.NewJWTManager()
+	if err != nil {
+		logger.Error("failed to initialize HTTP JWT manager", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	httpHandler := httpDelivery.NewHTTPHandler(
+		logger,
+		jwtManager,
+		pool,
+		tenantUsecase,
+		userUsecase,
+		credUsecase,
+		saUsecase,
+		sessionUsecase,
+		authzUsecase,
+		auditUsecase,
+		userRepo,
+		saRepo,
+		sessionRepo,
+	)
+
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtManager)
+
+	// ─── gRPC Server ─────────────────────────────────────────────────────────
+	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
+		grpcDelivery.RecoveryInterceptor(logger),
+		grpcDelivery.LoggingInterceptor(logger),
+		grpcDelivery.TenantInterceptor(),
+	)
+
+	grpcServer := googlegrpc.NewServer(
+		googlegrpc.UnaryInterceptor(interceptorChain),
+	)
+
+	// ─── Service Registration ─────────────────────────────────────────────────
+	pb.RegisterTenancyServiceServer(grpcServer, grpcDelivery.NewTenancyServer(tenantUsecase))
+	pb.RegisterUserServiceServer(grpcServer, grpcDelivery.NewUserServer(userUsecase, credUsecase))
+	pb.RegisterCredentialServiceServer(grpcServer, grpcDelivery.NewCredentialServer(credUsecase))
+	pb.RegisterMachineIdentityServiceServer(grpcServer, grpcDelivery.NewMachineIdentityServer(saUsecase))
+	pb.RegisterAuthorizationAdminServiceServer(grpcServer, grpcDelivery.NewAuthorizationServer(authzUsecase))
+	pb.RegisterAccessEvaluatorServiceServer(grpcServer, grpcDelivery.NewAccessEvaluatorServer(policyRepo))
+	pb.RegisterAuditTrailServiceServer(grpcServer, grpcDelivery.NewAuditServer(auditUsecase))
+
+	// ─── Net Listener ─────────────────────────────────────────────────────────
+	lis, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		logger.Error("failed to open TCP listener",
+			slog.String("addr", cfg.GRPCAddr),
+			slog.String("error", err.Error()),
+		)
+		os.Exit(1)
+	}
+
+	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+	// Start gRPC
+	go func() {
+		logger.Info(fmt.Sprintf("gRPC server listening on %s", cfg.GRPCAddr))
+		if err := grpcServer.Serve(lis); err != nil {
+			logger.Error("gRPC server terminated with error", slog.String("error", err.Error()))
+		}
+	}()
+
+	// Start HTTP REST Gateway
+	go func() {
+		if err := httpServer.Start(); err != nil {
+			logger.Error("REST HTTP Gateway terminated with error", slog.String("error", err.Error()))
+		}
+	}()
+
+	sig := <-quit
+	logger.Info("shutdown signal received", slog.String("signal", sig.String()))
+
+	// Graceful shutdown of HTTP server
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("REST HTTP Gateway shutdown error", slog.String("error", err.Error()))
+	}
+	logger.Info("REST HTTP Gateway stopped gracefully")
+
+	// Graceful shutdown of gRPC server
+	grpcServer.GracefulStop()
+	logger.Info("gRPC server stopped gracefully")
+}

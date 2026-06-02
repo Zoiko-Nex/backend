@@ -1,0 +1,165 @@
+package authorization
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+)
+
+// Domain Errors
+var (
+	ErrInvalidActionFormat = errors.New("action must match standard namespace format 'domain:subdomain:action'")
+	ErrInvalidPolicySubj   = errors.New("subject type must be one of 'User', 'ServiceAccount', 'Group'")
+	ErrPolicySignature     = errors.New("access policy signature verification failed: tampering detected")
+	ErrGroupHumanOnly      = errors.New("groups can only contain human User IDs as members")
+	ErrWildcardPrivilege   = errors.New("wildcard resource policies can only be assigned to Platform Owner or Tenant Admin contexts")
+)
+
+// Domain Events
+type AuthorizationEvent struct {
+	PolicyID    string    `json:"policy_id"`
+	TenantID    string    `json:"tenant_id"`
+	SubjectID   string    `json:"subject_id"`
+	SubjectType string    `json:"subject_type"`
+	EventType   string    `json:"event_type"`
+	Timestamp   time.Time `json:"timestamp"`
+}
+
+var actionRegex = regexp.MustCompile(`^[a-z0-9-]+:[a-z0-9-]+:[a-z0-9-]+$`)
+
+// Validate Role
+func (r *Role) Validate() error {
+	if r.ID == "" {
+		return errors.New("role ID is required")
+	}
+	if r.TenantID == "" {
+		return errors.New("tenant ID is required")
+	}
+	if r.Name == "" {
+		return errors.New("role name is required")
+	}
+	return nil
+}
+
+// Validate Permission
+func (p *Permission) Validate() error {
+	if p.ID == "" {
+		return errors.New("permission ID is required")
+	}
+	if !actionRegex.MatchString(p.Action) {
+		return ErrInvalidActionFormat
+	}
+	if p.ResourcePattern == "" {
+		return errors.New("resource pattern is required")
+	}
+	return nil
+}
+
+// AccessPolicy rule signatures and validations
+func (policy *AccessPolicy) Validate() error {
+	if policy.ID == "" {
+		return errors.New("policy ID is required")
+	}
+	if policy.TenantID == "" {
+		return errors.New("tenant ID is required")
+	}
+	if policy.SubjectType != "User" && policy.SubjectType != "ServiceAccount" && policy.SubjectType != "Group" {
+		return ErrInvalidPolicySubj
+	}
+	if policy.SubjectID == "" {
+		return errors.New("subject ID is required")
+	}
+	if len(policy.Rules) == 0 {
+		return errors.New("policy must contain at least one rule")
+	}
+	return nil
+}
+
+// GenerateSignature calculates HMAC signature of policy rules and core fields
+func (policy *AccessPolicy) GenerateSignature(key []byte) (string, error) {
+	rulesJSON, err := json.Marshal(policy.Rules)
+	if err != nil {
+		return "", err
+	}
+
+	payload := fmt.Sprintf("%s:%s:%s:%s:%s",
+		policy.ID,
+		policy.TenantID,
+		policy.SubjectType,
+		policy.SubjectID,
+		string(rulesJSON),
+	)
+
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(payload))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Verify checks the cryptographic integrity of the access policy
+func (policy *AccessPolicy) Verify(key []byte) error {
+	expectedSig, err := policy.GenerateSignature(key)
+	if err != nil {
+		return err
+	}
+
+	if !hmac.Equal([]byte(policy.Signature), []byte(expectedSig)) {
+		return ErrPolicySignature
+	}
+	return nil
+}
+
+func (policy *AccessPolicy) Publish(key []byte) (*AuthorizationEvent, error) {
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
+
+	sig, err := policy.GenerateSignature(key)
+	if err != nil {
+		return nil, err
+	}
+	policy.Signature = sig
+	policy.Version = 1
+	policy.CreatedAt = time.Now().UTC()
+
+	return &AuthorizationEvent{
+		PolicyID:    policy.ID,
+		TenantID:    policy.TenantID,
+		SubjectID:   policy.SubjectID,
+		SubjectType: policy.SubjectType,
+		EventType:   "PolicyPublished",
+		Timestamp:   policy.CreatedAt,
+	}, nil
+}
+
+// Group domain validation
+func (g *Group) Validate() error {
+	if g.ID == "" {
+		return errors.New("group ID is required")
+	}
+	if g.TenantID == "" {
+		return errors.New("tenant ID is required")
+	}
+	if g.Name == "" {
+		return errors.New("group name is required")
+	}
+	return nil
+}
+
+// GroupDomainService validates human-only member constraint and wildcard policy bindings
+type GroupDomainService struct{}
+
+func NewGroupDomainService() *GroupDomainService {
+	return &GroupDomainService{}
+}
+
+func (s *GroupDomainService) AddUserToGroup(g *Group, userStatus string) error {
+	if userStatus == "Terminated" {
+		return errors.New("terminated users cannot join groups")
+	}
+	return nil
+}

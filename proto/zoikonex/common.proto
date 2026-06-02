@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package zoikonex.common.v1;
+
+option go_package = "github.com/zoikonex/platform/proto/zoikonex/common/v1;commonv1";
+
+import "google/protobuf/timestamp.proto";
+
+// Standard cursor-based pagination request parameters
+message PaginationRequest {
+  int32 page_size = 1;      // Max 100 rows, default 20
+  string cursor_token = 2;   // Base64 cryptographic cursor token
+}
+
+// Standard cursor-based pagination response parameters
+message PaginationResponse {
+  string next_page_token = 1; // Base64 token to fetch the next batch. Empty if reached the end.
+}
+
+// Validation failure error detail metadata
+message ValidationFailureDetail {
+  message FieldViolation {
+    string field = 1;        // e.g. "metadata.x-tenant-id"
+    string reason = 2;       // e.g. "uuid_invalid"
+  }
+  repeated FieldViolation violations = 1;
+}
+
+// MFA Step-Up Challenge metadata error detail payload
+message MFAChallengeRequired {
+  string step_up_token = 1;   // Ephemeral signed token enclosing state (TTL 5m)
+  string mfa_type = 2;        // e.g. "TOTP", "WebAuthn"
+  string message = 3;         // Verification instructions
+}
+
+// Resource locked metadata error detail payload
+message ResourceLockedDetail {
+  string resource_urn = 1;
+  google.protobuf.Timestamp locked_until = 2;
+  string reason = 3;
+}
