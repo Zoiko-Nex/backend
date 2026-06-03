@@ -2,12 +2,19 @@ package http
 
 import (
 	"context"
+	_ "embed"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"zoikonex/identity-tenancy/internal/config"
 )
+
+//go:embed openapi.yaml
+var openapiYAML []byte
+
+//go:embed swagger.html
+var swaggerHTML []byte
 
 type HTTPServer struct {
 	server *http.Server
@@ -46,6 +53,20 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	}
 
 	// ─── Route Declarations ───────────────────────────────────────────────────
+
+	// 0. Swagger UI documentation routes
+	mux.Handle("GET /swagger/openapi.yaml", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-yaml")
+		_, _ = w.Write(openapiYAML)
+	})))
+	mux.Handle("GET /swagger", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(swaggerHTML)
+	})))
+	mux.Handle("GET /swagger/", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(swaggerHTML)
+	})))
 
 	// 1. Authentication routes
 	mux.Handle("POST /api/v1/auth/login", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.Login)))))
