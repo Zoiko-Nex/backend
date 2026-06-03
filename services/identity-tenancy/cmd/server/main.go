@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
 	goredis "github.com/redis/go-redis/v9"
 	googlegrpc "google.golang.org/grpc"
 
@@ -26,6 +27,9 @@ import (
 )
 
 func main() {
+	// Load .env file
+	_ = godotenv.Load()
+
 	// ─── Logger ──────────────────────────────────────────────────────────────
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
