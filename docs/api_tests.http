@@ -1,0 +1,60 @@
+### REST API Gateway Test Suite for ZoikoNex Identity & Tenancy Service
+
+# 1. Fetch JWKS Public Key Set
+GET http://localhost:8080/oauth/v1/jwks
+Accept: application/json
+
+###
+
+# 2. Fetch OIDC Discovery Configuration Metadata
+GET http://localhost:8080/.well-known/openid-configuration
+Accept: application/json
+
+###
+
+# 3. Exchange Authorization Code for Developer Access Token
+# Note: The service mocks the oauth code verification flow in dev. 
+# This endpoint returns a signed JWT holding administrative scope ("role_tenant_admin").
+POST http://localhost:8080/oauth/v1/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=authorization_code
+
+###
+
+# 4. Provision a New Tenant
+# Replace the bearer token value with the 'access_token' returned from Step 3.
+# Keep track of the returned 'tenant_id' and 'brand_id' to use in downstream requests.
+POST http://localhost:8080/api/v1/admin/tenants
+Authorization: Bearer <PASTE_ACCESS_TOKEN_HERE>
+Content-Type: application/json
+
+{
+  "name": "Acme Corporation",
+  "domain_suffix": "acme.zoikonex.com",
+  "brand_name": "Acme Mobile",
+  "brand_code": "acme-mobile"
+}
+
+###
+
+# 5. Onboard a New User inside Tenant Context
+# Replace <TENANT_ID> and <BRAND_ID> with values returned from Tenant Provisioning (Step 4).
+POST http://localhost:8080/api/v1/users
+Authorization: Bearer <PASTE_ACCESS_TOKEN_HERE>
+X-Tenant-ID: <PASTE_TENANT_ID_HERE>
+Content-Type: application/json
+
+{
+  "email": "engineer@acme.com",
+  "full_name": "Jane Doe",
+  "brand_id": "<PASTE_BRAND_ID_HERE>"
+}
+
+###
+
+# 6. List Users
+GET http://localhost:8080/api/v1/users
+Authorization: Bearer <PASTE_ACCESS_TOKEN_HERE>
+X-Tenant-ID: <PASTE_TENANT_ID_HERE>
+Accept: application/json
