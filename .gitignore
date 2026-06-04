@@ -49,3 +49,7 @@ desktop.ini
 *.pem
 *.key
 credentials.json
+
+# Docker — keep the example template, ignore the real file with secrets
+.env.docker
+docker-compose.override.yml
