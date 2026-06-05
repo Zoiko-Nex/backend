@@ -9,7 +9,10 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"zoikonex/identity-tenancy/internal/repository/postgres"
 )
 
 // ChainUnaryInterceptors combines multiple unary server interceptors into one.
@@ -75,23 +78,37 @@ func RecoveryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 }
 
 // TenantInterceptor enforces that the x-tenant-id metadata header is present
-// for every inbound RPC. Bypasses the check for health-check methods.
+// for every inbound RPC. Bypasses the check for health-checks and tenant provisioning.
 func TenantInterceptor() grpc.UnaryServerInterceptor {
-	// These methods do not require a tenant context (e.g. internal probes).
 	bypass := map[string]bool{
-		"/grpc.health.v1.Health/Check": true,
+		"/grpc.health.v1.Health/Check":                               true,
+		"/zoikonex.identity.tenancy.v1.TenancyService/ProvisionTenant": true,
 	}
 
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if bypass[info.FullMethod] {
-			return handler(ctx, req)
+		var tenantID, brandID, correlationID string
+		infoCtx, err := ExtractContextInfo(ctx)
+		if err == nil {
+			tenantID = infoCtx.TenantID
+			brandID = infoCtx.BrandID
+			correlationID = infoCtx.CorrelationID
+		} else {
+			if !bypass[info.FullMethod] {
+				return nil, status.Error(codes.InvalidArgument, err.Error())
+			}
+			// If bypassed and missing tenant ID, try to get correlation ID anyway
+			if md, ok := metadata.FromIncomingContext(ctx); ok {
+				if ids := md.Get("x-correlation-id"); len(ids) > 0 {
+					correlationID = ids[0]
+				}
+			}
 		}
 
-		_, err := ExtractContextInfo(ctx)
-		if err != nil {
-			return nil, status.Error(codes.InvalidArgument, err.Error())
-		}
+		// Propagate values into context using standard postgres repository keys
+		newCtx := context.WithValue(ctx, postgres.TenantIDKey, tenantID)
+		newCtx = context.WithValue(newCtx, postgres.BrandIDKey, brandID)
+		newCtx = context.WithValue(newCtx, postgres.CorrelationIDKey, correlationID)
 
-		return handler(ctx, req)
+		return handler(newCtx, req)
 	}
 }

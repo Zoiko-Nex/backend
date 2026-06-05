@@ -1,632 +1,773 @@
 openapi: 3.0.3
 info:
-  title: ZoikoNex Identity & Tenancy API Gateway
-  description: Public REST Gateway API contract for ZoikoNex Identity and Tenancy operations. All endpoints leverage standard JSON formats, multi-tenant isolation contexts, OIDC auth validations, and PKCE standard exchanges.
-  version: 1.0.0
+	title: ZoikoNex Identity & Tenancy API Gateway
+	description: Public REST Gateway API contract for ZoikoNex Identity and Tenancy operations. All endpoints leverage standard JSON formats, multi-tenant isolation contexts, OIDC auth validations, and PKCE standard exchanges.
+	version: 2.3.0
 servers:
-  - url: https://identity.zoikonex.com
-    description: Public Ingress API Gateway
+	- url: https://identity.zoikonex.com
+		description: Public Ingress API Gateway
 paths:
-  /api/v1/auth/login:
-    post:
-      summary: User Interactive Login
-      description: Authenticates a physical user using credentials and returns active session JWTs.
-      parameters:
-        - name: X-Tenant-ID
-          in: header
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: X-Brand-ID
-          in: header
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - email
-                - password
-              properties:
-                email:
-                  type: string
-                  format: email
-                  example: engineer@acme.com
-                password:
-                  type: string
-                  example: SecurePassword123
-                device_fingerprint:
-                  type: string
-                  example: browser-chrome-windows-12345
-      responses:
-        "200":
-          description: Successful authentication
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  session_id:
-                    type: string
-                    example: ses_4f849a9b-dc7c-47bc-98de-126db7819cde
-                  access_token:
-                    type: string
-                    example: eyJhbGciOiJSUzI1NiIs...
-                  refresh_token:
-                    type: string
-                    example: ref_9f8e7d6c-5b4a-3f2e-1d0c...
-                  expires_in:
-                    type: integer
-                    example: 900
-        "401":
-          description: MFA Challenge Required
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: MFA_REQUIRED
-                  step_up_token:
-                    type: string
-                    example: sut_a1b2c3d4e5f6...
-                  message:
-                    type: string
-                    example: Multifactor challenge authentication required.
-        "423":
-          description: Account Locked
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: ACCOUNT_LOCKED
-                  message:
-                    type: string
-                    example: Account is temporarily locked.
+	/v1/sessions:
+		post:
+			summary: User Interactive Login (Create Session)
+			description: Authenticates a physical user using credentials and returns active session JWTs.
+			parameters:
+				- name: X-Tenant-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: X-Brand-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+			requestBody:
+				required: true
+				content:
+					application/json:
+						schema:
+							type: object
+							required:
+								- email
+								- password
+							properties:
+								email:
+									type: string
+									format: email
+									example: engineer@acme.com
+								password:
+									type: string
+									example: SecurePassword123
+								device_fingerprint:
+									type: string
+									example: browser-chrome-windows-12345
+			responses:
+				"200":
+					description: Successful authentication
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									session_id:
+										type: string
+										example: ses_4f849a9b-dc7c-47bc-98de-126db7819cde
+									access_token:
+										type: string
+										example: eyJhbGciOiJSUzI1NiIs...
+									refresh_token:
+										type: string
+										example: ref_9f8e7d6c-5b4a-3f2e-1d0c...
+									expires_in:
+										type: integer
+										example: 900
+				"401":
+					description: MFA Challenge Required or Unauthorized
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
+				"423":
+					description: Account Locked
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
+		get:
+			summary: List Active Sessions
+			description: Returns a list of active interactive logins for the authenticated user.
+			security:
+				- BearerAuth: []
+			parameters:
+				- name: X-Tenant-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+			responses:
+				"200":
+					description: Session list retrieved
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									sessions:
+										type: array
+										items:
+											type: object
+											properties:
+												session_id:
+													type: string
+													example: ses_4f849a9b-dc7c-47bc-98de-126db7819cde
+												device_fingerprint:
+													type: string
+													example: browser-chrome-windows-12345
+												expires_at:
+													type: string
+													format: date-time
+													example: "2026-06-03T16:06:15Z"
+												is_current:
+													type: boolean
+													example: true
+				"401":
+					description: Unauthorized
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
 
-  /api/v1/auth/mfa/verify:
-    post:
-      summary: Submit MFA Verification Token
-      description: Validates the step-up MFA token and completes session creation.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - step_up_token
-                - mfa_code
-              properties:
-                step_up_token:
-                  type: string
-                  example: sut_a1b2c3d4e5f6...
-                mfa_code:
-                  type: string
-                  example: "564890"
-      responses:
-        "200":
-          description: Session created
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  session_id:
-                    type: string
-                    example: ses_4f849a9b-dc7c-47bc-98de-126db7819cde
-                  access_token:
-                    type: string
-                    example: eyJhbGciOiJSUzI1NiIs...
-                  refresh_token:
-                    type: string
-                    example: ref_9f8e7d6c-5b4a-3f2e-1d0c...
-        "401":
-          description: Authentication failed
+	/v1/sessions/mfa:
+		post:
+			summary: Submit MFA Verification Token
+			description: Validates the step-up MFA token and completes session creation.
+			parameters:
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+			requestBody:
+				required: true
+				content:
+					application/json:
+						schema:
+							type: object
+							required:
+								- step_up_token
+								- mfa_code
+							properties:
+								step_up_token:
+									type: string
+									example: sut_a1b2c3d4e5f6...
+								mfa_code:
+									type: string
+									example: "564890"
+			responses:
+				"200":
+					description: Session created
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									session_id:
+										type: string
+										example: ses_4f849a9b-dc7c-47bc-98de-126db7819cde
+									access_token:
+										type: string
+										example: eyJhbGciOiJSUzI1NiIs...
+									refresh_token:
+										type: string
+										example: ref_9f8e7d6c-5b4a-3f2e-1d0c...
+				"401":
+					description: Authentication failed
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
 
-  /api/v1/auth/refresh:
-    post:
-      summary: Rotate Session Token
-      description: Exchanges an active refresh token for a new access token using RTR.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - refresh_token
-              properties:
-                refresh_token:
-                  type: string
-                  example: ref_9f8e7d6c-5b4a-3f2e-1d0c...
-      responses:
-        "200":
-          description: Tokens rotated
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  access_token:
-                    type: string
-                    example: eyJhbGciOiJSUzI1NiIs...
-                  refresh_token:
-                    type: string
-                    example: ref_new_token_7a8b9c...
-                  expires_in:
-                    type: integer
-                    example: 900
+	/v1/sessions/refresh:
+		post:
+			summary: Rotate Session Token
+			description: Exchanges an active refresh token for a new access token using RTR.
+			parameters:
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+			requestBody:
+				required: true
+				content:
+					application/json:
+						schema:
+							type: object
+							required:
+								- refresh_token
+							properties:
+								refresh_token:
+									type: string
+									example: ref_9f8e7d6c-5b4a-3f2e-1d0c...
+			responses:
+				"200":
+					description: Tokens rotated
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									access_token:
+										type: string
+										example: eyJhbGciOiJSUzI1NiIs...
+									refresh_token:
+										type: string
+										example: ref_new_token_7a8b9c...
+									expires_in:
+										type: integer
+										example: 900
+				"401":
+					description: Unauthorized
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
 
-  /api/v1/admin/tenants:
-    post:
-      summary: Provision New Tenant
-      description: Platform Owner provisions a new client Tenant and initial Brand.
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - name
-                - domain_suffix
-                - brand_name
-                - brand_code
-              properties:
-                name:
-                  type: string
-                  example: Acme Telecom Corporation
-                domain_suffix:
-                  type: string
-                  example: acme.zoikonex.com
-                brand_name:
-                  type: string
-                  example: Acme Mobile
-                brand_code:
-                  type: string
-                  example: acme-mobile
-      responses:
-        "201":
-          description: Tenant provisioned
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  tenant_id:
-                    type: string
-                    format: uuid
-                    example: ten_1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d
-                  brand_id:
-                    type: string
-                    format: uuid
-                    example: brnd_9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c
-                  status:
-                    type: string
-                    example: Provisioned
-                  created_at:
-                    type: string
-                    format: date-time
-                    example: "2026-06-02T16:06:15Z"
+	/v1/tenants:
+		post:
+			summary: Provision New Tenant
+			description: Platform Owner provisions a new client Tenant and initial Brand.
+			security:
+				- BearerAuth: []
+			parameters:
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: Idempotency-Key
+					in: header
+					required: false
+					schema:
+						type: string
+						format: uuid
+			requestBody:
+				required: true
+				content:
+					application/json:
+						schema:
+							type: object
+							required:
+								- name
+								- domain_suffix
+								- brand_name
+								- brand_code
+							properties:
+								name:
+									type: string
+									example: Acme Telecom Corporation
+								domain_suffix:
+									type: string
+									example: acme.zoikonex.com
+								brand_name:
+									type: string
+									example: Acme Mobile
+								brand_code:
+									type: string
+									example: acme-mobile
+			responses:
+				"201":
+					description: Tenant provisioned
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									tenant_id:
+										type: string
+										format: uuid
+										example: ten_1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d
+									brand_id:
+										type: string
+										format: uuid
+										example: brnd_9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c
+									status:
+										type: string
+										example: Provisioned
+									created_at:
+										type: string
+										format: date-time
+										example: "2026-06-02T16:06:15Z"
+				"400":
+					description: Invalid input
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
+				"401":
+					description: Unauthorized
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
 
-  /api/v1/users:
-    post:
-      summary: Onboard New Tenant User
-      description: Registers a human user under the active Tenant context.
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: X-Tenant-ID
-          in: header
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - email
-                - full_name
-                - brand_id
-              properties:
-                email:
-                  type: string
-                  format: email
-                  example: engineer@acme.com
-                full_name:
-                  type: string
-                  example: Jane Doe
-                brand_id:
-                  type: string
-                  format: uuid
-                  example: brnd_9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c
-      responses:
-        "201":
-          description: User registered
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  user_id:
-                    type: string
-                    format: uuid
-                    example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
-                  email:
-                    type: string
-                    example: engineer@acme.com
-                  status:
-                    type: string
-                    example: Registered
-                  created_at:
-                    type: string
-                    format: date-time
-                    example: "2026-06-02T16:06:15Z"
-    get:
-      summary: List Users
-      description: Fetches a cursor-paginated list of active Tenant users.
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: X-Tenant-ID
-          in: header
-          required: true
-          schema:
-            type: string
-            format: uuid
-        - name: limit
-          in: query
-          required: false
-          schema:
-            type: integer
-            default: 20
-        - name: cursor
-          in: query
-          required: false
-          schema:
-            type: string
-      responses:
-        "200":
-          description: User list retrieved
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  users:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        user_id:
-                          type: string
-                          example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
-                        email:
-                          type: string
-                          example: engineer@acme.com
-                        full_name:
-                          type: string
-                          example: Jane Doe
-                        status:
-                          type: string
-                          example: Active
-                  next_page_token:
-                    type: string
-                    example: eyJwYWdlIjIyLCJ1c...
+	/v1/users:
+		post:
+			summary: Onboard New Tenant User
+			description: Registers a human user under the active Tenant context.
+			security:
+				- BearerAuth: []
+			parameters:
+				- name: X-Tenant-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+			requestBody:
+				required: true
+				content:
+					application/json:
+						schema:
+							type: object
+							required:
+								- email
+								- full_name
+								- brand_id
+							properties:
+								email:
+									type: string
+									format: email
+									example: engineer@acme.com
+								full_name:
+									type: string
+									example: Jane Doe
+								brand_id:
+									type: string
+									format: uuid
+									example: brnd_9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c
+			responses:
+				"201":
+					description: User registered
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									user_id:
+										type: string
+										format: uuid
+										example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+									email:
+										type: string
+										example: engineer@acme.com
+									status:
+										type: string
+										example: Registered
+									created_at:
+										type: string
+										format: date-time
+										example: "2026-06-02T16:06:15Z"
+				"400":
+					description: Invalid input
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
+		get:
+			summary: List Users
+			description: Fetches a cursor-paginated list of active Tenant users.
+			security:
+				- BearerAuth: []
+			parameters:
+				- name: X-Tenant-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: limit
+					in: query
+					required: false
+					schema:
+						type: integer
+						default: 20
+				- name: cursor
+					in: query
+					required: false
+					schema:
+						type: string
+			responses:
+				"200":
+					description: User list retrieved
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									users:
+										type: array
+										items:
+											type: object
+											properties:
+												user_id:
+													type: string
+													example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+												email:
+													type: string
+													example: engineer@acme.com
+												full_name:
+													type: string
+													example: Jane Doe
+												status:
+													type: string
+													example: Active
+									next_page_token:
+										type: string
+										example: eyJwYWdlIjIyLCJ1c...
+				"401":
+					description: Unauthorized
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
 
-  /api/v1/sessions:
-    get:
-      summary: List Active Sessions
-      description: Returns a list of active interactive logins for the authenticated user.
-      security:
-        - BearerAuth: []
-      responses:
-        "200":
-          description: Session list retrieved
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  sessions:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        session_id:
-                          type: string
-                          example: ses_4f849a9b-dc7c-47bc-98de-126db7819cde
-                        device_fingerprint:
-                          type: string
-                          example: browser-chrome-windows-12345
-                        expires_at:
-                          type: string
-                          format: date-time
-                          example: "2026-06-03T16:06:15Z"
-                        is_current:
-                          type: boolean
-                          example: true
+	/v1/roles:
+		post:
+			summary: Create Custom Role
+			description: Tenant Admin creates a new custom business Role in the database.
+			security:
+				- BearerAuth: []
+			parameters:
+				- name: X-Tenant-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+			requestBody:
+				required: true
+				content:
+					application/json:
+						schema:
+							type: object
+							required:
+								- name
+							properties:
+								name:
+									type: string
+									example: acme_billing_auditor
+								description:
+									type: string
+									example: Custom role for checking invoices and accounting logs.
+			responses:
+				"201":
+					description: Role created
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									role_id:
+										type: string
+										example: role_acme_billing_auditor_uuid
+									name:
+										type: string
+										example: acme_billing_auditor
+									created_at:
+										type: string
+										format: date-time
+										example: "2026-06-02T16:06:15Z"
+				"400":
+					description: Invalid input
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
 
-  /api/v1/roles:
-    post:
-      summary: Create Custom Role
-      description: Tenant Admin creates a new custom business Role in the database.
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: X-Tenant-ID
-          in: header
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - name
-              properties:
-                name:
-                  type: string
-                  example: acme_billing_auditor
-                description:
-                  type: string
-                  example: Custom role for checking invoices and accounting logs.
-      responses:
-        "201":
-          description: Role created
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  role_id:
-                    type: string
-                    example: role_acme_billing_auditor_uuid
-                  name:
-                    type: string
-                    example: acme_billing_auditor
-                  created_at:
-                    type: string
-                    format: date-time
-                    example: "2026-06-02T16:06:15Z"
+	/v1/policies:
+		post:
+			summary: Map dynamic AccessPolicy
+			description: Maps specific PBAC rules to a subject (User or Group) under step-up validation.
+			security:
+				- BearerAuth: []
+			parameters:
+				- name: X-Tenant-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+			requestBody:
+				required: true
+				content:
+					application/json:
+						schema:
+							type: object
+							required:
+								- subject_id
+								- subject_type
+								- rules
+							properties:
+								subject_id:
+									type: string
+									example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+								subject_type:
+									type: string
+									enum: [User, Group]
+									example: User
+								rules:
+									type: array
+									items:
+										type: object
+										required:
+											- effect
+											- action
+											- resource
+										properties:
+											effect:
+												type: string
+												enum: [Allow, Deny]
+												example: Allow
+											action:
+												type: string
+												example: telecom:billing:invoice:read
+											resource:
+												type: string
+												example: urn:zoikonex:billing:acme:*
+											condition:
+												type: string
+												example: "{\"equals\": {\"subject.attributes.department\": \"billing\"}}"
+			responses:
+				"201":
+					description: Policy mapped
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									policy_id:
+										type: string
+										example: pol_987654321_uuid
+									subject_id:
+										type: string
+										example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+									status:
+										type: string
+										example: Active
+									signature:
+										type: string
+										example: hmac_signature_verification_hash
+				"400":
+					description: Invalid input
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
 
-  /api/v1/policies:
-    post:
-      summary: Map dynamic AccessPolicy
-      description: Maps specific PBAC rules to a subject (User or Group) under step-up validation.
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: X-Tenant-ID
-          in: header
-          required: true
-          schema:
-            type: string
-            format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - subject_id
-                - subject_type
-                - rules
-              properties:
-                subject_id:
-                  type: string
-                  example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
-                subject_type:
-                  type: string
-                  enum: [User, Group]
-                  example: User
-                rules:
-                  type: array
-                  items:
-                    type: object
-                    required:
-                      - effect
-                      - action
-                      - resource
-                    properties:
-                      effect:
-                        type: string
-                        enum: [Allow, Deny]
-                        example: Allow
-                      action:
-                        type: string
-                        example: telecom:billing:invoice:read
-                      resource:
-                        type: string
-                        example: urn:zoikonex:billing:acme:*
-                      condition:
-                        type: string
-                        example: "{\"equals\": {\"subject.attributes.department\": \"billing\"}}"
-      responses:
-        "201":
-          description: Policy mapped
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  policy_id:
-                    type: string
-                    example: pol_987654321_uuid
-                  subject_id:
-                    type: string
-                    example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
-                  status:
-                    type: string
-                    example: Active
-                  signature:
-                    type: string
-                    example: hmac_signature_verification_hash
+	/v1/groups/{id}/members:
+		post:
+			summary: Manage Group Membership
+			description: Adds a user to a group boundary.
+			security:
+				- BearerAuth: []
+			parameters:
+				- name: id
+					in: path
+					required: true
+					schema:
+						type: string
+				- name: X-Correlation-ID
+					in: header
+					required: true
+					schema:
+						type: string
+						format: uuid
+			requestBody:
+				required: true
+				content:
+					application/json:
+						schema:
+							type: object
+							required:
+								- user_id
+							properties:
+								user_id:
+									type: string
+									example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+			responses:
+				"200":
+					description: User added to group
+					content:
+						application/json:
+							schema:
+								type: object
+								properties:
+									group_id:
+										type: string
+										example: grp_finance_operators_uuid
+									user_id:
+										type: string
+										example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+									status:
+										type: string
+										example: Linked
+				"400":
+					description: Invalid input
+					content:
+						application/json:
+							schema:
+								$ref: '#/components/schemas/ErrorResponse'
 
-  /api/v1/groups/{id}/members:
-    post:
-      summary: Manage Group Membership
-      description: Adds a user to a group boundary.
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - user_id
-              properties:
-                user_id:
-                  type: string
-                  example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
-      responses:
-        "200":
-          description: User added to group
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  group_id:
-                    type: string
-                    example: grp_finance_operators_uuid
-                  user_id:
-                    type: string
-                    example: usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
-                  status:
-                    type: string
-                    example: Linked
+	/.well-known/openid-configuration:
+		get:
+			summary: OIDC Discovery Configuration
+			description: Exposes standard identity configuration endpoints.
+			responses:
+				"200":
+					description: OIDC config metadata
+					content:
+						application/json:
+							schema:
+								type: object
 
-  /.well-known/openid-configuration:
-    get:
-      summary: OIDC Discovery Configuration
-      description: Exposes standard identity configuration endpoints.
-      responses:
-        "200":
-          description: OIDC config metadata
-          content:
-            application/json:
-              schema:
-                type: object
+	/oauth/v1/jwks:
+		get:
+			summary: OpenID Connect JWKS public keys
+			description: Lists the public key components for signature validation downstreams.
+			responses:
+				"200":
+					description: JWK key set list
+					content:
+						application/json:
+							schema:
+								type: object
 
-  /oauth/v1/jwks:
-    get:
-      summary: OpenID Connect JWKS public keys
-      description: Lists the public key components for signature validation downstreams.
-      responses:
-        "200":
-          description: JWK key set list
-          content:
-            application/json:
-              schema:
-                type: object
+	/oauth/v1/authorize:
+		get:
+			summary: OAuth2 Authorization Code PKCE initiation
+			description: Directs interactive SPA authentication challenges.
+			parameters:
+				- name: response_type
+					in: query
+					required: true
+					schema:
+						type: string
+						enum: [code]
+				- name: client_id
+					in: query
+					required: true
+					schema:
+						type: string
+				- name: redirect_uri
+					in: query
+					required: true
+					schema:
+						type: string
+				- name: scope
+					in: query
+					required: true
+					schema:
+						type: string
+				- name: code_challenge
+					in: query
+					required: true
+					schema:
+						type: string
+				- name: code_challenge_method
+					in: query
+					required: true
+					schema:
+						type: string
+						enum: [S256]
+			responses:
+				"302":
+					description: Redirect to ingress login callback
 
-  /oauth/v1/authorize:
-    get:
-      summary: OAuth2 Authorization Code PKCE initiation
-      description: Directs interactive SPA authentication challenges.
-      parameters:
-        - name: response_type
-          in: query
-          required: true
-          schema:
-            type: string
-            enum: [code]
-        - name: client_id
-          in: query
-          required: true
-          schema:
-            type: string
-        - name: redirect_uri
-          in: query
-          required: true
-          schema:
-            type: string
-        - name: scope
-          in: query
-          required: true
-          schema:
-            type: string
-        - name: code_challenge
-          in: query
-          required: true
-          schema:
-            type: string
-        - name: code_challenge_method
-          in: query
-          required: true
-          schema:
-            type: string
-            enum: [S256]
-      responses:
-        "302":
-          description: Redirect to ingress login callback
-
-  /oauth/v1/token:
-    post:
-      summary: OAuth2 Token Exchange
-      description: Supports standard authorization_code, refresh_token, client_credentials, and service_account token issuances.
-      requestBody:
-        required: true
-        content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required:
-                - grant_type
-              properties:
-                grant_type:
-                  type: string
-                  enum: [authorization_code, refresh_token, client_credentials, service_account]
-                code:
-                  type: string
-                client_id:
-                  type: string
-                client_secret:
-                  type: string
-                redirect_uri:
-                  type: string
-      responses:
-        "200":
-          description: Tokens exchanged
-          content:
-            application/json:
-              schema:
-                type: object
+	/oauth/v1/token:
+		post:
+			summary: OAuth2 Token Exchange
+			description: Supports standard authorization_code, refresh_token, client_credentials, and service_account token issuances.
+			requestBody:
+				required: true
+				content:
+					application/x-www-form-urlencoded:
+						schema:
+							type: object
+							required:
+								- grant_type
+							properties:
+								grant_type:
+									type: string
+									enum: [authorization_code, refresh_token, client_credentials, service_account]
+								code:
+									type: string
+								client_id:
+									type: string
+								client_secret:
+									type: string
+								redirect_uri:
+									type: string
+			responses:
+				"200":
+					description: Tokens exchanged
+					content:
+						application/json:
+							schema:
+								type: object
 
 components:
-  securitySchemes:
-    BearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
+	securitySchemes:
+		BearerAuth:
+			type: http
+			scheme: bearer
+			bearerFormat: JWT
+	schemas:
+		ErrorResponse:
+			type: object
+			required:
+				- code
+				- message
+				- details
+				- correlation_id
+				- retryable
+			properties:
+				code:
+					type: string
+					example: BILLING_INVOICE_NOT_FOUND
+				message:
+					type: string
+					example: Invoice not found
+				details:
+					type: object
+					example: {}
+				correlation_id:
+					type: string
+					format: uuid
+					example: cor_7b8a9c0d-1e2f-3a4b-5c6d-7e8f9a0b1c2d
+				retryable:
+					type: boolean
+					example: false

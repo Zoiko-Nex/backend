@@ -58,6 +58,7 @@ Track of all incoming architecture documents, their status, and reference links 
 | **ZN-DOC-011** | Identity & Tenancy Repository Build Plan | Identity & Tenancy | 2026-06-02 | ZoikoNex Arch Office | [Repository Build Plan](file:///d:/Internships/Zoiko/ZoikoNex/architecture/domains/identity-tenancy-repository-plan.md) | **Approved** |
 | **ZN-DOC-012** | Identity & Tenancy Protobuf Definitions Schema | Identity & Tenancy | 2026-06-02 | ZoikoNex Arch Office | [Protobuf Definitions Directory](file:///d:/Internships/Zoiko/ZoikoNex/proto/zoikonex/) | **Approved** |
 | **ZN-DOC-013** | Identity & Tenancy SQL Schema Migrations | Identity & Tenancy | 2026-06-02 | ZoikoNex Arch Office | [Database Migrations Directory](file:///d:/Internships/Zoiko/ZoikoNex/services/identity-tenancy/migrations/) | **Approved** |
+| **ZN-DOC-014** | Platform Interface and Event Control Governance | Global / BSS | 2026-06-04 | ZoikoNex Arch Office | [Platform Interface & Event Spec](file:///d:/Internships/Zoiko/ZoikoNex/architecture/domains/platform-interface-control-spec-v2.3.md) | **Approved** |
 
 ---
 
@@ -71,6 +72,7 @@ Registry of architectural decisions that affect the entire platform or multiple 
 | **ZN-ADR-003** | Dynamic PolicyHMAC Verification Keys | Identity & Tenancy | 2026-06-02 | **Accepted** | [Policy Signature](file:///d:/Internships/Zoiko/ZoikoNex/architecture/domains/identity-tenancy-domain-model.md#zn-adr-003-dynamic-policyhmac-verification-keys) |
 | **ZN-ADR-004** | Concurrency Control Strategy | Identity & Tenancy | 2026-06-02 | **Accepted** | [Concurrency Control](file:///d:/Internships/Zoiko/ZoikoNex/architecture/domains/identity-tenancy-persistence.md#zn-adr-004-concurrency-control-strategy) |
 | **ZN-ADR-005** | Tenant Schema Separation Strategy | Identity & Tenancy | 2026-06-02 | **Accepted** | [Tenant Schema](file:///d:/Internships/Zoiko/ZoikoNex/architecture/domains/identity-tenancy-persistence.md#zn-adr-005-tenant-schema-separation-strategy) |
+| **ZN-ADR-006** | Platform Interface & Event Contract Authority (v2.3) | Global / BSS | 2026-06-04 | **Accepted** | [Platform Interface & Event Spec](file:///d:/Internships/Zoiko/ZoikoNex/architecture/domains/platform-interface-control-spec-v2.3.md) |
 
 ---
 
