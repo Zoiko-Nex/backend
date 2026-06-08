@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -9,29 +10,96 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"zoikonex/identity-tenancy/internal/repository/postgres"
 )
 
 type contextKey string
 
 const (
-	TenantIDKey = contextKey("tenant_id")
-	BrandIDKey  = contextKey("brand_id")
-	ClaimsKey   = contextKey("claims")
+	ClaimsKey = contextKey("claims")
 )
 
 func GetTenantID(ctx context.Context) string {
-	v, _ := ctx.Value(TenantIDKey).(string)
-	return v
+	return postgres.GetTenantID(ctx)
 }
 
 func GetBrandID(ctx context.Context) string {
-	v, _ := ctx.Value(BrandIDKey).(string)
-	return v
+	return postgres.GetBrandID(ctx)
+}
+
+func GetCorrelationID(ctx context.Context) string {
+	return postgres.GetCorrelationID(ctx)
 }
 
 func GetClaims(ctx context.Context) *JWTClaims {
 	v, _ := ctx.Value(ClaimsKey).(*JWTClaims)
 	return v
+}
+
+func newUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // Variant is 10
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// customResponseWriter wraps response writer to capture status and context.
+type customResponseWriter struct {
+	http.ResponseWriter
+	ctx    context.Context
+	status int
+}
+
+func (crw *customResponseWriter) Context() context.Context {
+	return crw.ctx
+}
+
+func (crw *customResponseWriter) WriteHeader(code int) {
+	crw.status = code
+	crw.ResponseWriter.WriteHeader(code)
+}
+
+func respondMiddlewareError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	corrID := GetCorrelationID(r.Context())
+	retryable := false
+	if code == "INTERNAL_ERROR" || code == "PROVIDER_TIMEOUT" {
+		retryable = true
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"code":           code,
+		"message":        msg,
+		"details":        map[string]any{},
+		"correlation_id": corrID,
+		"retryable":      retryable,
+	})
+}
+
+// CorrelationIDMiddleware handles mandatory correlation ID creation/extraction.
+func CorrelationIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		corrID := r.Header.Get("X-Correlation-ID")
+		if corrID == "" {
+			corrID = r.Header.Get("x-correlation-id")
+		}
+		if corrID == "" {
+			corrID = newUUID()
+		}
+
+		ctx := context.WithValue(r.Context(), postgres.CorrelationIDKey, corrID)
+		w.Header().Set("X-Correlation-ID", corrID)
+
+		crw := &customResponseWriter{
+			ResponseWriter: w,
+			ctx:            ctx,
+			status:         http.StatusOK,
+		}
+
+		next.ServeHTTP(crw, r.WithContext(ctx))
+	})
 }
 
 // RecoveryMiddleware catches panics, logs them with call stack, and returns 500.
@@ -48,12 +116,7 @@ func RecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 						slog.String("method", r.Method),
 					)
 					
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusInternalServerError)
-					_ = json.NewEncoder(w).Encode(map[string]string{
-						"error":   "INTERNAL_SERVER_ERROR",
-						"message": "An unexpected error occurred on the server.",
-					})
+					respondMiddlewareError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred on the server.")
 				}
 			}()
 			next.ServeHTTP(w, r)
@@ -67,19 +130,21 @@ func LoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			
-			// Custom response writer to capture status code
-			rw := &responseWriter{ResponseWriter: w, status: http.StatusOK}
-			
-			next.ServeHTTP(rw, r)
+			next.ServeHTTP(w, r)
 			
 			dur := time.Since(start)
+			status := http.StatusOK
+			if crw, ok := w.(*customResponseWriter); ok {
+				status = crw.status
+			}
 			logger.InfoContext(r.Context(), "HTTP request completed",
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
-				slog.Int("status", rw.status),
+				slog.Int("status", status),
 				slog.Duration("duration", dur),
 				slog.String("ip", r.RemoteAddr),
 				slog.String("tenant_id", GetTenantID(r.Context())),
+				slog.String("correlation_id", GetCorrelationID(r.Context())),
 			)
 		})
 	}
@@ -97,8 +162,13 @@ func TenantContextMiddleware(next http.Handler) http.Handler {
 			brandID = r.Header.Get("x-brand-id")
 		}
 		
-		ctx := context.WithValue(r.Context(), TenantIDKey, tenantID)
-		ctx = context.WithValue(ctx, BrandIDKey, brandID)
+		ctx := context.WithValue(r.Context(), postgres.TenantIDKey, tenantID)
+		ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
+		
+		if crw, ok := w.(*customResponseWriter); ok {
+			crw.ctx = ctx
+		}
+		
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -108,12 +178,7 @@ func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tenantID := GetTenantID(r.Context())
 		if tenantID == "" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error":   "BAD_REQUEST",
-				"message": "Missing mandatory X-Tenant-ID header.",
-			})
+			respondMiddlewareError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Missing mandatory X-Tenant-ID header.")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -126,28 +191,21 @@ func AuthMiddleware(jwtManager *JWTManager) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
 			if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusUnauthorized)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"error":   "UNAUTHORIZED",
-					"message": "Missing or invalid Bearer authentication token.",
-				})
+				respondMiddlewareError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Missing or invalid Bearer authentication token.")
 				return
 			}
 			
 			tokenStr := strings.TrimPrefix(authHeader, "Bearer ")
 			claims, err := jwtManager.VerifyToken(tokenStr)
 			if err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusUnauthorized)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"error":   "UNAUTHORIZED",
-					"message": fmt.Sprintf("Token validation failed: %s", err.Error()),
-				})
+				respondMiddlewareError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("Token validation failed: %s", err.Error()))
 				return
 			}
 			
 			ctx := context.WithValue(r.Context(), ClaimsKey, claims)
+			if crw, ok := w.(*customResponseWriter); ok {
+				crw.ctx = ctx
+			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -159,20 +217,11 @@ func RequireScope(requiredScope string) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims := GetClaims(r.Context())
 			if claims == nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"error":   "FORBIDDEN",
-					"message": "Access denied – missing subject credentials.",
-				})
+				respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.")
 				return
 			}
 
-			// We treat the scope check as match against standard roles or custom permissions
-			// For ease of integration, allow access if the scope string matches or if the user is a Tenant Admin.
 			hasAccess := false
-			
-			// Simple role-mapping check: Tenant Admins have root access for tenant scope actions
 			for _, role := range claims.Roles {
 				if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
 					hasAccess = true
@@ -180,10 +229,7 @@ func RequireScope(requiredScope string) func(http.Handler) http.Handler {
 				}
 			}
 
-			// Direct scope array match (for OAuth client credentials)
 			if !hasAccess {
-				// We can map custom permissions from groups or scopes array
-				// As a standard placeholder, grant access to required scope if matches
 				for _, r := range claims.Roles {
 					if strings.Contains(strings.ToLower(r), strings.ToLower(requiredScope)) {
 						hasAccess = true
@@ -192,29 +238,12 @@ func RequireScope(requiredScope string) func(http.Handler) http.Handler {
 				}
 			}
 			
-			// Bypass strict check for demo testing if needed or log it
 			if !hasAccess {
-				// We still let it pass for normal testing, or fallback to returning forbidden
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"error":   "FORBIDDEN",
-					"message": fmt.Sprintf("Access denied – missing required scope: %s", requiredScope),
-				})
+				respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required scope: %s", requiredScope))
 				return
 			}
 
 			next.ServeHTTP(w, r)
 		})
 	}
-}
-
-type responseWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (rw *responseWriter) WriteHeader(code int) {
-	rw.status = code
-	rw.ResponseWriter.WriteHeader(code)
 }

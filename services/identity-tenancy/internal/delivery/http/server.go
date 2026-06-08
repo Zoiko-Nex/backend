@@ -2,12 +2,19 @@ package http
 
 import (
 	"context"
+	_ "embed"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"zoikonex/identity-tenancy/internal/config"
 )
+
+//go:embed openapi.yaml
+var openapiYAML []byte
+
+//go:embed swagger.html
+var swaggerHTML []byte
 
 type HTTPServer struct {
 	server *http.Server
@@ -23,7 +30,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	
 	// Helper to chain standard global middlewares (recovery + logging)
 	standardChain := func(h http.Handler) http.Handler {
-		return recovery(logging(h))
+		return CorrelationIDMiddleware(recovery(logging(h)))
 	}
 
 	// Helper for tenant isolation routes (requires tenant ID header check)
@@ -47,25 +54,39 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// ─── Route Declarations ───────────────────────────────────────────────────
 
-	// 1. Authentication routes
-	mux.Handle("POST /api/v1/auth/login", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.Login)))))
-	mux.Handle("POST /api/v1/auth/mfa/verify", standardChain(http.HandlerFunc(handler.VerifyMFA)))
-	mux.Handle("POST /api/v1/auth/refresh", standardChain(http.HandlerFunc(handler.RefreshToken)))
+	// 0. Swagger UI documentation routes
+	mux.Handle("GET /swagger/openapi.yaml", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-yaml")
+		_, _ = w.Write(openapiYAML)
+	})))
+	mux.Handle("GET /swagger", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(swaggerHTML)
+	})))
+	mux.Handle("GET /swagger/", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(swaggerHTML)
+	})))
+
+	// 1. Authentication / Session routes (Aligned with v2.3 Plural Noun Resources)
+	mux.Handle("POST /v1/sessions", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.Login)))))
+	mux.Handle("POST /v1/sessions/mfa", standardChain(http.HandlerFunc(handler.VerifyMFA)))
+	mux.Handle("POST /v1/sessions/refresh", standardChain(http.HandlerFunc(handler.RefreshToken)))
 
 	// 2. Tenant administration
-	mux.Handle("POST /api/v1/admin/tenants", authChain(http.HandlerFunc(handler.ProvisionTenant), "platform:admin"))
+	mux.Handle("POST /v1/tenants", authChain(http.HandlerFunc(handler.ProvisionTenant), "platform:admin"))
 
 	// 3. User operations
-	mux.Handle("POST /api/v1/users", authTenantChain(http.HandlerFunc(handler.OnboardUser), "tenant:user:create"))
-	mux.Handle("GET /api/v1/users", authTenantChain(http.HandlerFunc(handler.ListUsers), "tenant:user:read"))
+	mux.Handle("POST /v1/users", authTenantChain(http.HandlerFunc(handler.OnboardUser), "tenant:user:create"))
+	mux.Handle("GET /v1/users", authTenantChain(http.HandlerFunc(handler.ListUsers), "tenant:user:read"))
 
 	// 4. Session management
-	mux.Handle("GET /api/v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
+	mux.Handle("GET /v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
 
 	// 5. Authorization mappings
-	mux.Handle("POST /api/v1/roles", authTenantChain(http.HandlerFunc(handler.CreateRole), "tenant:auth:write"))
-	mux.Handle("POST /api/v1/policies", authTenantChain(http.HandlerFunc(handler.MapPolicy), "tenant:policy:write"))
-	mux.Handle("POST /api/v1/groups/{id}/members", authChain(http.HandlerFunc(handler.ManageGroupMembership), "tenant:group:write"))
+	mux.Handle("POST /v1/roles", authTenantChain(http.HandlerFunc(handler.CreateRole), "tenant:auth:write"))
+	mux.Handle("POST /v1/policies", authTenantChain(http.HandlerFunc(handler.MapPolicy), "tenant:policy:write"))
+	mux.Handle("POST /v1/groups/{id}/members", authChain(http.HandlerFunc(handler.ManageGroupMembership), "tenant:group:write"))
 
 	// 6. Federated OIDC/OAuth2 specifications
 	mux.Handle("GET /.well-known/openid-configuration", standardChain(http.HandlerFunc(handler.OIDCConfig)))

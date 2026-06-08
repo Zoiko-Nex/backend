@@ -35,6 +35,9 @@ go.work.sum
 .claude/
 .cursor/
 .zoikonex/
+.clauderules
+.cursorrules
+.geminirules
 
 # Operating System files
 Thumbs.db
@@ -49,3 +52,18 @@ desktop.ini
 *.pem
 *.key
 credentials.json
+
+# Docker — keep the example template, ignore the real file with secrets
+.env.docker
+docker-compose.override.yml
+
+# Runtime logs and temporary files
+*.log
+*.tmp
+*.temp
+tmp/
+
+# Compiled service binaries (anywhere in the tree, not just bin/)
+server.exe
+server
+identity-tenancy-server

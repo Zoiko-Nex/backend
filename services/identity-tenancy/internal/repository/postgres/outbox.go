@@ -2,6 +2,9 @@ package postgres
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,6 +19,76 @@ func NewOutboxRepository(pool *pgxpool.Pool) audit.OutboxRepository {
 	return &outboxRepository{pool: pool}
 }
 
+type EventEnvelope struct {
+	EventName     string          `json:"event_name"`
+	EventID       string          `json:"event_id"`
+	OccurredAt    string          `json:"occurred_at"`
+	TenantID      string          `json:"tenant_id"`
+	CorrelationID string          `json:"correlation_id"`
+	Payload       json.RawMessage `json:"payload"`
+}
+
+func mapEventName(eventType string) string {
+	switch eventType {
+	case "TenantProvisioned":
+		return "tenancy.tenant.provisioned.v1"
+	case "TenantActivated":
+		return "tenancy.tenant.activated.v1"
+	case "TenantSuspended":
+		return "tenancy.tenant.suspended.v1"
+	case "TenantReactivated":
+		return "tenancy.tenant.reactivated.v1"
+	case "TenantArchived":
+		return "tenancy.tenant.archived.v1"
+	case "UserRegistered":
+		return "identity.user.registered.v1"
+	case "UserSuspended":
+		return "identity.user.suspended.v1"
+	case "UserReactivated":
+		return "identity.user.reactivated.v1"
+	case "UserArchived":
+		return "identity.user.archived.v1"
+	case "UserEmailUpdated":
+		return "identity.user.email_updated.v1"
+	case "SessionStarted":
+		return "identity.session.started.v1"
+	case "SessionRevoked":
+		return "identity.session.revoked.v1"
+	case "AllUserSessionsRevoked":
+		return "identity.session.all_revoked.v1"
+	case "APIKeyIssued":
+		return "identity.service_account.api_key_issued.v1"
+	case "APIKeyRevoked":
+		return "identity.service_account.api_key_revoked.v1"
+	case "OAuthClientRegistered":
+		return "identity.service_account.oauth_client_registered.v1"
+	case "OAuthClientSecretRotated":
+		return "identity.service_account.oauth_client_secret_rotated.v1"
+	case "CredentialPasswordUpdated":
+		return "identity.credential.password_updated.v1"
+	case "WebAuthnCredentialAdded":
+		return "identity.credential.webauthn_added.v1"
+	case "RoleCreated":
+		return "authorization.role.created.v1"
+	case "PermissionCreated":
+		return "authorization.permission.created.v1"
+	case "GroupMemberAdded":
+		return "authorization.group.member_added.v1"
+	case "GroupMemberRemoved":
+		return "authorization.group.member_removed.v1"
+	default:
+		return "identity.unknown.event.v1"
+	}
+}
+
+func newOutboxUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // Variant is 10
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
 func (r *outboxRepository) Create(ctx context.Context, msg *audit.Outbox) error {
 	db := GetQueryer(ctx, r.pool)
 
@@ -24,9 +97,46 @@ func (r *outboxRepository) Create(ctx context.Context, msg *audit.Outbox) error 
 		createdAt = time.Now().UTC()
 	}
 
+	eventID := msg.ID
+	if eventID == "" {
+		eventID = newOutboxUUID()
+		msg.ID = eventID
+	}
+
+	tenantID := GetTenantID(ctx)
+	if tenantID == "" && msg.AggregateType == "Tenant" {
+		tenantID = msg.AggregateID
+	}
+	if tenantID == "" {
+		tenantID = "00000000-0000-0000-0000-000000000000"
+	}
+
+	correlationID := GetCorrelationID(ctx)
+	if correlationID == "" {
+		correlationID = "00000000-0000-0000-0000-000000000000"
+	}
+
+	mappedName := mapEventName(msg.EventType)
+	envelope := EventEnvelope{
+		EventName:     mappedName,
+		EventID:       eventID,
+		OccurredAt:    createdAt.Format(time.RFC3339),
+		TenantID:      tenantID,
+		CorrelationID: correlationID,
+		Payload:       json.RawMessage(msg.PayloadJSON),
+	}
+
+	envelopeJSON, err := json.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+
+	msg.PayloadJSON = string(envelopeJSON)
+	msg.EventType = mappedName
+
 	query := `
 		INSERT INTO audit.outbox (id, aggregate_type, aggregate_id, event_type, payload_json, created_at, status)
-		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3::uuid, $4, $5::jsonb, $6, COALESCE(NULLIF($7, ''), 'PENDING'))
+		VALUES ($1::uuid, $2, $3::uuid, $4, $5::jsonb, $6, COALESCE(NULLIF($7, ''), 'PENDING'))
 		RETURNING id, created_at, status
 	`
 
@@ -34,7 +144,7 @@ func (r *outboxRepository) Create(ctx context.Context, msg *audit.Outbox) error 
 	var returnCreatedAt time.Time
 	var status string
 
-	err := db.QueryRow(ctx, query,
+	err = db.QueryRow(ctx, query,
 		msg.ID,
 		msg.AggregateType,
 		msg.AggregateID,

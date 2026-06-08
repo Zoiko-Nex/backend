@@ -1,0 +1,42 @@
+# ─── ZoikoNex · identity-tenancy .dockerignore ───────────────────────────────
+# Keeps the build context lean — only Go source + migrations reach the daemon.
+
+# ── Git & IDE metadata ────────────────────────────────────────────────────────
+.git
+.gitignore
+.gitkeep
+.idea/
+.vscode/
+.cursor/
+.claude/
+.gemini/
+.zoikonex/
+
+# ── Local environment / secrets ───────────────────────────────────────────────
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+
+# ── Pre-built binaries (we build inside Docker) ───────────────────────────────
+*.exe
+*.exe~
+server.exe
+bin/
+dist/
+
+# ── Test artifacts ────────────────────────────────────────────────────────────
+*.test
+*.out
+*.prof
+coverage.txt
+
+# ── Docker files themselves ───────────────────────────────────────────────────
+Dockerfile
+.dockerignore
+
+# ── OS junk ──────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
