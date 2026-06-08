@@ -59,6 +59,8 @@ Track of all incoming architecture documents, their status, and reference links 
 | **ZN-DOC-012** | Identity & Tenancy Protobuf Definitions Schema | Identity & Tenancy | 2026-06-02 | ZoikoNex Arch Office | [Protobuf Definitions Directory](file:///d:/Internships/Zoiko/ZoikoNex/proto/zoikonex/) | **Approved** |
 | **ZN-DOC-013** | Identity & Tenancy SQL Schema Migrations | Identity & Tenancy | 2026-06-02 | ZoikoNex Arch Office | [Database Migrations Directory](file:///d:/Internships/Zoiko/ZoikoNex/services/identity-tenancy/migrations/) | **Approved** |
 | **ZN-DOC-014** | Platform Interface and Event Control Governance | Global / BSS | 2026-06-04 | ZoikoNex Arch Office | [Platform Interface & Event Spec](file:///d:/Internships/Zoiko/ZoikoNex/architecture/domains/platform-interface-control-spec-v2.3.md) | **Approved** |
+| **ZN-DOC-015** | AI Build Contract | Global / BSS | 2026-06-08 | ZoikoNex Arch Office | [AI Build Contract](file:///d:/Internships/Zoiko/ZoikoNex/architecture/ai-build-contract.md) | **Approved** |
+| **ZN-DOC-016** | 18-Domain Ownership Map | Global / BSS | 2026-06-08 | ZoikoNex Arch Office | [18-Domain Ownership Map](file:///d:/Internships/Zoiko/ZoikoNex/architecture/domains/18-domain-ownership-map.md) | **Approved** |
 
 ---
 
