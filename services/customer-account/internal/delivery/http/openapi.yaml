@@ -1,0 +1,228 @@
+openapi: "3.0.3"
+info:
+  title: ZoikoNex Customer & Account Service
+  version: "1.0.0"
+  description: |
+    Authoritative source of truth for Party, Customer, Account, Contact, Address,
+    Relationship, and Preference in the ZoikoNex telecom billing platform.
+    All endpoints require a JWT issued by the Identity & Tenancy service.
+    Tenant context is derived from the JWT — never from the request body.
+
+servers:
+  - url: http://localhost:8081
+    description: Local development
+
+security:
+  - BearerAuth: []
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: object }
+        correlation_id: { type: string, format: uuid }
+        retryable: { type: boolean }
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: Service healthy
+
+  /v1/parties:
+    post:
+      summary: Create a Party
+      tags: [Party]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [party_type]
+              properties:
+                party_type:
+                  type: string
+                  enum: [INDIVIDUAL, BUSINESS, GOVERNMENT, PARTNER, RESELLER]
+                first_name: { type: string }
+                middle_name: { type: string }
+                last_name: { type: string }
+                legal_name: { type: string }
+      responses:
+        "201":
+          description: Party created
+        "400":
+          description: Invalid input
+
+  /v1/parties/{id}:
+    get:
+      summary: Get a Party
+      tags: [Party]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Party details }
+        "404": { description: Not found }
+    patch:
+      summary: Update a Party
+      tags: [Party]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first_name: { type: string }
+                last_name: { type: string }
+                legal_name: { type: string }
+      responses:
+        "200": { description: Party updated }
+
+  /v1/customers:
+    post:
+      summary: Create a Customer
+      tags: [Customer]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [party_id, customer_type]
+              properties:
+                party_id: { type: string, format: uuid }
+                customer_type:
+                  type: string
+                  enum: [RETAIL, ENTERPRISE, WHOLESALE, PARTNER, GOVERNMENT]
+                segment: { type: string }
+      responses:
+        "201": { description: Customer created }
+        "400": { description: Invalid input }
+
+  /v1/customers/{id}:
+    get:
+      summary: Get a Customer
+      tags: [Customer]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Customer details }
+        "404": { description: Not found }
+    patch:
+      summary: Update Customer lifecycle state
+      tags: [Customer]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [SUBMIT_KYC, ACTIVATE, SUSPEND, TERMINATE]
+                reason: { type: string }
+      responses:
+        "200": { description: Customer updated }
+        "422": { description: Invalid state transition }
+
+  /v1/customers/{id}/accounts:
+    get:
+      summary: List Accounts for a Customer
+      tags: [Account]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Account list }
+
+  /v1/accounts:
+    post:
+      summary: Create an Account
+      tags: [Account]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_id, account_number, account_type]
+              properties:
+                customer_id: { type: string, format: uuid }
+                account_number: { type: string }
+                account_type:
+                  type: string
+                  enum: [RETAIL, ENTERPRISE, WHOLESALE, PARTNER, GOVERNMENT, DEPARTMENT]
+                currency_code: { type: string, default: USD }
+                credit_limit: { type: number }
+                parent_account_id: { type: string, format: uuid }
+      responses:
+        "201": { description: Account created }
+        "400": { description: Invalid input }
+
+  /v1/accounts/{id}:
+    get:
+      summary: Get an Account
+      tags: [Account]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Account details }
+        "404": { description: Not found }
+    patch:
+      summary: Update Account state
+      tags: [Account]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [ACTIVATE, SUSPEND, CLOSE]
+                reason: { type: string }
+      responses:
+        "200": { description: Account updated }
+        "422": { description: Invalid state transition }

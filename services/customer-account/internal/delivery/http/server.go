@@ -1,0 +1,94 @@
+package http
+
+import (
+	"context"
+	_ "embed"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"zoikonex/customer-account/internal/config"
+)
+
+//go:embed openapi.yaml
+var openapiYAML []byte
+
+//go:embed swagger.html
+var swaggerHTML []byte
+
+type HTTPServer struct {
+	server *http.Server
+	logger *slog.Logger
+}
+
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+	mux := http.NewServeMux()
+
+	recovery := RecoveryMiddleware(logger)
+	logging := LoggingMiddleware(logger)
+
+	standard := func(h http.Handler) http.Handler {
+		return CorrelationIDMiddleware(recovery(logging(h)))
+	}
+
+	// Tenant + JWT auth chain — tenant extracted from JWT claims.
+	authed := func(h http.Handler) http.Handler {
+		auth := AuthMiddleware(verifier)
+		return standard(auth(TenantContextMiddleware(RequireTenantID(h))))
+	}
+
+	// ─── Documentation ────────────────────────────────────────────────────────
+	mux.Handle("GET /swagger/openapi.yaml", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-yaml")
+		_, _ = w.Write(openapiYAML)
+	})))
+	mux.Handle("GET /swagger", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(swaggerHTML)
+	})))
+
+	// ─── Health ───────────────────────────────────────────────────────────────
+	mux.Handle("GET /health", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","service":"customer-account"}`))
+	})))
+
+	// ─── Party APIs ───────────────────────────────────────────────────────────
+	mux.Handle("POST /v1/parties", authed(http.HandlerFunc(handler.CreateParty)))
+	mux.Handle("GET /v1/parties/{id}", authed(http.HandlerFunc(handler.GetParty)))
+	mux.Handle("PATCH /v1/parties/{id}", authed(http.HandlerFunc(handler.UpdateParty)))
+
+	// ─── Customer APIs ────────────────────────────────────────────────────────
+	mux.Handle("POST /v1/customers", authed(http.HandlerFunc(handler.CreateCustomer)))
+	mux.Handle("GET /v1/customers/{id}", authed(http.HandlerFunc(handler.GetCustomer)))
+	mux.Handle("PATCH /v1/customers/{id}", authed(http.HandlerFunc(handler.UpdateCustomer)))
+	mux.Handle("GET /v1/customers/{id}/accounts", authed(http.HandlerFunc(handler.ListCustomerAccounts)))
+
+	// ─── Account APIs ─────────────────────────────────────────────────────────
+	mux.Handle("POST /v1/accounts", authed(http.HandlerFunc(handler.CreateAccount)))
+	mux.Handle("GET /v1/accounts/{id}", authed(http.HandlerFunc(handler.GetAccount)))
+	mux.Handle("PATCH /v1/accounts/{id}", authed(http.HandlerFunc(handler.UpdateAccount)))
+
+	srv := &http.Server{
+		Addr:         cfg.HTTPAddr,
+		Handler:      mux,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  30 * time.Second,
+	}
+
+	return &HTTPServer{server: srv, logger: logger}
+}
+
+func (s *HTTPServer) Start() error {
+	s.logger.Info("Customer & Account REST HTTP Gateway listening", slog.String("addr", s.server.Addr))
+	if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+func (s *HTTPServer) Shutdown(ctx context.Context) error {
+	s.logger.Info("Stopping Customer & Account REST HTTP Gateway...")
+	return s.server.Shutdown(ctx)
+}
