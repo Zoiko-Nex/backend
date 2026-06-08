@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS customer.outbox CASCADE;
+DROP TABLE IF EXISTS customer.customer_preferences CASCADE;
+DROP TABLE IF EXISTS customer.customer_relationships CASCADE;
+DROP TABLE IF EXISTS customer.addresses CASCADE;
+DROP TABLE IF EXISTS customer.contact_methods CASCADE;
+DROP TABLE IF EXISTS customer.accounts CASCADE;
+DROP TABLE IF EXISTS customer.customers CASCADE;
+DROP TABLE IF EXISTS customer.parties CASCADE;
+DROP SCHEMA IF EXISTS customer CASCADE;

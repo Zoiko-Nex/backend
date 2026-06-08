@@ -147,6 +147,7 @@ func (r *userRepository) Update(ctx context.Context, u *user.User) error {
 		u.Email,
 		u.FullName,
 		u.Status,
+		u.CredentialID,
 		newVersion,
 		u.ID,
 		currentVersion,
