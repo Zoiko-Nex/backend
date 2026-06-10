@@ -1,0 +1,82 @@
+package orderitem
+
+import (
+	"errors"
+	"time"
+)
+
+var (
+	ErrMissingOrderID   = errors.New("order ID is required")
+	ErrMissingProductID = errors.New("product ID is required")
+	ErrInvalidQuantity  = errors.New("quantity must be at least 1")
+)
+
+// OrderItem is a line on an Order referencing a versioned Product/Offer.
+// The catalog_version_id is mandatory — billing and rating must reference
+// the version active at order time (Billing Ecosystem Guide §8.1).
+type OrderItem struct {
+	OrderItemID      string
+	OrderID          string
+	ProductID        string
+	OfferID          string
+	CatalogVersionID string
+	Quantity         int
+	// AmountMinorUnits is the agreed price at order time — exact minor units per ADR-005.
+	AmountMinorUnits int64
+	CurrencyCode     string
+	Status           string
+	TraceID          string
+	CorrelationID    string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+type OrderItemEvent struct {
+	OrderItemID string    `json:"order_item_id"`
+	OrderID     string    `json:"order_id"`
+	ProductID   string    `json:"product_id"`
+	EventType   string    `json:"event_type"`
+	Timestamp   time.Time `json:"timestamp"`
+}
+
+func (i *OrderItem) Validate() error {
+	if i.OrderID == "" {
+		return ErrMissingOrderID
+	}
+	if i.ProductID == "" {
+		return ErrMissingProductID
+	}
+	if i.Quantity < 1 {
+		return ErrInvalidQuantity
+	}
+	return nil
+}
+
+func (i *OrderItem) Create(
+	id, orderID, productID, offerID, catalogVersionID,
+	currencyCode, correlationID, traceID string,
+	quantity int,
+	amountMinorUnits int64,
+) (*OrderItemEvent, error) {
+	i.OrderItemID = id
+	i.OrderID = orderID
+	i.ProductID = productID
+	i.OfferID = offerID
+	i.CatalogVersionID = catalogVersionID
+	i.Quantity = quantity
+	i.AmountMinorUnits = amountMinorUnits
+	i.CurrencyCode = currencyCode
+	i.Status = "PENDING"
+	i.CorrelationID = correlationID
+	i.TraceID = traceID
+	i.CreatedAt = time.Now().UTC()
+	i.UpdatedAt = time.Now().UTC()
+
+	if err := i.Validate(); err != nil {
+		return nil, err
+	}
+	return &OrderItemEvent{
+		OrderItemID: i.OrderItemID, OrderID: i.OrderID,
+		ProductID: i.ProductID, EventType: "OrderItemCreated", Timestamp: i.CreatedAt,
+	}, nil
+}
