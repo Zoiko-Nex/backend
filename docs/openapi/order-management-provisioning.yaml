@@ -1,0 +1,722 @@
+openapi: "3.0.3"
+info:
+  title: ZoikoNex Order Management & Provisioning API
+  version: "1.0.0"
+  description: |
+    Authoritative source of truth for Orders, Order Items, Provisioning Records,
+    and SIM/eSIM inventory in the ZoikoNex telecom monetization platform.
+
+    **Domain ownership**: This service owns the commercial order lifecycle
+    and the network fulfilment (provisioning) lifecycle. These two lifecycles
+    are deliberately separated — Order tracks commercial state, Provisioning
+    tracks network/SIM state independently.
+
+    **ADR-005 — Exact money**: `amount_minor_units` on order items is the
+    agreed price locked at order time (integer, smallest currency unit).
+    Never a float. Billing and rating reference this value, not the live
+    price rule.
+
+    **ADR-004 — Transactional outbox**: Every state transition emits a
+    domain event written atomically in the same Postgres transaction.
+    Events are published via the `ordering.outbox` table.
+
+    **Saga compensation**: `FAIL` and `CANCEL` actions on orders and
+    `FAIL` on provisioning records are compensating actions. They are
+    idempotent and should be called when a saga step cannot complete.
+
+    **Order lifecycle**
+    `PENDING → VALIDATING → CONFIRMED → PROVISIONING → COMPLETED → ACTIVE`
+    Compensating exits: `FAILED`, `CANCELLED`
+
+    **Provisioning lifecycle**
+    `PENDING → IN_PROGRESS → ACTIVATED → SUSPENDED → DEACTIVATED`
+    Compensating exit: `FAILED`
+
+    **SIM lifecycle**
+    `INVENTORY → ASSIGNED → ACTIVATED → SUSPENDED → TERMINATED | REPLACED`
+
+    **Port**: HTTP `:8083` · gRPC `:50054`
+
+servers:
+  - url: http://localhost:8083
+    description: Local development
+
+tags:
+  - name: Orders
+    description: Commercial order lifecycle management
+  - name: OrderItems
+    description: Line items on an order — locked price at order time
+  - name: Provisioning
+    description: Network fulfilment provisioning lifecycle
+  - name: SIM
+    description: SIM and eSIM physical inventory lifecycle
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      security: []
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: order-management-provisioning }
+
+  # ── Orders ─────────────────────────────────────────────────────────────────
+
+  /v1/orders:
+    post:
+      summary: Create a new Order
+      operationId: createOrder
+      tags: [Orders]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XBrandID"
+        - $ref: "#/components/parameters/XCorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderRequest"
+            example:
+              customer_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+              account_id: 1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d
+              order_type: NEW_SERVICE
+              catalog_version_id: v2026-06-01
+              currency_code: GBP
+              jurisdiction_code: GB
+              country_code: GB
+      responses:
+        "201":
+          description: Order created in PENDING state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/orders/{id}:
+    get:
+      summary: Get an Order
+      operationId: getOrder
+      tags: [Orders]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Transition Order lifecycle state
+      operationId: updateOrder
+      tags: [Orders]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [VALIDATE, CONFIRM, START_PROVISIONING, COMPLETE, ACTIVATE, FAIL, CANCEL]
+                  description: |
+                    Valid transitions:
+                    - `VALIDATE`: PENDING → VALIDATING
+                    - `CONFIRM`: VALIDATING → CONFIRMED
+                    - `START_PROVISIONING`: CONFIRMED → PROVISIONING
+                    - `COMPLETE`: PROVISIONING → COMPLETED
+                    - `ACTIVATE`: COMPLETED → ACTIVE
+                    - `FAIL`: any non-terminal → FAILED (saga compensation)
+                    - `CANCEL`: any non-active → CANCELLED (saga compensation)
+                reason:
+                  type: string
+                  description: Required for FAIL and CANCEL actions
+      responses:
+        "200":
+          description: Order state updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/accounts/{id}/orders:
+    get:
+      summary: List Orders for an Account
+      operationId: listOrdersByAccount
+      tags: [Orders]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Paginated order list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Order" }
+
+  /v1/customers/{id}/orders:
+    get:
+      summary: List Orders for a Customer
+      operationId: listOrdersByCustomer
+      tags: [Orders]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Paginated order list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Order" }
+
+  # ── Order Items ────────────────────────────────────────────────────────────
+
+  /v1/orders/{id}/items:
+    post:
+      summary: Add an Item to an Order
+      operationId: addOrderItem
+      tags: [OrderItems]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddOrderItemRequest"
+            example:
+              product_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+              catalog_version_id: v2026-06-01
+              quantity: 1
+              amount_minor_units: 999
+              currency_code: GBP
+      responses:
+        "201":
+          description: Item added to order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderItem"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+    get:
+      summary: List Items on an Order
+      operationId: listOrderItems
+      tags: [OrderItems]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: Order item list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/OrderItem" }
+
+  # ── Provisioning ───────────────────────────────────────────────────────────
+
+  /v1/provisioning:
+    post:
+      summary: Create a Provisioning Record
+      operationId: createProvisioning
+      tags: [Provisioning]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XBrandID"
+        - $ref: "#/components/parameters/XCorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProvisioningRequest"
+      responses:
+        "201":
+          description: Provisioning record created in PENDING state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProvisioningRecord"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/provisioning/{id}:
+    get:
+      summary: Get a Provisioning Record
+      operationId: getProvisioning
+      tags: [Provisioning]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: Provisioning record details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProvisioningRecord"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Transition Provisioning lifecycle state
+      operationId: updateProvisioning
+      tags: [Provisioning]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [START, ACTIVATE, SUSPEND, REACTIVATE, DEACTIVATE, FAIL]
+                  description: |
+                    Valid transitions:
+                    - `START`: PENDING → IN_PROGRESS
+                    - `ACTIVATE`: IN_PROGRESS → ACTIVATED (requires provider_ref)
+                    - `SUSPEND`: ACTIVATED → SUSPENDED
+                    - `REACTIVATE`: SUSPENDED → ACTIVATED
+                    - `DEACTIVATE`: ACTIVATED|SUSPENDED → DEACTIVATED
+                    - `FAIL`: PENDING|IN_PROGRESS|SUSPENDED → FAILED (saga compensation)
+                provider_ref:
+                  type: string
+                  description: External network provider reference — required for ACTIVATE
+                network_identity:
+                  type: string
+                  description: MSISDN/IMSI/ICCID/EID assigned by the network — set on ACTIVATE
+                reason:
+                  type: string
+                  description: Required for FAIL, SUSPEND, DEACTIVATE
+      responses:
+        "200":
+          description: Provisioning state updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProvisioningRecord"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  # ── SIMs ───────────────────────────────────────────────────────────────────
+
+  /v1/sims:
+    post:
+      summary: Add a SIM or eSIM to Inventory
+      operationId: addSIM
+      tags: [SIM]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XBrandID"
+        - $ref: "#/components/parameters/XCorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddSIMRequest"
+            example:
+              iccid: "8944110068123456789"
+              sim_type: PHYSICAL
+              jurisdiction_code: GB
+      responses:
+        "201":
+          description: SIM added to inventory in INVENTORY state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SIMRecord"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/sims/{id}:
+    get:
+      summary: Get a SIM Record
+      operationId: getSIM
+      tags: [SIM]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: SIM record details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SIMRecord"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Transition SIM lifecycle state
+      operationId: updateSIM
+      tags: [SIM]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [ASSIGN, ACTIVATE, SUSPEND, REACTIVATE, TERMINATE, REPLACE]
+                  description: |
+                    Valid transitions:
+                    - `ASSIGN`: INVENTORY → ASSIGNED (requires customer_id, account_id, order_id)
+                    - `ACTIVATE`: ASSIGNED → ACTIVATED (requires msisdn for physical SIM)
+                    - `SUSPEND`: ACTIVATED → SUSPENDED
+                    - `REACTIVATE`: SUSPENDED → ACTIVATED
+                    - `TERMINATE`: ACTIVATED|SUSPENDED → TERMINATED
+                    - `REPLACE`: ACTIVATED|SUSPENDED → REPLACED
+                customer_id: { type: string, format: uuid, description: Required for ASSIGN }
+                account_id: { type: string, format: uuid, description: Required for ASSIGN }
+                subscriber_id: { type: string, format: uuid }
+                order_id: { type: string, format: uuid, description: Required for ASSIGN }
+                msisdn: { type: string, description: Required for ACTIVATE on physical SIM }
+                reason: { type: string, description: Required for TERMINATE, REPLACE, SUSPEND }
+      responses:
+        "200":
+          description: SIM state updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SIMRecord"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/customers/{id}/sims:
+    get:
+      summary: List SIMs for a Customer
+      operationId: listSIMsByCustomer
+      tags: [SIM]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Paginated SIM list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/SIMRecord" }
+
+components:
+  parameters:
+    XTenantID:
+      name: X-Tenant-ID
+      in: header
+      required: true
+      description: UUID of the tenant making the request
+      schema: { type: string, format: uuid }
+    XBrandID:
+      name: X-Brand-ID
+      in: header
+      required: false
+      description: UUID of the brand context
+      schema: { type: string, format: uuid }
+    XCorrelationID:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: Caller-supplied trace ID; generated server-side if omitted
+      schema: { type: string, format: uuid }
+    PathID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, default: 0, minimum: 0 }
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InvalidInput:
+      description: Request body validation failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    BusinessError:
+      description: Business rule or lifecycle transition violation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error: { type: string, example: BUSINESS_RULE_VIOLATION }
+        message: { type: string, example: Invalid state transition }
+
+    CreateOrderRequest:
+      type: object
+      required: [customer_id, account_id, order_type, catalog_version_id, currency_code]
+      properties:
+        customer_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        subscriber_id: { type: string, format: uuid, nullable: true }
+        order_type:
+          type: string
+          enum: [NEW_SERVICE, ADD_ON, UPGRADE, DOWNGRADE, CANCELLATION, PORT_IN, PORT_OUT, SIM_REPLACEMENT, ESIM_ACTIVATION, RENEWAL]
+        catalog_version_id:
+          type: string
+          description: Billing and rating must reference this version at order time
+        policy_version_id: { type: string }
+        jurisdiction_code: { type: string, example: GB }
+        country_code: { type: string, example: GB }
+        currency_code: { type: string, example: GBP }
+        correlation_id: { type: string }
+        trace_id: { type: string }
+
+    Order:
+      type: object
+      properties:
+        order_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        subscriber_id: { type: string, format: uuid, nullable: true }
+        order_type: { type: string }
+        status:
+          type: string
+          enum: [PENDING, VALIDATING, CONFIRMED, PROVISIONING, ACTIVE, FAILED, CANCELLED, COMPLETED]
+        catalog_version_id: { type: string }
+        policy_version_id: { type: string }
+        jurisdiction_code: { type: string }
+        country_code: { type: string }
+        currency_code: { type: string }
+        failure_reason: { type: string }
+        correlation_id: { type: string }
+        trace_id: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AddOrderItemRequest:
+      type: object
+      required: [product_id, catalog_version_id, quantity, amount_minor_units, currency_code]
+      properties:
+        product_id: { type: string, format: uuid }
+        offer_id: { type: string, format: uuid, nullable: true }
+        catalog_version_id:
+          type: string
+          description: Version of the catalogue active at order time — immutable once set
+        quantity: { type: integer, minimum: 1 }
+        amount_minor_units:
+          type: integer
+          format: int64
+          description: |
+            Agreed price locked at order time in smallest currency unit.
+            ADR-005: exact money — never use float. E.g. 999 = £9.99 GBP.
+          example: 999
+        currency_code: { type: string, example: GBP }
+
+    OrderItem:
+      type: object
+      properties:
+        order_item_id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        offer_id: { type: string, format: uuid, nullable: true }
+        catalog_version_id: { type: string }
+        quantity: { type: integer }
+        amount_minor_units:
+          type: integer
+          format: int64
+          description: ADR-005 exact money — integer minor units, never float
+        currency_code: { type: string }
+        status: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CreateProvisioningRequest:
+      type: object
+      required: [order_id, customer_id, account_id, product_id, service_type]
+      properties:
+        order_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        subscriber_id: { type: string, format: uuid, nullable: true }
+        product_id: { type: string, format: uuid }
+        network_identity:
+          type: string
+          description: Initial MSISDN/IMSI/ICCID/EID if known at creation time
+        service_type: { type: string, example: MOBILE_VOICE_DATA }
+        jurisdiction_code: { type: string }
+        correlation_id: { type: string }
+        trace_id: { type: string }
+
+    ProvisioningRecord:
+      type: object
+      properties:
+        provisioning_id: { type: string, format: uuid }
+        order_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        subscriber_id: { type: string, format: uuid, nullable: true }
+        product_id: { type: string, format: uuid }
+        network_identity:
+          type: string
+          description: MSISDN / IMSI / ICCID / EID assigned by the network
+        service_type: { type: string }
+        status:
+          type: string
+          enum: [PENDING, IN_PROGRESS, ACTIVATED, SUSPENDED, DEACTIVATED, FAILED]
+        failure_reason: { type: string }
+        provider_ref:
+          type: string
+          description: External network provider's reference ID
+        jurisdiction_code: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AddSIMRequest:
+      type: object
+      required: [iccid, sim_type]
+      properties:
+        iccid:
+          type: string
+          description: ICCID is mandatory for all SIM types (physical and eSIM)
+          example: "8944110068123456789"
+        eid:
+          type: string
+          description: EID for eSIM only — empty string for physical SIM
+        imsi: { type: string }
+        msisdn: { type: string }
+        sim_type:
+          type: string
+          enum: [PHYSICAL, ESIM]
+        jurisdiction_code: { type: string }
+        correlation_id: { type: string }
+        trace_id: { type: string }
+
+    SIMRecord:
+      type: object
+      properties:
+        sim_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        iccid: { type: string }
+        eid: { type: string, description: Empty for physical SIM }
+        imsi: { type: string }
+        msisdn: { type: string }
+        sim_type:
+          type: string
+          enum: [PHYSICAL, ESIM]
+        status:
+          type: string
+          enum: [INVENTORY, ASSIGNED, ACTIVATED, SUSPENDED, TERMINATED, REPLACED]
+        assigned_customer_id: { type: string, format: uuid, nullable: true }
+        assigned_account_id: { type: string, format: uuid, nullable: true }
+        assigned_subscriber_id: { type: string, format: uuid, nullable: true }
+        provisioning_id: { type: string, format: uuid, nullable: true }
+        order_id: { type: string, format: uuid, nullable: true }
+        jurisdiction_code: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+  securitySchemes:
+    TenantHeader:
+      type: apiKey
+      in: header
+      name: X-Tenant-ID
+      description: Required on all endpoints for tenant isolation
+
+security:
+  - TenantHeader: []

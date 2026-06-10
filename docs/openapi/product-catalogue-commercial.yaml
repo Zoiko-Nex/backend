@@ -1,0 +1,591 @@
+openapi: "3.0.3"
+info:
+  title: ZoikoNex Product Catalogue & Commercial API
+  version: "1.0.0"
+  description: |
+    Authoritative source of truth for Products, Offers, and Price Rules in the
+    ZoikoNex telecom monetization platform.
+
+    **Domain ownership**: This service owns the commercial catalogue.
+    All downstream services (billing, rating, order management) must reference
+    `catalog_version_id` to ensure historical accuracy — the catalogue is
+    versioned commercial law, not mutable config.
+
+    **ADR-005 — Exact money**: All monetary amounts are stored and transmitted
+    as `amount_minor_units` (integer, smallest currency unit — e.g. 999 = $9.99 USD).
+    Floating-point amounts are never accepted.
+
+    **ADR-002 — Charging split**: Every product declares its `charging_model`
+    (`ONLINE` for prepaid OCS, `OFFLINE` for postpaid accumulation, `HYBRID`).
+    Billing routes are determined at product level, not inferred at rating time.
+
+    **Lifecycle states**
+    - Product: `DRAFT → REVIEW → ACTIVE → SUSPENDED → RETIRED`
+    - Offer:   `DRAFT → ACTIVE → EXPIRED → RETIRED`
+
+    **Port**: HTTP `:8082` · gRPC `:50053`
+
+servers:
+  - url: http://localhost:8082
+    description: Local development
+
+tags:
+  - name: Product
+    description: Product lifecycle — the commercial definition of a telecom service
+  - name: Offer
+    description: Offer bundles — marketing packaging of one or more products
+  - name: PriceRule
+    description: Price rules — exact money pricing attached to a product or offer
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      security: []
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: product-catalogue-commercial }
+
+  # ── Products ───────────────────────────────────────────────────────────────
+
+  /v1/products:
+    post:
+      summary: Create a Product
+      operationId: createProduct
+      tags: [Product]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XBrandID"
+        - $ref: "#/components/parameters/XCorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProductRequest"
+            example:
+              product_name: ZoikoSIM Unlimited 30
+              product_type: PREPAID
+              charging_model: ONLINE
+              charge_structure: RECURRING
+              currency_code: GBP
+              tax_category: STANDARD
+              country_code: GB
+              jurisdiction_code: GB
+              catalog_version_id: v2026-06-01
+      responses:
+        "201":
+          description: Product created in DRAFT state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+    get:
+      summary: List Products
+      operationId: listProducts
+      tags: [Product]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - name: brand_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [DRAFT, REVIEW, ACTIVE, SUSPENDED, RETIRED]
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Paginated product list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Product" }
+
+  /v1/products/{id}:
+    get:
+      summary: Get a Product
+      operationId: getProduct
+      tags: [Product]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: Product details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Transition Product lifecycle state
+      operationId: updateProduct
+      tags: [Product]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [SUBMIT_FOR_REVIEW, ACTIVATE, SUSPEND, RETIRE]
+                  description: |
+                    Valid transitions:
+                    - `SUBMIT_FOR_REVIEW`: DRAFT → REVIEW
+                    - `ACTIVATE`: REVIEW → ACTIVE
+                    - `SUSPEND`: ACTIVE → SUSPENDED
+                    - `RETIRE`: ACTIVE|SUSPENDED → RETIRED
+                reason: { type: string }
+      responses:
+        "200":
+          description: Product state updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/products/{id}/offers:
+    get:
+      summary: List Offers for a Product
+      operationId: listOffersByProduct
+      tags: [Offer]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Offer list for the product
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Offer" }
+
+  /v1/products/{id}/price-rules:
+    get:
+      summary: List Price Rules for a Product
+      operationId: listPriceRulesByProduct
+      tags: [PriceRule]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: Price rule list for the product
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/PriceRule" }
+
+  # ── Offers ─────────────────────────────────────────────────────────────────
+
+  /v1/offers:
+    post:
+      summary: Create an Offer
+      operationId: createOffer
+      tags: [Offer]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XBrandID"
+        - $ref: "#/components/parameters/XCorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOfferRequest"
+      responses:
+        "201":
+          description: Offer created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/offers/{id}:
+    get:
+      summary: Get an Offer
+      operationId: getOffer
+      tags: [Offer]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: Offer details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Transition Offer lifecycle state
+      operationId: updateOffer
+      tags: [Offer]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [ACTIVATE, EXPIRE, RETIRE]
+                reason: { type: string }
+      responses:
+        "200":
+          description: Offer state updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  # ── Price Rules ────────────────────────────────────────────────────────────
+
+  /v1/price-rules:
+    post:
+      summary: Create a Price Rule
+      operationId: createPriceRule
+      tags: [PriceRule]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XBrandID"
+        - $ref: "#/components/parameters/XCorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePriceRuleRequest"
+            example:
+              product_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+              amount_minor_units: 999
+              currency_code: GBP
+              charge_structure: RECURRING
+              billing_period: MONTHLY
+              country_code: GB
+              jurisdiction_code: GB
+              catalog_version_id: v2026-06-01
+      responses:
+        "201":
+          description: Price rule created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriceRule"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/price-rules/{id}:
+    get:
+      summary: Get a Price Rule
+      operationId: getPriceRule
+      tags: [PriceRule]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: Price rule details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriceRule"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Update Price Rule amount
+      operationId: updatePriceRule
+      tags: [PriceRule]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount_minor_units:
+                  type: integer
+                  format: int64
+                  description: New price in smallest currency unit — ADR-005 exact money
+                currency_code: { type: string }
+                rounding_policy_id: { type: string }
+      responses:
+        "200":
+          description: Price rule updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriceRule"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+components:
+  parameters:
+    XTenantID:
+      name: X-Tenant-ID
+      in: header
+      required: true
+      description: UUID of the tenant making the request
+      schema: { type: string, format: uuid }
+    XBrandID:
+      name: X-Brand-ID
+      in: header
+      required: false
+      description: UUID of the brand context
+      schema: { type: string, format: uuid }
+    XCorrelationID:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: Caller-supplied trace ID; generated server-side if omitted
+      schema: { type: string, format: uuid }
+    PathID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, default: 0, minimum: 0 }
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InvalidInput:
+      description: Request body validation failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    BusinessError:
+      description: Business rule or lifecycle transition violation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error: { type: string, example: BUSINESS_RULE_VIOLATION }
+        message: { type: string, example: Invalid state transition }
+
+    CreateProductRequest:
+      type: object
+      required: [product_name, product_type, currency_code]
+      properties:
+        product_name: { type: string }
+        product_type:
+          type: string
+          enum: [PREPAID, POSTPAID, HYBRID, BUNDLE, ADDON, ESIM, IOT, DEVICE_PROTECTION, VAS, WHOLESALE, NETWORK_API]
+        charging_model:
+          type: string
+          enum: [ONLINE, OFFLINE, HYBRID]
+          description: ADR-002 — prepaid uses ONLINE (OCS), postpaid uses OFFLINE (accumulation)
+        charge_structure:
+          type: string
+          enum: [ONE_TIME, RECURRING, USAGE_BASED, TIERED, VOLUME, POOLED]
+        currency_code: { type: string, example: GBP }
+        tax_category: { type: string }
+        country_code: { type: string, example: GB }
+        jurisdiction_code: { type: string }
+        catalog_version_id: { type: string }
+        policy_version_id: { type: string }
+        effective_from: { type: string, format: date-time }
+        effective_to: { type: string, format: date-time, nullable: true }
+
+    Product:
+      type: object
+      properties:
+        product_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        product_name: { type: string }
+        product_type: { type: string }
+        charging_model: { type: string }
+        charge_structure: { type: string }
+        currency_code: { type: string }
+        tax_category: { type: string }
+        status:
+          type: string
+          enum: [DRAFT, REVIEW, ACTIVE, SUSPENDED, RETIRED]
+        catalog_version_id: { type: string }
+        policy_version_id: { type: string }
+        jurisdiction_code: { type: string }
+        country_code: { type: string }
+        failure_reason: { type: string }
+        effective_from: { type: string, format: date-time }
+        effective_to: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CreateOfferRequest:
+      type: object
+      required: [product_id, offer_name]
+      properties:
+        product_id: { type: string, format: uuid }
+        offer_name: { type: string }
+        description: { type: string }
+        eligibility_rules: { type: string }
+        discount_rules: { type: string }
+        contract_rules: { type: string }
+        validity_days: { type: integer, minimum: 1 }
+        country_code: { type: string }
+        jurisdiction_code: { type: string }
+        catalog_version_id: { type: string }
+
+    Offer:
+      type: object
+      properties:
+        offer_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        offer_name: { type: string }
+        description: { type: string }
+        validity_days: { type: integer }
+        status:
+          type: string
+          enum: [DRAFT, ACTIVE, EXPIRED, RETIRED]
+        catalog_version_id: { type: string }
+        jurisdiction_code: { type: string }
+        country_code: { type: string }
+        failure_reason: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    CreatePriceRuleRequest:
+      type: object
+      required: [product_id, amount_minor_units, currency_code]
+      properties:
+        product_id: { type: string, format: uuid }
+        offer_id: { type: string, format: uuid, nullable: true }
+        country_code: { type: string }
+        jurisdiction_code: { type: string }
+        amount_minor_units:
+          type: integer
+          format: int64
+          description: |
+            Price in smallest currency unit (e.g. 999 = £9.99 GBP).
+            ADR-005: exact money — never use float.
+          example: 999
+        currency_code: { type: string, example: GBP }
+        rounding_policy_id: { type: string }
+        charge_structure:
+          type: string
+          enum: [ONE_TIME, RECURRING, USAGE_BASED, TIERED, VOLUME, POOLED]
+        billing_period: { type: string, example: MONTHLY }
+        catalog_version_id: { type: string }
+        policy_version_id: { type: string }
+        effective_from: { type: string, format: date-time }
+
+    PriceRule:
+      type: object
+      properties:
+        price_rule_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        offer_id: { type: string, format: uuid, nullable: true }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        amount_minor_units:
+          type: integer
+          format: int64
+          description: ADR-005 exact money — integer minor units
+        currency_code: { type: string }
+        rounding_policy_id: { type: string }
+        charge_structure: { type: string }
+        billing_period: { type: string }
+        catalog_version_id: { type: string }
+        jurisdiction_code: { type: string }
+        country_code: { type: string }
+        effective_from: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+  securitySchemes:
+    TenantHeader:
+      type: apiKey
+      in: header
+      name: X-Tenant-ID
+      description: Required on all endpoints for tenant isolation
