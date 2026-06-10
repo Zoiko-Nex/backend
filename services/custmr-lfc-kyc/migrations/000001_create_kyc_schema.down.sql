@@ -1,0 +1,5 @@
+DROP TABLE IF EXISTS kyc.outbox;
+DROP TABLE IF EXISTS kyc.lifecycle_events;
+DROP TABLE IF EXISTS kyc.documents;
+DROP TABLE IF EXISTS kyc.cases;
+DROP SCHEMA IF EXISTS kyc;
