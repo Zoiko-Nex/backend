@@ -1,0 +1,455 @@
+openapi: "3.0.3"
+info:
+  title: Order Management & Provisioning API
+  version: "1.0.0"
+  description: |
+    ZoikoNex Order Management & Provisioning Service.
+    Covers order lifecycle, order items, provisioning records, and SIM/eSIM inventory.
+
+servers:
+  - url: http://localhost:8083
+    description: Local development
+
+tags:
+  - name: orders
+    description: Order lifecycle management
+  - name: provisioning
+    description: Network provisioning lifecycle
+  - name: sims
+    description: SIM and eSIM inventory management
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      responses:
+        "200":
+          description: Service healthy
+
+  /v1/orders:
+    post:
+      summary: Create a new order
+      operationId: createOrder
+      tags: [orders]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderRequest"
+      responses:
+        "201":
+          description: Order created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/orders/{id}:
+    get:
+      summary: Get an order
+      operationId: getOrder
+      tags: [orders]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Order found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Update order state
+      operationId: updateOrder
+      tags: [orders]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateStateRequest"
+      responses:
+        "200":
+          description: Order updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/orders/{id}/items:
+    post:
+      summary: Add item to order
+      operationId: addOrderItem
+      tags: [orders]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddOrderItemRequest"
+      responses:
+        "201":
+          description: Item added
+    get:
+      summary: List order items
+      operationId: listOrderItems
+      tags: [orders]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: List of items
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderItemList"
+
+  /v1/accounts/{id}/orders:
+    get:
+      summary: List orders for an account
+      operationId: listOrdersByAccount
+      tags: [orders]
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: List of orders
+
+  /v1/customers/{id}/orders:
+    get:
+      summary: List orders for a customer
+      operationId: listOrdersByCustomer
+      tags: [orders]
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: List of orders
+
+  /v1/provisioning:
+    post:
+      summary: Create a provisioning record
+      operationId: createProvisioning
+      tags: [provisioning]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProvisioningRequest"
+      responses:
+        "201":
+          description: Provisioning record created
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/provisioning/{id}:
+    get:
+      summary: Get a provisioning record
+      operationId: getProvisioning
+      tags: [provisioning]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: Provisioning record found
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Update provisioning state
+      operationId: updateProvisioning
+      tags: [provisioning]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateStateRequest"
+      responses:
+        "200":
+          description: Provisioning updated
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/sims:
+    post:
+      summary: Add SIM to inventory
+      operationId: addSIM
+      tags: [sims]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddSIMRequest"
+      responses:
+        "201":
+          description: SIM added
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/sims/{id}:
+    get:
+      summary: Get SIM record
+      operationId: getSIM
+      tags: [sims]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      responses:
+        "200":
+          description: SIM found
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Update SIM state
+      operationId: updateSIM
+      tags: [sims]
+      parameters:
+        - $ref: "#/components/parameters/id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateStateRequest"
+      responses:
+        "200":
+          description: SIM updated
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/customers/{id}/sims:
+    get:
+      summary: List SIMs for a customer
+      operationId: listSIMsByCustomer
+      tags: [sims]
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          description: List of SIMs
+
+components:
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        default: 20
+        minimum: 1
+        maximum: 100
+    offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        default: 0
+        minimum: 0
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    BusinessError:
+      description: Business rule violation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+
+    UpdateStateRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+        reason:
+          type: string
+        provider_ref:
+          type: string
+        network_identity:
+          type: string
+
+    CreateOrderRequest:
+      type: object
+      required: [customer_id, account_id, order_type, catalog_version_id, currency_code]
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        subscriber_id:
+          type: string
+          format: uuid
+        order_type:
+          type: string
+          enum: [NEW_SERVICE, ADD_ON, UPGRADE, DOWNGRADE, CANCELLATION, PORT_IN, PORT_OUT, SIM_REPLACEMENT, ESIM_ACTIVATION, RENEWAL]
+        catalog_version_id:
+          type: string
+        policy_version_id:
+          type: string
+        jurisdiction_code:
+          type: string
+        country_code:
+          type: string
+        currency_code:
+          type: string
+
+    Order:
+      type: object
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        order_type:
+          type: string
+        status:
+          type: string
+        catalog_version_id:
+          type: string
+        currency_code:
+          type: string
+        failure_reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AddOrderItemRequest:
+      type: object
+      required: [product_id, catalog_version_id, quantity, amount_minor_units, currency_code]
+      properties:
+        product_id:
+          type: string
+          format: uuid
+        offer_id:
+          type: string
+          format: uuid
+        catalog_version_id:
+          type: string
+        quantity:
+          type: integer
+          minimum: 1
+        amount_minor_units:
+          type: integer
+          format: int64
+          description: Agreed price in smallest currency unit — ADR-005 exact money
+        currency_code:
+          type: string
+
+    OrderItemList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+
+    CreateProvisioningRequest:
+      type: object
+      required: [order_id, customer_id, account_id, product_id, service_type]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        account_id:
+          type: string
+          format: uuid
+        subscriber_id:
+          type: string
+          format: uuid
+        product_id:
+          type: string
+          format: uuid
+        network_identity:
+          type: string
+        service_type:
+          type: string
+        jurisdiction_code:
+          type: string
+
+    AddSIMRequest:
+      type: object
+      required: [iccid, sim_type]
+      properties:
+        iccid:
+          type: string
+          description: ICCID is mandatory for all SIM types
+        eid:
+          type: string
+          description: EID for eSIM only; empty for physical SIM
+        imsi:
+          type: string
+        msisdn:
+          type: string
+        sim_type:
+          type: string
+          enum: [PHYSICAL, ESIM]
+        jurisdiction_code:
+          type: string
+
+  securitySchemes:
+    TenantHeader:
+      type: apiKey
+      in: header
+      name: X-Tenant-ID
+
+security:
+  - TenantHeader: []
