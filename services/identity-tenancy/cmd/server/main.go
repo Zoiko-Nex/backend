@@ -58,11 +58,22 @@ func main() {
 	logger.Info("postgres connected")
 
 	// ─── Redis ───────────────────────────────────────────────────────────────
-	redisClient := goredis.NewClient(&goredis.Options{
-		Addr:     cfg.RedisAddr,
-		Password: cfg.RedisPassword,
-		DB:       cfg.RedisDB,
-	})
+	var redisClient *goredis.Client
+	if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
+		opts, err := goredis.ParseURL(redisURL)
+		if err != nil {
+			logger.Error("failed to parse REDIS_URL", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		redisClient = goredis.NewClient(opts)
+	} else {
+		redisClient = goredis.NewClient(&goredis.Options{
+			Addr:     cfg.RedisAddr,
+			Password: cfg.RedisPassword,
+			DB:       cfg.RedisDB,
+		})
+	}
+
 	if err := redisClient.Ping(context.Background()).Err(); err != nil {
 		logger.Warn("redis ping failed – cache decorator will bypass L2", slog.String("error", err.Error()))
 	} else {
