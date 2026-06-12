@@ -3,13 +3,18 @@
 #
 # Usage:
 #   1. cp .env.docker.example .env.docker        (first time only)
-#   2. docker compose --env-file .env.docker up --build
+#   2. docker compose --env-file .env.docker up --build -d
 #
 # Services
 #   postgres          → PostgreSQL 16 (port 5432)
 #   redis             → Redis 7       (port 6379)
 #   identity-migrate  → golang-migrate one-shot runner (runs UP then exits)
 #   identity-tenancy  → Go service    (HTTP :8080 | gRPC :50051)
+#   zookeeper         → Confluent Zookeeper (port 2181)
+#   kafka             → Confluent Kafka (port 9092)
+#   schema-registry   → Confluent Schema Registry (port 8081)
+#   temporal          → Temporal Server (port 7233)
+#   temporal-ui       → Temporal UI (port 8088)
 # ──────────────────────────────────────────────────────────────────────────────
 
 name: zoikonex
@@ -118,6 +123,101 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+    labels:
+      <<: *common-labels
+
+  # ── Confluent Zookeeper ───────────────────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zoikonex-zookeeper
+    restart: unless-stopped
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    labels:
+      <<: *common-labels
+
+  # ── Confluent Kafka ───────────────────────────────────────────────────────────
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: zoikonex-kafka
+    restart: unless-stopped
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    labels:
+      <<: *common-labels
+
+  # ── Confluent Schema Registry ─────────────────────────────────────────────────
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.5.0
+    container_name: zoikonex-schema-registry
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: 'kafka:29092'
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      # ZN-ADR-010: Schema Registry must enforce backward transitivity
+      SCHEMA_REGISTRY_COMPATIBILITY_LEVEL: BACKWARD_TRANSITIVE
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    labels:
+      <<: *common-labels
+
+  # ── Temporal Server (Auto Setup) ──────────────────────────────────────────────
+  temporal:
+    image: temporalio/auto-setup:1.24.2
+    container_name: zoikonex-temporal
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "7233:7233"
+    environment:
+      - DB=postgresql
+      - DB_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PWD=${POSTGRES_PASSWORD:-zoikonex_dev_secret}
+      - POSTGRES_SEEDS=postgres
+    labels:
+      <<: *common-labels
+
+  # ── Temporal UI ───────────────────────────────────────────────────────────────
+  temporal-ui:
+    image: temporalio/ui:2.27.0
+    container_name: zoikonex-temporal-ui
+    restart: unless-stopped
+    depends_on:
+      - temporal
+    ports:
+      - "8088:8080"
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+      - TEMPORAL_CORS_ORIGINS=http://localhost:3000
     labels:
       <<: *common-labels
 
