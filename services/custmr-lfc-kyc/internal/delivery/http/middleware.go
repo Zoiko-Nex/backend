@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 )
 
@@ -92,4 +93,50 @@ type responseWriter struct {
 func (rw *responseWriter) WriteHeader(code int) {
 	rw.statusCode = code
 	rw.ResponseWriter.WriteHeader(code)
+}
+
+// CORSMiddleware handles Cross-Origin Resource Sharing (CORS) dynamically.
+func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
+	originMap := make(map[string]bool)
+	for _, o := range allowedOrigins {
+		originMap[strings.TrimSpace(o)] = true
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			if origin == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			if originMap["*"] || originMap[origin] {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+			} else {
+				http.Error(w, "CORS origin not allowed", http.StatusForbidden)
+				return
+			}
+
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", strings.Join([]string{
+				"Accept",
+				"Content-Type",
+				"Content-Length",
+				"Accept-Encoding",
+				"Authorization",
+				"X-Tenant-ID",
+				"X-Brand-ID",
+				"X-Correlation-ID",
+			}, ", "))
+			w.Header().Set("Access-Control-Max-Age", "86400")
+
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
 }

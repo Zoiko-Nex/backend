@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"time"
 )
 
@@ -12,6 +13,9 @@ type Config struct {
 
 	// HTTP REST listener address
 	HTTPAddr string
+
+	// CORS allowed origins
+	AllowedOrigins []string
 
 	// PostgreSQL connection strings (one per logical domain schema)
 	PostgresDSN string
@@ -33,6 +37,7 @@ func Load() Config {
 	return Config{
 		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50051"),
 		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8080"),
+		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
 		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),

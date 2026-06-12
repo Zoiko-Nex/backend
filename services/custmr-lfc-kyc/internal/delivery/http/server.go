@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-func NewHTTPServer(addr string, h *HTTPHandler, logger *slog.Logger) *http.Server {
+func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, logger *slog.Logger) *http.Server {
 	mux := http.NewServeMux()
 
 	standard := func(handler http.Handler) http.Handler {
@@ -40,6 +40,6 @@ func NewHTTPServer(addr string, h *HTTPHandler, logger *slog.Logger) *http.Serve
 
 	return &http.Server{
 		Addr:    addr,
-		Handler: mux,
+		Handler: CORSMiddleware(allowedOrigins)(mux),
 	}
 }
