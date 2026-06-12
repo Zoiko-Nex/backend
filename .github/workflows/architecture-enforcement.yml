@@ -1,0 +1,142 @@
+name: ZoikoNex Architecture Enforcement
+
+# Runs on every push and pull request targeting main or develop.
+# Three jobs enforce the P0 ADRs at the CI gate:
+#   1. money-types     — ZN-ADR-011 (no float monetary values)
+#   2. tenant-filter   — ZN-ADR-007 (all tenant-scoped queries carry tenant_id)
+#   3. domain-ownership — ZN-ADR-009 (no cross-domain Go imports or SQL writes)
+#
+# These jobs are REQUIRED STATUS CHECKS. A PR cannot be merged if any fails.
+
+on:
+  push:
+    branches: [main, develop, "release/*"]
+  pull_request:
+    branches: [main, develop, "release/*"]
+
+jobs:
+  # ─── Job 1: Money Type Enforcement (ZN-ADR-011) ─────────────────────────────
+  money-types:
+    name: "ADR-011 · Money Type Check"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make scripts executable
+        run: chmod +x scripts/ci/*.sh
+
+      - name: Check for float monetary types
+        run: bash scripts/ci/check-money-types.sh
+
+  # ─── Job 2: Tenant Filter Enforcement (ZN-ADR-007) ──────────────────────────
+  tenant-filter:
+    name: "ADR-007 · Tenant Filter Check"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make scripts executable
+        run: chmod +x scripts/ci/*.sh
+
+      - name: Check tenant_id predicates and columns
+        run: bash scripts/ci/check-tenant-filter.sh
+
+  # ─── Job 3: Cross-Domain Ownership (ZN-ADR-009) ─────────────────────────────
+  domain-ownership:
+    name: "ADR-009 · Cross-Domain Ownership Check"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make scripts executable
+        run: chmod +x scripts/ci/*.sh
+
+      - name: Check cross-domain Go imports and SQL writes
+        run: bash scripts/ci/check-cross-domain-ownership.sh
+
+  # ─── Job 4: Go Build & Test ──────────────────────────────────────────────────
+  go-build:
+    name: "Go Build & Unit Tests"
+    runs-on: ubuntu-latest
+    needs: [money-types, tenant-filter, domain-ownership]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+
+      - name: Build all services
+        run: |
+          set -e
+          for service in services/*/; do
+            if [ -f "$service/go.mod" ]; then
+              echo "Building $service..."
+              (cd "$service" && go build ./...)
+            fi
+          done
+
+      - name: Build platform packages
+        run: |
+          set -e
+          for pkg in packages/platform/*/; do
+            if [ -f "$pkg/go.mod" ]; then
+              echo "Building $pkg..."
+              (cd "$pkg" && go build ./...)
+            fi
+          done
+
+      - name: Run unit tests
+        run: |
+          set -e
+          for service in services/*/; do
+            if [ -f "$service/go.mod" ]; then
+              echo "Testing $service..."
+              (cd "$service" && go test ./... -count=1 -timeout 120s)
+            fi
+          done
+
+  # ─── Job 5: Migration Lint ───────────────────────────────────────────────────
+  migration-lint:
+    name: "Migration Integrity Check"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify every .up.sql has a matching .down.sql
+        run: |
+          set -e
+          FAILED=0
+          while IFS= read -r -d '' up_file; do
+            down_file="${up_file%.up.sql}.down.sql"
+            if [ ! -f "$down_file" ]; then
+              echo "MISSING down migration for: $up_file"
+              FAILED=$((FAILED+1))
+            fi
+          done < <(find services -name "*.up.sql" -print0)
+
+          if [ "$FAILED" -gt 0 ]; then
+            echo "FAILED: $FAILED migration(s) missing a down file."
+            exit 1
+          fi
+          echo "PASSED: All up migrations have matching down migrations."
+
+      - name: Check migration naming convention
+        run: |
+          set -e
+          FAILED=0
+          while IFS= read -r -d '' file; do
+            basename=$(basename "$file")
+            if ! echo "$basename" | grep -qE '^[0-9]{6}_.+\.(up|down)\.sql$'; then
+              echo "NAMING VIOLATION: $file — expected format: 000001_description.(up|down).sql"
+              FAILED=$((FAILED+1))
+            fi
+          done < <(find services -name "*.sql" -print0)
+
+          if [ "$FAILED" -gt 0 ]; then
+            echo "FAILED: $FAILED migration(s) with incorrect naming."
+            exit 1
+          fi
+          echo "PASSED: All migrations follow naming convention."
