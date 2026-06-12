@@ -1,0 +1,80 @@
+# ZoikoNex Schema Ownership Registry
+# Referenced by: ZN-ADR-009 — Source-of-Truth Ownership Enforcement
+# Used by: scripts/ci/check-schema-ownership.sh
+#
+# Format: schema_name → owning service directory name
+# A service may own multiple schemas (e.g., order-management-provisioning owns both 'ordering' and 'provisioning').
+# No other service may CREATE TABLE, INSERT, UPDATE, or DELETE in a schema it does not own.
+
+schemas:
+  # Domain 1 — Identity & Tenancy
+  tenancy:      identity-tenancy
+  identity:     identity-tenancy
+  credentials:  identity-tenancy
+  sessions:     identity-tenancy
+  authorization: identity-tenancy
+  audit:        identity-tenancy
+  pii_vault:    identity-tenancy
+
+  # Domain 2 — Product Catalog & Commercial Rules
+  catalogue:    product-catalogue-commercial
+
+  # Domain 3 — Customer & Account
+  customer:     customer-account
+
+  # Domain 4 — Order Management & Provisioning (Domains 4+5 in one service)
+  ordering:     order-management-provisioning
+  provisioning: order-management-provisioning
+
+  # Domain 5 — Customer Lifecycle & KYC
+  kyc:          custmr-lfc-kyc
+
+  # Domain 6 — Usage Ingestion & Mediation
+  usage:        usage-ingestion-mediation
+
+  # Domain 7 — Rating & Charging (OCS + Offline)
+  rating:       rating-charging
+
+  # Domain 8 — Tax & Jurisdiction
+  tax:          tax-jurisdiction
+
+  # Domain 9 — Billing & Invoice
+  billing:      billing-invoice
+
+  # Domain 10 — Payments
+  payments:     payments
+
+  # Domain 11 — Partner Settlement
+  settlement:   partner-settlement
+
+  # Domain 12 — Finance Fabric & Ledger
+  finance:      finance-fabric-ledger
+
+  # Domain 13 — Evidence Ledger
+  evidence:     evidence-ledger
+
+  # Domain 14 — Revenue Assurance
+  assurance:    revenue-assurance
+
+  # Domain 15 — Dunning, Collections & Disputes
+  dunning:      dunning-collections-disputes
+
+  # Domain 16 — Fraud & Risk
+  fraud:        fraud-risk
+
+  # Domain 17 — Integration Ecosystem
+  integration:  integration-ecosystem
+
+  # Domain 18 — Reporting & Regulatory
+  reporting:    reporting-regulatory
+
+# Exceptions: schemas that are permitted to be read (but not written) by specific services.
+# Format: schema → [list of services that may SELECT from it via approved API bypass]
+# NOTE: Approved bypass means the service calls the owning service's API, not direct SQL.
+# Direct SQL reads across schema boundaries are NEVER permitted.
+read_exceptions: {}
+
+# Cross-domain join policy:
+# Direct SQL JOINs across schemas owned by different services are PROHIBITED.
+# Services must denormalize foreign keys (store UUID references) or call the owning service API.
+cross_domain_joins: prohibited
