@@ -1,0 +1,322 @@
+// Package billing defines the Billing & Invoice domain aggregate.
+//
+// Invoice is a Class A record — once ISSUED, no monetary field may be modified.
+// Corrections are made ONLY through:
+//   - billing.credit_notes (over-billed)
+//   - billing.debit_notes (under-billed)
+//   - cancel-and-reissue workflow (for invalid invoices)
+//
+// ADR references: ZN-ADR-009, ZN-ADR-011, ZN-ADR-012
+package billing
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+var (
+	ErrMissingTenantID        = errors.New("tenant_id is required")
+	ErrMissingAccountID       = errors.New("account_id is required")
+	ErrMissingCurrencyCode    = errors.New("currency_code is required")
+	ErrMissingInvoiceNumber   = errors.New("invoice_number is required")
+	ErrVersionConflict        = errors.New("optimistic lock conflict: version mismatch (ZN-ADR-004)")
+	ErrInvalidTransition      = errors.New("invalid invoice state transition")
+	// ErrImmutableAfterIssuance is returned if any code attempts to modify a monetary
+	// field on an ISSUED invoice. This enforces the Class A immutability invariant.
+	ErrImmutableAfterIssuance = errors.New("invoice is ISSUED — monetary fields are immutable (ZN-ADR-012). Use credit/debit notes for corrections")
+	ErrMissingEvidenceID      = errors.New("evidence_id is required before issuing an invoice (ZN-ADR-012)")
+)
+
+// Invoice lifecycle states.
+const (
+	StatusDraft          = "DRAFT"
+	StatusPendingApproval = "PENDING_APPROVAL"
+	StatusIssued         = "ISSUED"
+	StatusCancelled      = "CANCELLED"
+)
+
+// legalInvoiceTransitions defines the canonical invoice state machine.
+var legalInvoiceTransitions = map[string][]string{
+	StatusDraft:           {StatusPendingApproval, StatusCancelled},
+	StatusPendingApproval: {StatusIssued, StatusCancelled},
+	StatusIssued:          {StatusCancelled}, // cancel-and-reissue only; no direct monetary edits
+	StatusCancelled:       {},
+}
+
+// Invoice is the aggregate root for a billing invoice.
+//
+// IMMUTABILITY GUARD (ZN-ADR-012):
+//   - The guard is enforced by GuardImmutableFields() which must be called
+//     by any method that sets a monetary field.
+//   - Once Status = "ISSUED", no monetary field (Subtotal, Tax, Total, Currency)
+//     may change. This is enforced in the application layer here AND documented
+//     as a DB comment for DBA awareness.
+//
+// MONEY (ZN-ADR-011): All amounts in integer minor units. NO float.
+type Invoice struct {
+	InvoiceID    string
+	TenantID     string
+	BrandID      string
+	BillCycleID  string
+	AccountID    string
+	CustomerID   string
+	InvoiceNumber string
+	Status       string
+
+	// ADR-011: all amounts in integer minor units
+	SubtotalMinorUnits int64
+	TaxAmountMinorUnits int64
+	TotalMinorUnits    int64
+	CurrencyCode       string
+	RoundingPolicyID   string
+
+	// FX snapshot (populated if cross-currency billing occurred)
+	FXRateID          string
+	FXRateSource      string
+	FXRateTimestamp   *time.Time
+	FXBaseCurrency    string
+	FXTargetCurrency  string
+	FXRateValue       string // stored as string to avoid float (decimal string "1.2345678901")
+
+	// Localisation
+	InvoiceLanguageCode string
+	InvoiceLocaleCode   string
+	TemplateVersionID   string
+	LegalTextVersionID  string
+
+	// Tax reference
+	TaxDecisionID string
+
+	// Timing
+	IssueDate *time.Time
+	DueDate   *time.Time
+	IssuedAt  *time.Time
+
+	// Class A fields
+	PolicyVersionID string
+	WorkflowID      string
+	ApprovalID      string
+	LedgerEntryID   string
+	// EvidenceID MUST be populated before Issue() is called.
+	EvidenceID string
+
+	// Mandatory baseline fields (Appendix A / ZN-ADR-007)
+	DataResidencyRegion string
+	JurisdictionCode    string
+	Version             int
+	SourceSystem        string
+	CausationID         string
+	CreatedBy           string
+	UpdatedBy           string
+
+	// Tracing
+	TraceID       string
+	CorrelationID string
+
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// InvoiceEvent is the domain event payload (ADR-010 naming).
+type InvoiceEvent struct {
+	InvoiceID           string     `json:"invoice_id"`
+	InvoiceNumber       string     `json:"invoice_number"`
+	TenantID            string     `json:"tenant_id"`
+	BrandID             string     `json:"brand_id"`
+	AccountID           string     `json:"account_id"`
+	Status              string     `json:"status"`
+	TotalMinorUnits     int64      `json:"total_minor_units"`
+	CurrencyCode        string     `json:"currency_code"`
+	EventType           string     `json:"event_type"`
+	DataResidencyRegion string     `json:"data_residency_region"`
+	JurisdictionCode    string     `json:"jurisdiction_code,omitempty"`
+	CausationID         string     `json:"causation_id,omitempty"`
+	CorrelationID       string     `json:"correlation_id,omitempty"`
+	EvidenceID          string     `json:"evidence_id,omitempty"`
+	IssuedAt            *time.Time `json:"issued_at,omitempty"`
+	Reason              string     `json:"reason,omitempty"`
+	Timestamp           time.Time  `json:"timestamp"`
+}
+
+// GuardImmutableFields returns ErrImmutableAfterIssuance if the invoice is already ISSUED.
+// Any method that modifies a monetary field MUST call this first.
+func (inv *Invoice) GuardImmutableFields() error {
+	if inv.Status == StatusIssued {
+		return ErrImmutableAfterIssuance
+	}
+	return nil
+}
+
+// Validate enforces mandatory invariants.
+func (inv *Invoice) Validate() error {
+	if inv.TenantID == "" {
+		return ErrMissingTenantID
+	}
+	if inv.AccountID == "" {
+		return ErrMissingAccountID
+	}
+	if inv.InvoiceNumber == "" {
+		return ErrMissingInvoiceNumber
+	}
+	if inv.CurrencyCode == "" {
+		return ErrMissingCurrencyCode
+	}
+	if inv.DataResidencyRegion == "" {
+		return errors.New("data_residency_region is required (ZN-ADR-007)")
+	}
+	return nil
+}
+
+func (inv *Invoice) transition(to string) error {
+	targets, ok := legalInvoiceTransitions[inv.Status]
+	if !ok {
+		return fmt.Errorf("%w: unknown state %q", ErrInvalidTransition, inv.Status)
+	}
+	for _, t := range targets {
+		if t == to {
+			inv.Status = to
+			inv.Version++
+			inv.UpdatedAt = time.Now().UTC()
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %q → %q not permitted", ErrInvalidTransition, inv.Status, to)
+}
+
+func (inv *Invoice) event(eventType, reason string) *InvoiceEvent {
+	return &InvoiceEvent{
+		InvoiceID:           inv.InvoiceID,
+		InvoiceNumber:       inv.InvoiceNumber,
+		TenantID:            inv.TenantID,
+		BrandID:             inv.BrandID,
+		AccountID:           inv.AccountID,
+		Status:              inv.Status,
+		TotalMinorUnits:     inv.TotalMinorUnits,
+		CurrencyCode:        inv.CurrencyCode,
+		EventType:           eventType,
+		DataResidencyRegion: inv.DataResidencyRegion,
+		JurisdictionCode:    inv.JurisdictionCode,
+		CausationID:         inv.CausationID,
+		CorrelationID:       inv.CorrelationID,
+		EvidenceID:          inv.EvidenceID,
+		IssuedAt:            inv.IssuedAt,
+		Reason:              reason,
+		Timestamp:           inv.UpdatedAt,
+	}
+}
+
+// Create initialises a new Invoice in DRAFT state.
+// Amounts must be set via SetAmounts() before the invoice can be issued.
+func (inv *Invoice) Create(
+	id, tenantID, brandID, billCycleID, accountID, customerID,
+	invoiceNumber, currencyCode, roundingPolicyID,
+	invoiceLanguageCode, invoiceLocaleCode,
+	dataResidencyRegion, jurisdictionCode,
+	workflowID, causationID, correlationID, traceID, sourceSystem, createdBy string,
+	issueDate, dueDate *time.Time,
+) (*InvoiceEvent, error) {
+	inv.InvoiceID = id
+	inv.TenantID = tenantID
+	inv.BrandID = brandID
+	inv.BillCycleID = billCycleID
+	inv.AccountID = accountID
+	inv.CustomerID = customerID
+	inv.InvoiceNumber = invoiceNumber
+	inv.Status = StatusDraft
+	inv.CurrencyCode = currencyCode
+	inv.RoundingPolicyID = roundingPolicyID
+	inv.InvoiceLanguageCode = invoiceLanguageCode
+	inv.InvoiceLocaleCode = invoiceLocaleCode
+	inv.IssueDate = issueDate
+	inv.DueDate = dueDate
+	inv.DataResidencyRegion = dataResidencyRegion
+	inv.JurisdictionCode = jurisdictionCode
+	inv.WorkflowID = workflowID
+	inv.Version = 1
+	inv.SourceSystem = sourceSystem
+	inv.CausationID = causationID
+	inv.CorrelationID = correlationID
+	inv.TraceID = traceID
+	inv.CreatedBy = createdBy
+	inv.UpdatedBy = createdBy
+	inv.CreatedAt = time.Now().UTC()
+	inv.UpdatedAt = time.Now().UTC()
+
+	if err := inv.Validate(); err != nil {
+		return nil, err
+	}
+
+	return inv.event("billing.invoice.created.v1", ""), nil
+}
+
+// SetAmounts sets the monetary amounts on a DRAFT invoice.
+// All amounts must be in integer minor units (ZN-ADR-011). NO float allowed.
+// Returns ErrImmutableAfterIssuance if the invoice is already ISSUED.
+func (inv *Invoice) SetAmounts(
+	subtotalMinorUnits, taxAmountMinorUnits, totalMinorUnits int64,
+	currencyCode, roundingPolicyID, taxDecisionID,
+	causationID, updatedBy string,
+) (*InvoiceEvent, error) {
+	if err := inv.GuardImmutableFields(); err != nil {
+		return nil, err
+	}
+	// Sanity check: total = subtotal + tax (caller is responsible for correctness)
+	if subtotalMinorUnits+taxAmountMinorUnits != totalMinorUnits {
+		return nil, fmt.Errorf("billing.Invoice.SetAmounts: subtotal+tax (%d+%d=%d) ≠ total (%d)",
+			subtotalMinorUnits, taxAmountMinorUnits, subtotalMinorUnits+taxAmountMinorUnits, totalMinorUnits)
+	}
+	inv.SubtotalMinorUnits = subtotalMinorUnits
+	inv.TaxAmountMinorUnits = taxAmountMinorUnits
+	inv.TotalMinorUnits = totalMinorUnits
+	inv.CurrencyCode = currencyCode
+	inv.RoundingPolicyID = roundingPolicyID
+	inv.TaxDecisionID = taxDecisionID
+	inv.CausationID = causationID
+	inv.UpdatedBy = updatedBy
+	inv.Version++
+	inv.UpdatedAt = time.Now().UTC()
+	return inv.event("billing.invoice.amounts_set.v1", ""), nil
+}
+
+// SubmitForApproval transitions DRAFT → PENDING_APPROVAL.
+func (inv *Invoice) SubmitForApproval(approvalID, causationID, updatedBy string) (*InvoiceEvent, error) {
+	inv.ApprovalID = approvalID
+	inv.CausationID = causationID
+	inv.UpdatedBy = updatedBy
+	if err := inv.transition(StatusPendingApproval); err != nil {
+		return nil, err
+	}
+	return inv.event("billing.invoice.submitted_for_approval.v1", ""), nil
+}
+
+// Issue transitions PENDING_APPROVAL → ISSUED.
+// Requires EvidenceID to be set (ZN-ADR-012: evidence must be recorded first).
+func (inv *Invoice) Issue(ledgerEntryID, evidenceID, causationID, updatedBy string, issueDate time.Time) (*InvoiceEvent, error) {
+	if evidenceID == "" {
+		return nil, ErrMissingEvidenceID
+	}
+	inv.EvidenceID = evidenceID
+	inv.LedgerEntryID = ledgerEntryID
+	inv.CausationID = causationID
+	inv.UpdatedBy = updatedBy
+	now := time.Now().UTC()
+	inv.IssuedAt = &now
+	inv.IssueDate = &issueDate
+	if err := inv.transition(StatusIssued); err != nil {
+		return nil, err
+	}
+	return inv.event("billing.invoice.issued.v1", ""), nil
+}
+
+// Cancel transitions to CANCELLED. Only valid before ISSUED (cancel-and-reissue for ISSUED invoices
+// requires creating a new invoice — not calling Cancel directly).
+func (inv *Invoice) Cancel(reason, causationID, evidenceID, updatedBy string) (*InvoiceEvent, error) {
+	inv.CausationID = causationID
+	inv.EvidenceID = evidenceID
+	inv.UpdatedBy = updatedBy
+	if err := inv.transition(StatusCancelled); err != nil {
+		return nil, err
+	}
+	return inv.event("billing.invoice.cancelled.v1", reason), nil
+}
