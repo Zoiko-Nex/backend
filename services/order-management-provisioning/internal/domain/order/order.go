@@ -2,6 +2,7 @@ package order
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -11,9 +12,10 @@ var (
 	ErrMissingTenantID            = errors.New("tenant ID is required")
 	ErrMissingCustomerID          = errors.New("customer ID is required")
 	ErrMissingAccountID           = errors.New("account ID is required")
+	ErrVersionConflict            = errors.New("optimistic lock conflict: version mismatch (ZN-ADR-004)")
 )
 
-// Order lifecycle — per 18-Domain Map §4 and Billing Ecosystem Guide §12.2
+// Order lifecycle — matches statemachine.Order and ordering.orders CHECK constraint.
 const (
 	StatusPending      = "PENDING"
 	StatusValidating   = "VALIDATING"
@@ -25,18 +27,17 @@ const (
 	StatusCompleted    = "COMPLETED"
 )
 
-// Order types cover all billing model combinations from §7
 const (
-	TypeNewService      = "NEW_SERVICE"
-	TypeAddOn           = "ADD_ON"
-	TypeUpgrade         = "UPGRADE"
-	TypeDowngrade       = "DOWNGRADE"
-	TypeCancellation    = "CANCELLATION"
-	TypePortIn          = "PORT_IN"
-	TypePortOut         = "PORT_OUT"
-	TypeSIMReplacement  = "SIM_REPLACEMENT"
-	TypeESIMActivation  = "ESIM_ACTIVATION"
-	TypeRenewal         = "RENEWAL"
+	TypeNewService     = "NEW_SERVICE"
+	TypeAddOn          = "ADD_ON"
+	TypeUpgrade        = "UPGRADE"
+	TypeDowngrade      = "DOWNGRADE"
+	TypeCancellation   = "CANCELLATION"
+	TypePortIn         = "PORT_IN"
+	TypePortOut        = "PORT_OUT"
+	TypeSIMReplacement = "SIM_REPLACEMENT"
+	TypeESIMActivation = "ESIM_ACTIVATION"
+	TypeRenewal        = "RENEWAL"
 )
 
 var validOrderTypes = map[string]bool{
@@ -46,8 +47,29 @@ var validOrderTypes = map[string]bool{
 	TypeRenewal: true,
 }
 
+// legalTransitions is the canonical order state machine table (mirrors statemachine.Order).
+// All lifecycle methods use this table — no ad-hoc conditional checks allowed.
+var legalTransitions = map[string][]string{
+	StatusPending:      {StatusValidating, StatusCancelled},
+	StatusValidating:   {StatusConfirmed, StatusFailed},
+	StatusConfirmed:    {StatusProvisioning, StatusCancelled},
+	StatusProvisioning: {StatusActive, StatusFailed},
+	StatusActive:       {StatusCompleted, StatusCancelled},
+	StatusFailed:       {},
+	StatusCancelled:    {},
+	StatusCompleted:    {},
+}
+
 // Order is the aggregate root for an order lifecycle.
-// It uses sagas — each step has a compensating action per the ADR pack P1-5.
+//
+// SAGA PATTERN (P1-5): Every state transition emits an OrderEvent that drives
+// the Temporal OrderSaga. Compensating transitions (Fail, Cancel) are
+// saga-compensation actions — they must emit events so the saga orchestrator
+// can trigger rollback of downstream steps.
+//
+// TENANCY (ZN-ADR-007): TenantID, BrandID, DataResidencyRegion mandatory.
+//
+// STATE MACHINE: legalTransitions enforces allowed paths.
 type Order struct {
 	OrderID          string
 	TenantID         string
@@ -62,28 +84,46 @@ type Order struct {
 	JurisdictionCode string
 	CountryCode      string
 	CurrencyCode     string
-	// FailureReason holds the compensating action context
 	FailureReason    string
-	CorrelationID    string
-	TraceID          string
-	EvidenceID       string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+
+	// Mandatory baseline fields (Appendix A / ZN-ADR-007)
+	DataResidencyRegion string
+	Version             int
+	SourceSystem        string
+	CausationID         string
+	WorkflowID          string // Temporal workflow ID for this order's saga
+	CreatedBy           string
+	UpdatedBy           string
+
+	// Tracing
+	CorrelationID string
+	TraceID       string
+	EvidenceID    string
+
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
+// OrderEvent is the domain event payload (ADR-010 naming: domain.entity.action.v1).
 type OrderEvent struct {
-	OrderID       string    `json:"order_id"`
-	TenantID      string    `json:"tenant_id"`
-	BrandID       string    `json:"brand_id"`
-	CustomerID    string    `json:"customer_id"`
-	AccountID     string    `json:"account_id"`
-	OrderType     string    `json:"order_type"`
-	EventType     string    `json:"event_type"`
-	Reason        string    `json:"reason,omitempty"`
-	CorrelationID string    `json:"correlation_id"`
-	Timestamp     time.Time `json:"timestamp"`
+	OrderID             string    `json:"order_id"`
+	TenantID            string    `json:"tenant_id"`
+	BrandID             string    `json:"brand_id"`
+	CustomerID          string    `json:"customer_id"`
+	AccountID           string    `json:"account_id"`
+	OrderType           string    `json:"order_type"`
+	Status              string    `json:"status"`
+	EventType           string    `json:"event_type"`
+	DataResidencyRegion string    `json:"data_residency_region"`
+	JurisdictionCode    string    `json:"jurisdiction_code,omitempty"`
+	CausationID         string    `json:"causation_id,omitempty"`
+	CorrelationID       string    `json:"correlation_id"`
+	WorkflowID          string    `json:"workflow_id,omitempty"`
+	Reason              string    `json:"reason,omitempty"`
+	Timestamp           time.Time `json:"timestamp"`
 }
 
+// Validate enforces mandatory invariants.
 func (o *Order) Validate() error {
 	if o.TenantID == "" {
 		return ErrMissingTenantID
@@ -97,13 +137,54 @@ func (o *Order) Validate() error {
 	if !validOrderTypes[o.OrderType] {
 		return ErrInvalidOrderType
 	}
+	if o.DataResidencyRegion == "" {
+		return errors.New("data_residency_region is required (ZN-ADR-007)")
+	}
 	return nil
 }
 
+func (o *Order) transition(to string) error {
+	targets, ok := legalTransitions[o.Status]
+	if !ok {
+		return fmt.Errorf("%w: unknown state %q", ErrInvalidLifecycleTransition, o.Status)
+	}
+	for _, t := range targets {
+		if t == to {
+			o.Status = to
+			o.Version++
+			o.UpdatedAt = time.Now().UTC()
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %q → %q not permitted", ErrInvalidLifecycleTransition, o.Status, to)
+}
+
+func (o *Order) event(eventType, reason string) *OrderEvent {
+	return &OrderEvent{
+		OrderID:             o.OrderID,
+		TenantID:            o.TenantID,
+		BrandID:             o.BrandID,
+		CustomerID:          o.CustomerID,
+		AccountID:           o.AccountID,
+		OrderType:           o.OrderType,
+		Status:              o.Status,
+		EventType:           eventType,
+		DataResidencyRegion: o.DataResidencyRegion,
+		JurisdictionCode:    o.JurisdictionCode,
+		CausationID:         o.CausationID,
+		CorrelationID:       o.CorrelationID,
+		WorkflowID:          o.WorkflowID,
+		Reason:              reason,
+		Timestamp:           o.UpdatedAt,
+	}
+}
+
+// Create initialises a new Order in PENDING state.
 func (o *Order) Create(
 	id, tenantID, brandID, customerID, accountID, subscriberID,
 	orderType, catalogVersionID, policyVersionID, jurisdictionCode,
-	countryCode, currencyCode, correlationID, traceID string,
+	countryCode, currencyCode, dataResidencyRegion,
+	workflowID, causationID, correlationID, traceID, sourceSystem, createdBy string,
 ) (*OrderEvent, error) {
 	o.OrderID = id
 	o.TenantID = tenantID
@@ -118,8 +199,15 @@ func (o *Order) Create(
 	o.JurisdictionCode = jurisdictionCode
 	o.CountryCode = countryCode
 	o.CurrencyCode = currencyCode
+	o.DataResidencyRegion = dataResidencyRegion
+	o.WorkflowID = workflowID
+	o.Version = 1
+	o.SourceSystem = sourceSystem
+	o.CausationID = causationID
 	o.CorrelationID = correlationID
 	o.TraceID = traceID
+	o.CreatedBy = createdBy
+	o.UpdatedBy = createdBy
 	o.CreatedAt = time.Now().UTC()
 	o.UpdatedAt = time.Now().UTC()
 
@@ -127,87 +215,79 @@ func (o *Order) Create(
 		return nil, err
 	}
 
-	return &OrderEvent{
-		OrderID: o.OrderID, TenantID: o.TenantID, BrandID: o.BrandID,
-		CustomerID: o.CustomerID, AccountID: o.AccountID, OrderType: o.OrderType,
-		EventType: "OrderCreated", CorrelationID: o.CorrelationID, Timestamp: o.CreatedAt,
-	}, nil
+	return o.event("ordering.order.created.v1", ""), nil
 }
 
-func (o *Order) Validate_() (*OrderEvent, error) {
-	if o.Status != StatusPending {
-		return nil, ErrInvalidLifecycleTransition
+// BeginValidation transitions PENDING → VALIDATING.
+func (o *Order) BeginValidation(causationID, updatedBy string) (*OrderEvent, error) {
+	o.CausationID = causationID
+	o.UpdatedBy = updatedBy
+	if err := o.transition(StatusValidating); err != nil {
+		return nil, err
 	}
-	o.Status = StatusValidating
-	o.UpdatedAt = time.Now().UTC()
-	return o.event("OrderValidating"), nil
+	return o.event("ordering.order.validation_started.v1", ""), nil
 }
 
-func (o *Order) Confirm() (*OrderEvent, error) {
-	if o.Status != StatusValidating {
-		return nil, ErrInvalidLifecycleTransition
+// Confirm transitions VALIDATING → CONFIRMED.
+func (o *Order) Confirm(causationID, updatedBy string) (*OrderEvent, error) {
+	o.CausationID = causationID
+	o.UpdatedBy = updatedBy
+	if err := o.transition(StatusConfirmed); err != nil {
+		return nil, err
 	}
-	o.Status = StatusConfirmed
-	o.UpdatedAt = time.Now().UTC()
-	return o.event("OrderConfirmed"), nil
+	return o.event("ordering.order.confirmed.v1", ""), nil
 }
 
-func (o *Order) StartProvisioning() (*OrderEvent, error) {
-	if o.Status != StatusConfirmed {
-		return nil, ErrInvalidLifecycleTransition
+// StartProvisioning transitions CONFIRMED → PROVISIONING.
+func (o *Order) StartProvisioning(causationID, updatedBy string) (*OrderEvent, error) {
+	o.CausationID = causationID
+	o.UpdatedBy = updatedBy
+	if err := o.transition(StatusProvisioning); err != nil {
+		return nil, err
 	}
-	o.Status = StatusProvisioning
-	o.UpdatedAt = time.Now().UTC()
-	return o.event("OrderProvisioningStarted"), nil
+	return o.event("ordering.order.provisioning_started.v1", ""), nil
 }
 
-func (o *Order) Complete() (*OrderEvent, error) {
-	if o.Status != StatusProvisioning {
-		return nil, ErrInvalidLifecycleTransition
+// Activate transitions PROVISIONING → ACTIVE.
+func (o *Order) Activate(causationID, evidenceID, updatedBy string) (*OrderEvent, error) {
+	o.CausationID = causationID
+	o.EvidenceID = evidenceID
+	o.UpdatedBy = updatedBy
+	if err := o.transition(StatusActive); err != nil {
+		return nil, err
 	}
-	o.Status = StatusCompleted
-	o.UpdatedAt = time.Now().UTC()
-	return o.event("OrderCompleted"), nil
+	return o.event("ordering.order.activated.v1", ""), nil
 }
 
-func (o *Order) Activate() (*OrderEvent, error) {
-	if o.Status != StatusCompleted {
-		return nil, ErrInvalidLifecycleTransition
+// Complete transitions ACTIVE → COMPLETED.
+func (o *Order) Complete(causationID, evidenceID, updatedBy string) (*OrderEvent, error) {
+	o.CausationID = causationID
+	o.EvidenceID = evidenceID
+	o.UpdatedBy = updatedBy
+	if err := o.transition(StatusCompleted); err != nil {
+		return nil, err
 	}
-	o.Status = StatusActive
-	o.UpdatedAt = time.Now().UTC()
-	return o.event("OrderActivated"), nil
+	return o.event("ordering.order.completed.v1", ""), nil
 }
 
-// Fail records the failure reason for saga compensation.
-func (o *Order) Fail(reason string) (*OrderEvent, error) {
-	if o.Status == StatusCancelled || o.Status == StatusActive {
-		return nil, ErrInvalidLifecycleTransition
-	}
-	o.Status = StatusFailed
+// Fail is the saga compensating action — rolls back a failed step.
+func (o *Order) Fail(reason, causationID, updatedBy string) (*OrderEvent, error) {
 	o.FailureReason = reason
-	o.UpdatedAt = time.Now().UTC()
-	ev := o.event("OrderFailed")
-	ev.Reason = reason
-	return ev, nil
+	o.CausationID = causationID
+	o.UpdatedBy = updatedBy
+	if err := o.transition(StatusFailed); err != nil {
+		return nil, err
+	}
+	return o.event("ordering.order.failed.v1", reason), nil
 }
 
-func (o *Order) Cancel(reason string) (*OrderEvent, error) {
-	if o.Status == StatusActive || o.Status == StatusCompleted {
-		return nil, ErrInvalidLifecycleTransition
-	}
-	o.Status = StatusCancelled
+// Cancel cancels the order with a reason (saga compensation or user-initiated).
+func (o *Order) Cancel(reason, causationID, updatedBy string) (*OrderEvent, error) {
 	o.FailureReason = reason
-	o.UpdatedAt = time.Now().UTC()
-	ev := o.event("OrderCancelled")
-	ev.Reason = reason
-	return ev, nil
-}
-
-func (o *Order) event(eventType string) *OrderEvent {
-	return &OrderEvent{
-		OrderID: o.OrderID, TenantID: o.TenantID, BrandID: o.BrandID,
-		CustomerID: o.CustomerID, AccountID: o.AccountID, OrderType: o.OrderType,
-		EventType: eventType, CorrelationID: o.CorrelationID, Timestamp: o.UpdatedAt,
+	o.CausationID = causationID
+	o.UpdatedBy = updatedBy
+	if err := o.transition(StatusCancelled); err != nil {
+		return nil, err
 	}
+	return o.event("ordering.order.cancelled.v1", reason), nil
 }

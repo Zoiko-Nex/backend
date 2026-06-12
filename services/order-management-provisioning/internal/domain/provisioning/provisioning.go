@@ -2,6 +2,7 @@ package provisioning
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -9,11 +10,10 @@ var (
 	ErrInvalidLifecycleTransition = errors.New("invalid provisioning state transition")
 	ErrMissingOrderID             = errors.New("order ID is required")
 	ErrMissingTenantID            = errors.New("tenant ID is required")
+	ErrVersionConflict            = errors.New("optimistic lock conflict: version mismatch (ZN-ADR-004)")
 )
 
-// Provisioning lifecycle — state-machine controlled per P1-3.
-// A ProvisioningRecord tracks the fulfilment execution for one Order.
-// Uses saga compensation: every step can be rolled back.
+// Provisioning lifecycle — matches statemachine.Provisioning and DB CHECK constraint.
 const (
 	StatusPending     = "PENDING"
 	StatusInProgress  = "IN_PROGRESS"
@@ -23,45 +23,86 @@ const (
 	StatusFailed      = "FAILED"
 )
 
+// SIM/eSIM lifecycle — matches statemachine.SIM
+const (
+	SIMStatusInventory  = "INVENTORY"
+	SIMStatusAssigned   = "ASSIGNED"
+	SIMStatusActivated  = "ACTIVATED"
+	SIMStatusSuspended  = "SUSPENDED"
+	SIMStatusReplaced   = "REPLACED"
+	SIMStatusTerminated = "TERMINATED"
+)
+
+// legalProvisioningTransitions is the canonical provisioning state machine table.
+var legalProvisioningTransitions = map[string][]string{
+	StatusPending:     {StatusInProgress, StatusFailed},
+	StatusInProgress:  {StatusActivated, StatusFailed},
+	StatusActivated:   {StatusSuspended, StatusDeactivated},
+	StatusSuspended:   {StatusActivated, StatusDeactivated},
+	StatusDeactivated: {},
+	StatusFailed:      {},
+}
+
 // ProvisioningRecord owns the network-side provisioning state.
-// It is separate from the Order so Order can track commercial state
-// while Provisioning tracks network/SIM/eSIM fulfilment state independently.
+// Separate from Order: Order tracks commercial state; Provisioning tracks network/SIM/eSIM.
+//
+// SAGA PATTERN (P1-5): Fail() is the compensating action for a failed saga step.
+// Every transition emits a ProvisioningEvent consumed by the Temporal OrderSaga.
+//
+// TENANCY (ZN-ADR-007): TenantID, BrandID, DataResidencyRegion mandatory.
 type ProvisioningRecord struct {
-	ProvisioningID   string
-	OrderID          string
-	TenantID         string
-	BrandID          string
-	CustomerID       string
-	AccountID        string
-	SubscriberID     string
-	ProductID        string
-	// MSISDN / IMSI / SIM ICCID / eSIM EID — the network identity assigned
-	NetworkIdentity  string
-	ServiceType      string
-	Status           string
-	FailureReason    string
-	ProviderRef      string
+	ProvisioningID  string
+	OrderID         string
+	TenantID        string
+	BrandID         string
+	CustomerID      string
+	AccountID       string
+	SubscriberID    string
+	ProductID       string
+	NetworkIdentity string // MSISDN / IMSI / ICCID / eSIM EID — assigned by network
+	ServiceType     string
+	Status          string
+	FailureReason   string
+	ProviderRef     string
 	JurisdictionCode string
-	CorrelationID    string
-	TraceID          string
-	EvidenceID       string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+
+	// Mandatory baseline fields (Appendix A / ZN-ADR-007)
+	DataResidencyRegion string
+	Version             int
+	SourceSystem        string
+	CausationID         string
+	CreatedBy           string
+	UpdatedBy           string
+
+	// Tracing
+	CorrelationID string
+	TraceID       string
+	EvidenceID    string
+
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
+// ProvisioningEvent is the domain event payload (ADR-010 naming).
 type ProvisioningEvent struct {
-	ProvisioningID string    `json:"provisioning_id"`
-	OrderID        string    `json:"order_id"`
-	TenantID       string    `json:"tenant_id"`
-	CustomerID     string    `json:"customer_id"`
-	ServiceType    string    `json:"service_type"`
-	NetworkIdentity string   `json:"network_identity,omitempty"`
-	EventType      string    `json:"event_type"`
-	Reason         string    `json:"reason,omitempty"`
-	CorrelationID  string    `json:"correlation_id"`
-	Timestamp      time.Time `json:"timestamp"`
+	ProvisioningID      string    `json:"provisioning_id"`
+	OrderID             string    `json:"order_id"`
+	TenantID            string    `json:"tenant_id"`
+	BrandID             string    `json:"brand_id"`
+	CustomerID          string    `json:"customer_id"`
+	ServiceType         string    `json:"service_type"`
+	NetworkIdentity     string    `json:"network_identity,omitempty"`
+	Status              string    `json:"status"`
+	EventType           string    `json:"event_type"`
+	DataResidencyRegion string    `json:"data_residency_region"`
+	JurisdictionCode    string    `json:"jurisdiction_code,omitempty"`
+	CausationID         string    `json:"causation_id,omitempty"`
+	CorrelationID       string    `json:"correlation_id"`
+	Reason              string    `json:"reason,omitempty"`
+	Timestamp           time.Time `json:"timestamp"`
 }
 
+// Validate enforces mandatory invariants.
 func (p *ProvisioningRecord) Validate() error {
 	if p.TenantID == "" {
 		return ErrMissingTenantID
@@ -69,13 +110,53 @@ func (p *ProvisioningRecord) Validate() error {
 	if p.OrderID == "" {
 		return ErrMissingOrderID
 	}
+	if p.DataResidencyRegion == "" {
+		return errors.New("data_residency_region is required (ZN-ADR-007)")
+	}
 	return nil
 }
 
+func (p *ProvisioningRecord) transition(to string) error {
+	targets, ok := legalProvisioningTransitions[p.Status]
+	if !ok {
+		return fmt.Errorf("%w: unknown state %q", ErrInvalidLifecycleTransition, p.Status)
+	}
+	for _, t := range targets {
+		if t == to {
+			p.Status = to
+			p.Version++
+			p.UpdatedAt = time.Now().UTC()
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %q → %q not permitted", ErrInvalidLifecycleTransition, p.Status, to)
+}
+
+func (p *ProvisioningRecord) event(eventType, reason string) *ProvisioningEvent {
+	return &ProvisioningEvent{
+		ProvisioningID:      p.ProvisioningID,
+		OrderID:             p.OrderID,
+		TenantID:            p.TenantID,
+		BrandID:             p.BrandID,
+		CustomerID:          p.CustomerID,
+		ServiceType:         p.ServiceType,
+		NetworkIdentity:     p.NetworkIdentity,
+		Status:              p.Status,
+		EventType:           eventType,
+		DataResidencyRegion: p.DataResidencyRegion,
+		JurisdictionCode:    p.JurisdictionCode,
+		CausationID:         p.CausationID,
+		CorrelationID:       p.CorrelationID,
+		Reason:              reason,
+		Timestamp:           p.UpdatedAt,
+	}
+}
+
+// Create initialises a new ProvisioningRecord in PENDING state.
 func (p *ProvisioningRecord) Create(
 	id, orderID, tenantID, brandID, customerID, accountID, subscriberID,
-	productID, networkIdentity, serviceType, jurisdictionCode,
-	correlationID, traceID string,
+	productID, networkIdentity, serviceType, jurisdictionCode, dataResidencyRegion,
+	causationID, correlationID, traceID, sourceSystem, createdBy string,
 ) (*ProvisioningEvent, error) {
 	p.ProvisioningID = id
 	p.OrderID = orderID
@@ -89,8 +170,14 @@ func (p *ProvisioningRecord) Create(
 	p.ServiceType = serviceType
 	p.Status = StatusPending
 	p.JurisdictionCode = jurisdictionCode
+	p.DataResidencyRegion = dataResidencyRegion
+	p.Version = 1
+	p.SourceSystem = sourceSystem
+	p.CausationID = causationID
 	p.CorrelationID = correlationID
 	p.TraceID = traceID
+	p.CreatedBy = createdBy
+	p.UpdatedBy = createdBy
 	p.CreatedAt = time.Now().UTC()
 	p.UpdatedAt = time.Now().UTC()
 
@@ -98,87 +185,72 @@ func (p *ProvisioningRecord) Create(
 		return nil, err
 	}
 
-	return p.event("ProvisioningCreated"), nil
+	return p.event("provisioning.record.created.v1", ""), nil
 }
 
-func (p *ProvisioningRecord) Start() (*ProvisioningEvent, error) {
-	if p.Status != StatusPending {
-		return nil, ErrInvalidLifecycleTransition
+// Start transitions PENDING → IN_PROGRESS.
+func (p *ProvisioningRecord) Start(causationID, updatedBy string) (*ProvisioningEvent, error) {
+	p.CausationID = causationID
+	p.UpdatedBy = updatedBy
+	if err := p.transition(StatusInProgress); err != nil {
+		return nil, err
 	}
-	p.Status = StatusInProgress
-	p.UpdatedAt = time.Now().UTC()
-	return p.event("ProvisioningStarted"), nil
+	return p.event("provisioning.record.started.v1", ""), nil
 }
 
-func (p *ProvisioningRecord) Activate(providerRef, networkIdentity string) (*ProvisioningEvent, error) {
-	if p.Status != StatusInProgress {
-		return nil, ErrInvalidLifecycleTransition
-	}
-	p.Status = StatusActivated
+// Activate transitions IN_PROGRESS → ACTIVATED. Sets the provider reference and final network identity.
+func (p *ProvisioningRecord) Activate(providerRef, networkIdentity, causationID, evidenceID, updatedBy string) (*ProvisioningEvent, error) {
 	p.ProviderRef = providerRef
 	if networkIdentity != "" {
 		p.NetworkIdentity = networkIdentity
 	}
-	p.UpdatedAt = time.Now().UTC()
-	ev := p.event("ProvisioningActivated")
-	ev.NetworkIdentity = p.NetworkIdentity
-	return ev, nil
+	p.CausationID = causationID
+	p.EvidenceID = evidenceID
+	p.UpdatedBy = updatedBy
+	if err := p.transition(StatusActivated); err != nil {
+		return nil, err
+	}
+	return p.event("provisioning.record.activated.v1", ""), nil
 }
 
-func (p *ProvisioningRecord) Suspend(reason string) (*ProvisioningEvent, error) {
-	if p.Status != StatusActivated {
-		return nil, ErrInvalidLifecycleTransition
+// Suspend transitions ACTIVATED → SUSPENDED.
+func (p *ProvisioningRecord) Suspend(reason, causationID, updatedBy string) (*ProvisioningEvent, error) {
+	p.CausationID = causationID
+	p.UpdatedBy = updatedBy
+	if err := p.transition(StatusSuspended); err != nil {
+		return nil, err
 	}
-	p.Status = StatusSuspended
-	p.UpdatedAt = time.Now().UTC()
-	ev := p.event("ProvisioningSuspended")
-	ev.Reason = reason
-	return ev, nil
+	return p.event("provisioning.record.suspended.v1", reason), nil
 }
 
-func (p *ProvisioningRecord) Reactivate() (*ProvisioningEvent, error) {
-	if p.Status != StatusSuspended {
-		return nil, ErrInvalidLifecycleTransition
+// Reactivate transitions SUSPENDED → ACTIVATED.
+func (p *ProvisioningRecord) Reactivate(causationID, updatedBy string) (*ProvisioningEvent, error) {
+	p.CausationID = causationID
+	p.UpdatedBy = updatedBy
+	if err := p.transition(StatusActivated); err != nil {
+		return nil, err
 	}
-	p.Status = StatusActivated
-	p.UpdatedAt = time.Now().UTC()
-	return p.event("ProvisioningReactivated"), nil
+	return p.event("provisioning.record.reactivated.v1", ""), nil
 }
 
-func (p *ProvisioningRecord) Deactivate(reason string) (*ProvisioningEvent, error) {
-	if p.Status != StatusActivated && p.Status != StatusSuspended {
-		return nil, ErrInvalidLifecycleTransition
+// Deactivate transitions to DEACTIVATED (terminal).
+func (p *ProvisioningRecord) Deactivate(reason, causationID, evidenceID, updatedBy string) (*ProvisioningEvent, error) {
+	p.CausationID = causationID
+	p.EvidenceID = evidenceID
+	p.UpdatedBy = updatedBy
+	if err := p.transition(StatusDeactivated); err != nil {
+		return nil, err
 	}
-	p.Status = StatusDeactivated
-	p.UpdatedAt = time.Now().UTC()
-	ev := p.event("ProvisioningDeactivated")
-	ev.Reason = reason
-	return ev, nil
+	return p.event("provisioning.record.deactivated.v1", reason), nil
 }
 
-// Fail is the compensating action — rolls back a failed provisioning saga step.
-func (p *ProvisioningRecord) Fail(reason string) (*ProvisioningEvent, error) {
-	if p.Status == StatusActivated || p.Status == StatusDeactivated {
-		return nil, ErrInvalidLifecycleTransition
-	}
-	p.Status = StatusFailed
+// Fail is the saga compensating action for a failed provisioning step.
+func (p *ProvisioningRecord) Fail(reason, causationID, updatedBy string) (*ProvisioningEvent, error) {
 	p.FailureReason = reason
-	p.UpdatedAt = time.Now().UTC()
-	ev := p.event("ProvisioningFailed")
-	ev.Reason = reason
-	return ev, nil
-}
-
-func (p *ProvisioningRecord) event(eventType string) *ProvisioningEvent {
-	return &ProvisioningEvent{
-		ProvisioningID:  p.ProvisioningID,
-		OrderID:         p.OrderID,
-		TenantID:        p.TenantID,
-		CustomerID:      p.CustomerID,
-		ServiceType:     p.ServiceType,
-		NetworkIdentity: p.NetworkIdentity,
-		EventType:       eventType,
-		CorrelationID:   p.CorrelationID,
-		Timestamp:       p.UpdatedAt,
+	p.CausationID = causationID
+	p.UpdatedBy = updatedBy
+	if err := p.transition(StatusFailed); err != nil {
+		return nil, err
 	}
+	return p.event("provisioning.record.failed.v1", reason), nil
 }
