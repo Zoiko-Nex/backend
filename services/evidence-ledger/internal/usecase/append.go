@@ -62,8 +62,8 @@ type AppendOutput struct {
 // This entire operation must execute atomically — the repository implementation
 // wraps steps 1 and 3 in a single serialisable database transaction.
 func (uc *AppendUseCase) Execute(ctx context.Context, in *AppendInput) (*AppendOutput, error) {
-	correlationID, _ := ctx.Value(contextkeys.CorrelationIDKey).(string)
-	causationID, _ := ctx.Value(contextkeys.CausationIDKey).(string)
+	correlationID, _ := contextkeys.CorrelationID(ctx)
+	causationID, _ := contextkeys.CausationID(ctx)
 
 	// 1. Get chain position (serialisable read — blocks concurrent appends).
 	latestHash, chainSeq, err := uc.repo.LatestPayloadHash(ctx)
