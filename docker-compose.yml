@@ -126,6 +126,193 @@ services:
     labels:
       <<: *common-labels
 
+  # ── Evidence Ledger Migrations ────────────────────────────────────────────────
+  evidence-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-evidence-migrate
+    restart: "no"
+    volumes:
+      - ./services/evidence-ledger/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Evidence Ledger Service ───────────────────────────────────────────────────
+  evidence-ledger:
+    build:
+      context: .
+      dockerfile: services/evidence-ledger/Dockerfile
+    image: zoikonex/evidence-ledger:local
+    container_name: zoikonex-evidence-ledger
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:       :8083
+      GRPC_ADDR:       :50053
+      SIGNING_HMAC_KEY: change-me-use-a-long-random-secret-here
+    ports:
+      - "8083:8083"
+      - "50053:50053"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      evidence-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
+  # ── Fraud & Risk Migrations ───────────────────────────────────────────────────
+  fraud-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-fraud-migrate
+    restart: "no"
+    volumes:
+      - ./services/fraud-risk/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Fraud & Risk Service ──────────────────────────────────────────────────────
+  fraud-risk:
+    build:
+      context: ./services/fraud-risk
+      dockerfile: Dockerfile
+    image: zoikonex/fraud-risk:local
+    container_name: zoikonex-fraud-risk
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      REDIS_ADDR:      redis:6379
+      REDIS_PASSWORD:  ""
+      HTTP_ADDR:       :8081
+      GRPC_ADDR:       :50061
+    ports:
+      - "8081:8081"
+      - "50061:50061"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fraud-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
+  # ── Rating & Charging Migrations ──────────────────────────────────────────────
+  rating-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-rating-migrate
+    restart: "no"
+    volumes:
+      - ./services/rating-charging/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Rating & Charging Service ─────────────────────────────────────────────────
+  rating-charging:
+    build:
+      context: .
+      dockerfile: services/rating-charging/Dockerfile
+    image: zoikonex/rating-charging:local
+    container_name: zoikonex-rating-charging
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:       :8085
+      GRPC_ADDR:       :50057
+    ports:
+      - "8085:8085"
+      - "50057:50057"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rating-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8085/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
+  # ── Billing & Invoice Migrations ──────────────────────────────────────────────
+  billing-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-billing-migrate
+    restart: "no"
+    volumes:
+      - ./services/billing-invoice/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Billing & Invoice Service ─────────────────────────────────────────────────
+  billing-invoice:
+    build:
+      context: .
+      dockerfile: services/billing-invoice/Dockerfile
+    image: zoikonex/billing-invoice:local
+    container_name: zoikonex-billing-invoice
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:       :8084
+      GRPC_ADDR:       :50058
+    ports:
+      - "8084:8084"
+      - "50058:50058"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      billing-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8084/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
   # ── Confluent Zookeeper ───────────────────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
