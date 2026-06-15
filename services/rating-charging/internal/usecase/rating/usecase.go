@@ -1,0 +1,290 @@
+package rating
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/domain/rating"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/repository/postgres"
+)
+
+type RatingUsecase interface {
+	CreateBalanceAccount(ctx context.Context, tenantID, brandID, subscriberID, accountID, customerID, currencyCode string, initialBalance int64) (*rating.BalanceAccount, error)
+	ReservePrepaid(ctx context.Context, tenantID, subscriberID, idempotencyKey, currencyCode string, amount int64, causationID, correlationID, traceID string) (*rating.OCSReservation, error)
+	DebitPrepaid(ctx context.Context, tenantID, reservationID string, amount int64, evidenceID, causationID, correlationID string) error
+	RatePostpaidUsage(ctx context.Context, req *RatePostpaidInput) (*rating.RatedCharge, error)
+}
+
+type RatePostpaidInput struct {
+	TenantID            string
+	BrandID             string
+	NormalisedUsageID   string
+	RawRecordID         string
+	SubscriberID        string
+	AccountID           string
+	CustomerID          string
+	ProductID           string
+	CatalogVersionID    string
+	CurrencyCode        string
+	UsageType           string
+	Quantity            string
+	QuantityUnit        string
+	AmountMinorUnits    int64
+	UsageOccurredAt     time.Time
+	BillCycleID         string
+	EvidenceID          string
+	CausationID         string
+	CorrelationID       string
+	TraceID             string
+}
+
+type ratingUsecase struct {
+	repo      postgres.RatingRepository
+	txManager postgres.TxManager
+}
+
+func NewRatingUsecase(repo postgres.RatingRepository, txManager postgres.TxManager) RatingUsecase {
+	return &ratingUsecase{
+		repo:      repo,
+		txManager: txManager,
+	}
+}
+
+func (u *ratingUsecase) CreateBalanceAccount(ctx context.Context, tenantID, brandID, subscriberID, accountID, customerID, currencyCode string, initialBalance int64) (*rating.BalanceAccount, error) {
+	ba := &rating.BalanceAccount{
+		BalanceAccountID:    uuid.NewString(),
+		TenantID:            tenantID,
+		BrandID:             brandID,
+		DataResidencyRegion: "us-east-1",
+		SubscriberID:        subscriberID,
+		AccountID:           accountID,
+		CustomerID:          customerID,
+		BalanceMinorUnits:   initialBalance,
+		ReservedMinorUnits:  0,
+		CurrencyCode:        currencyCode,
+		Status:              "ACTIVE",
+	}
+
+	if err := u.repo.CreateBalanceAccount(ctx, ba); err != nil {
+		return nil, err
+	}
+	return ba, nil
+}
+
+func (u *ratingUsecase) ReservePrepaid(ctx context.Context, tenantID, subscriberID, idempotencyKey, currencyCode string, amount int64, causationID, correlationID, traceID string) (*rating.OCSReservation, error) {
+	var reservation *rating.OCSReservation
+
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		// 1. Idempotency Check
+		existing, err := u.repo.GetOCSReservationByIdempotencyKey(ctx, tenantID, idempotencyKey)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			reservation = existing
+			return nil
+		}
+
+		// 2. Fetch Balance Account
+		ba, err := u.repo.GetBalanceAccount(ctx, tenantID, subscriberID)
+		if err != nil {
+			return err
+		}
+		if ba == nil {
+			return errors.New("balance account not found for subscriber")
+		}
+		if ba.Status != "ACTIVE" {
+			return fmt.Errorf("balance account is not active: status is %s", ba.Status)
+		}
+
+		// 3. Balance Check
+		if ba.AvailableMinorUnits() < amount {
+			return errors.New("insufficient available balance")
+		}
+
+		// 4. Update Balance Account (Lock reserved amount)
+		ba.ReservedMinorUnits += amount
+		if err := u.repo.UpdateBalanceAccount(ctx, ba); err != nil {
+			return err
+		}
+
+		// 5. Create Reservation Aggregate
+		res := &rating.OCSReservation{}
+		_, err = res.Request(
+			uuid.NewString(), tenantID, ba.BrandID, ba.BalanceAccountID, subscriberID, ba.AccountID, ba.CustomerID,
+			"", "", idempotencyKey, currencyCode, "HALF_UP",
+			ba.DataResidencyRegion, ba.JurisdictionCode,
+			causationID, correlationID, traceID, "rating-charging", "system", amount,
+		)
+		if err != nil {
+			return err
+		}
+
+		// Transition requested -> reserved
+		expiry := time.Now().UTC().Add(10 * time.Minute)
+		reservedEvent, err := res.Reserve(expiry, causationID, "system")
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.CreateOCSReservation(ctx, res); err != nil {
+			return err
+		}
+
+		// 6. Write to Outbox
+		payload, err := json.Marshal(reservedEvent)
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.CreateOutbox(ctx, "OCSReservation", res.ReservationID, reservedEvent.EventType, string(payload), tenantID, ba.BrandID); err != nil {
+			return err
+		}
+
+		// Mock authorise for rapid local setup (directly transition to authorised)
+		authEvent, err := res.Authorise(causationID, "system")
+		if err == nil {
+			_ = u.repo.UpdateOCSReservation(ctx, res)
+			payloadAuth, _ := json.Marshal(authEvent)
+			_ = u.repo.CreateOutbox(ctx, "OCSReservation", res.ReservationID, authEvent.EventType, string(payloadAuth), tenantID, ba.BrandID)
+		}
+
+		reservation = res
+		return nil
+	})
+
+	return reservation, err
+}
+
+func (u *ratingUsecase) DebitPrepaid(ctx context.Context, tenantID, reservationID string, amount int64, evidenceID, causationID, correlationID string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		// 1. Fetch Reservation
+		res, err := u.repo.GetOCSReservation(ctx, tenantID, reservationID)
+		if err != nil {
+			return err
+		}
+		if res == nil {
+			return errors.New("reservation not found")
+		}
+
+		// 2. Fetch Balance Account
+		ba, err := u.repo.GetBalanceAccount(ctx, tenantID, res.SubscriberID)
+		if err != nil {
+			return err
+		}
+		if ba == nil {
+			return errors.New("balance account not found")
+		}
+
+		// 3. Apply Debit transition on aggregate
+		event, err := res.Debit(amount, evidenceID, causationID, "system")
+		if err != nil {
+			return err
+		}
+
+		// 4. Update balances on account
+		// Release reservation, decrement actual balance
+		ba.ReservedMinorUnits -= res.ReservedMinorUnits
+		ba.BalanceMinorUnits -= amount
+		if ba.BalanceMinorUnits < 0 {
+			ba.BalanceMinorUnits = 0 // prevent negative balance
+		}
+
+		if err := u.repo.UpdateBalanceAccount(ctx, ba); err != nil {
+			return err
+		}
+
+		if err := u.repo.UpdateOCSReservation(ctx, res); err != nil {
+			return err
+		}
+
+		// 5. Write to Outbox
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		return u.repo.CreateOutbox(ctx, "OCSReservation", res.ReservationID, event.EventType, string(payload), tenantID, res.BrandID)
+	})
+}
+
+func (u *ratingUsecase) RatePostpaidUsage(ctx context.Context, req *RatePostpaidInput) (*rating.RatedCharge, error) {
+	var ratedCharge *rating.RatedCharge
+
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		// 1. Append Rated Charge line (Class A, append-only)
+		rc, event, err := rating.AppendRatedCharge(
+			uuid.NewString(), req.TenantID, req.BrandID, req.NormalisedUsageID, req.RawRecordID,
+			req.SubscriberID, req.AccountID, req.CustomerID, req.ProductID,
+			req.CatalogVersionID, "v1-default-rule", req.CurrencyCode, "HALF_UP",
+			req.UsageType, req.QuantityUnit, "STANDARD_TAX", "",
+			"us-east-1", "US", req.EvidenceID, req.CausationID, req.CorrelationID, req.TraceID, "rating-charging",
+			req.AmountMinorUnits, req.Quantity, req.UsageOccurredAt,
+		)
+		if err != nil {
+			return err
+		}
+
+		// 2. Accumulate to open postpaid cycle (Class B)
+		acc, err := u.repo.GetAccumulation(ctx, req.TenantID, req.BillCycleID, req.AccountID)
+		if err != nil {
+			return err
+		}
+
+		if acc == nil {
+			// Create a new accumulation record
+			acc = &postgres.Accumulation{
+				AccumulationID:        uuid.NewString(),
+				TenantID:              req.TenantID,
+				BrandID:               req.BrandID,
+				DataResidencyRegion:   "us-east-1",
+				AccountID:             req.AccountID,
+				CustomerID:            req.CustomerID,
+				BillCycleID:           req.BillCycleID,
+				TotalAmountMinorUnits: req.AmountMinorUnits,
+				CurrencyCode:          req.CurrencyCode,
+				ChargeCount:           1,
+				Status:                "OPEN",
+				CycleStartAt:          req.UsageOccurredAt.AddDate(0, 0, -req.UsageOccurredAt.Day()+1), // dynamic start of month
+				CorrelationID:         req.CorrelationID,
+			}
+			if err := u.repo.CreateAccumulation(ctx, acc); err != nil {
+				return err
+			}
+		} else {
+			// Update existing accumulation
+			acc.TotalAmountMinorUnits += req.AmountMinorUnits
+			acc.ChargeCount++
+			if err := u.repo.UpdateAccumulation(ctx, acc); err != nil {
+				return err
+			}
+		}
+
+		// Link accumulation to rated charge
+		rc.BillCycleID = req.BillCycleID
+		rc.BillCycleAccumulationID = acc.AccumulationID
+
+		if err := u.repo.CreateRatedCharge(ctx, rc); err != nil {
+			return err
+		}
+
+		// 3. Write Outbox
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.CreateOutbox(ctx, "RatedCharge", rc.RatedChargeID, event.EventType, string(payload), req.TenantID, req.BrandID); err != nil {
+			return err
+		}
+
+		ratedCharge = rc
+		return nil
+	})
+
+	return ratedCharge, err
+}
