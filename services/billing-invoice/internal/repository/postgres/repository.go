@@ -1,0 +1,271 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+)
+
+type InvoiceLineItem struct {
+	LineItemID             string
+	InvoiceID              string
+	TenantID               string
+	DataResidencyRegion    string
+	RatedChargeID          string
+	ProductID              string
+	CatalogVersionID       string
+	LineDescription        string
+	UsageType              string
+	Quantity               float64
+	QuantityUnit           string
+	UnitAmountMinorUnits   int64
+	LineAmountMinorUnits   int64
+	TaxAmountMinorUnits    int64
+	TotalAmountMinorUnits  int64
+	CurrencyCode           string
+	TaxCategory            string
+	TaxDecisionID          string
+	SortOrder              int
+	CreatedAt              time.Time
+}
+
+type InvoiceRepository interface {
+	CreateInvoice(ctx context.Context, inv *billing.Invoice) error
+	UpdateInvoice(ctx context.Context, inv *billing.Invoice) error
+	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error)
+
+	CreateInvoiceLineItem(ctx context.Context, item *InvoiceLineItem) error
+	GetInvoiceLineItems(ctx context.Context, invoiceID string) ([]*InvoiceLineItem, error)
+
+	CreateOutbox(ctx context.Context, aggregateType, aggregateID, eventType, payloadJSON, tenantID, brandID string) error
+}
+
+type invoiceRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewInvoiceRepository(pool *pgxpool.Pool) InvoiceRepository {
+	return &invoiceRepository{pool: pool}
+}
+
+func (r *invoiceRepository) CreateInvoice(ctx context.Context, inv *billing.Invoice) error {
+	queryer := GetQueryer(ctx, r.pool)
+	_, err := queryer.Exec(ctx, `
+		INSERT INTO billing.invoices (
+			invoice_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
+			bill_cycle_id, account_id, customer_id, invoice_number, status,
+			subtotal_minor_units, tax_amount_minor_units, total_minor_units, currency_code, rounding_policy_id,
+			fx_rate_id, fx_rate_source, fx_rate_timestamp, fx_base_currency, fx_target_currency, fx_rate_value,
+			invoice_language_code, invoice_locale_code, template_version_id, legal_text_version_id,
+			tax_decision_id, issue_date, due_date, issued_at,
+			immutable_after_status, policy_version_id, workflow_id, approval_id, ledger_entry_id, evidence_id,
+			correlation_id, causation_id, trace_id, version, created_by, updated_by, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, NOW(), NOW()
+		)
+	`,
+		inv.InvoiceID, inv.TenantID, inv.BrandID, inv.DataResidencyRegion, inv.JurisdictionCode,
+		nullUUID(inv.BillCycleID), inv.AccountID, inv.CustomerID, inv.InvoiceNumber, inv.Status,
+		inv.SubtotalMinorUnits, inv.TaxAmountMinorUnits, inv.TotalMinorUnits, inv.CurrencyCode, inv.RoundingPolicyID,
+		nullString(inv.FXRateID), nullString(inv.FXRateSource), inv.FXRateTimestamp, nullString(inv.FXBaseCurrency), nullString(inv.FXTargetCurrency), nullString(inv.FXRateValue),
+		inv.InvoiceLanguageCode, inv.InvoiceLocaleCode, nullString(inv.TemplateVersionID), nullString(inv.LegalTextVersionID),
+		nullString(inv.TaxDecisionID), inv.IssueDate, inv.DueDate, inv.IssuedAt,
+		inv.ImmutableAfterStatus, inv.PolicyVersionID, inv.WorkflowID, inv.ApprovalID, inv.LedgerEntryID, inv.EvidenceID,
+		inv.CorrelationID, inv.CausationID, inv.TraceID, inv.Version, inv.CreatedBy, inv.UpdatedBy,
+	)
+	if err != nil {
+		return fmt.Errorf("postgres.CreateInvoice: %w", err)
+	}
+	return nil
+}
+
+func (r *invoiceRepository) UpdateInvoice(ctx context.Context, inv *billing.Invoice) error {
+	queryer := GetQueryer(ctx, r.pool)
+	res, err := queryer.Exec(ctx, `
+		UPDATE billing.invoices
+		SET
+			status = $3,
+			subtotal_minor_units = $4,
+			tax_amount_minor_units = $5,
+			total_minor_units = $6,
+			tax_decision_id = $7,
+			approval_id = $8,
+			ledger_entry_id = $9,
+			evidence_id = $10,
+			causation_id = $11,
+			issued_at = $12,
+			version = version + 1,
+			updated_at = NOW()
+		WHERE tenant_id = $1 AND invoice_id = $2 AND version = $13
+	`,
+		inv.TenantID, inv.InvoiceID, inv.Status,
+		inv.SubtotalMinorUnits, inv.TaxAmountMinorUnits, inv.TotalMinorUnits,
+		nullString(inv.TaxDecisionID), inv.ApprovalID, inv.LedgerEntryID, inv.EvidenceID,
+		inv.CausationID, inv.IssuedAt, inv.Version,
+	)
+	if err != nil {
+		return fmt.Errorf("postgres.UpdateInvoice: %w", err)
+	}
+	if res.RowsAffected() == 0 {
+		return billing.ErrVersionConflict
+	}
+	return nil
+}
+
+func (r *invoiceRepository) GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error) {
+	queryer := GetQueryer(ctx, r.pool)
+	row := queryer.QueryRow(ctx, `
+		SELECT
+			invoice_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
+			bill_cycle_id, account_id, customer_id, invoice_number, status,
+			subtotal_minor_units, tax_amount_minor_units, total_minor_units, currency_code, rounding_policy_id,
+			fx_rate_id, fx_rate_source, fx_rate_timestamp, fx_base_currency, fx_target_currency, fx_rate_value,
+			invoice_language_code, invoice_locale_code, template_version_id, legal_text_version_id,
+			tax_decision_id, issue_date, due_date, issued_at,
+			immutable_after_status, policy_version_id, workflow_id, approval_id, ledger_entry_id, evidence_id,
+			correlation_id, causation_id, trace_id, version, created_by, updated_by, created_at, updated_at
+		FROM billing.invoices
+		WHERE tenant_id = $1 AND invoice_id = $2
+	`, tenantID, invoiceID)
+
+	var inv billing.Invoice
+	var bCycleID, fxRateID, fxRateSource, fxBase, fxTarget, fxValue sql.NullString
+	var tVersion, lVersion, taxDecID sql.NullString
+	var fxRateTimestamp *time.Time
+
+	err := row.Scan(
+		&inv.InvoiceID, &inv.TenantID, &inv.BrandID, &inv.DataResidencyRegion, &inv.JurisdictionCode,
+		&bCycleID, &inv.AccountID, &inv.CustomerID, &inv.InvoiceNumber, &inv.Status,
+		&inv.SubtotalMinorUnits, &inv.TaxAmountMinorUnits, &inv.TotalMinorUnits, &inv.CurrencyCode, &inv.RoundingPolicyID,
+		&fxRateID, &fxRateSource, &fxRateTimestamp, &fxBase, &fxTarget, &fxValue,
+		&inv.InvoiceLanguageCode, &inv.InvoiceLocaleCode, &tVersion, &lVersion,
+		&taxDecID, &inv.IssueDate, &inv.DueDate, &inv.IssuedAt,
+		&inv.ImmutableAfterStatus, &inv.PolicyVersionID, &inv.WorkflowID, &inv.ApprovalID, &inv.LedgerEntryID, &inv.EvidenceID,
+		&inv.CorrelationID, &inv.CausationID, &inv.TraceID, &inv.Version, &inv.CreatedBy, &inv.UpdatedBy, &inv.CreatedAt, &inv.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || err.Error() == "no rows in result set" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("postgres.GetInvoice: %w", err)
+	}
+
+	inv.BillCycleID = bCycleID.String
+	inv.FXRateID = fxRateID.String
+	inv.FXRateSource = fxRateSource.String
+	inv.FXRateTimestamp = fxRateTimestamp
+	inv.FXBaseCurrency = fxBase.String
+	inv.FXTargetCurrency = fxTarget.String
+	inv.FXRateValue = fxValue.String
+	inv.TemplateVersionID = tVersion.String
+	inv.LegalTextVersionID = lVersion.String
+	inv.TaxDecisionID = taxDecID.String
+
+	return &inv, nil
+}
+
+func (r *invoiceRepository) CreateInvoiceLineItem(ctx context.Context, item *InvoiceLineItem) error {
+	queryer := GetQueryer(ctx, r.pool)
+	_, err := queryer.Exec(ctx, `
+		INSERT INTO billing.invoice_line_items (
+			line_item_id, invoice_id, tenant_id, data_residency_region,
+			rated_charge_id, product_id, catalog_version_id, line_description,
+			usage_type, quantity, quantity_unit,
+			unit_amount_minor_units, line_amount_minor_units, tax_amount_minor_units, total_amount_minor_units,
+			currency_code, tax_category, tax_decision_id, sort_order, created_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW()
+		)
+	`,
+		item.LineItemID, item.InvoiceID, item.TenantID, item.DataResidencyRegion,
+		nullUUID(item.RatedChargeID), nullUUID(item.ProductID), item.CatalogVersionID, item.LineDescription,
+		nullString(item.UsageType), item.Quantity, item.QuantityUnit,
+		item.UnitAmountMinorUnits, item.LineAmountMinorUnits, item.TaxAmountMinorUnits, item.TotalAmountMinorUnits,
+		item.CurrencyCode, nullString(item.TaxCategory), nullString(item.TaxDecisionID), item.SortOrder,
+	)
+	if err != nil {
+		return fmt.Errorf("postgres.CreateInvoiceLineItem: %w", err)
+	}
+	return nil
+}
+
+func (r *invoiceRepository) GetInvoiceLineItems(ctx context.Context, invoiceID string) ([]*InvoiceLineItem, error) {
+	queryer := GetQueryer(ctx, r.pool)
+	rows, err := queryer.Query(ctx, `
+		SELECT
+			line_item_id, invoice_id, tenant_id, data_residency_region,
+			rated_charge_id, product_id, catalog_version_id, line_description,
+			usage_type, quantity, quantity_unit,
+			unit_amount_minor_units, line_amount_minor_units, tax_amount_minor_units, total_amount_minor_units,
+			currency_code, tax_category, tax_decision_id, sort_order, created_at
+		FROM billing.invoice_line_items
+		WHERE invoice_id = $1
+		ORDER BY sort_order ASC
+	`, invoiceID)
+	if err != nil {
+		return nil, fmt.Errorf("postgres.GetInvoiceLineItems: %w", err)
+	}
+	defer rows.Close()
+
+	var items []*InvoiceLineItem
+	for rows.Next() {
+		var item InvoiceLineItem
+		var rcID, pID, uType, tCat, tDecID sql.NullString
+		err := rows.Scan(
+			&item.LineItemID, &item.InvoiceID, &item.TenantID, &item.DataResidencyRegion,
+			&rcID, &pID, &item.CatalogVersionID, &item.LineDescription,
+			&uType, &item.Quantity, &item.QuantityUnit,
+			&item.UnitAmountMinorUnits, &item.LineAmountMinorUnits, &item.TaxAmountMinorUnits, &item.TotalAmountMinorUnits,
+			&item.CurrencyCode, &tCat, &tDecID, &item.SortOrder, &item.CreatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("postgres.scanLineItem: %w", err)
+		}
+		item.RatedChargeID = rcID.String
+		item.ProductID = pID.String
+		item.UsageType = uType.String
+		item.TaxCategory = tCat.String
+		item.TaxDecisionID = tDecID.String
+		items = append(items, &item)
+	}
+	return items, nil
+}
+
+func (r *invoiceRepository) CreateOutbox(ctx context.Context, aggregateType, aggregateID, eventType, payloadJSON, tenantID, brandID string) error {
+	queryer := GetQueryer(ctx, r.pool)
+	_, err := queryer.Exec(ctx, `
+		INSERT INTO billing.outbox (
+			aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id, created_at
+		) VALUES (
+			$1, $2, $3, $4, 'PENDING', $5, $6, NOW()
+		)
+	`,
+		aggregateType, aggregateID, eventType, payloadJSON, tenantID, brandID,
+	)
+	if err != nil {
+		return fmt.Errorf("postgres.CreateOutbox: %w", err)
+	}
+	return nil
+}
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+func nullString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func nullUUID(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
