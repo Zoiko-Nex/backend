@@ -1,0 +1,204 @@
+package billing
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
+)
+
+type BillingUsecase interface {
+	CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error)
+	AddLineItem(ctx context.Context, tenantID, invoiceID, productID, catalogVersionID, description, usageType, quantityUnit string, quantity float64, unitAmount, lineAmount, taxAmount, totalAmount int64) (*postgres.InvoiceLineItem, error)
+	IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error)
+	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, []*postgres.InvoiceLineItem, error)
+}
+
+type billingUsecase struct {
+	repo      postgres.InvoiceRepository
+	txManager postgres.TxManager
+}
+
+func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager) BillingUsecase {
+	return &billingUsecase{
+		repo:      repo,
+		txManager: txManager,
+	}
+}
+
+func (u *billingUsecase) CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error) {
+	var invoice *billing.Invoice
+
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		inv := &billing.Invoice{}
+		event, err := inv.Create(
+			uuid.NewString(), tenantID, brandID, billCycleID, accountID, customerID,
+			invoiceNumber, currencyCode, roundingPolicyID, "en", "en-US",
+			"us-east-1", "US", "workflow-default", "causation-default", "correlation-default", "trace-default", "billing-invoice", "system",
+			issueDate, dueDate,
+		)
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.CreateInvoice(ctx, inv); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.CreateOutbox(ctx, "Invoice", inv.InvoiceID, event.EventType, string(payload), tenantID, brandID); err != nil {
+			return err
+		}
+
+		invoice = inv
+		return nil
+	})
+
+	return invoice, err
+}
+
+func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, productID, catalogVersionID, description, usageType, quantityUnit string, quantity float64, unitAmount, lineAmount, taxAmount, totalAmount int64) (*postgres.InvoiceLineItem, error) {
+	var createdItem *postgres.InvoiceLineItem
+
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		inv, err := u.repo.GetInvoice(ctx, tenantID, invoiceID)
+		if err != nil {
+			return err
+		}
+		if inv == nil {
+			return errors.New("invoice not found")
+		}
+
+		// Enforce draft constraint
+		if err := inv.GuardImmutableFields(); err != nil {
+			return err
+		}
+
+		// Calculate new totals
+		newSubtotal := inv.SubtotalMinorUnits + lineAmount
+		newTax := inv.TaxAmountMinorUnits + taxAmount
+		newTotal := inv.TotalMinorUnits + totalAmount
+
+		event, err := inv.SetAmounts(newSubtotal, newTax, newTotal, inv.CurrencyCode, inv.RoundingPolicyID, inv.TaxDecisionID, "causation-add-line", "system")
+		if err != nil {
+			return err
+		}
+
+		// Create line item
+		existingItems, err := u.repo.GetInvoiceLineItems(ctx, invoiceID)
+		if err != nil {
+			return err
+		}
+
+		item := &postgres.InvoiceLineItem{
+			LineItemID:            uuid.NewString(),
+			InvoiceID:             invoiceID,
+			TenantID:              tenantID,
+			DataResidencyRegion:   "us-east-1",
+			ProductID:             productID,
+			CatalogVersionID:      catalogVersionID,
+			LineDescription:       description,
+			UsageType:             usageType,
+			Quantity:              quantity,
+			QuantityUnit:          quantityUnit,
+			UnitAmountMinorUnits:  unitAmount,
+			LineAmountMinorUnits:  lineAmount,
+			TaxAmountMinorUnits:   taxAmount,
+			TotalAmountMinorUnits: totalAmount,
+			CurrencyCode:          inv.CurrencyCode,
+			SortOrder:             len(existingItems) + 1,
+		}
+
+		if err := u.repo.CreateInvoiceLineItem(ctx, item); err != nil {
+			return err
+		}
+
+		if err := u.repo.UpdateInvoice(ctx, inv); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.CreateOutbox(ctx, "Invoice", inv.InvoiceID, event.EventType, string(payload), tenantID, inv.BrandID); err != nil {
+			return err
+		}
+
+		createdItem = item
+		return nil
+	})
+
+	return createdItem, err
+}
+
+func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error) {
+	var invoice *billing.Invoice
+
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		inv, err := u.repo.GetInvoice(ctx, tenantID, invoiceID)
+		if err != nil {
+			return err
+		}
+		if inv == nil {
+			return errors.New("invoice not found")
+		}
+
+		if inv.Status == billing.StatusDraft {
+			_, err = inv.SubmitForApproval("app-default", "causation-submit", "system")
+			if err != nil {
+				return err
+			}
+		}
+
+		event, err := inv.Issue("ledger-default-entry", evidenceID, "causation-issue", "system", time.Now().UTC())
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.UpdateInvoice(ctx, inv); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.CreateOutbox(ctx, "Invoice", inv.InvoiceID, event.EventType, string(payload), tenantID, inv.BrandID); err != nil {
+			return err
+		}
+
+		invoice = inv
+		return nil
+	})
+
+	return invoice, err
+}
+
+func (u *billingUsecase) GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, []*postgres.InvoiceLineItem, error) {
+	inv, err := u.repo.GetInvoice(ctx, tenantID, invoiceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if inv == nil {
+		return nil, nil, errors.New("invoice not found")
+	}
+
+	items, err := u.repo.GetInvoiceLineItems(ctx, invoiceID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return inv, items, nil
+}
