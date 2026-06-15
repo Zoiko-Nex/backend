@@ -1,0 +1,550 @@
+package http
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	fraudcaseUC "zoikonex/fraud-risk/internal/usecase/fraudcase"
+	fraudruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
+	risksignalUC "zoikonex/fraud-risk/internal/usecase/risksignal"
+)
+
+// HTTPHandler aggregates all fraud-risk REST endpoint handlers.
+type HTTPHandler struct {
+	logger         *slog.Logger
+	caseUsecase    fraudcaseUC.FraudCaseUsecase
+	signalUsecase  risksignalUC.RiskSignalUsecase
+	ruleUsecase    fraudruleUC.FraudRuleUsecase
+}
+
+func NewHTTPHandler(
+	logger *slog.Logger,
+	caseUsecase fraudcaseUC.FraudCaseUsecase,
+	signalUsecase risksignalUC.RiskSignalUsecase,
+	ruleUsecase fraudruleUC.FraudRuleUsecase,
+) *HTTPHandler {
+	return &HTTPHandler{
+		logger:        logger,
+		caseUsecase:   caseUsecase,
+		signalUsecase: signalUsecase,
+		ruleUsecase:   ruleUsecase,
+	}
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// FRAUD CASE HANDLERS
+// ═══════════════════════════════════════════════════════════════════════════
+
+// POST /v1/fraud-cases
+func (h *HTTPHandler) OpenCase(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	brandID := getBrandIDFromCtx(r.Context())
+
+	var req struct {
+		CaseType     string `json:"case_type"`
+		Description  string `json:"description"`
+		RiskScore    int    `json:"risk_score"`
+		CustomerID   string `json:"customer_id"`
+		SubscriberID string `json:"subscriber_id"`
+		AccountID    string `json:"account_id"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	fc, err := h.caseUsecase.OpenCase(r.Context(), tenantID, brandID, req.CaseType, req.Description, req.RiskScore, req.CustomerID, req.SubscriberID, req.AccountID)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, fc)
+}
+
+// GET /v1/fraud-cases/{id}
+func (h *HTTPHandler) GetCase(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	caseID := r.PathValue("id")
+
+	if caseID == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "case ID is required", false)
+		return
+	}
+
+	fc, err := h.caseUsecase.GetCase(r.Context(), tenantID, caseID)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, fc)
+}
+
+// GET /v1/fraud-cases
+func (h *HTTPHandler) ListCases(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+
+	status := r.URL.Query().Get("status")
+	caseType := r.URL.Query().Get("case_type")
+	riskLevel := r.URL.Query().Get("risk_level")
+	cursor := r.URL.Query().Get("cursor")
+	limit := parseIntParam(r.URL.Query().Get("page_size"), 50)
+
+	cases, nextCursor, err := h.caseUsecase.ListCases(r.Context(), tenantID, status, caseType, riskLevel, limit, cursor)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data":        cases,
+		"next_cursor": nextCursor,
+	})
+}
+
+// GET /v1/fraud-cases/dashboard
+func (h *HTTPHandler) GetDashboard(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+
+	counts, err := h.caseUsecase.GetDashboard(r.Context(), tenantID)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status_counts": counts,
+	})
+}
+
+// POST /v1/fraud-cases/{id}/investigate
+func (h *HTTPHandler) InvestigateCase(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	caseID := r.PathValue("id")
+
+	var req struct {
+		AssignedTo string `json:"assigned_to"`
+		UpdatedBy  string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.caseUsecase.InvestigateCase(r.Context(), tenantID, caseID, req.AssignedTo, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "INVESTIGATING"})
+}
+
+// POST /v1/fraud-cases/{id}/escalate
+func (h *HTTPHandler) EscalateCase(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	caseID := r.PathValue("id")
+
+	var req struct {
+		Reason    string `json:"reason"`
+		UpdatedBy string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.caseUsecase.EscalateCase(r.Context(), tenantID, caseID, req.Reason, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ESCALATED"})
+}
+
+// POST /v1/fraud-cases/{id}/resolve
+func (h *HTTPHandler) ResolveCase(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	caseID := r.PathValue("id")
+
+	var req struct {
+		ResolutionNotes   string `json:"resolution_notes"`
+		RecommendedAction string `json:"recommended_action"` // AI recommendation only
+		UpdatedBy         string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.caseUsecase.ResolveCase(r.Context(), tenantID, caseID, req.ResolutionNotes, req.RecommendedAction, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "RESOLVED"})
+}
+
+// POST /v1/fraud-cases/{id}/false-positive
+func (h *HTTPHandler) MarkFalsePositive(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	caseID := r.PathValue("id")
+
+	var req struct {
+		Reason    string `json:"reason"`
+		UpdatedBy string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.caseUsecase.MarkFalsePositive(r.Context(), tenantID, caseID, req.Reason, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "FALSE_POSITIVE"})
+}
+
+// POST /v1/fraud-cases/{id}/close
+func (h *HTTPHandler) CloseCase(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	caseID := r.PathValue("id")
+
+	var req struct {
+		UpdatedBy string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.caseUsecase.CloseCase(r.Context(), tenantID, caseID, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "CLOSED"})
+}
+
+// PATCH /v1/fraud-cases/{id}/risk-score
+func (h *HTTPHandler) UpdateRiskScore(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	caseID := r.PathValue("id")
+
+	var req struct {
+		RiskScore int    `json:"risk_score"`
+		UpdatedBy string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.caseUsecase.UpdateRiskScore(r.Context(), tenantID, caseID, req.RiskScore, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// RISK SIGNAL HANDLERS
+// ═══════════════════════════════════════════════════════════════════════════
+
+// POST /v1/risk-signals
+func (h *HTTPHandler) IngestSignal(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+
+	var req struct {
+		FraudCaseID      string  `json:"fraud_case_id"`
+		SignalSource     string  `json:"signal_source"`
+		SignalType       string  `json:"signal_type"`
+		SignalScore      int     `json:"signal_score"`
+		RawSignal        string  `json:"raw_signal"` // JSONB payload
+		ModelID          string  `json:"model_id"`
+		ModelVersion     string  `json:"model_version"`
+		ModelConfidence  float64 `json:"model_confidence"`
+		ModelExplanation string  `json:"model_explanation"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	signal, err := h.signalUsecase.IngestSignal(
+		r.Context(), tenantID, req.FraudCaseID,
+		req.SignalSource, req.SignalType, req.SignalScore, req.RawSignal,
+		req.ModelID, req.ModelVersion, req.ModelConfidence, req.ModelExplanation,
+	)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, signal)
+}
+
+// GET /v1/risk-signals
+func (h *HTTPHandler) ListSignals(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	cursor := r.URL.Query().Get("cursor")
+	limit := parseIntParam(r.URL.Query().Get("page_size"), 50)
+
+	signals, nextCursor, err := h.signalUsecase.ListByTenant(r.Context(), tenantID, limit, cursor)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data":        signals,
+		"next_cursor": nextCursor,
+	})
+}
+
+// GET /v1/fraud-cases/{id}/signals
+func (h *HTTPHandler) ListSignalsByCase(w http.ResponseWriter, r *http.Request) {
+	caseID := r.PathValue("id")
+	limit := parseIntParam(r.URL.Query().Get("page_size"), 50)
+
+	signals, err := h.signalUsecase.ListByCaseID(r.Context(), caseID, limit)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data": signals,
+	})
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// FRAUD RULE HANDLERS
+// ═══════════════════════════════════════════════════════════════════════════
+
+// POST /v1/fraud-rules
+func (h *HTTPHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	brandID := getBrandIDFromCtx(r.Context())
+
+	var req struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		RuleType    string `json:"rule_type"`
+		ConfigJSON  string `json:"config_json"`
+		OutputType  string `json:"output_type"`
+		OutputScore int    `json:"output_score"`
+		CreatedBy   string `json:"created_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	rule, err := h.ruleUsecase.CreateRule(
+		r.Context(), tenantID, brandID,
+		req.Name, req.Description, req.RuleType, req.ConfigJSON,
+		req.OutputType, req.OutputScore, req.CreatedBy,
+	)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, rule)
+}
+
+// GET /v1/fraud-rules/{id}
+func (h *HTTPHandler) GetRule(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	ruleID := r.PathValue("id")
+
+	rule, err := h.ruleUsecase.GetRule(r.Context(), tenantID, ruleID)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, rule)
+}
+
+// GET /v1/fraud-rules
+func (h *HTTPHandler) ListRules(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	cursor := r.URL.Query().Get("cursor")
+	limit := parseIntParam(r.URL.Query().Get("page_size"), 50)
+
+	rules, nextCursor, err := h.ruleUsecase.ListRules(r.Context(), tenantID, limit, cursor)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data":        rules,
+		"next_cursor": nextCursor,
+	})
+}
+
+// GET /v1/fraud-rules/active
+func (h *HTTPHandler) ListActiveRules(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+
+	rules, err := h.ruleUsecase.ListActiveRules(r.Context(), tenantID)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data": rules,
+	})
+}
+
+// PUT /v1/fraud-rules/{id}
+func (h *HTTPHandler) UpdateRuleConfig(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	ruleID := r.PathValue("id")
+
+	var req struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		ConfigJSON  string `json:"config_json"`
+		OutputType  string `json:"output_type"`
+		OutputScore int    `json:"output_score"`
+		UpdatedBy   string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.ruleUsecase.UpdateRuleConfig(r.Context(), tenantID, ruleID, req.Name, req.Description, req.ConfigJSON, req.OutputType, req.OutputScore, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
+}
+
+// POST /v1/fraud-rules/{id}/activate
+func (h *HTTPHandler) ActivateRule(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	ruleID := r.PathValue("id")
+
+	var req struct {
+		UpdatedBy string `json:"updated_by"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	if err := h.ruleUsecase.ActivateRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ACTIVE"})
+}
+
+// POST /v1/fraud-rules/{id}/disable
+func (h *HTTPHandler) DisableRule(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	ruleID := r.PathValue("id")
+
+	var req struct {
+		UpdatedBy string `json:"updated_by"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	if err := h.ruleUsecase.DisableRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "DISABLED"})
+}
+
+// POST /v1/fraud-rules/{id}/archive
+func (h *HTTPHandler) ArchiveRule(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	ruleID := r.PathValue("id")
+
+	var req struct {
+		UpdatedBy string `json:"updated_by"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	if err := h.ruleUsecase.ArchiveRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ARCHIVED"})
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SHARED RESPONSE HELPERS
+// ═══════════════════════════════════════════════════════════════════════════
+
+// writeJSON writes a JSON response with the given status code.
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+// writeError writes a standardized error response per v2.3 spec §3.1.
+func writeError(w http.ResponseWriter, status int, code, message string, retryable bool) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"code":      code,
+		"message":   message,
+		"retryable": retryable,
+	})
+}
+
+// handleDomainError maps domain errors to appropriate HTTP status codes.
+func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
+	msg := err.Error()
+
+	switch msg {
+	case "fraud case not found", "fraud rule not found":
+		writeError(w, http.StatusNotFound, "NOT_FOUND", msg, false)
+	case "invalid fraud case state transition", "invalid fraud rule state transition",
+		"rule can only be edited when in DRAFT or DISABLED state":
+		writeError(w, http.StatusConflict, "STATE_CONFLICT", msg, false)
+	case "invalid fraud case type", "invalid fraud rule type",
+		"risk score must be between 0 and 100",
+		"tenant ID is required", "case type is required",
+		"signal source is required", "signal type is required",
+		"raw signal data is required", "rule name is required",
+		"rule configuration is required",
+		"AI model signals must include model_id, model_version, and model_confidence":
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", msg, false)
+	case "concurrency conflict: entity version mismatch":
+		writeError(w, http.StatusConflict, "CONCURRENCY_CONFLICT", msg, true)
+	case "operation not permitted on a deleted case":
+		writeError(w, http.StatusGone, "RESOURCE_DELETED", msg, false)
+	default:
+		h.logger.Error("unhandled domain error", slog.String("error", msg))
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "An internal error occurred", true)
+	}
+}
+
+// parseIntParam parses an integer query parameter with a default fallback.
+func parseIntParam(s string, defaultVal int) int {
+	if s == "" {
+		return defaultVal
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v <= 0 {
+		return defaultVal
+	}
+	return v
+}

@@ -1,0 +1,175 @@
+package http
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"zoikonex/fraud-risk/internal/repository/postgres"
+)
+
+type contextKey string
+
+const (
+	tenantIDCtxKey      contextKey = "tenant_id"
+	brandIDCtxKey       contextKey = "brand_id"
+	correlationIDCtxKey contextKey = "correlation_id"
+)
+
+// ─── Recovery Middleware ────────────────────────────────────────────────────
+
+func RecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if err := recover(); err != nil {
+					stack := debug.Stack()
+					logger.ErrorContext(r.Context(), "HTTP handler panic",
+						slog.String("method", r.Method),
+						slog.String("path", r.URL.Path),
+						slog.String("panic", fmt.Sprintf("%v", err)),
+						slog.String("stack", string(stack)),
+					)
+					http.Error(w, `{"code":"INTERNAL_ERROR","message":"internal server error","retryable":false}`, http.StatusInternalServerError)
+				}
+			}()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// ─── Logging Middleware ─────────────────────────────────────────────────────
+
+func LoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+			next.ServeHTTP(rw, r)
+			dur := time.Since(start)
+
+			attrs := []any{
+				slog.String("method", r.Method),
+				slog.String("path", r.URL.Path),
+				slog.Int("status", rw.statusCode),
+				slog.Duration("duration", dur),
+			}
+
+			if rw.statusCode >= 400 {
+				logger.WarnContext(r.Context(), "HTTP request completed", attrs...)
+			} else {
+				logger.InfoContext(r.Context(), "HTTP request completed", attrs...)
+			}
+		})
+	}
+}
+
+type responseWriter struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (rw *responseWriter) WriteHeader(code int) {
+	rw.statusCode = code
+	rw.ResponseWriter.WriteHeader(code)
+}
+
+// ─── Correlation ID Middleware ──────────────────────────────────────────────
+
+func CorrelationIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		correlationID := r.Header.Get("X-Correlation-Id")
+		if correlationID == "" {
+			correlationID = generateUUID()
+		}
+		w.Header().Set("X-Correlation-Id", correlationID)
+		ctx := context.WithValue(r.Context(), correlationIDCtxKey, correlationID)
+		ctx = context.WithValue(ctx, postgres.CorrelationIDKey, correlationID)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// ─── Tenant Context Middleware ──────────────────────────────────────────────
+
+func TenantContextMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenantID := r.Header.Get("X-Tenant-Id")
+		brandID := r.Header.Get("X-Brand-Id")
+
+		ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenantID)
+		ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
+		ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
+		ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
+
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// ─── Require Tenant ID Middleware ───────────────────────────────────────────
+
+func RequireTenantID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenantID := r.Header.Get("X-Tenant-Id")
+		if tenantID == "" {
+			writeError(w, http.StatusBadRequest, "MISSING_TENANT_ID", "X-Tenant-Id header is required", false)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ─── CORS Middleware ────────────────────────────────────────────────────────
+
+func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			allowed := false
+			for _, o := range allowedOrigins {
+				if o == "*" || strings.EqualFold(o, origin) {
+					allowed = true
+					break
+				}
+			}
+
+			if allowed {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+			}
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Tenant-Id, X-Brand-Id, X-Correlation-Id, Idempotency-Key")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+func generateUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func getTenantIDFromCtx(ctx context.Context) string {
+	v, _ := ctx.Value(tenantIDCtxKey).(string)
+	return v
+}
+
+func getBrandIDFromCtx(ctx context.Context) string {
+	v, _ := ctx.Value(brandIDCtxKey).(string)
+	return v
+}

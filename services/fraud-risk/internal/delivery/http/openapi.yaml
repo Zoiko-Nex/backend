@@ -1,0 +1,369 @@
+openapi: "3.0.3"
+info:
+  title: ZoikoNex Fraud & Risk Service
+  description: |
+    Domain 16 — Fraud & Risk microservice API.
+    Manages fraud cases, risk signals, and fraud detection rules.
+    
+    AI Governance: AI may score and recommend, but may NOT directly mutate
+    Class A records, invoices, payments, tax, KYC, or suspensions.
+    Every AI recommendation carries model_id, model_version, confidence,
+    explanation, and evidence_id.
+  version: "1.0.0"
+  contact:
+    name: ZoikoNex Backend Engineering
+servers:
+  - url: http://localhost:8081
+    description: Local development
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      tags: [System]
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: healthy }
+                  service: { type: string, example: fraud-risk }
+
+  /v1/fraud-cases:
+    post:
+      summary: Open a new fraud case
+      operationId: openCase
+      tags: [Fraud Cases]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - $ref: "#/components/parameters/CorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenCaseRequest"
+      responses:
+        "201":
+          description: Case created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FraudCase"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    get:
+      summary: List fraud cases
+      operationId: listCases
+      tags: [Fraud Cases]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - name: status
+          in: query
+          schema: { type: string, enum: [OPEN, INVESTIGATING, ESCALATED, RESOLVED, FALSE_POSITIVE, CLOSED] }
+        - name: case_type
+          in: query
+          schema: { type: string }
+        - name: risk_level
+          in: query
+          schema: { type: string, enum: [CRITICAL, HIGH, MEDIUM, LOW, CLEAR] }
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: page_size
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        "200":
+          description: Paginated list of cases
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FraudCase"
+                  next_cursor: { type: string }
+
+  /v1/fraud-cases/{id}:
+    get:
+      summary: Get a fraud case by ID
+      operationId: getCase
+      tags: [Fraud Cases]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Fraud case details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FraudCase"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/fraud-cases/{id}/investigate:
+    post:
+      summary: Transition case to INVESTIGATING
+      operationId: investigateCase
+      tags: [Fraud Cases]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                assigned_to: { type: string }
+                updated_by: { type: string }
+      responses:
+        "200":
+          description: Case transitioned
+        "409":
+          $ref: "#/components/responses/StateConflict"
+
+  /v1/fraud-cases/{id}/escalate:
+    post:
+      summary: Transition case to ESCALATED
+      operationId: escalateCase
+      tags: [Fraud Cases]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+                updated_by: { type: string }
+      responses:
+        "200":
+          description: Case escalated
+
+  /v1/fraud-cases/{id}/resolve:
+    post:
+      summary: Transition case to RESOLVED
+      operationId: resolveCase
+      tags: [Fraud Cases]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                resolution_notes: { type: string }
+                recommended_action: { type: string, description: "AI recommendation only" }
+                updated_by: { type: string }
+      responses:
+        "200":
+          description: Case resolved
+
+  /v1/risk-signals:
+    post:
+      summary: Ingest a risk signal
+      operationId: ingestSignal
+      tags: [Risk Signals]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngestSignalRequest"
+      responses:
+        "201":
+          description: Signal ingested
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RiskSignal"
+    get:
+      summary: List risk signals
+      operationId: listSignals
+      tags: [Risk Signals]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - name: cursor
+          in: query
+          schema: { type: string }
+        - name: page_size
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        "200":
+          description: Paginated list of signals
+
+  /v1/fraud-rules:
+    post:
+      summary: Create a fraud detection rule
+      operationId: createRule
+      tags: [Fraud Rules]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRuleRequest"
+      responses:
+        "201":
+          description: Rule created
+    get:
+      summary: List fraud rules
+      operationId: listRules
+      tags: [Fraud Rules]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+      responses:
+        "200":
+          description: Paginated list of rules
+
+  /v1/fraud-rules/{id}/activate:
+    post:
+      summary: Activate a fraud rule
+      operationId: activateRule
+      tags: [Fraud Rules]
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Rule activated
+        "409":
+          $ref: "#/components/responses/StateConflict"
+
+components:
+  parameters:
+    TenantId:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+
+  schemas:
+    OpenCaseRequest:
+      type: object
+      required: [case_type, risk_score]
+      properties:
+        case_type: { type: string, enum: [USAGE_ABUSE, IDENTITY_FRAUD, PAYMENT_FRAUD, ROAMING_FRAUD, INTERNAL, ACCOUNT_TAKEOVER, SIM_SWAP_FRAUD, SUBSCRIPTION_FRAUD] }
+        description: { type: string }
+        risk_score: { type: integer, minimum: 0, maximum: 100 }
+        customer_id: { type: string, format: uuid }
+        subscriber_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+
+    FraudCase:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        case_type: { type: string }
+        status: { type: string }
+        risk_score: { type: integer }
+        risk_level: { type: string }
+        priority: { type: string }
+        description: { type: string }
+        recommended_action: { type: string, description: "AI recommendation only" }
+        detected_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+
+    IngestSignalRequest:
+      type: object
+      required: [signal_source, signal_type, signal_score, raw_signal]
+      properties:
+        fraud_case_id: { type: string, format: uuid }
+        signal_source: { type: string, enum: [USAGE_ANOMALY, VELOCITY_CHECK, AI_MODEL, RULE_ENGINE, MANUAL, EXTERNAL_FEED, PAYMENT_PATTERN, SIM_SWAP_ALERT] }
+        signal_type: { type: string }
+        signal_score: { type: integer, minimum: 0, maximum: 100 }
+        raw_signal: { type: string, description: "JSONB payload" }
+        model_id: { type: string }
+        model_version: { type: string }
+        model_confidence: { type: number }
+        model_explanation: { type: string }
+
+    RiskSignal:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        fraud_case_id: { type: string, format: uuid }
+        signal_source: { type: string }
+        signal_type: { type: string }
+        signal_score: { type: integer }
+        model_id: { type: string }
+        model_version: { type: string }
+        model_confidence: { type: number }
+        detected_at: { type: string, format: date-time }
+
+    CreateRuleRequest:
+      type: object
+      required: [name, rule_type, config_json, output_score]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        rule_type: { type: string, enum: [VELOCITY, THRESHOLD, PATTERN, GEOFENCE, BLACKLIST] }
+        config_json: { type: string }
+        output_type: { type: string }
+        output_score: { type: integer, minimum: 0, maximum: 100 }
+        created_by: { type: string }
+
+  responses:
+    BadRequest:
+      description: Invalid input
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    StateConflict:
+      description: State transition not allowed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ErrorResponse:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        retryable: { type: boolean }
