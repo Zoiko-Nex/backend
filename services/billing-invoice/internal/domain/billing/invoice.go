@@ -94,6 +94,7 @@ type Invoice struct {
 	IssuedAt  *time.Time
 
 	// Class A fields
+	ImmutableAfterStatus string
 	PolicyVersionID string
 	WorkflowID      string
 	ApprovalID      string
@@ -228,6 +229,7 @@ func (inv *Invoice) Create(
 	inv.RoundingPolicyID = roundingPolicyID
 	inv.InvoiceLanguageCode = invoiceLanguageCode
 	inv.InvoiceLocaleCode = invoiceLocaleCode
+	inv.ImmutableAfterStatus = StatusIssued
 	inv.IssueDate = issueDate
 	inv.DueDate = dueDate
 	inv.DataResidencyRegion = dataResidencyRegion
