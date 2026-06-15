@@ -492,3 +492,36 @@ func AppendRatedCharge(
 
 	return rc, ev, nil
 }
+
+// BalanceAccount represents the prepaid balance aggregate.
+type BalanceAccount struct {
+	BalanceAccountID    string
+	TenantID            string
+	BrandID             string
+	DataResidencyRegion string
+	JurisdictionCode    string
+	SubscriberID        string
+	AccountID           string
+	CustomerID          string
+	ProductID           string
+
+	BalanceMinorUnits  int64
+	ReservedMinorUnits int64
+	CurrencyCode       string
+
+	AllowanceType      string
+	AllowanceTotal     int64
+	AllowanceUsed      int64
+	AllowanceReserved  int64
+
+	Status string
+
+	Version   int
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+func (ba *BalanceAccount) AvailableMinorUnits() int64 {
+	return ba.BalanceMinorUnits - ba.ReservedMinorUnits
+}
+
