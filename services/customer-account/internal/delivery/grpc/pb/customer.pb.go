@@ -9,14 +9,16 @@ import (
 
 // ─── Party ────────────────────────────────────────────────────────────────────
 
+// CreatePartyRequest — ZN-ADR-013: raw PII (name/DOB) is NEVER accepted here.
+// The caller stores PII in the identity-tenancy PII vault first and passes the
+// resulting opaque pii_token. DataResidencyRegion is mandatory (ZN-ADR-007).
 type CreatePartyRequest struct {
-	TenantId   string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	BrandId    string `protobuf:"bytes,2,opt,name=brand_id,json=brandId,proto3" json:"brand_id,omitempty"`
-	PartyType  string `protobuf:"bytes,3,opt,name=party_type,json=partyType,proto3" json:"party_type,omitempty"`
-	FirstName  string `protobuf:"bytes,4,opt,name=first_name,json=firstName,proto3" json:"first_name,omitempty"`
-	MiddleName string `protobuf:"bytes,5,opt,name=middle_name,json=middleName,proto3" json:"middle_name,omitempty"`
-	LastName   string `protobuf:"bytes,6,opt,name=last_name,json=lastName,proto3" json:"last_name,omitempty"`
-	LegalName  string `protobuf:"bytes,7,opt,name=legal_name,json=legalName,proto3" json:"legal_name,omitempty"`
+	TenantId            string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	BrandId             string `protobuf:"bytes,2,opt,name=brand_id,json=brandId,proto3" json:"brand_id,omitempty"`
+	PartyType           string `protobuf:"bytes,3,opt,name=party_type,json=partyType,proto3" json:"party_type,omitempty"`
+	PiiToken            string `protobuf:"bytes,4,opt,name=pii_token,json=piiToken,proto3" json:"pii_token,omitempty"`
+	DataResidencyRegion string `protobuf:"bytes,5,opt,name=data_residency_region,json=dataResidencyRegion,proto3" json:"data_residency_region,omitempty"`
+	JurisdictionCode    string `protobuf:"bytes,6,opt,name=jurisdiction_code,json=jurisdictionCode,proto3" json:"jurisdiction_code,omitempty"`
 }
 
 type CreatePartyResponse struct {
@@ -30,24 +32,23 @@ type GetPartyRequest struct {
 	PartyId  string `protobuf:"bytes,2,opt,name=party_id,json=partyId,proto3" json:"party_id,omitempty"`
 }
 
+// GetPartyResponse — returns only the vault reference, never raw PII.
+// To read names/DOB, the caller resolves pii_token against the PII vault.
 type GetPartyResponse struct {
-	PartyId    string `protobuf:"bytes,1,opt,name=party_id,json=partyId,proto3" json:"party_id,omitempty"`
-	TenantId   string `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	BrandId    string `protobuf:"bytes,3,opt,name=brand_id,json=brandId,proto3" json:"brand_id,omitempty"`
-	PartyType  string `protobuf:"bytes,4,opt,name=party_type,json=partyType,proto3" json:"party_type,omitempty"`
-	FirstName  string `protobuf:"bytes,5,opt,name=first_name,json=firstName,proto3" json:"first_name,omitempty"`
-	LastName   string `protobuf:"bytes,6,opt,name=last_name,json=lastName,proto3" json:"last_name,omitempty"`
-	LegalName  string `protobuf:"bytes,7,opt,name=legal_name,json=legalName,proto3" json:"legal_name,omitempty"`
-	Status     string `protobuf:"bytes,8,opt,name=status,proto3" json:"status,omitempty"`
+	PartyId   string `protobuf:"bytes,1,opt,name=party_id,json=partyId,proto3" json:"party_id,omitempty"`
+	TenantId  string `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	BrandId   string `protobuf:"bytes,3,opt,name=brand_id,json=brandId,proto3" json:"brand_id,omitempty"`
+	PartyType string `protobuf:"bytes,4,opt,name=party_type,json=partyType,proto3" json:"party_type,omitempty"`
+	PiiToken  string `protobuf:"bytes,5,opt,name=pii_token,json=piiToken,proto3" json:"pii_token,omitempty"`
+	Status    string `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
 }
 
+// UpdatePartyRequest — the only mutable reference is the pii_token (when the
+// vault re-keys or the subject updates their PII). Raw PII is never passed.
 type UpdatePartyRequest struct {
-	TenantId   string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	PartyId    string `protobuf:"bytes,2,opt,name=party_id,json=partyId,proto3" json:"party_id,omitempty"`
-	FirstName  string `protobuf:"bytes,3,opt,name=first_name,json=firstName,proto3" json:"first_name,omitempty"`
-	MiddleName string `protobuf:"bytes,4,opt,name=middle_name,json=middleName,proto3" json:"middle_name,omitempty"`
-	LastName   string `protobuf:"bytes,5,opt,name=last_name,json=lastName,proto3" json:"last_name,omitempty"`
-	LegalName  string `protobuf:"bytes,6,opt,name=legal_name,json=legalName,proto3" json:"legal_name,omitempty"`
+	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	PartyId  string `protobuf:"bytes,2,opt,name=party_id,json=partyId,proto3" json:"party_id,omitempty"`
+	PiiToken string `protobuf:"bytes,3,opt,name=pii_token,json=piiToken,proto3" json:"pii_token,omitempty"`
 }
 
 type UpdatePartyResponse struct {
@@ -217,8 +218,11 @@ type CreateAccountRequest struct {
 	AccountNumber   string  `protobuf:"bytes,4,opt,name=account_number,json=accountNumber,proto3" json:"account_number,omitempty"`
 	AccountType     string  `protobuf:"bytes,5,opt,name=account_type,json=accountType,proto3" json:"account_type,omitempty"`
 	CurrencyCode    string  `protobuf:"bytes,6,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
-	CreditLimit     float64 `protobuf:"fixed64,7,opt,name=credit_limit,json=creditLimit,proto3" json:"credit_limit,omitempty"`
-	ParentAccountId string  `protobuf:"bytes,8,opt,name=parent_account_id,json=parentAccountId,proto3" json:"parent_account_id,omitempty"`
+	// ZN-ADR-011: credit limit in integer minor units (e.g. 100000 = $1000.00),
+	// paired with a currency code. NEVER a float.
+	CreditLimitMinorUnits   int64  `protobuf:"varint,7,opt,name=credit_limit_minor_units,json=creditLimitMinorUnits,proto3" json:"credit_limit_minor_units,omitempty"`
+	CreditLimitCurrencyCode string `protobuf:"bytes,8,opt,name=credit_limit_currency_code,json=creditLimitCurrencyCode,proto3" json:"credit_limit_currency_code,omitempty"`
+	ParentAccountId         string `protobuf:"bytes,9,opt,name=parent_account_id,json=parentAccountId,proto3" json:"parent_account_id,omitempty"`
 }
 
 type CreateAccountResponse struct {
@@ -239,8 +243,10 @@ type GetAccountResponse struct {
 	AccountNumber   string `protobuf:"bytes,3,opt,name=account_number,json=accountNumber,proto3" json:"account_number,omitempty"`
 	AccountType     string `protobuf:"bytes,4,opt,name=account_type,json=accountType,proto3" json:"account_type,omitempty"`
 	CurrencyCode    string `protobuf:"bytes,5,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
-	AccountStatus   string `protobuf:"bytes,6,opt,name=account_status,json=accountStatus,proto3" json:"account_status,omitempty"`
-	ParentAccountId string `protobuf:"bytes,7,opt,name=parent_account_id,json=parentAccountId,proto3" json:"parent_account_id,omitempty"`
+	AccountStatus           string `protobuf:"bytes,6,opt,name=account_status,json=accountStatus,proto3" json:"account_status,omitempty"`
+	ParentAccountId         string `protobuf:"bytes,7,opt,name=parent_account_id,json=parentAccountId,proto3" json:"parent_account_id,omitempty"`
+	CreditLimitMinorUnits   int64  `protobuf:"varint,8,opt,name=credit_limit_minor_units,json=creditLimitMinorUnits,proto3" json:"credit_limit_minor_units,omitempty"`
+	CreditLimitCurrencyCode string `protobuf:"bytes,9,opt,name=credit_limit_currency_code,json=creditLimitCurrencyCode,proto3" json:"credit_limit_currency_code,omitempty"`
 }
 
 type UpdateAccountRequest struct {

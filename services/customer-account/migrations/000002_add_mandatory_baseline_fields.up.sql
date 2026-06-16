@@ -140,4 +140,8 @@ ALTER TABLE customer.outbox
     ADD COLUMN IF NOT EXISTS tenant_id      UUID,
     ADD COLUMN IF NOT EXISTS brand_id       UUID;
 
-CONSTRAINT customer_outbox_chk_retry_count CHECK (retry_count >= 0);
+-- retry_count must never be negative (ZN-ADR-010 dead-letter accounting).
+ALTER TABLE customer.outbox
+    DROP CONSTRAINT IF EXISTS customer_outbox_chk_retry_count;
+ALTER TABLE customer.outbox
+    ADD CONSTRAINT customer_outbox_chk_retry_count CHECK (retry_count >= 0);

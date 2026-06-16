@@ -10,13 +10,32 @@ import (
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 
+// CreateCustomerInput carries everything needed to create a Customer in DRAFT.
+type CreateCustomerInput struct {
+	ID           string
+	PartyID      string
+	TenantID     string
+	BrandID      string
+	CustomerType string
+	Segment      string
+
+	DataResidencyRegion string
+	JurisdictionCode    string
+
+	CausationID   string
+	CorrelationID string
+	TraceID       string
+	SourceSystem  string
+	CreatedBy     string
+}
+
 type CustomerUsecase interface {
-	CreateCustomer(ctx context.Context, id, partyID, tenantID, brandID, customerType, segment, traceID, correlationID string) (*customer.Customer, error)
+	CreateCustomer(ctx context.Context, in CreateCustomerInput) (*customer.Customer, error)
 	GetCustomer(ctx context.Context, tenantID, customerID string) (*customer.Customer, error)
-	SubmitForKYC(ctx context.Context, tenantID, customerID string) error
-	ActivateCustomer(ctx context.Context, tenantID, customerID string) error
-	SuspendCustomer(ctx context.Context, tenantID, customerID, reason string) error
-	TerminateCustomer(ctx context.Context, tenantID, customerID, reason string) error
+	SubmitForKYC(ctx context.Context, tenantID, customerID, causationID, updatedBy string) error
+	ActivateCustomer(ctx context.Context, tenantID, customerID, evidenceID, causationID, updatedBy string) error
+	SuspendCustomer(ctx context.Context, tenantID, customerID, reason, causationID, updatedBy string) error
+	TerminateCustomer(ctx context.Context, tenantID, customerID, reason, evidenceID, causationID, updatedBy string) error
 }
 
 type customerUsecase struct {
@@ -29,30 +48,24 @@ func NewCustomerUsecase(repo customer.CustomerRepository, outboxRepo outbox.Outb
 	return &customerUsecase{repo: repo, outboxRepo: outboxRepo, txManager: txManager}
 }
 
-func (u *customerUsecase) CreateCustomer(ctx context.Context, id, partyID, tenantID, brandID, customerType, segment, traceID, correlationID string) (*customer.Customer, error) {
+func (u *customerUsecase) CreateCustomer(ctx context.Context, in CreateCustomerInput) (*customer.Customer, error) {
 	var created *customer.Customer
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		c := &customer.Customer{}
-		event, err := c.Create(id, partyID, tenantID, brandID, customerType, segment, traceID, correlationID)
+		event, err := c.Create(
+			in.ID, in.PartyID, in.TenantID, in.BrandID, in.CustomerType, in.Segment,
+			in.DataResidencyRegion, in.JurisdictionCode,
+			in.CausationID, in.CorrelationID, in.TraceID, in.SourceSystem, in.CreatedBy,
+		)
 		if err != nil {
 			return err
 		}
-
 		if err := u.repo.Create(ctx, c); err != nil {
 			return err
 		}
-
-		payload, _ := json.Marshal(event)
-		if err := u.outboxRepo.Create(ctx, &outbox.Outbox{
-			AggregateType: "Customer",
-			AggregateID:   c.CustomerID,
-			EventType:     event.EventType,
-			PayloadJSON:   string(payload),
-			Status:        "PENDING",
-		}); err != nil {
+		if err := u.publish(ctx, c.CustomerID, event); err != nil {
 			return err
 		}
-
 		created = c
 		return nil
 	})
@@ -70,70 +83,31 @@ func (u *customerUsecase) GetCustomer(ctx context.Context, tenantID, customerID 
 	return c, nil
 }
 
-func (u *customerUsecase) SubmitForKYC(ctx context.Context, tenantID, customerID string) error {
-	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		c, err := u.repo.GetByID(ctx, tenantID, customerID)
-		if err != nil {
-			return err
-		}
-		if c == nil {
-			return errors.New("customer not found")
-		}
-		event, err := c.SubmitForKYC()
-		if err != nil {
-			return err
-		}
-		if err := u.repo.Update(ctx, c); err != nil {
-			return err
-		}
-		payload, _ := json.Marshal(event)
-		return u.outboxRepo.Create(ctx, &outbox.Outbox{AggregateType: "Customer", AggregateID: c.CustomerID, EventType: event.EventType, PayloadJSON: string(payload), Status: "PENDING"})
+func (u *customerUsecase) SubmitForKYC(ctx context.Context, tenantID, customerID, causationID, updatedBy string) error {
+	return u.mutate(ctx, tenantID, customerID, func(c *customer.Customer) (*customer.CustomerEvent, error) {
+		return c.SubmitForKYC(causationID, updatedBy)
 	})
 }
 
-func (u *customerUsecase) ActivateCustomer(ctx context.Context, tenantID, customerID string) error {
-	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		c, err := u.repo.GetByID(ctx, tenantID, customerID)
-		if err != nil {
-			return err
-		}
-		if c == nil {
-			return errors.New("customer not found")
-		}
-		event, err := c.Activate()
-		if err != nil {
-			return err
-		}
-		if err := u.repo.Update(ctx, c); err != nil {
-			return err
-		}
-		payload, _ := json.Marshal(event)
-		return u.outboxRepo.Create(ctx, &outbox.Outbox{AggregateType: "Customer", AggregateID: c.CustomerID, EventType: event.EventType, PayloadJSON: string(payload), Status: "PENDING"})
+func (u *customerUsecase) ActivateCustomer(ctx context.Context, tenantID, customerID, evidenceID, causationID, updatedBy string) error {
+	return u.mutate(ctx, tenantID, customerID, func(c *customer.Customer) (*customer.CustomerEvent, error) {
+		return c.Activate(causationID, evidenceID, updatedBy)
 	})
 }
 
-func (u *customerUsecase) SuspendCustomer(ctx context.Context, tenantID, customerID, reason string) error {
-	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		c, err := u.repo.GetByID(ctx, tenantID, customerID)
-		if err != nil {
-			return err
-		}
-		if c == nil {
-			return errors.New("customer not found")
-		}
-		event, err := c.Suspend(reason)
-		if err != nil {
-			return err
-		}
-		if err := u.repo.Update(ctx, c); err != nil {
-			return err
-		}
-		payload, _ := json.Marshal(event)
-		return u.outboxRepo.Create(ctx, &outbox.Outbox{AggregateType: "Customer", AggregateID: c.CustomerID, EventType: event.EventType, PayloadJSON: string(payload), Status: "PENDING"})
+func (u *customerUsecase) SuspendCustomer(ctx context.Context, tenantID, customerID, reason, causationID, updatedBy string) error {
+	return u.mutate(ctx, tenantID, customerID, func(c *customer.Customer) (*customer.CustomerEvent, error) {
+		return c.Suspend(reason, causationID, updatedBy)
 	})
 }
 
-func (u *customerUsecase) TerminateCustomer(ctx context.Context, tenantID, customerID, reason string) error {
+func (u *customerUsecase) TerminateCustomer(ctx context.Context, tenantID, customerID, reason, evidenceID, causationID, updatedBy string) error {
+	return u.mutate(ctx, tenantID, customerID, func(c *customer.Customer) (*customer.CustomerEvent, error) {
+		return c.Terminate(reason, causationID, evidenceID, updatedBy)
+	})
+}
+
+func (u *customerUsecase) mutate(ctx context.Context, tenantID, customerID string, apply func(*customer.Customer) (*customer.CustomerEvent, error)) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		c, err := u.repo.GetByID(ctx, tenantID, customerID)
 		if err != nil {
@@ -142,14 +116,27 @@ func (u *customerUsecase) TerminateCustomer(ctx context.Context, tenantID, custo
 		if c == nil {
 			return errors.New("customer not found")
 		}
-		event, err := c.Terminate(reason)
+		event, err := apply(c)
 		if err != nil {
 			return err
 		}
 		if err := u.repo.Update(ctx, c); err != nil {
 			return err
 		}
-		payload, _ := json.Marshal(event)
-		return u.outboxRepo.Create(ctx, &outbox.Outbox{AggregateType: "Customer", AggregateID: c.CustomerID, EventType: event.EventType, PayloadJSON: string(payload), Status: "PENDING"})
+		return u.publish(ctx, c.CustomerID, event)
+	})
+}
+
+func (u *customerUsecase) publish(ctx context.Context, customerID string, event *customer.CustomerEvent) error {
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	return u.outboxRepo.Create(ctx, &outbox.Outbox{
+		AggregateType: "Customer",
+		AggregateID:   customerID,
+		EventType:     event.EventType,
+		PayloadJSON:   string(payload),
+		Status:        "PENDING",
 	})
 }

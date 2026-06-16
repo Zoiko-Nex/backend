@@ -13,11 +13,18 @@ import (
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 )
 
+// defaultResidencyRegion mirrors the migration default. ZN-ADR-007: production
+// must resolve residency from the tenant's configuration, not default it here.
+const defaultResidencyRegion = "us-east-1"
+
+// httpActor identifies the REST gateway when no end-user subject is propagated.
+const httpActor = "customer-account-http"
+
 type HTTPHandler struct {
-	logger      *slog.Logger
-	partyUC     partyUC.PartyUsecase
-	customerUC  customerUC.CustomerUsecase
-	accountUC   accountUC.AccountUsecase
+	logger     *slog.Logger
+	partyUC    partyUC.PartyUsecase
+	customerUC customerUC.CustomerUsecase
+	accountUC  accountUC.AccountUsecase
 }
 
 func NewHTTPHandler(
@@ -58,12 +65,13 @@ func (h *HTTPHandler) respondError(w http.ResponseWriter, status int, code, msg 
 
 // ─── Party Handlers ───────────────────────────────────────────────────────────
 
+// createPartyRequest — ZN-ADR-013: raw PII is NEVER accepted. The client first
+// stores PII in the identity-tenancy vault and passes the opaque pii_token here.
 type createPartyRequest struct {
-	PartyType  string `json:"party_type"`
-	FirstName  string `json:"first_name"`
-	MiddleName string `json:"middle_name"`
-	LastName   string `json:"last_name"`
-	LegalName  string `json:"legal_name"`
+	PartyType           string `json:"party_type"`
+	PIIToken            string `json:"pii_token"`
+	DataResidencyRegion string `json:"data_residency_region"`
+	JurisdictionCode    string `json:"jurisdiction_code"`
 }
 
 func (h *HTTPHandler) CreateParty(w http.ResponseWriter, r *http.Request) {
@@ -80,15 +88,27 @@ func (h *HTTPHandler) CreateParty(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "party_type is required.")
 		return
 	}
-	if req.LegalName == "" && (req.FirstName == "" || req.LastName == "") {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Provide legal_name or both first_name and last_name.")
+	if req.PIIToken == "" {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "pii_token is required — store PII in the vault first (ZN-ADR-013).")
 		return
 	}
+	region := req.DataResidencyRegion
+	if region == "" {
+		region = defaultResidencyRegion
+	}
 
-	partyID := newUUID()
-	p, err := h.partyUC.CreateParty(r.Context(), partyID, tenantID, brandID,
-		req.PartyType, req.FirstName, req.MiddleName, req.LastName, req.LegalName,
-		nil, "", correlationID)
+	p, err := h.partyUC.CreateParty(r.Context(), partyUC.CreatePartyInput{
+		ID:                  newUUID(),
+		TenantID:            tenantID,
+		BrandID:             brandID,
+		PartyType:           req.PartyType,
+		PIIToken:            req.PIIToken,
+		DataResidencyRegion: region,
+		JurisdictionCode:    req.JurisdictionCode,
+		CorrelationID:       correlationID,
+		SourceSystem:        httpActor,
+		CreatedBy:           httpActor,
+	})
 	if err != nil {
 		h.logger.Error("CreateParty failed", slog.String("error", err.Error()))
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Party creation failed: %s", err.Error()))
@@ -117,26 +137,23 @@ func (h *HTTPHandler) GetParty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ZN-ADR-013: respond with the vault reference only — never raw PII. Clients
+	// resolve names/DOB by calling the PII vault with pii_token.
 	h.respondJSON(w, http.StatusOK, map[string]any{
-		"party_id":    p.PartyID,
-		"tenant_id":   p.TenantID,
-		"brand_id":    p.BrandID,
-		"party_type":  p.PartyType,
-		"first_name":  p.FirstName,
-		"middle_name": p.MiddleName,
-		"last_name":   p.LastName,
-		"legal_name":  p.LegalName,
-		"status":      p.Status,
-		"created_at":  p.CreatedAt.Format(time.RFC3339),
-		"updated_at":  p.UpdatedAt.Format(time.RFC3339),
+		"party_id":   p.PartyID,
+		"tenant_id":  p.TenantID,
+		"brand_id":   p.BrandID,
+		"party_type": p.PartyType,
+		"pii_token":  p.PIIToken,
+		"status":     p.Status,
+		"created_at": p.CreatedAt.Format(time.RFC3339),
+		"updated_at": p.UpdatedAt.Format(time.RFC3339),
 	})
 }
 
+// updatePartyRequest rotates the PII vault token (re-key or subject PII update).
 type updatePartyRequest struct {
-	FirstName  string `json:"first_name"`
-	MiddleName string `json:"middle_name"`
-	LastName   string `json:"last_name"`
-	LegalName  string `json:"legal_name"`
+	PIIToken string `json:"pii_token"`
 }
 
 func (h *HTTPHandler) UpdateParty(w http.ResponseWriter, r *http.Request) {
@@ -148,8 +165,13 @@ func (h *HTTPHandler) UpdateParty(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
 		return
 	}
+	if req.PIIToken == "" {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "pii_token is required.")
+		return
+	}
 
-	p, err := h.partyUC.UpdateParty(r.Context(), tenantID, partyID, req.FirstName, req.MiddleName, req.LastName, req.LegalName)
+	p, err := h.partyUC.UpdatePIIToken(r.Context(), tenantID, partyID, req.PIIToken,
+		GetCorrelationID(r.Context()), httpActor)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
@@ -184,8 +206,18 @@ func (h *HTTPHandler) CreateCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	customerID := newUUID()
-	c, err := h.customerUC.CreateCustomer(r.Context(), customerID, req.PartyID, tenantID, brandID, req.CustomerType, req.Segment, "", correlationID)
+	c, err := h.customerUC.CreateCustomer(r.Context(), customerUC.CreateCustomerInput{
+		ID:                  newUUID(),
+		PartyID:             req.PartyID,
+		TenantID:            tenantID,
+		BrandID:             brandID,
+		CustomerType:        req.CustomerType,
+		Segment:             req.Segment,
+		DataResidencyRegion: defaultResidencyRegion,
+		CorrelationID:       correlationID,
+		SourceSystem:        httpActor,
+		CreatedBy:           httpActor,
+	})
 	if err != nil {
 		h.logger.Error("CreateCustomer failed", slog.String("error", err.Error()))
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Customer creation failed: %s", err.Error()))
@@ -246,16 +278,17 @@ func (h *HTTPHandler) UpdateCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	causationID := GetCorrelationID(r.Context())
 	var err error
 	switch req.Action {
 	case "SUBMIT_KYC":
-		err = h.customerUC.SubmitForKYC(r.Context(), tenantID, customerID)
+		err = h.customerUC.SubmitForKYC(r.Context(), tenantID, customerID, causationID, httpActor)
 	case "ACTIVATE":
-		err = h.customerUC.ActivateCustomer(r.Context(), tenantID, customerID)
+		err = h.customerUC.ActivateCustomer(r.Context(), tenantID, customerID, "", causationID, httpActor)
 	case "SUSPEND":
-		err = h.customerUC.SuspendCustomer(r.Context(), tenantID, customerID, req.Reason)
+		err = h.customerUC.SuspendCustomer(r.Context(), tenantID, customerID, req.Reason, causationID, httpActor)
 	case "TERMINATE":
-		err = h.customerUC.TerminateCustomer(r.Context(), tenantID, customerID, req.Reason)
+		err = h.customerUC.TerminateCustomer(r.Context(), tenantID, customerID, req.Reason, "", causationID, httpActor)
 	default:
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", fmt.Sprintf("Unknown action: %s. Valid: SUBMIT_KYC, ACTIVATE, SUSPEND, TERMINATE.", req.Action))
 		return
@@ -275,13 +308,16 @@ func (h *HTTPHandler) UpdateCustomer(w http.ResponseWriter, r *http.Request) {
 
 // ─── Account Handlers ─────────────────────────────────────────────────────────
 
+// createAccountRequest — ZN-ADR-011: credit limit is integer minor units +
+// currency code, never a float.
 type createAccountRequest struct {
-	CustomerID      string   `json:"customer_id"`
-	AccountNumber   string   `json:"account_number"`
-	AccountType     string   `json:"account_type"`
-	CurrencyCode    string   `json:"currency_code"`
-	CreditLimit     *float64 `json:"credit_limit"`
-	ParentAccountID string   `json:"parent_account_id"`
+	CustomerID              string `json:"customer_id"`
+	AccountNumber           string `json:"account_number"`
+	AccountType             string `json:"account_type"`
+	CurrencyCode            string `json:"currency_code"`
+	CreditLimitMinorUnits   int64  `json:"credit_limit_minor_units"`
+	CreditLimitCurrencyCode string `json:"credit_limit_currency_code"`
+	ParentAccountID         string `json:"parent_account_id"`
 }
 
 func (h *HTTPHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
@@ -301,10 +337,27 @@ func (h *HTTPHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.CurrencyCode == "" {
 		req.CurrencyCode = "USD"
 	}
+	creditCurrency := req.CreditLimitCurrencyCode
+	if creditCurrency == "" {
+		creditCurrency = req.CurrencyCode
+	}
 
-	accountID := newUUID()
-	a, err := h.accountUC.CreateAccount(r.Context(), accountID, req.CustomerID, tenantID, brandID,
-		req.AccountNumber, req.AccountType, req.CurrencyCode, req.ParentAccountID, req.CreditLimit, "", correlationID)
+	a, err := h.accountUC.CreateAccount(r.Context(), accountUC.CreateAccountInput{
+		ID:                      newUUID(),
+		CustomerID:              req.CustomerID,
+		TenantID:                tenantID,
+		BrandID:                 brandID,
+		AccountNumber:           req.AccountNumber,
+		AccountType:             req.AccountType,
+		CurrencyCode:            req.CurrencyCode,
+		ParentAccountID:         req.ParentAccountID,
+		CreditLimitMinorUnits:   req.CreditLimitMinorUnits,
+		CreditLimitCurrencyCode: creditCurrency,
+		DataResidencyRegion:     defaultResidencyRegion,
+		CorrelationID:           correlationID,
+		SourceSystem:            httpActor,
+		CreatedBy:               httpActor,
+	})
 	if err != nil {
 		h.logger.Error("CreateAccount failed", slog.String("error", err.Error()))
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Account creation failed: %s", err.Error()))
@@ -344,11 +397,12 @@ func (h *HTTPHandler) GetAccount(w http.ResponseWriter, r *http.Request) {
 		"account_number":   a.AccountNumber,
 		"account_type":     a.AccountType,
 		"currency_code":    a.CurrencyCode,
-		"account_status":   a.AccountStatus,
-		"credit_limit":     a.CreditLimit,
-		"parent_account_id": a.ParentAccountID,
-		"created_at":       a.CreatedAt.Format(time.RFC3339),
-		"updated_at":       a.UpdatedAt.Format(time.RFC3339),
+		"account_status":             a.AccountStatus,
+		"credit_limit_minor_units":   a.CreditLimitMinorUnits,
+		"credit_limit_currency_code": a.CreditLimitCurrencyCode,
+		"parent_account_id":          a.ParentAccountID,
+		"created_at":                 a.CreatedAt.Format(time.RFC3339),
+		"updated_at":                 a.UpdatedAt.Format(time.RFC3339),
 	})
 }
 
@@ -367,14 +421,15 @@ func (h *HTTPHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	causationID := GetCorrelationID(r.Context())
 	var err error
 	switch req.Action {
 	case "ACTIVATE":
-		err = h.accountUC.ActivateAccount(r.Context(), tenantID, accountID)
+		err = h.accountUC.ActivateAccount(r.Context(), tenantID, accountID, causationID, httpActor)
 	case "SUSPEND":
-		err = h.accountUC.SuspendAccount(r.Context(), tenantID, accountID, req.Reason)
+		err = h.accountUC.SuspendAccount(r.Context(), tenantID, accountID, req.Reason, causationID, httpActor)
 	case "CLOSE":
-		err = h.accountUC.CloseAccount(r.Context(), tenantID, accountID, req.Reason)
+		err = h.accountUC.CloseAccount(r.Context(), tenantID, accountID, req.Reason, "", causationID, httpActor)
 	default:
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", fmt.Sprintf("Unknown action: %s. Valid: ACTIVATE, SUSPEND, CLOSE.", req.Action))
 		return
