@@ -126,6 +126,52 @@ services:
     labels:
       <<: *common-labels
 
+  # ── Finance Fabric & Ledger Migrations ───────────────────────────────────────
+  finance-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-finance-migrate
+    restart: "no"
+    volumes:
+      - ./services/finance-fabric-ledger/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=finance_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Finance Fabric & Ledger Service ──────────────────────────────────────────
+  finance-fabric-ledger:
+    build:
+      context: ./services/finance-fabric-ledger
+      dockerfile: Dockerfile
+    image: zoikonex/finance-fabric-ledger:local
+    container_name: zoikonex-finance-fabric-ledger
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:  ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:     :8086
+      GRPC_ADDR:     :50055
+    ports:
+      - "8086:8086"
+      - "50055:50055"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      finance-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8086/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
   # ── Confluent Zookeeper ───────────────────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
