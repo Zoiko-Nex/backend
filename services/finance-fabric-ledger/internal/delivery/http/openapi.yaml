@@ -1,0 +1,220 @@
+openapi: "3.0.3"
+info:
+  title: ZoikoNex Finance Fabric & Ledger Service
+  version: "1.0.0"
+  description: |
+    Domain 12 — authoritative double-entry general ledger for ZoikoNex.
+
+    Key rules:
+    - All journal entries are Class A — append-only. Corrections are posted as REVERSAL entries.
+    - The double-entry invariant is enforced: total_debit_minor_units == total_credit_minor_units.
+    - Money is stored as integer minor units per ADR-011 (never float).
+    - All endpoints require X-Tenant-ID for multi-tenant isolation.
+    - Ledger period format: YYYY-MM (e.g. "2026-06").
+
+servers:
+  - url: http://localhost:8084
+    description: Local development
+
+security: []
+
+components:
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        details: { type: object }
+        correlation_id: { type: string, format: uuid }
+        retryable: { type: boolean }
+
+    LedgerLine:
+      type: object
+      properties:
+        account_code: { type: string, description: "GL account code e.g. AR, Revenue, Tax-Payable" }
+        account_name: { type: string }
+        debit_credit:
+          type: string
+          enum: [D, C]
+          description: "D = Debit, C = Credit"
+        amount_minor_units:
+          type: integer
+          format: int64
+          description: "Amount in smallest currency unit (e.g. cents for USD). Never use float."
+        currency_code: { type: string, example: USD }
+        tax_category: { type: string }
+        description: { type: string }
+      required: [account_code, account_name, debit_credit, amount_minor_units, currency_code]
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: Service healthy
+
+  /v1/journal-entries:
+    post:
+      summary: Post a Journal Entry
+      description: |
+        Posts a balanced double-entry journal entry. The sum of all debit lines must
+        equal the sum of all credit lines. This is enforced by the domain and cannot
+        be overridden. Entries are immutable once posted.
+      tags: [JournalEntry]
+      parameters:
+        - name: X-Tenant-ID
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Brand-ID
+          in: header
+          schema: { type: string, format: uuid }
+        - name: X-Correlation-ID
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Idempotency-Key
+          in: header
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entry_type, source_aggregate_type, source_aggregate_id, currency_code, lines]
+              properties:
+                entry_type:
+                  type: string
+                  enum: [INVOICE, PAYMENT, CREDIT_NOTE, DEBIT_NOTE, REFUND, ADJUSTMENT, SETTLEMENT, WRITE_OFF, REVERSAL]
+                source_aggregate_type:
+                  type: string
+                  description: "The domain aggregate that triggered this posting (e.g. Invoice, Payment)"
+                source_aggregate_id:
+                  type: string
+                  format: uuid
+                currency_code: { type: string, example: USD }
+                description: { type: string }
+                data_residency_region: { type: string, default: us-east-1 }
+                jurisdiction_code: { type: string }
+                policy_version_id: { type: string }
+                ledger_period:
+                  type: string
+                  example: "2026-06"
+                  description: "YYYY-MM period for monthly reporting"
+                causation_id:
+                  type: string
+                  description: "ID of the event that caused this entry"
+                lines:
+                  type: array
+                  minItems: 2
+                  items:
+                    $ref: '#/components/schemas/LedgerLine'
+      responses:
+        "201": { description: Journal entry posted }
+        "400": { description: Invalid input }
+        "422": { description: Imbalanced entry or domain invariant violation }
+
+    get:
+      summary: List Journal Entries
+      tags: [JournalEntry]
+      parameters:
+        - name: X-Tenant-ID
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: ledger_period
+          in: query
+          schema: { type: string, example: "2026-06" }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        "200": { description: List of journal entries }
+
+  /v1/journal-entries/{id}:
+    get:
+      summary: Get a Journal Entry with its Ledger Lines
+      tags: [JournalEntry]
+      parameters:
+        - name: X-Tenant-ID
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Journal entry with lines }
+        "404": { description: Not found }
+
+  /v1/journal-entries/{id}/reversal:
+    post:
+      summary: Post a Reversal Entry
+      description: |
+        Creates a new REVERSAL journal entry that mirrors the original with all
+        debit/credit sides swapped. The original entry is never modified.
+        Cannot reverse a REVERSAL entry.
+      tags: [JournalEntry]
+      parameters:
+        - name: X-Tenant-ID
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Correlation-ID
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                causation_id: { type: string }
+                created_by: { type: string }
+      responses:
+        "201": { description: Reversal entry posted }
+        "422": { description: Cannot reverse this entry }
+
+  /v1/ledger-lines:
+    get:
+      summary: Query Ledger Lines by GL Account Code
+      description: |
+        Returns ledger lines for a specific GL account, optionally filtered by ledger period.
+        Also returns running debit/credit totals and net balance for the query.
+      tags: [LedgerLine]
+      parameters:
+        - name: X-Tenant-ID
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: account_code
+          in: query
+          required: true
+          schema: { type: string }
+          description: "GL account code to query (e.g. AR, Revenue, Tax-Payable)"
+        - name: ledger_period
+          in: query
+          schema: { type: string, example: "2026-06" }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        "200":
+          description: Ledger lines with account balance summary
+        "400":
+          description: Missing account_code
