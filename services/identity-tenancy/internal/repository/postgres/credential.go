@@ -29,7 +29,7 @@ func (r *credentialRepository) Create(ctx context.Context, auth *user.Authentica
 
 	query := `
 		INSERT INTO credential.authenticators (id, identity_id, password_hash, mfa_secret, failure_count, locked_until, created_at)
-		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, $4, $5, $6, $7)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, NULLIF($4, ''), $5, $6, $7)
 		RETURNING id, created_at
 	`
 
@@ -61,11 +61,12 @@ func (r *credentialRepository) GetByID(ctx context.Context, id string) (*user.Au
 
 	var auth user.Authenticator
 	var idUUID, identityUUID string
+	var mfaSecret *string // nullable: users without MFA have NULL mfa_secret
 	err := db.QueryRow(ctx, query, id).Scan(
 		&idUUID,
 		&identityUUID,
 		&auth.PasswordHash,
-		&auth.MFASecret,
+		&mfaSecret,
 		&auth.FailureCount,
 		&auth.LockedUntil,
 		&auth.CreatedAt,
@@ -78,6 +79,9 @@ func (r *credentialRepository) GetByID(ctx context.Context, id string) (*user.Au
 	}
 	auth.ID = idUUID
 	auth.IdentityID = identityUUID
+	if mfaSecret != nil {
+		auth.MFASecret = *mfaSecret
+	}
 
 	histories, err := r.GetPasswordHistory(ctx, auth.ID, 5)
 	if err != nil {
@@ -105,11 +109,12 @@ func (r *credentialRepository) GetByIdentityID(ctx context.Context, identityID s
 
 	var auth user.Authenticator
 	var idUUID, identityUUID string
+	var mfaSecret *string // nullable: users without MFA have NULL mfa_secret
 	err := db.QueryRow(ctx, query, identityID).Scan(
 		&idUUID,
 		&identityUUID,
 		&auth.PasswordHash,
-		&auth.MFASecret,
+		&mfaSecret,
 		&auth.FailureCount,
 		&auth.LockedUntil,
 		&auth.CreatedAt,
@@ -122,6 +127,9 @@ func (r *credentialRepository) GetByIdentityID(ctx context.Context, identityID s
 	}
 	auth.ID = idUUID
 	auth.IdentityID = identityUUID
+	if mfaSecret != nil {
+		auth.MFASecret = *mfaSecret
+	}
 
 	histories, err := r.GetPasswordHistory(ctx, auth.ID, 5)
 	if err != nil {

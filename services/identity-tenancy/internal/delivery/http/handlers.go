@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,6 +17,7 @@ import (
 
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/domain/session"
+	"zoikonex/identity-tenancy/internal/domain/tenant"
 	"zoikonex/identity-tenancy/internal/domain/user"
 	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
@@ -24,19 +26,19 @@ import (
 )
 
 type HTTPHandler struct {
-	logger        *slog.Logger
-	jwtManager    *JWTManager
-	pool          *pgxpool.Pool
-	tenantUC      tenantUC.TenantUsecase
-	userUC        identityUC.UserUsecase
-	credUC        identityUC.CredentialUsecase
-	saUC          identityUC.ServiceAccountUsecase
-	sessionUC     identityUC.SessionUsecase
-	authzUC       authzUC.AuthorizationUsecase
-	auditUC       auditUC.AuditUsecase
-	userRepo      user.UserRepository
-	saRepo        user.ServiceAccountRepository
-	sessionRepo   session.SessionRepository
+	logger      *slog.Logger
+	jwtManager  *JWTManager
+	pool        *pgxpool.Pool
+	tenantUC    tenantUC.TenantUsecase
+	userUC      identityUC.UserUsecase
+	credUC      identityUC.CredentialUsecase
+	saUC        identityUC.ServiceAccountUsecase
+	sessionUC   identityUC.SessionUsecase
+	authzUC     authzUC.AuthorizationUsecase
+	auditUC     auditUC.AuditUsecase
+	userRepo    user.UserRepository
+	saRepo      user.ServiceAccountRepository
+	sessionRepo session.SessionRepository
 }
 
 func NewHTTPHandler(
@@ -111,7 +113,7 @@ type loginRequest struct {
 
 func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	
+
 	var req loginRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
@@ -359,17 +361,24 @@ func (h *HTTPHandler) ProvisionTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenantID := "ten_" + time.Now().Format("20060102150405")
-	brandID := "brnd_" + time.Now().Format("20060102150405")
+	// tenant_id / brand_id columns are UUID; generate real UUIDs (not display
+	// prefixes) so the ::uuid casts in the repository succeed.
+	tenantID := newUUID()
+	brandID := newUUID()
 
-	brands := []tenantUC.TenantUsecase{
-		// TenantUsecase has a direct import of domain/tenant Brand
+	// A tenant must be provisioned with at least one active brand (domain invariant).
+	// Build it from the request body, giving the brand a valid UUID + code.
+	brands := []tenant.Brand{
+		{
+			ID:       brandID,
+			Name:     req.BrandName,
+			CodeName: req.BrandCode,
+		},
 	}
-	_ = brands
 
 	// Construct and run usecase
 	// For simple implementation matching gRPC server tenancy_server.go:
-	err := h.tenantUC.ProvisionTenant(r.Context(), tenantID, req.Name, req.DomainSuffix, nil)
+	err := h.tenantUC.ProvisionTenant(r.Context(), tenantID, req.Name, req.DomainSuffix, brands)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Provisioning failed: %s", err.Error()))
 		return
@@ -405,7 +414,8 @@ func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID := "usr_" + time.Now().Format("20060102150405")
+	// user id column is UUID — generate a real one.
+	userID := newUUID()
 	err := h.userUC.RegisterUser(r.Context(), userID, tenantID, req.BrandID, req.Email, req.FullName)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("User registration failed: %s", err.Error()))
@@ -426,8 +436,8 @@ func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	// Native database check via SQL execution or mock fallback if DB contains no records
 	var users []map[string]string
 
-	rows, err := h.pool.Query(r.Context(), 
-		`SELECT id, email, full_name, status FROM identity.users WHERE tenant_id = $1::uuid ORDER BY id LIMIT 20`, 
+	rows, err := h.pool.Query(r.Context(),
+		`SELECT id, email, full_name, status FROM identity.users WHERE tenant_id = $1::uuid ORDER BY id LIMIT 20`,
 		tenantID,
 	)
 	if err == nil {
@@ -465,7 +475,7 @@ func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	claims := GetClaims(r.Context())
-	
+
 	sessionsList := []map[string]any{
 		{
 			"session_id":         claims.Jti,
@@ -501,7 +511,8 @@ func (h *HTTPHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	roleID := "role_" + req.Name + "_" + time.Now().Format("20060102150405")
+	// role id column is UUID — generate a real one.
+	roleID := newUUID()
 	err := h.authzUC.CreateRole(r.Context(), roleID, tenantID, req.Name, req.Description)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to create role: %s", err.Error()))
@@ -535,7 +546,8 @@ func (h *HTTPHandler) MapPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	policyID := "pol_" + time.Now().Format("20060102150405")
+	// policy id column is UUID — generate a real one.
+	policyID := newUUID()
 	policyName := "Policy-" + req.SubjectID
 
 	// Call Usecase
@@ -579,6 +591,11 @@ func (h *HTTPHandler) ManageGroupMembership(w http.ResponseWriter, r *http.Reque
 
 	err := h.authzUC.AddGroupMember(r.Context(), groupID, req.UserID)
 	if err != nil {
+		// A missing group is a client-addressable condition, not a server fault.
+		if strings.Contains(err.Error(), "group not found") {
+			h.respondError(w, http.StatusNotFound, "NOT_FOUND", "The specified group does not exist.")
+			return
+		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to map user to group: %s", err.Error()))
 		return
 	}
@@ -614,7 +631,7 @@ func (h *HTTPHandler) JWKS(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	redirectURI := r.URL.Query().Get("redirect_uri")
 	state := r.URL.Query().Get("state")
-	
+
 	if redirectURI == "" {
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "redirect_uri query parameter is mandatory.")
 		return
@@ -623,7 +640,7 @@ func (h *HTTPHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	// PKCE authorization code issue mock redirecting back to user client
 	authCode := "code_pkce_zoikonex_test_value_12345"
 	targetURL := fmt.Sprintf("%s?code=%s&state=%s", redirectURI, authCode, state)
-	
+
 	http.Redirect(w, r, targetURL, http.StatusFound)
 }
 
@@ -642,7 +659,7 @@ func (h *HTTPHandler) TokenExchange(w http.ResponseWriter, r *http.Request) {
 		// Issuing human interactive user session JWT tokens
 		sessionID := "ses_oauth_" + time.Now().Format("20060102150405")
 		refToken := "ref_oauth_" + time.Now().Format("20060102150405")
-		
+
 		claims := JWTClaims{
 			Iss:          "https://identity.zoikonex.com",
 			Sub:          "usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",

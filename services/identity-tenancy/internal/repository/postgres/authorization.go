@@ -33,7 +33,7 @@ func (r *roleRepository) Create(ctx context.Context, role *authorization.Role) e
 	}
 
 	query := `
-		INSERT INTO authorization.roles (id, tenant_id, name, description, version, created_at)
+		INSERT INTO "authorization".roles (id, tenant_id, name, description, version, created_at)
 		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, $4, $5, $6)
 		RETURNING id, created_at
 	`
@@ -59,7 +59,7 @@ func (r *roleRepository) GetByID(ctx context.Context, id string) (*authorization
 
 	query := `
 		SELECT id, tenant_id, name, description, version, created_at
-		FROM authorization.roles
+		FROM "authorization".roles
 		WHERE id = $1::uuid
 	`
 
@@ -90,7 +90,7 @@ func (r *roleRepository) GetByName(ctx context.Context, tenantID, name string) (
 
 	query := `
 		SELECT id, tenant_id, name, description, version, created_at
-		FROM authorization.roles
+		FROM "authorization".roles
 		WHERE tenant_id = $1::uuid AND LOWER(name) = LOWER($2)
 	`
 
@@ -134,7 +134,7 @@ func (r *permissionRepository) Create(ctx context.Context, perm *authorization.P
 	}
 
 	query := `
-		INSERT INTO authorization.permissions (id, name, action, resource_pattern, created_at)
+		INSERT INTO "authorization".permissions (id, name, action, resource_pattern, created_at)
 		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2, $3, $4, $5)
 		RETURNING id, created_at
 	`
@@ -159,7 +159,7 @@ func (r *permissionRepository) GetByAction(ctx context.Context, action string) (
 
 	query := `
 		SELECT id, name, action, resource_pattern, created_at
-		FROM authorization.permissions
+		FROM "authorization".permissions
 		WHERE LOWER(action) = LOWER($1)
 	`
 
@@ -209,7 +209,7 @@ func (r *accessPolicyRepository) Create(ctx context.Context, policy *authorizati
 	}
 
 	query := `
-		INSERT INTO authorization.access_policies (id, tenant_id, name, subject_type, subject_id, rules_json, signature, version, created_at)
+		INSERT INTO "authorization".access_policies (id, tenant_id, name, subject_type, subject_id, rules_json, signature, version, created_at)
 		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, $4, $5::uuid, $6::jsonb, $7, $8, $9)
 		RETURNING id, created_at
 	`
@@ -238,7 +238,7 @@ func (r *accessPolicyRepository) GetByID(ctx context.Context, id string) (*autho
 
 	query := `
 		SELECT id, tenant_id, name, subject_type, subject_id, rules_json, signature, version, created_at
-		FROM authorization.access_policies
+		FROM "authorization".access_policies
 		WHERE id = $1::uuid
 	`
 
@@ -280,7 +280,7 @@ func (r *accessPolicyRepository) GetBySubject(ctx context.Context, tenantID, sub
 
 	query := `
 		SELECT id, tenant_id, name, subject_type, subject_id, rules_json, signature, version, created_at
-		FROM authorization.access_policies
+		FROM "authorization".access_policies
 		WHERE tenant_id = $1::uuid AND subject_type = $2 AND subject_id = $3::uuid
 	`
 
@@ -341,7 +341,7 @@ func (r *accessPolicyRepository) Update(ctx context.Context, policy *authorizati
 	}
 
 	query := `
-		UPDATE authorization.access_policies
+		UPDATE "authorization".access_policies
 		SET name = $1, subject_type = $2, subject_id = $3::uuid, rules_json = $4::jsonb, signature = $5, version = $6
 		WHERE id = $7::uuid AND version = $8
 	`
@@ -389,7 +389,7 @@ func (r *groupRepository) Create(ctx context.Context, group *authorization.Group
 	}
 
 	query := `
-		INSERT INTO authorization.groups (id, tenant_id, name, version, created_at)
+		INSERT INTO "authorization".groups (id, tenant_id, name, version, created_at)
 		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, $4, $5)
 		RETURNING id, created_at
 	`
@@ -414,7 +414,7 @@ func (r *groupRepository) GetByID(ctx context.Context, id string) (*authorizatio
 
 	query := `
 		SELECT id, tenant_id, name, version, created_at
-		FROM authorization.groups
+		FROM "authorization".groups
 		WHERE id = $1::uuid
 	`
 
@@ -443,7 +443,7 @@ func (r *groupRepository) AddMember(ctx context.Context, groupID, userID string)
 	db := GetQueryer(ctx, r.pool)
 
 	query := `
-		INSERT INTO authorization.group_members (group_id, user_id, joined_at)
+		INSERT INTO "authorization".group_members (group_id, user_id, joined_at)
 		VALUES ($1::uuid, $2::uuid, $3)
 		ON CONFLICT (group_id, user_id) DO NOTHING
 	`
@@ -460,7 +460,7 @@ func (r *groupRepository) RemoveMember(ctx context.Context, groupID, userID stri
 	db := GetQueryer(ctx, r.pool)
 
 	query := `
-		DELETE FROM authorization.group_members
+		DELETE FROM "authorization".group_members
 		WHERE group_id = $1::uuid AND user_id = $2::uuid
 	`
 
@@ -477,7 +477,7 @@ func (r *groupRepository) GetUserGroupIDs(ctx context.Context, userID string) ([
 
 	query := `
 		SELECT group_id
-		FROM authorization.group_members
+		FROM "authorization".group_members
 		WHERE user_id = $1::uuid
 	`
 

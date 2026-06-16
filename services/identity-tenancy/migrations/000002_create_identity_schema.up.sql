@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS identity.service_accounts (
     version INT NOT NULL DEFAULT 1,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT chk_sa_status CHECK (status IN ('Active', 'Suspended', 'Terminated')),
-    CONSTRAINT chk_sa_name CHECK (technical_name ~ '^[a-z0-9-_]+$')
+    CONSTRAINT chk_sa_name CHECK (technical_name ~ '^[a-z0-9_-]+$')
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sa_tenant_name ON identity.service_accounts (tenant_id, LOWER(technical_name));

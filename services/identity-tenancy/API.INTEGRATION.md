@@ -1,0 +1,198 @@
+# identity-tenancy — Frontend API Integration Guide
+
+Everything the frontend needs to integrate with the identity-tenancy service.
+For seeded test credentials and per-endpoint request/response bodies, see
+[`seed/SEED.md`](seed/SEED.md). Live API docs: **http://localhost:8080/swagger**.
+
+---
+
+## 1. Connection
+
+| | Value |
+|---|---|
+| REST base URL (dev) | `http://localhost:8080` |
+| Protocol | JSON over HTTP/1.1 |
+| gRPC `:50051` | **Internal service-to-service only — do NOT call from the browser.** |
+
+> The frontend talks **only** to the REST gateway on `:8080`. Ignore gRPC.
+
+---
+
+## 2. The two headers that matter
+
+| Header | When to send | Format |
+|---|---|---|
+| `Authorization: Bearer <access_token>` | Every **protected** route | JWT from login / token exchange |
+| `X-Tenant-ID: <uuid>` | Every **tenant-scoped** route | Must be a **UUID** (cast to `::uuid` server-side) |
+| `X-Brand-ID: <id>` | Optional | Brand context |
+| `X-Correlation-ID: <uuid>` | Optional | Echoed back in the response + error body; auto-generated if omitted. **Log it** — it's how backend traces your request. |
+
+Which routes need what is in the table in §6.
+
+---
+
+## 3. Auth flow (read this first)
+
+```
+                 ┌─────────────────────────── POST /v1/sessions ──────────────────────────┐
+  (email,pwd) ──▶│ 200 → { access_token, refresh_token, session_id, expires_in }          │
+   + X-Tenant-ID │ 401 + { error:"MFA_REQUIRED", step_up_token } → go to MFA              │
+                 │ 401 → bad credentials                                                   │
+                 └────────────────────────────────────────────────────────────────────────┘
+                                │ MFA_REQUIRED
+                                ▼
+                 ┌──────────── POST /v1/sessions/mfa  { step_up_token, mfa_code } ─────────┐
+                 │ 200 → { access_token, refresh_token, session_id }                       │
+                 └────────────────────────────────────────────────────────────────────────┘
+                                │ access_token expires (15 min)
+                                ▼
+                 ┌──────────── POST /v1/sessions/refresh  { refresh_token } ───────────────┐
+                 │ 200 → { access_token, refresh_token, expires_in }  (refresh rotates!)   │
+                 └────────────────────────────────────────────────────────────────────────┘
+```
+
+**Key facts for token handling:**
+- `access_token` lifetime is **15 minutes** (`expires_in: 900`). Refresh before/at expiry.
+- **Refresh tokens rotate**: each `/refresh` call returns a *new* refresh token and
+  invalidates the old one. Always store the latest. Reusing an old one → `401`.
+- The JWT carries `tenant_id`, `brand_id`, `roles`, `groups`, `email`, `sub` (user id).
+  You can decode it client-side for display, but **never trust it for authz** — the
+  server re-checks scopes on every call.
+
+### Login example
+```js
+const res = await fetch(`${BASE}/v1/sessions`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "X-Tenant-ID": TENANT_ID },
+  body: JSON.stringify({ email, password }),
+});
+if (res.status === 401) {
+  const body = await res.json();
+  if (body.error === "MFA_REQUIRED") {
+    /* prompt for MFA code, then POST /v1/sessions/mfa with body.step_up_token */
+  } else {
+    /* invalid credentials */
+  }
+}
+const { access_token, refresh_token } = await res.json();
+```
+
+---
+
+## 4. Error handling — one consistent envelope
+
+Every non-2xx response is shaped like this:
+
+```json
+{
+  "code": "UNAUTHORIZED",
+  "message": "Invalid email or password.",
+  "details": {},
+  "correlation_id": "f1e2d3c4-…",
+  "retryable": false
+}
+```
+
+Branch on **`code`**, show **`message`**, log **`correlation_id`**, and only auto-retry
+when **`retryable: true`**.
+
+| HTTP | `code` | What the frontend should do |
+|---|---|---|
+| 400 | `INVALID_REQUEST` / `BAD_REQUEST` / `INVALID_INPUT` | Fix the request — bad JSON, missing field, or missing `X-Tenant-ID`. |
+| 401 | `UNAUTHORIZED` | Token missing/expired/invalid → re-auth or refresh. (Also bad credentials at login.) |
+| 401 | `MFA_REQUIRED` (note: in `error`, not `code`) | Start the MFA step-up flow. |
+| 401 | `MFA_FAILED` | Wrong MFA code. |
+| 403 | `UNAUTHORIZED` | Authenticated but lacks the required scope. Don't retry. |
+| 404 | `NOT_FOUND` | Resource (e.g. group) doesn't exist. |
+| 423 | `ACCOUNT_LOCKED` | Too many failed logins — tell the user to wait. |
+| 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) — retry with backoff, then surface. |
+
+---
+
+## 5. Scopes (403s)
+
+Protected routes require a scope carried in the JWT's `roles`. The seeded users have
+`role_tenant_admin`, which satisfies all routes. If you build a real login against
+non-admin users, expect `403` on routes whose scope they lack:
+
+| Route | Required scope |
+|---|---|
+| `POST /v1/tenants` | `platform:admin` |
+| `POST /v1/users` | `tenant:user:create` |
+| `GET /v1/users` | `tenant:user:read` |
+| `GET /v1/sessions` | `user:session:read` |
+| `POST /v1/roles` | `tenant:auth:write` |
+| `POST /v1/policies` | `tenant:policy:write` |
+| `POST /v1/groups/{id}/members` | `tenant:group:write` |
+
+---
+
+## 6. Endpoint matrix
+
+| Method & Path | Bearer? | `X-Tenant-ID`? | Body | Success |
+|---|:---:|:---:|---|---|
+| `POST /v1/sessions` | – | ✅ | `{email, password, device_fingerprint?}` | 200 tokens |
+| `POST /v1/sessions/mfa` | – | – | `{step_up_token, mfa_code}` | 200 tokens |
+| `POST /v1/sessions/refresh` | – | – | `{refresh_token}` | 200 tokens |
+| `GET /v1/sessions` | ✅ | – | – | 200 `{sessions:[…]}` |
+| `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |
+| `POST /v1/users` | ✅ | ✅ | `{email, full_name, brand_id}` | 201 |
+| `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
+| `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 |
+| `POST /v1/policies` | ✅ | ✅ | `{subject_id, subject_type, rules:[…]}` | 201 |
+| `POST /v1/groups/{id}/members` | ✅ | – | `{user_id}` | 200 / 404 |
+| `GET /.well-known/openid-configuration` | – | – | – | 200 |
+| `GET /oauth/v1/jwks` | – | – | – | 200 |
+| `GET /oauth/v1/authorize` | – | – | query `redirect_uri,state` | 302 |
+| `POST /oauth/v1/token` | – | – | form: `grant_type`,… | 200 |
+
+> `subject_id`, `user_id`, and `brand_id` in bodies must be **UUIDs**.
+
+---
+
+## 7. CORS
+
+The server allows origins from `ALLOWED_ORIGINS` (default **`http://localhost:3000`**).
+If your dev server runs elsewhere, ask backend to add it, or set:
+
+```
+ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+```
+
+Credentials are allowed (`Access-Control-Allow-Credentials: true`) and the allowed
+request headers include `Authorization, Content-Type, X-Tenant-ID, X-Brand-ID,
+X-Correlation-ID`. Preflight (`OPTIONS`) is handled automatically.
+
+---
+
+## 8. Gotchas / things that will surprise you
+
+1. **JWTs do not survive a backend restart.** The RS256 signing key is regenerated on
+   every startup, so all previously issued tokens become invalid and `/oauth/v1/jwks`
+   changes. In dev, re-login after a backend restart. Always verify against the *live*
+   JWKS endpoint, never a cached key.
+2. **`X-Tenant-ID` must be a UUID** — sending a friendly string (e.g. `acme`) → `400`.
+3. **Refresh rotates** — store the new `refresh_token` from every refresh response.
+4. **`device_fingerprint` is optional** on login but recommended (ties the session to a device).
+5. **MFA is a demo stub** right now: only codes `123456` and `564890` are accepted, and
+   `engineer@acme.com` always triggers the MFA branch. Real TOTP is not wired yet.
+6. **`GET /v1/sessions` returns a single mocked session** today — treat its shape as
+   stable but its contents as a stub until session listing is fully implemented.
+7. **OAuth `/oauth/v1/token`** expects **form-encoded** bodies
+   (`application/x-www-form-urlencoded`), not JSON, for `client_credentials`.
+
+---
+
+## 9. Smoke-test before you start
+
+To confirm the backend + seed are healthy before integrating:
+
+```bash
+cd services/identity-tenancy
+go run ./cmd/server &
+bash ./scripts/smoke_test.sh    # expect: ✔ All 27 endpoint checks passed.
+```
+
+Seeded login to try immediately: `admin@acme.com` / `SecurePassword123`
+(tenant `1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d`). Full list in
+[`seed/SEED.md`](seed/SEED.md).

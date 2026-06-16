@@ -36,7 +36,7 @@ func (r *userRepository) Create(ctx context.Context, u *user.User) error {
 
 	query := `
 		INSERT INTO identity.users (id, tenant_id, brand_id, email, full_name, status, credential_id, version, created_at)
-		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3::uuid, $4, $5, $6, $7::uuid, $8, $9)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3::uuid, $4, $5, $6, NULLIF($7, '')::uuid, $8, $9)
 		RETURNING id, created_at
 	`
 
@@ -69,7 +69,8 @@ func (r *userRepository) GetByID(ctx context.Context, id string) (*user.User, er
 	`
 
 	var u user.User
-	var idUUID, tenantUUID, brandUUID, credentialUUID string
+	var idUUID, tenantUUID, brandUUID string
+	var credentialUUID *string // nullable until a credential is linked
 	err := db.QueryRow(ctx, query, id).Scan(
 		&idUUID,
 		&tenantUUID,
@@ -90,7 +91,9 @@ func (r *userRepository) GetByID(ctx context.Context, id string) (*user.User, er
 	u.ID = idUUID
 	u.TenantID = tenantUUID
 	u.BrandID = brandUUID
-	u.CredentialID = credentialUUID
+	if credentialUUID != nil {
+		u.CredentialID = *credentialUUID
+	}
 
 	return &u, nil
 }
@@ -105,7 +108,8 @@ func (r *userRepository) GetByEmail(ctx context.Context, tenantID, email string)
 	`
 
 	var u user.User
-	var idUUID, tenantUUID, brandUUID, credentialUUID string
+	var idUUID, tenantUUID, brandUUID string
+	var credentialUUID *string // nullable until a credential is linked
 	err := db.QueryRow(ctx, query, tenantID, email).Scan(
 		&idUUID,
 		&tenantUUID,
@@ -126,7 +130,9 @@ func (r *userRepository) GetByEmail(ctx context.Context, tenantID, email string)
 	u.ID = idUUID
 	u.TenantID = tenantUUID
 	u.BrandID = brandUUID
-	u.CredentialID = credentialUUID
+	if credentialUUID != nil {
+		u.CredentialID = *credentialUUID
+	}
 
 	return &u, nil
 }
@@ -139,7 +145,7 @@ func (r *userRepository) Update(ctx context.Context, u *user.User) error {
 
 	query := `
 		UPDATE identity.users
-		SET email = $1, full_name = $2, status = $3, credential_id = $4::uuid, version = $5
+		SET email = $1, full_name = $2, status = $3, credential_id = NULLIF($4, '')::uuid, version = $5
 		WHERE id = $6::uuid AND version = $7
 	`
 
