@@ -148,6 +148,39 @@ func generateUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
+func IdempotencyMiddleware(store IdempotencyStore) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet || r.Method == http.MethodOptions {
+				next.ServeHTTP(w, r)
+				return
+			}
+			key := r.Header.Get("Idempotency-Key")
+			if key == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			exists, err := store.Exists(r.Context(), key)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "IDEMPOTENCY_CHECK_FAILED", "failed to check idempotency key", true)
+				return
+			}
+			if exists {
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"code":    "IDEMPOTENCY_KEY_USED",
+					"message": "request with this idempotency key has already been processed",
+				})
+				return
+			}
+			if err := store.Set(r.Context(), key, 24*time.Hour); err != nil {
+				writeError(w, http.StatusInternalServerError, "IDEMPOTENCY_SET_FAILED", "failed to record idempotency key", true)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func getTenantIDFromCtx(ctx context.Context) string {
 	v, _ := ctx.Value(tenantIDCtxKey).(string)
 	return v

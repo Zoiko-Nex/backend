@@ -51,7 +51,7 @@ func (r *costLineRepository) Create(ctx context.Context, cl *costline.PartnerCos
 			rated_charge_id, invoice_id, settlement_type, status,
 			cost_amount_minor_units, revenue_amount_minor_units, share_percentage,
 			currency_code, rounding_policy_id,
-			fx_rate_id, fx_rate_timestamp, settlement_period,
+			fx_rate_id, fx_rate_source, fx_rate_timestamp, settlement_period,
 			reversed_cost_line_id, reversal_reason,
 			correlation_id, causation_id, source_system, trace_id, evidence_id,
 			ledger_entry_id, policy_version_id, workflow_id, immutable_after_status,
@@ -64,11 +64,11 @@ func (r *costLineRepository) Create(ctx context.Context, cl *costline.PartnerCos
 			NULLIF($9, '')::uuid, NULLIF($10, '')::uuid, $11, $12,
 			$13, $14, $15::numeric,
 			$16, $17,
-			$18, $19, $20,
-			NULLIF($21, '')::uuid, $22,
-			$23, $24, $25, $26, $27,
-			$28, $29, $30, $31,
-			$32, $33, $34, $35, $36, $37
+			$18, $19, $20, $21,
+			NULLIF($22, '')::uuid, $23,
+			$24, $25, $26, $27, $28,
+			$29, $30, $31, $32,
+			$33, $34, $35, $36, $37, $38
 		)
 		RETURNING cost_line_id, created_at, updated_at
 	`
@@ -79,7 +79,7 @@ func (r *costLineRepository) Create(ctx context.Context, cl *costline.PartnerCos
 		cl.RatedChargeID, cl.InvoiceID, cl.SettlementType, cl.Status,
 		cl.CostAmountMinorUnits, cl.RevenueAmountMinorUnits, nullableText(ptrToStr(cl.SharePercentage)),
 		cl.CurrencyCode, cl.RoundingPolicyID,
-		nullableText(cl.FxRateID), cl.FxRateTimestamp, nullableText(cl.SettlementPeriod),
+		nullableText(cl.FxRateID), nullableText(cl.FxRateSource), cl.FxRateTimestamp, nullableText(cl.SettlementPeriod),
 		cl.ReversedCostLineID, nullableText(cl.ReversalReason),
 		cl.CorrelationID, cl.CausationID, cl.SourceSystem, cl.TraceID, cl.EvidenceID,
 		cl.LedgerEntryID, cl.PolicyVersionID, cl.WorkflowID, cl.ImmutableAfterStatus,
@@ -101,7 +101,7 @@ func (r *costLineRepository) GetByID(ctx context.Context, tenantID, id string) (
 		       rated_charge_id, invoice_id, settlement_type, status,
 		       cost_amount_minor_units, revenue_amount_minor_units, share_percentage,
 		       currency_code, rounding_policy_id,
-		       fx_rate_id, fx_rate_timestamp, settlement_period,
+		       fx_rate_id, fx_rate_source, fx_rate_timestamp, settlement_period,
 		       reversed_cost_line_id, reversal_reason,
 		       correlation_id, causation_id, source_system, trace_id, evidence_id,
 		       ledger_entry_id, policy_version_id, workflow_id, immutable_after_status,
@@ -113,7 +113,7 @@ func (r *costLineRepository) GetByID(ctx context.Context, tenantID, id string) (
 	var cl costline.PartnerCostLine
 	var ratedChargeID, invoiceID, settlementPeriod *string
 	var sharePct *string
-	var fxRateID *string
+	var fxRateID, fxRateSource *string
 	var reversedID, reversalReason *string
 	var correlationID, causationID, sourceSystem, traceID, evidenceID *string
 	var ledgerEntryID, policyVersionID, workflowID, immutableAfter *string
@@ -125,7 +125,7 @@ func (r *costLineRepository) GetByID(ctx context.Context, tenantID, id string) (
 		&ratedChargeID, &invoiceID, &cl.SettlementType, &cl.Status,
 		&cl.CostAmountMinorUnits, &cl.RevenueAmountMinorUnits, &sharePct,
 		&cl.CurrencyCode, &cl.RoundingPolicyID,
-		&fxRateID, &cl.FxRateTimestamp, &settlementPeriod,
+		&fxRateID, &fxRateSource, &cl.FxRateTimestamp, &settlementPeriod,
 		&reversedID, &reversalReason,
 		&correlationID, &causationID, &sourceSystem, &traceID, &evidenceID,
 		&ledgerEntryID, &policyVersionID, &workflowID, &immutableAfter,
@@ -142,6 +142,7 @@ func (r *costLineRepository) GetByID(ctx context.Context, tenantID, id string) (
 	cl.InvoiceID = derefString(invoiceID)
 	cl.SharePercentage = sharePct
 	cl.FxRateID = derefString(fxRateID)
+	cl.FxRateSource = derefString(fxRateSource)
 	cl.SettlementPeriod = derefString(settlementPeriod)
 	cl.ReversedCostLineID = derefString(reversedID)
 	cl.ReversalReason = derefString(reversalReason)

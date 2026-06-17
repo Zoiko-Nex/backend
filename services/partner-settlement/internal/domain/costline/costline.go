@@ -100,8 +100,9 @@ type PartnerCostLine struct {
 	CurrencyCode            string  `json:"currency_code"`
 	RoundingPolicyID        string  `json:"rounding_policy_id"`
 
-	// FX fields (when cross-currency applies)
-	FxRateID        string `json:"fx_rate_id,omitempty"`
+	// FX fields (when cross-currency applies — ADR-005)
+	FxRateID        string     `json:"fx_rate_id,omitempty"`
+	FxRateSource    string     `json:"fx_rate_source,omitempty"`
 	FxRateTimestamp *time.Time `json:"fx_rate_timestamp,omitempty"`
 
 	SettlementPeriod string `json:"settlement_period,omitempty"`
@@ -156,7 +157,7 @@ func (cl *PartnerCostLine) Validate() error {
 // ─── Factory Methods ────────────────────────────────────────────────────────
 
 // Record creates a new partner cost line in ACTIVE status.
-func (cl *PartnerCostLine) Record(id, tenantID, brandID, partnerID, partnerName, ratedChargeID, settlementType string, costMinorUnits int64, revenueMinorUnits *int64, sharePct *string, currencyCode, roundingPolicyID, settlementPeriod, createdBy string) (*CostLineEvent, error) {
+func (cl *PartnerCostLine) Record(id, tenantID, brandID, partnerID, partnerName, ratedChargeID, settlementType string, costMinorUnits int64, revenueMinorUnits *int64, sharePct *string, currencyCode, roundingPolicyID, settlementPeriod, fxRateID, fxRateSource string, fxRateTimestamp *time.Time, policyVersionID, createdBy string) (*CostLineEvent, error) {
 	cl.ID = id
 	cl.TenantID = tenantID
 	cl.BrandID = brandID
@@ -171,6 +172,10 @@ func (cl *PartnerCostLine) Record(id, tenantID, brandID, partnerID, partnerName,
 	cl.CurrencyCode = currencyCode
 	cl.RoundingPolicyID = roundingPolicyID
 	cl.SettlementPeriod = settlementPeriod
+	cl.FxRateID = fxRateID
+	cl.FxRateSource = fxRateSource
+	cl.FxRateTimestamp = fxRateTimestamp
+	cl.PolicyVersionID = policyVersionID
 	cl.ImmutableAfterStatus = StatusActive
 	cl.Version = 1
 	now := time.Now().UTC()
@@ -231,6 +236,10 @@ func (cl *PartnerCostLine) Reverse(reversalID, reason, updatedBy string) (*Partn
 		CurrencyCode:            cl.CurrencyCode,
 		RoundingPolicyID:        cl.RoundingPolicyID,
 		SettlementPeriod:        cl.SettlementPeriod,
+		FxRateID:                cl.FxRateID,
+		FxRateSource:            cl.FxRateSource,
+		FxRateTimestamp:         cl.FxRateTimestamp,
+		PolicyVersionID:         cl.PolicyVersionID,
 		ReversedCostLineID:      cl.ID,
 		ReversalReason:          reason,
 		ImmutableAfterStatus:    StatusActive,

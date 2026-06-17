@@ -16,7 +16,7 @@ type Outbox struct {
 	Status        string    `json:"status"`
 }
 
-// SettlementRunRepository defines persistence for SettlementRun aggregates.
+// SettlementRunRepository defines persistence for SettlementRun (PartnerStatement) aggregates.
 type SettlementRunRepository interface {
 	Create(ctx context.Context, run *SettlementRun) error
 	GetByID(ctx context.Context, tenantID, id string) (*SettlementRun, error)

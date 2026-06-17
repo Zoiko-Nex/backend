@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -12,11 +13,20 @@ import (
 	disputeUC "zoikonex/partner-settlement/internal/usecase/dispute"
 )
 
+// IdempotencyStore defines the interface for idempotency key lookups.
+type IdempotencyStore interface {
+	Exists(ctx context.Context, key string) (bool, error)
+	Set(ctx context.Context, key string, ttl time.Duration) error
+}
+
 type HTTPHandler struct {
-	logger        *slog.Logger
-	costlineUC    costlineUC.CostLineUsecase
-	runUC         settlementrunUC.SettlementRunUsecase
-	disputeUC     disputeUC.DisputeUsecase
+	logger          *slog.Logger
+	costlineUC      costlineUC.CostLineUsecase
+	runUC           settlementrunUC.SettlementRunUsecase
+	disputeUC       disputeUC.DisputeUsecase
+	idempotency     IdempotencyStore
+	evidenceURL     string
+	jurisdictionURL string
 }
 
 func NewHTTPHandler(
@@ -24,12 +34,17 @@ func NewHTTPHandler(
 	costlineUC costlineUC.CostLineUsecase,
 	runUC settlementrunUC.SettlementRunUsecase,
 	disputeUC disputeUC.DisputeUsecase,
+	idempotency IdempotencyStore,
+	evidenceURL, jurisdictionURL string,
 ) *HTTPHandler {
 	return &HTTPHandler{
-		logger:     logger,
-		costlineUC: costlineUC,
-		runUC:      runUC,
-		disputeUC:  disputeUC,
+		logger:          logger,
+		costlineUC:      costlineUC,
+		runUC:           runUC,
+		disputeUC:       disputeUC,
+		idempotency:     idempotency,
+		evidenceURL:     evidenceURL,
+		jurisdictionURL: jurisdictionURL,
 	}
 }
 
@@ -42,17 +57,21 @@ func (h *HTTPHandler) RecordCostLine(w http.ResponseWriter, r *http.Request) {
 	brandID := getBrandIDFromCtx(r.Context())
 
 	var req struct {
-		PartnerID        string  `json:"partner_id"`
-		PartnerName      string  `json:"partner_name"`
-		RatedChargeID    string  `json:"rated_charge_id"`
-		SettlementType   string  `json:"settlement_type"`
-		CostMinorUnits   int64   `json:"cost_amount_minor_units"`
-		RevenueMinorUnits *int64 `json:"revenue_amount_minor_units"`
-		SharePct         *string `json:"share_percentage"`
-		CurrencyCode     string  `json:"currency_code"`
-		RoundingPolicyID string  `json:"rounding_policy_id"`
-		SettlementPeriod string  `json:"settlement_period"`
-		CreatedBy        string  `json:"created_by"`
+		PartnerID        string     `json:"partner_id"`
+		PartnerName      string     `json:"partner_name"`
+		RatedChargeID    string     `json:"rated_charge_id"`
+		SettlementType   string     `json:"settlement_type"`
+		CostMinorUnits   int64      `json:"cost_amount_minor_units"`
+		RevenueMinorUnits *int64    `json:"revenue_amount_minor_units"`
+		SharePct         *string    `json:"share_percentage"`
+		CurrencyCode     string     `json:"currency_code"`
+		RoundingPolicyID string     `json:"rounding_policy_id"`
+		SettlementPeriod string     `json:"settlement_period"`
+		FxRateID         string     `json:"fx_rate_id"`
+		FxRateSource     string     `json:"fx_rate_source"`
+		FxRateTimestamp  *time.Time `json:"fx_rate_timestamp"`
+		PolicyVersionID  string     `json:"policy_version_id"`
+		CreatedBy        string     `json:"created_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -62,7 +81,7 @@ func (h *HTTPHandler) RecordCostLine(w http.ResponseWriter, r *http.Request) {
 		req.RoundingPolicyID = "HALF_UP"
 	}
 
-	cl, err := h.costlineUC.RecordCostLine(r.Context(), tenantID, brandID, req.PartnerID, req.PartnerName, req.RatedChargeID, req.SettlementType, req.CostMinorUnits, req.RevenueMinorUnits, req.SharePct, req.CurrencyCode, req.RoundingPolicyID, req.SettlementPeriod, req.CreatedBy)
+	cl, err := h.costlineUC.RecordCostLine(r.Context(), tenantID, brandID, req.PartnerID, req.PartnerName, req.RatedChargeID, req.SettlementType, req.CostMinorUnits, req.RevenueMinorUnits, req.SharePct, req.CurrencyCode, req.RoundingPolicyID, req.SettlementPeriod, req.FxRateID, req.FxRateSource, req.FxRateTimestamp, req.PolicyVersionID, req.CreatedBy)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -169,7 +188,7 @@ func (h *HTTPHandler) CreateRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	run, err := h.runUC.CreateRun(r.Context(), tenantID, brandID, req.PartnerID, req.PartnerName, req.CurrencyCode, req.PeriodStart, req.PeriodEnd, req.CreatedBy)
+	run, err := h.runUC.CreateRun(r.Context(), tenantID, brandID, req.PartnerID, req.PartnerName, req.CurrencyCode, req.CurrencyCode, "", req.PeriodStart, req.PeriodEnd, req.CreatedBy)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -214,56 +233,87 @@ func (h *HTTPHandler) GetRunDashboard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status_counts": counts})
 }
 
-func (h *HTTPHandler) CalculateRun(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPHandler) CloseRun(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	id := r.PathValue("id")
 
 	var req struct {
-		TotalCost     int64  `json:"total_cost_minor_units"`
-		TotalRevenue  int64  `json:"total_revenue_minor_units"`
-		NetSettlement int64  `json:"net_settlement_minor_units"`
-		CostLineCount int    `json:"cost_line_count"`
-		StatementRef  string `json:"statement_ref"`
-		UpdatedBy     string `json:"updated_by"`
+		TotalCost      int64  `json:"total_cost_minor_units"`
+		TotalRevenue   int64  `json:"total_revenue_minor_units"`
+		NetSettlement  int64  `json:"net_settlement_minor_units"`
+		CostLineCount  int    `json:"cost_line_count"`
+		FxRateID       string `json:"fx_rate_id"`
+		FxRateSource   string `json:"fx_rate_source"`
+		FxRateSnapshot string `json:"fx_rate_snapshot"`
+		UpdatedBy      string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.runUC.CalculateRun(r.Context(), tenantID, id, req.TotalCost, req.TotalRevenue, req.NetSettlement, req.CostLineCount, req.StatementRef, req.UpdatedBy); err != nil {
+	if err := h.runUC.CloseRun(r.Context(), tenantID, id, req.TotalCost, req.TotalRevenue, req.NetSettlement, req.CostLineCount, req.FxRateID, req.FxRateSource, req.FxRateSnapshot, req.UpdatedBy); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "CALCULATED"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "CLOSED"})
 }
 
-func (h *HTTPHandler) SubmitForReview(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPHandler) GenerateStatement(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	id := r.PathValue("id")
 
-	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	var req struct {
+		StatementRef string `json:"statement_ref"`
+		UpdatedBy    string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
 
-	if err := h.runUC.SubmitForReview(r.Context(), tenantID, id, req.UpdatedBy); err != nil {
+	if err := h.runUC.GenerateStatement(r.Context(), tenantID, id, req.StatementRef, req.UpdatedBy); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "UNDER_REVIEW"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "STATEMENT_GENERATED"})
 }
 
 func (h *HTTPHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	id := r.PathValue("id")
 
-	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	var req struct {
+		ApprovedBy string `json:"approved_by"`
+		UpdatedBy  string `json:"updated_by"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
 
-	if err := h.runUC.ApproveRun(r.Context(), tenantID, id, req.UpdatedBy); err != nil {
+	if err := h.runUC.ApproveRun(r.Context(), tenantID, id, req.ApprovedBy, req.UpdatedBy); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "APPROVED"})
+}
+
+func (h *HTTPHandler) InitiatePayment(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	id := r.PathValue("id")
+
+	var req struct{ UpdatedBy string `json:"updated_by"` }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.runUC.InitiatePayment(r.Context(), tenantID, id, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "PAYMENT_INITIATED"})
 }
 
 func (h *HTTPHandler) SettleRun(w http.ResponseWriter, r *http.Request) {
@@ -271,7 +321,10 @@ func (h *HTTPHandler) SettleRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
 	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
 
 	if err := h.runUC.SettleRun(r.Context(), tenantID, id, req.UpdatedBy); err != nil {
 		h.handleDomainError(w, err)
@@ -298,6 +351,23 @@ func (h *HTTPHandler) DisputeRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "DISPUTED"})
+}
+
+func (h *HTTPHandler) MarkAdjustmentPending(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
+	id := r.PathValue("id")
+
+	var req struct{ UpdatedBy string `json:"updated_by"` }
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+
+	if err := h.runUC.MarkAdjustmentPending(r.Context(), tenantID, id, req.UpdatedBy); err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ADJUSTMENT_PENDING"})
 }
 
 func (h *HTTPHandler) ListRunDisputes(w http.ResponseWriter, r *http.Request) {

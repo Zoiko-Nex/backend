@@ -11,6 +11,5 @@ RUN apk --no-cache add ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /finance-fabric-ledger .
 COPY migrations/ ./migrations/
-COPY .env .
 EXPOSE 8084 50055
 CMD ["./finance-fabric-ledger"]

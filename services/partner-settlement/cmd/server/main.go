@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -60,13 +61,24 @@ func main() {
 	disputeRepo    := pgstore.NewSettlementDisputeRepository(pool)
 	outboxRepo     := pgstore.NewOutboxRepository(pool)
 
+	// ─── Idempotency Store ───────────────────────────────────────────────────
+	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
+
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	costlineUsecase     := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager)
-	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, txManager)
+	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, costLineRepo, txManager)
 	disputeUsecase      := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
-	httpHandler := httpDelivery.NewHTTPHandler(logger, costlineUsecase, settlementRunUsecase, disputeUsecase)
+	httpHandler := httpDelivery.NewHTTPHandler(
+		logger,
+		costlineUsecase,
+		settlementRunUsecase,
+		disputeUsecase,
+		idempotencyRepo,
+		cfg.EvidenceLedgerURL,
+		cfg.JurisdictionPolicyURL,
+	)
 	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
@@ -83,6 +95,42 @@ func main() {
 	// NOTE: gRPC service registration will be added when proto definitions
 	// are generated. The gRPC server is wired and ready.
 	_ = grpcServer
+
+	// ─── Outbox Relay ─────────────────────────────────────────────────────────
+	ctx, cancelOutbox := context.WithCancel(context.Background())
+	defer cancelOutbox()
+	go func() {
+		logger.Info("outbox relay started", slog.Duration("poll_interval", cfg.OutboxPollInterval))
+		ticker := time.NewTicker(cfg.OutboxPollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				logger.Info("outbox relay stopped")
+				return
+			case <-ticker.C:
+				pending, err := outboxRepo.GetPending(ctx, cfg.OutboxBatchSize)
+				if err != nil {
+					logger.Error("outbox relay: get pending failed", slog.String("error", err.Error()))
+					continue
+				}
+				for _, msg := range pending {
+					logger.Info("outbox relay: publishing event",
+						slog.String("id", msg.ID),
+						slog.String("event_type", msg.EventType),
+						slog.String("aggregate_type", msg.AggregateType),
+					)
+					// TODO: publish to Kafka when Kafka producer is wired
+					if err := outboxRepo.MarkProcessed(ctx, msg.ID); err != nil {
+						logger.Error("outbox relay: mark processed failed",
+							slog.String("id", msg.ID),
+							slog.String("error", err.Error()),
+						)
+					}
+				}
+			}
+		}
+	}()
 
 	// ─── Net Listener ─────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)

@@ -3,7 +3,9 @@ package costline
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
+	"time"
 
 	domain "zoikonex/partner-settlement/internal/domain/costline"
 	srun "zoikonex/partner-settlement/internal/domain/settlementrun"
@@ -11,7 +13,7 @@ import (
 )
 
 type CostLineUsecase interface {
-	RecordCostLine(ctx context.Context, tenantID, brandID, partnerID, partnerName, ratedChargeID, settlementType string, costMinorUnits int64, revenueMinorUnits *int64, sharePct *string, currencyCode, roundingPolicyID, settlementPeriod, createdBy string) (*domain.PartnerCostLine, error)
+	RecordCostLine(ctx context.Context, tenantID, brandID, partnerID, partnerName, ratedChargeID, settlementType string, costMinorUnits int64, revenueMinorUnits *int64, sharePct *string, currencyCode, roundingPolicyID, settlementPeriod, fxRateID, fxRateSource string, fxRateTimestamp *time.Time, policyVersionID, createdBy string) (*domain.PartnerCostLine, error)
 	ReverseCostLine(ctx context.Context, tenantID, costLineID, reason, updatedBy string) (*domain.PartnerCostLine, error)
 	GetCostLine(ctx context.Context, tenantID, costLineID string) (*domain.PartnerCostLine, error)
 	ListCostLines(ctx context.Context, tenantID, partnerID, settlementType, status string, limit int, cursor string) ([]domain.PartnerCostLine, string, error)
@@ -37,11 +39,11 @@ func NewCostLineUsecase(
 	}
 }
 
-func (uc *costLineUsecase) RecordCostLine(ctx context.Context, tenantID, brandID, partnerID, partnerName, ratedChargeID, settlementType string, costMinorUnits int64, revenueMinorUnits *int64, sharePct *string, currencyCode, roundingPolicyID, settlementPeriod, createdBy string) (*domain.PartnerCostLine, error) {
+func (uc *costLineUsecase) RecordCostLine(ctx context.Context, tenantID, brandID, partnerID, partnerName, ratedChargeID, settlementType string, costMinorUnits int64, revenueMinorUnits *int64, sharePct *string, currencyCode, roundingPolicyID, settlementPeriod, fxRateID, fxRateSource string, fxRateTimestamp *time.Time, policyVersionID, createdBy string) (*domain.PartnerCostLine, error) {
 	cl := &domain.PartnerCostLine{}
 	id := generateUUID()
 
-	event, err := cl.Record(id, tenantID, brandID, partnerID, partnerName, ratedChargeID, settlementType, costMinorUnits, revenueMinorUnits, sharePct, currencyCode, roundingPolicyID, settlementPeriod, createdBy)
+	event, err := cl.Record(id, tenantID, brandID, partnerID, partnerName, ratedChargeID, settlementType, costMinorUnits, revenueMinorUnits, sharePct, currencyCode, roundingPolicyID, settlementPeriod, fxRateID, fxRateSource, fxRateTimestamp, policyVersionID, createdBy)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +65,29 @@ func (uc *costLineUsecase) RecordCostLine(ctx context.Context, tenantID, brandID
 			EventType:     eventName,
 			PayloadJSON:   envelopeJSON,
 		}
-		return uc.outboxRepo.Create(txCtx, outbox)
+		if err := uc.outboxRepo.Create(txCtx, outbox); err != nil {
+			return err
+		}
+
+		// Evidence outbox event per ADR-006
+		evidencePayload, _ := json.Marshal(map[string]any{
+			"evidence_type":  "PartnerCostRecorded",
+			"cost_line_id":   cl.ID,
+			"tenant_id":      cl.TenantID,
+			"partner_id":     cl.PartnerID,
+			"amount":         cl.CostAmountMinorUnits,
+			"currency":       cl.CurrencyCode,
+			"fx_rate_id":     cl.FxRateID,
+			"fx_rate_source": cl.FxRateSource,
+			"timestamp":      cl.RecordedAt,
+		})
+		evidenceOutbox := &srun.Outbox{
+			AggregateType: "evidence",
+			AggregateID:   cl.ID,
+			EventType:     "evidence.partner_cost.recorded.v1",
+			PayloadJSON:   string(evidencePayload),
+		}
+		return uc.outboxRepo.Create(txCtx, evidenceOutbox)
 	})
 
 	if err != nil {

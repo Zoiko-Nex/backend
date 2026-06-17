@@ -35,6 +35,9 @@ func (r *settlementRunRepository) Create(ctx context.Context, run *settlementrun
 	if run.DataResidencyRegion == "" {
 		run.DataResidencyRegion = "us-east-1"
 	}
+	if run.SettlementCurrency == "" {
+		run.SettlementCurrency = run.CurrencyCode
+	}
 
 	query := `
 		INSERT INTO settlement.settlement_runs (
@@ -42,9 +45,12 @@ func (r *settlementRunRepository) Create(ctx context.Context, run *settlementrun
 			data_residency_region, partner_id, partner_name, status,
 			period_start, period_end,
 			total_cost_minor_units, total_revenue_minor_units, net_settlement_minor_units,
-			currency_code, cost_line_count, statement_ref, notes, dispute_reason,
+			currency_code, settlement_currency, cost_line_count, statement_ref, notes, dispute_reason,
+			fx_rate_id, fx_rate_source, fx_rate_snapshot,
+			policy_version_id, approved_by,
 			correlation_id, causation_id, source_system, trace_id, evidence_id,
-			version, created_at, created_by, updated_at, updated_by
+			version, closed_at, statement_generated_at, approved_at, payment_initiated_at,
+			created_at, created_by, updated_at, updated_by
 		)
 		VALUES (
 			COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()),
@@ -52,9 +58,12 @@ func (r *settlementRunRepository) Create(ctx context.Context, run *settlementrun
 			$6, $7::uuid, $8, $9,
 			$10, $11,
 			$12, $13, $14,
-			$15, $16, $17, $18, $19,
-			$20, $21, $22, $23, $24,
-			$25, $26, $27, $28, $29
+			$15, $16, $17, $18, $19, $20,
+			$21, $22, $23,
+			$24, $25,
+			$26, $27, $28, $29, $30,
+			$31, $32, $33, $34, $35,
+			$36, $37, $38, $39
 		)
 		RETURNING run_id, created_at, updated_at
 	`
@@ -64,9 +73,12 @@ func (r *settlementRunRepository) Create(ctx context.Context, run *settlementrun
 		run.DataResidencyRegion, run.PartnerID, run.PartnerName, run.Status,
 		run.PeriodStart, run.PeriodEnd,
 		run.TotalCostMinorUnits, run.TotalRevenueMinorUnits, run.NetSettlementMinorUnits,
-		run.CurrencyCode, run.CostLineCount, nullableText(run.StatementRef), nullableText(run.Notes), nullableText(run.DisputeReason),
+		run.CurrencyCode, run.SettlementCurrency, run.CostLineCount, nullableText(run.StatementRef), nullableText(run.Notes), nullableText(run.DisputeReason),
+		nullableText(run.FxRateID), nullableText(run.FxRateSource), nullableText(run.FxRateSnapshot),
+		nullableText(run.PolicyVersionID), nullableText(run.ApprovedBy),
 		run.CorrelationID, run.CausationID, run.SourceSystem, run.TraceID, run.EvidenceID,
-		run.Version, run.CreatedAt, run.CreatedBy, run.UpdatedAt, run.UpdatedBy,
+		run.Version, run.ClosedAt, run.StatementGeneratedAt, run.ApprovedAt, run.PaymentInitiatedAt,
+		run.CreatedAt, run.CreatedBy, run.UpdatedAt, run.UpdatedBy,
 	).Scan(&run.ID, &run.CreatedAt, &run.UpdatedAt)
 
 	if err != nil {
@@ -83,9 +95,11 @@ func (r *settlementRunRepository) GetByID(ctx context.Context, tenantID, id stri
 		       data_residency_region, partner_id, partner_name, status,
 		       period_start, period_end,
 		       total_cost_minor_units, total_revenue_minor_units, net_settlement_minor_units,
-		       currency_code, cost_line_count, statement_ref, notes, dispute_reason,
+		       currency_code, settlement_currency, cost_line_count, statement_ref, notes, dispute_reason,
+		       fx_rate_id, fx_rate_source, fx_rate_snapshot,
+		       policy_version_id, approved_by,
 		       correlation_id, causation_id, source_system, trace_id, evidence_id,
-		       version, calculated_at, approved_at, settled_at,
+		       version, closed_at, statement_generated_at, approved_at, payment_initiated_at,
 		       created_at, created_by, updated_at, updated_by, deleted_at, deleted_by
 		FROM settlement.settlement_runs
 		WHERE run_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL
@@ -93,17 +107,22 @@ func (r *settlementRunRepository) GetByID(ctx context.Context, tenantID, id stri
 
 	var sr settlementrun.SettlementRun
 	var statementRef, notes, disputeReason *string
+	var fxRateID, fxRateSource, fxRateSnapshot *string
+	var policyVersionID, approvedBy *string
 	var correlationID, causationID, sourceSystem, traceID, evidenceID *string
 	var createdBy, updatedBy, deletedBy *string
+	var settlementCurrency *string
 
 	err := db.QueryRow(ctx, query, id, tenantID).Scan(
 		&sr.ID, &sr.TenantID, &sr.BrandID, &sr.CountryCode, &sr.JurisdictionCode,
 		&sr.DataResidencyRegion, &sr.PartnerID, &sr.PartnerName, &sr.Status,
 		&sr.PeriodStart, &sr.PeriodEnd,
 		&sr.TotalCostMinorUnits, &sr.TotalRevenueMinorUnits, &sr.NetSettlementMinorUnits,
-		&sr.CurrencyCode, &sr.CostLineCount, &statementRef, &notes, &disputeReason,
+		&sr.CurrencyCode, &settlementCurrency, &sr.CostLineCount, &statementRef, &notes, &disputeReason,
+		&fxRateID, &fxRateSource, &fxRateSnapshot,
+		&policyVersionID, &approvedBy,
 		&correlationID, &causationID, &sourceSystem, &traceID, &evidenceID,
-		&sr.Version, &sr.CalculatedAt, &sr.ApprovedAt, &sr.SettledAt,
+		&sr.Version, &sr.ClosedAt, &sr.StatementGeneratedAt, &sr.ApprovedAt, &sr.PaymentInitiatedAt,
 		&sr.CreatedAt, &createdBy, &sr.UpdatedAt, &updatedBy, &sr.DeletedAt, &deletedBy,
 	)
 	if err != nil {
@@ -116,6 +135,11 @@ func (r *settlementRunRepository) GetByID(ctx context.Context, tenantID, id stri
 	sr.StatementRef = derefString(statementRef)
 	sr.Notes = derefString(notes)
 	sr.DisputeReason = derefString(disputeReason)
+	sr.FxRateID = derefString(fxRateID)
+	sr.FxRateSource = derefString(fxRateSource)
+	sr.FxRateSnapshot = derefString(fxRateSnapshot)
+	sr.PolicyVersionID = derefString(policyVersionID)
+	sr.ApprovedBy = derefString(approvedBy)
 	sr.CorrelationID = derefString(correlationID)
 	sr.CausationID = derefString(causationID)
 	sr.SourceSystem = derefString(sourceSystem)
@@ -123,6 +147,11 @@ func (r *settlementRunRepository) GetByID(ctx context.Context, tenantID, id stri
 	sr.EvidenceID = derefString(evidenceID)
 	sr.CreatedBy = derefString(createdBy)
 	sr.UpdatedBy = derefString(updatedBy)
+	if settlementCurrency != nil {
+		sr.SettlementCurrency = *settlementCurrency
+	} else {
+		sr.SettlementCurrency = sr.CurrencyCode
+	}
 
 	return &sr, nil
 }
@@ -135,20 +164,27 @@ func (r *settlementRunRepository) Update(ctx context.Context, run *settlementrun
 
 	query := `
 		UPDATE settlement.settlement_runs
-		SET status = $1, total_cost_minor_units = $2, total_revenue_minor_units = $3,
+		SET status = $1,
+		    total_cost_minor_units = $2, total_revenue_minor_units = $3,
 		    net_settlement_minor_units = $4, cost_line_count = $5,
 		    statement_ref = $6, notes = $7, dispute_reason = $8,
-		    calculated_at = $9, approved_at = $10, settled_at = $11,
-		    version = $12, updated_at = $13, updated_by = $14
-		WHERE run_id = $15::uuid AND tenant_id = $16::uuid AND version = $17
+		    fx_rate_id = $9, fx_rate_source = $10, fx_rate_snapshot = $11,
+		    approved_by = $12,
+		    closed_at = $13, statement_generated_at = $14, approved_at = $15,
+		    payment_initiated_at = $16,
+		    version = $17, updated_at = $18, updated_by = $19
+		WHERE run_id = $20::uuid AND tenant_id = $21::uuid AND version = $22
 		      AND deleted_at IS NULL
 	`
 
 	cmd, err := db.Exec(ctx, query,
-		run.Status, run.TotalCostMinorUnits, run.TotalRevenueMinorUnits,
+		run.Status,
+		run.TotalCostMinorUnits, run.TotalRevenueMinorUnits,
 		run.NetSettlementMinorUnits, run.CostLineCount,
 		nullableText(run.StatementRef), nullableText(run.Notes), nullableText(run.DisputeReason),
-		run.CalculatedAt, run.ApprovedAt, run.SettledAt,
+		nullableText(run.FxRateID), nullableText(run.FxRateSource), nullableText(run.FxRateSnapshot),
+		nullableText(run.ApprovedBy),
+		run.ClosedAt, run.StatementGeneratedAt, run.ApprovedAt, run.PaymentInitiatedAt,
 		newVersion, updatedAt, run.UpdatedBy,
 		run.ID, run.TenantID, currentVersion,
 	)
@@ -171,7 +207,7 @@ func (r *settlementRunRepository) ListByTenant(ctx context.Context, tenantID, pa
 
 	query := `SELECT run_id, tenant_id, brand_id, partner_id, partner_name, status,
 	                 period_start, period_end, total_cost_minor_units, total_revenue_minor_units,
-	                 net_settlement_minor_units, currency_code, cost_line_count,
+	                 net_settlement_minor_units, currency_code, settlement_currency, cost_line_count,
 	                 created_at, version
 	          FROM settlement.settlement_runs
 	          WHERE tenant_id = $1::uuid AND deleted_at IS NULL`
@@ -206,14 +242,20 @@ func (r *settlementRunRepository) ListByTenant(ctx context.Context, tenantID, pa
 	var runs []settlementrun.SettlementRun
 	for rows.Next() {
 		var sr settlementrun.SettlementRun
+		var settlementCurrency *string
 		err := rows.Scan(
 			&sr.ID, &sr.TenantID, &sr.BrandID, &sr.PartnerID, &sr.PartnerName, &sr.Status,
 			&sr.PeriodStart, &sr.PeriodEnd, &sr.TotalCostMinorUnits, &sr.TotalRevenueMinorUnits,
-			&sr.NetSettlementMinorUnits, &sr.CurrencyCode, &sr.CostLineCount,
+			&sr.NetSettlementMinorUnits, &sr.CurrencyCode, &settlementCurrency, &sr.CostLineCount,
 			&sr.CreatedAt, &sr.Version,
 		)
 		if err != nil {
 			return nil, "", err
+		}
+		if settlementCurrency != nil {
+			sr.SettlementCurrency = *settlementCurrency
+		} else {
+			sr.SettlementCurrency = sr.CurrencyCode
 		}
 		runs = append(runs, sr)
 	}
@@ -234,7 +276,7 @@ func (r *settlementRunRepository) ListByPartner(ctx context.Context, tenantID, p
 
 	query := `SELECT run_id, tenant_id, brand_id, partner_id, partner_name, status,
 	                 period_start, period_end, total_cost_minor_units, total_revenue_minor_units,
-	                 net_settlement_minor_units, currency_code, cost_line_count,
+	                 net_settlement_minor_units, currency_code, settlement_currency, cost_line_count,
 	                 created_at, version
 	          FROM settlement.settlement_runs
 	          WHERE tenant_id = $1::uuid AND partner_id = $2::uuid AND deleted_at IS NULL
@@ -249,14 +291,20 @@ func (r *settlementRunRepository) ListByPartner(ctx context.Context, tenantID, p
 	var runs []settlementrun.SettlementRun
 	for rows.Next() {
 		var sr settlementrun.SettlementRun
+		var settlementCurrency *string
 		err := rows.Scan(
 			&sr.ID, &sr.TenantID, &sr.BrandID, &sr.PartnerID, &sr.PartnerName, &sr.Status,
 			&sr.PeriodStart, &sr.PeriodEnd, &sr.TotalCostMinorUnits, &sr.TotalRevenueMinorUnits,
-			&sr.NetSettlementMinorUnits, &sr.CurrencyCode, &sr.CostLineCount,
+			&sr.NetSettlementMinorUnits, &sr.CurrencyCode, &settlementCurrency, &sr.CostLineCount,
 			&sr.CreatedAt, &sr.Version,
 		)
 		if err != nil {
 			return nil, err
+		}
+		if settlementCurrency != nil {
+			sr.SettlementCurrency = *settlementCurrency
+		} else {
+			sr.SettlementCurrency = sr.CurrencyCode
 		}
 		runs = append(runs, sr)
 	}

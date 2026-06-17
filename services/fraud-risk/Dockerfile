@@ -1,7 +1,5 @@
 # ─── Stage 1: Builder ────────────────────────────────────────────────────────
-# NOTE: go.mod specifies go 1.25.0 — update the tag below once golang:1.25-alpine
-#       is available on Docker Hub. golang:1.24-alpine is the closest stable tag.
-FROM golang:1.24-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 # Install build essentials (git for VCS stamping, ca-certificates for TLS deps)
 RUN apk add --no-cache git ca-certificates

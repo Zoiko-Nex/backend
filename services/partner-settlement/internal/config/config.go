@@ -15,6 +15,17 @@ type Config struct {
 	RedisPassword  string
 	RedisDB        int
 
+	KafkaBrokers []string
+
+	EvidenceLedgerURL     string
+	JurisdictionPolicyURL string
+
+	OutboxPollInterval time.Duration
+	OutboxBatchSize    int
+
+	IdempotencyStoreType string
+	IdempotencyTTL       time.Duration
+
 	GracefulShutdownTimeout time.Duration
 }
 
@@ -27,6 +38,13 @@ func Load() Config {
 		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
 		RedisDB:                 0,
+		KafkaBrokers:            strings.Split(envOrDefault("KAFKA_BROKERS", "localhost:9092"), ","),
+		EvidenceLedgerURL:       envOrDefault("EVIDENCE_LEDGER_URL", "http://evidence-ledger:8080"),
+		JurisdictionPolicyURL:   envOrDefault("JURISDICTION_POLICY_URL", "http://jurisdiction-policy:8090"),
+		OutboxPollInterval:      5 * time.Second,
+		OutboxBatchSize:         100,
+		IdempotencyStoreType:    envOrDefault("IDEMPOTENCY_STORE_TYPE", "postgres"),
+		IdempotencyTTL:          24 * time.Hour,
 		GracefulShutdownTimeout: 15 * time.Second,
 	}
 }
