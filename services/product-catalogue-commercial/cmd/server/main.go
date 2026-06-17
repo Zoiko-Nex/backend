@@ -1,0 +1,124 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
+	googlegrpc "google.golang.org/grpc"
+
+	"zoikonex/product-catalogue-commercial/internal/config"
+	grpcDelivery "zoikonex/product-catalogue-commercial/internal/delivery/grpc"
+	"zoikonex/product-catalogue-commercial/internal/delivery/grpc/pb"
+	httpDelivery "zoikonex/product-catalogue-commercial/internal/delivery/http"
+	pgstore "zoikonex/product-catalogue-commercial/internal/repository/postgres"
+	offerUC "zoikonex/product-catalogue-commercial/internal/usecase/offer"
+	priceRuleUC "zoikonex/product-catalogue-commercial/internal/usecase/pricerule"
+	productUC "zoikonex/product-catalogue-commercial/internal/usecase/product"
+)
+
+func main() {
+	_ = godotenv.Load()
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg := config.Load()
+	logger.Info("configuration loaded",
+		slog.String("grpc_addr", cfg.GRPCAddr),
+		slog.String("http_addr", cfg.HTTPAddr),
+	)
+
+	// ─── PostgreSQL ──────────────────────────────────────────────────────────
+	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		logger.Error("failed to create postgres pool", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(context.Background()); err != nil {
+		logger.Error("postgres ping failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	logger.Info("postgres connected")
+
+	// ─── Repositories ────────────────────────────────────────────────────────
+	txManager := pgstore.NewTxManager(pool)
+	productRepo := pgstore.NewProductRepository(pool)
+	offerRepo := pgstore.NewOfferRepository(pool)
+	priceRuleRepo := pgstore.NewPriceRuleRepository(pool)
+	outboxRepo := pgstore.NewOutboxRepository(pool)
+
+	// ─── Use Cases ───────────────────────────────────────────────────────────
+	productUsecase := productUC.NewProductUsecase(productRepo, outboxRepo, txManager)
+	offerUsecase := offerUC.NewOfferUsecase(offerRepo, outboxRepo, txManager)
+	priceRuleUsecase := priceRuleUC.NewPriceRuleUsecase(priceRuleRepo, outboxRepo, txManager)
+
+	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
+	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to initialize JWT verifier", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	httpHandler := httpDelivery.NewHTTPHandler(logger, productUsecase, offerUsecase, priceRuleUsecase)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
+
+	// ─── gRPC Server ─────────────────────────────────────────────────────────
+	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
+		grpcDelivery.RecoveryInterceptor(logger),
+		grpcDelivery.LoggingInterceptor(logger),
+		grpcDelivery.TenantInterceptor(),
+	)
+
+	grpcServer := googlegrpc.NewServer(
+		googlegrpc.UnaryInterceptor(interceptorChain),
+	)
+
+	pb.RegisterProductServiceServer(grpcServer, grpcDelivery.NewProductServer(productUsecase))
+	pb.RegisterOfferServiceServer(grpcServer, grpcDelivery.NewOfferServer(offerUsecase))
+	pb.RegisterPriceRuleServiceServer(grpcServer, grpcDelivery.NewPriceRuleServer(priceRuleUsecase))
+
+	// ─── Net Listener ────────────────────────────────────────────────────────
+	lis, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		logger.Error("failed to open TCP listener", slog.String("addr", cfg.GRPCAddr), slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		logger.Info(fmt.Sprintf("gRPC server listening on %s", cfg.GRPCAddr))
+		if err := grpcServer.Serve(lis); err != nil {
+			logger.Error("gRPC server terminated", slog.String("error", err.Error()))
+		}
+	}()
+
+	go func() {
+		if err := httpServer.Start(); err != nil {
+			logger.Error("HTTP server terminated", slog.String("error", err.Error()))
+		}
+	}()
+
+	sig := <-quit
+	logger.Info("shutdown signal received", slog.String("signal", sig.String()))
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
+	defer cancel()
+
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("HTTP server shutdown error", slog.String("error", err.Error()))
+	}
+	grpcServer.GracefulStop()
+	logger.Info("product-catalogue-commercial service stopped gracefully")
+}
