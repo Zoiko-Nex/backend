@@ -478,16 +478,16 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: "postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable"
-      HTTP_ADDR:    :8090
+      HTTP_ADDR:    :8091
     ports:
-      - "8090:8090"
+      - "8091:8091"
     depends_on:
       postgres:
         condition: service_healthy
       usage-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8091/health || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 3
