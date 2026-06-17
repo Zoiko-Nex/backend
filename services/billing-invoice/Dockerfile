@@ -20,5 +20,5 @@ COPY services/billing-invoice/migrations/ ./migrations/
 RUN chown -R appuser:appgroup /app
 USER appuser
 
-EXPOSE 8084 50058
+EXPOSE 8092 50058
 ENTRYPOINT ["./server"]

@@ -12,7 +12,7 @@
 #   identity-tenancy  → Go service    (HTTP :8080 | gRPC :50051)
 #   zookeeper         → Confluent Zookeeper (port 2181)
 #   kafka             → Confluent Kafka (port 9092)
-#   schema-registry   → Confluent Schema Registry (port 8081)
+#   schema-registry   → Confluent Schema Registry (host 8099 → container 8081)
 #   temporal          → Temporal Server (port 7233)
 #   temporal-ui       → Temporal UI (port 8088)
 # ──────────────────────────────────────────────────────────────────────────────
@@ -153,19 +153,19 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:       :8083
-      GRPC_ADDR:       :50053
+      HTTP_ADDR:       :8093
+      GRPC_ADDR:       :50056
       SIGNING_HMAC_KEY: change-me-use-a-long-random-secret-here
     ports:
-      - "8083:8083"
-      - "50053:50053"
+      - "8093:8093"
+      - "50056:50056"
     depends_on:
       postgres:
         condition: service_healthy
       evidence-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8093/health || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 3
@@ -295,10 +295,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:       :8084
+      HTTP_ADDR:       :8092
       GRPC_ADDR:       :50058
     ports:
-      - "8084:8084"
+      - "8092:8092"
       - "50058:50058"
     depends_on:
       postgres:
@@ -306,7 +306,7 @@ services:
       billing-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8084/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8092/health || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 3
@@ -341,10 +341,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DSN:  ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:     :8086
+      HTTP_ADDR:     :8084
       GRPC_ADDR:     :50055
     ports:
-      - "8086:8086"
+      - "8084:8084"
       - "50055:50055"
     depends_on:
       postgres:
@@ -352,7 +352,7 @@ services:
       finance-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8086/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8084/health || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 3
@@ -387,16 +387,16 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: "postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable"
-      HTTP_ADDR:    :8087
+      HTTP_ADDR:    :8095
     ports:
-      - "8087:8087"
+      - "8095:8095"
     depends_on:
       postgres:
         condition: service_healthy
       dunning-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8087/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8095/health || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 3
@@ -478,16 +478,16 @@ services:
     restart: unless-stopped
     environment:
       DATABASE_URL: "postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable"
-      HTTP_ADDR:    :8090
+      HTTP_ADDR:    :8094
     ports:
-      - "8090:8090"
+      - "8094:8094"
     depends_on:
       postgres:
         condition: service_healthy
       usage-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8094/health || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 3
@@ -540,7 +540,9 @@ services:
       kafka:
         condition: service_healthy
     ports:
-      - "8081:8081"
+      # Host-mapped to 8099 to free 8081 for the Customer & Account service
+      # (canonical). Internal listener stays 8081 for the kafka network.
+      - "8099:8081"
     environment:
       SCHEMA_REGISTRY_HOST_NAME: schema-registry
       SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: 'kafka:29092'
