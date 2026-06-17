@@ -18,13 +18,25 @@ type contextKey string
 
 const claimsKey = contextKey("claims")
 
-func GetTenantID(ctx context.Context) string  { return postgres.GetTenantID(ctx) }
-func GetBrandID(ctx context.Context) string   { return postgres.GetBrandID(ctx) }
+func GetTenantID(ctx context.Context) string      { return postgres.GetTenantID(ctx) }
+func GetBrandID(ctx context.Context) string       { return postgres.GetBrandID(ctx) }
 func GetCorrelationID(ctx context.Context) string { return postgres.GetCorrelationID(ctx) }
 
 func GetClaims(ctx context.Context) *JWTClaims {
 	v, _ := ctx.Value(claimsKey).(*JWTClaims)
 	return v
+}
+
+// normalizeID strips the identity-tenancy display prefixes (ten_, brnd_, usr_,
+// brand_) from an identifier so it can be cast to ::uuid by the repositories.
+// A bare UUID (or any value without a known prefix) is returned unchanged.
+func normalizeID(id string) string {
+	for _, prefix := range []string{"ten_", "brnd_", "brand_", "usr_", "user_"} {
+		if strings.HasPrefix(id, prefix) {
+			return strings.TrimPrefix(id, prefix)
+		}
+	}
+	return id
 }
 
 func newUUID() string {
@@ -157,9 +169,11 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				return
 			}
 			// Tenant context comes from JWT — architecture rule: never from request body.
+			// identity-tenancy issues prefixed identifiers (ten_<uuid>, brnd_<uuid>);
+			// our tables store and cast bare UUIDs, so normalize before propagating.
 			ctx := context.WithValue(r.Context(), claimsKey, claims)
-			ctx = context.WithValue(ctx, postgres.TenantIDKey, claims.TenantID)
-			ctx = context.WithValue(ctx, postgres.BrandIDKey, claims.BrandID)
+			ctx = context.WithValue(ctx, postgres.TenantIDKey, normalizeID(claims.TenantID))
+			ctx = context.WithValue(ctx, postgres.BrandIDKey, normalizeID(claims.BrandID))
 			if crw, ok := w.(*customResponseWriter); ok {
 				crw.ctx = ctx
 			}
