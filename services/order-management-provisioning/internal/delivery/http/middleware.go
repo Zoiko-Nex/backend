@@ -21,6 +21,40 @@ func newUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
+// normalizeID strips identity-tenancy display prefixes (ten_, brnd_, usr_) so the
+// identifier can be cast to ::uuid by the repositories.
+func normalizeID(id string) string {
+	for _, prefix := range []string{"ten_", "brnd_", "brand_", "usr_", "user_"} {
+		if strings.HasPrefix(id, prefix) {
+			return strings.TrimPrefix(id, prefix)
+		}
+	}
+	return id
+}
+
+// AuthMiddleware validates the Bearer JWT issued by identity-tenancy and binds
+// tenant/brand from the verified claims (architecture rule: tenant comes from the
+// token, never a header).
+func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authHeader := r.Header.Get("Authorization")
+			if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
+				respondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Missing or invalid Bearer token.")
+				return
+			}
+			claims, err := verifier.VerifyToken(strings.TrimPrefix(authHeader, "Bearer "))
+			if err != nil {
+				respondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("Token validation failed: %s", err.Error()))
+				return
+			}
+			ctx := context.WithValue(r.Context(), pgstore.TenantIDKey, normalizeID(claims.TenantID))
+			ctx = context.WithValue(ctx, pgstore.BrandIDKey, normalizeID(claims.BrandID))
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
 func GetTenantID(ctx context.Context) string {
 	v, _ := ctx.Value(pgstore.TenantIDKey).(string)
 	return v
