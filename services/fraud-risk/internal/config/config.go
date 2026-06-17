@@ -8,34 +8,28 @@ import (
 
 // Config holds all runtime configuration for the fraud-risk service.
 type Config struct {
-	// gRPC listener address
-	GRPCAddr string
+	GRPCAddr        string
+	HTTPAddr        string
+	AllowedOrigins  []string
+	PostgresDSN     string
+	IdentityJWKSURL string
+	RedisAddr       string
+	RedisPassword   string
+	RedisDB         int
 
-	// HTTP REST listener address
-	HTTPAddr string
-
-	// CORS allowed origins
-	AllowedOrigins []string
-
-	// PostgreSQL connection string
-	PostgresDSN string
-
-	// Redis connection
-	RedisAddr     string
-	RedisPassword string
-	RedisDB       int
-
-	// Server behaviour
 	GracefulShutdownTimeout time.Duration
 }
 
 // Load reads Config from environment variables, applying defaults where needed.
 func Load() Config {
 	return Config{
-		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50061"),
-		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8081"),
-		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
+		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50061"),
+		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8081"),
+		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
+		PostgresDSN:    envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
+		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
+		// service can verify the RS256 JWTs it issues. Empty = dev fallback.
+		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
 		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
 		RedisDB:                 0,

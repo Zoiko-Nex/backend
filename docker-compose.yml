@@ -199,11 +199,12 @@ services:
     container_name: zoikonex-fraud-risk
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      REDIS_ADDR:      redis:6379
-      REDIS_PASSWORD:  ""
-      HTTP_ADDR:       :8081
-      GRPC_ADDR:       :50061
+      POSTGRES_DSN:        ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      REDIS_ADDR:          redis:6379
+      REDIS_PASSWORD:      ""
+      HTTP_ADDR:           :8081
+      GRPC_ADDR:           :50061
+      IDENTITY_JWKS_URL:   http://identity-tenancy:8080/oauth/v1/jwks
     ports:
       - "8081:8081"
       - "50061:50061"
