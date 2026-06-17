@@ -17,7 +17,7 @@ type Config struct {
 func Load() Config {
 	return Config{
 		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50058"),
-		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8084"),
+		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8092"),
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable"),
 		GracefulShutdownTimeout: 15 * time.Second,

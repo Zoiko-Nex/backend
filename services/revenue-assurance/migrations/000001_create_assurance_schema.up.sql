@@ -206,4 +206,7 @@ COMMENT ON TABLE assurance.idempotency IS
     'owner:revenue-assurance | class:B | purpose:request_deduplication_per_P1-4';
 
 CREATE INDEX IF NOT EXISTS idx_assurance_idempotency_tenant ON assurance.idempotency (tenant_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_assurance_idempotency_expiry ON assurance.idempotency (expires_at) WHERE expires_at < NOW();
+-- Plain index on expires_at; a partial predicate `WHERE expires_at < NOW()` is
+-- rejected by Postgres (NOW() is not IMMUTABLE). The full index serves the
+-- expiry-sweep range query equally well.
+CREATE INDEX IF NOT EXISTS idx_assurance_idempotency_expiry ON assurance.idempotency (expires_at);

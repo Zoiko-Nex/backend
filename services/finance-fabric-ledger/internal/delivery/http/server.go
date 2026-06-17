@@ -14,15 +14,17 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
 	mux := http.NewServeMux()
 
 	standard := func(h http.Handler) http.Handler {
 		return CorrelationIDMiddleware(RecoveryMiddleware(logger)(LoggingMiddleware(logger)(h)))
 	}
 
+	// Tenant/brand come from the verified JWT (architecture rule: never a header).
 	tenant := func(h http.Handler) http.Handler {
-		return standard(TenantContextMiddleware(RequireTenantID(h)))
+		auth := AuthMiddleware(verifier)
+		return standard(auth(RequireTenantID(h)))
 	}
 
 	mux.Handle("GET /health", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

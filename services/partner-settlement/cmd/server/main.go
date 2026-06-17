@@ -19,8 +19,8 @@ import (
 	httpDelivery "zoikonex/partner-settlement/internal/delivery/http"
 	pgstore "zoikonex/partner-settlement/internal/repository/postgres"
 	costlineUC "zoikonex/partner-settlement/internal/usecase/costline"
-	settlementrunUC "zoikonex/partner-settlement/internal/usecase/settlementrun"
 	disputeUC "zoikonex/partner-settlement/internal/usecase/dispute"
+	settlementrunUC "zoikonex/partner-settlement/internal/usecase/settlementrun"
 )
 
 func main() {
@@ -56,15 +56,16 @@ func main() {
 	// ─── Repositories ────────────────────────────────────────────────────────
 	txManager := pgstore.NewTxManager(pool)
 
-	costLineRepo   := pgstore.NewPartnerCostLineRepository(pool)
-	runRepo        := pgstore.NewSettlementRunRepository(pool)
-	disputeRepo    := pgstore.NewSettlementDisputeRepository(pool)
-	outboxRepo     := pgstore.NewOutboxRepository(pool)
+	costLineRepo := pgstore.NewPartnerCostLineRepository(pool)
+	runRepo := pgstore.NewSettlementRunRepository(pool)
+	disputeRepo := pgstore.NewSettlementDisputeRepository(pool)
+	outboxRepo := pgstore.NewOutboxRepository(pool)
 
 	// ─── Idempotency Store ───────────────────────────────────────────────────
 	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
+<<<<<<< HEAD
 	costlineUsecase     := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager)
 	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, costLineRepo, txManager)
 	disputeUsecase      := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
@@ -80,6 +81,21 @@ func main() {
 		cfg.JurisdictionPolicyURL,
 	)
 	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler)
+=======
+	costlineUsecase := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager)
+	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, txManager)
+	disputeUsecase := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
+
+	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
+	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to initialize JWT verifier", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	httpHandler := httpDelivery.NewHTTPHandler(logger, costlineUsecase, settlementRunUsecase, disputeUsecase)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
+>>>>>>> 131db72af56a5ad2cbbd9f08b3b0ca3dced0a37a
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(

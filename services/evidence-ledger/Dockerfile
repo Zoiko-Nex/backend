@@ -21,5 +21,5 @@ COPY services/evidence-ledger/migrations/ ./migrations/
 RUN chown -R appuser:appgroup /app
 USER appuser
 
-EXPOSE 8083 50053
+EXPOSE 8093 50056
 ENTRYPOINT ["./server"]

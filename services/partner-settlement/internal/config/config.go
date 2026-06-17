@@ -7,13 +7,14 @@ import (
 )
 
 type Config struct {
-	GRPCAddr       string
-	HTTPAddr       string
-	AllowedOrigins []string
-	PostgresDSN    string
-	RedisAddr      string
-	RedisPassword  string
-	RedisDB        int
+	GRPCAddr        string
+	HTTPAddr        string
+	AllowedOrigins  []string
+	PostgresDSN     string
+	IdentityJWKSURL string
+	RedisAddr       string
+	RedisPassword   string
+	RedisDB         int
 
 	KafkaBrokers []string
 
@@ -31,10 +32,13 @@ type Config struct {
 
 func Load() Config {
 	return Config{
-		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50063"),
-		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8083"),
-		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
+		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50063"),
+		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8086"),
+		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
+		PostgresDSN:    envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
+		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
+		// service can verify the RS256 JWTs it issues. Empty = dev fallback.
+		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
 		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
 		RedisDB:                 0,

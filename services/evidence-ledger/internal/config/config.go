@@ -17,8 +17,8 @@ type Config struct {
 
 func Load() Config {
 	return Config{
-		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50053"),
-		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8083"),
+		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50056"),
+		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8093"),
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable"),
 		SigningHMACKey:          envOrDefault("SIGNING_HMAC_KEY", "dev-evidence-key-change-me-to-something-long"),

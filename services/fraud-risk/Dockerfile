@@ -42,9 +42,9 @@ RUN chown -R appuser:appgroup /app
 USER appuser
 
 # HTTP REST Gateway | gRPC
-EXPOSE 8081 50061
+EXPOSE 8090 50061
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO- http://localhost:8081/health || exit 1
+    CMD wget -qO- http://localhost:8090/health || exit 1
 
 ENTRYPOINT ["./server"]

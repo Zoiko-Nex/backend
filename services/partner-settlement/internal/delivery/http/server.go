@@ -17,7 +17,7 @@ type HTTPServer struct {
 	cfg     config.Config
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health ──────────────────────────────────────────────────────────────
@@ -61,9 +61,18 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler)
 	mux.HandleFunc("POST /v1/settlement-disputes/{id}/escalate", handler.EscalateDispute)
 
 	// ─── Middleware Chain ────────────────────────────────────────────────────
-	var h http.Handler = mux
-	h = RequireTenantID(h)
-	h = TenantContextMiddleware(h)
+	// Tenant/brand come from the verified JWT (architecture rule: never a header).
+	// /health stays public — auth + tenant guard are skipped for it.
+	authed := RequireTenantID(mux)
+	authed = AuthMiddleware(verifier)(authed)
+
+	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		authed.ServeHTTP(w, r)
+	})
 	h = CorrelationIDMiddleware(h)
 	h = IdempotencyMiddleware(handler.idempotency)(h)
 	h = LoggingMiddleware(logger)(h)

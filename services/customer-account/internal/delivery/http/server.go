@@ -31,10 +31,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return CorrelationIDMiddleware(recovery(logging(h)))
 	}
 
-	// Tenant + JWT auth chain — tenant extracted from JWT claims.
+	// Tenant + JWT auth chain — tenant is extracted from JWT claims by
+	// AuthMiddleware (architecture rule: never from a header/body). We must NOT
+	// run TenantContextMiddleware here: it reads the absent X-Tenant-ID header and
+	// would overwrite the JWT-derived tenant with an empty value, tripping
+	// RequireTenantID. The header-based middleware is intentionally omitted.
 	authed := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
-		return standard(auth(TenantContextMiddleware(RequireTenantID(h))))
+		return standard(auth(RequireTenantID(h)))
 	}
 
 	// ─── Documentation ────────────────────────────────────────────────────────

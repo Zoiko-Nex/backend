@@ -1,0 +1,252 @@
+# fraud-risk — Frontend API Integration Guide
+
+Detects and manages fraud cases, risk signals and fraud rules for the ZoikoNex
+platform (ZN-ADR Domain 16). Separate engine from Revenue Assurance — Fraud
+detects **abuse**, Revenue Assurance detects **leakage**. For seeded data and
+request bodies see [`seed/SEED.md`](seed/SEED.md).
+
+Invariants:
+- **Auth via identity-tenancy.** Bearer JWT; tenant/brand from the token, never
+  a header. `/health` is public.
+- **AI guardrail (ZN-ADR).** `recommended_action` is advisory only. No fraud
+  service directly suspends accounts, issues refunds or approves KYC.
+- **State machines.** Cases and rules each have a lifecycle; illegal transitions
+  return 409/422.
+
+---
+
+## 1. Connection
+
+| | Value |
+|---|---|
+| REST base URL (dev) | `http://localhost:8090` |
+| Token issuer | identity-tenancy `http://localhost:8080` |
+
+## 2. Auth — federated
+
+Verifies RS256 JWTs against identity-tenancy's JWKS (`IDENTITY_JWKS_URL` on the
+backend). Mint a dev token:
+
+```js
+const tok = await fetch("http://localhost:8080/oauth/v1/token", {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ grant_type: "authorization_code", code: "code_pkce_zoikonex_test_value_12345" }),
+}).then(r => r.json());
+// tok.access_token → Bearer against :8090
+```
+Tenant is bound to the token. **No `X-Tenant-Id` header.**
+
+## 3. Error envelope
+
+```json
+{ "code": "INVALID_INPUT", "message": "...", "retryable": false }
+```
+
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `INVALID_INPUT` | Bad/missing field, malformed JSON |
+| 401 | `UNAUTHORIZED` | Token missing, expired or invalid |
+| 404 | `NOT_FOUND` | Resource doesn't exist |
+| 409 | `STATE_CONFLICT` | Illegal lifecycle transition |
+| 409 | `CONCURRENCY_CONFLICT` | Optimistic lock mismatch (retryable) |
+| 410 | `RESOURCE_DELETED` | Operation on a soft-deleted case |
+| 500 | `INTERNAL_ERROR` | Transient (`retryable: true`) |
+
+## 4. Lifecycles (why you get 409)
+
+- **Fraud case:** `OPEN → INVESTIGATING → ESCALATED → RESOLVED / FALSE_POSITIVE → CLOSED`.
+- **Fraud rule:** `DRAFT → ACTIVE → DISABLED → ARCHIVED`.
+- Risk signals are append-only.
+
+## 5. Endpoints
+
+### 5.1 Fraud Cases
+
+#### `POST /v1/fraud-cases`
+Open a new fraud case.
+```json
+{
+  "case_type": "SIM_SWAP_FRAUD",
+  "description": "Subscriber reported SIM swap they did not initiate.",
+  "risk_score": 88,
+  "customer_id": "uuid (optional)",
+  "subscriber_id": "uuid (optional)",
+  "account_id": "uuid (optional)"
+}
+```
+`case_type`: `USAGE_ABUSE` · `IDENTITY_FRAUD` · `PAYMENT_FRAUD` · `ROAMING_FRAUD` · `INTERNAL` · `ACCOUNT_TAKEOVER` · `SIM_SWAP_FRAUD` · `SUBSCRIPTION_FRAUD`
+
+Returns **201** with the created fraud case object.
+
+---
+
+#### `GET /v1/fraud-cases`
+List cases for the tenant. Query params: `status`, `case_type`, `risk_level`, `page_size` (default 50), `cursor`.
+Returns `{ data: [...], next_cursor: "..." }`.
+
+#### `GET /v1/fraud-cases/dashboard`
+Returns `{ status_counts: { OPEN: n, INVESTIGATING: n, ... } }`.
+
+#### `GET /v1/fraud-cases/{id}`
+Returns the fraud case. **404** if not found.
+
+#### `GET /v1/fraud-cases/{id}/signals`
+Returns `{ data: [...] }` — all risk signals linked to this case.
+
+---
+
+#### `POST /v1/fraud-cases/{id}/investigate`
+Transition `OPEN → INVESTIGATING`.
+```json
+{ "assigned_to": "analyst@acme.com", "updated_by": "user-uuid" }
+```
+
+#### `POST /v1/fraud-cases/{id}/escalate`
+Transition `INVESTIGATING → ESCALATED`.
+```json
+{ "reason": "Requires senior review.", "updated_by": "user-uuid" }
+```
+
+#### `POST /v1/fraud-cases/{id}/resolve`
+Transition `INVESTIGATING` or `ESCALATED → RESOLVED`.
+```json
+{
+  "resolution_notes": "Confirmed SIM swap. Account suspended.",
+  "recommended_action": "Blacklist IMEI",
+  "updated_by": "user-uuid"
+}
+```
+> `recommended_action` is advisory only — it records the AI/analyst suggestion.
+> Governed workflow must execute the actual account action.
+
+#### `POST /v1/fraud-cases/{id}/false-positive`
+Transition `INVESTIGATING` or `ESCALATED → FALSE_POSITIVE`.
+```json
+{ "reason": "Subscriber confirmed the port-out.", "updated_by": "user-uuid" }
+```
+
+#### `POST /v1/fraud-cases/{id}/close`
+Transition `RESOLVED` or `FALSE_POSITIVE → CLOSED`.
+```json
+{ "updated_by": "user-uuid" }
+```
+
+#### `PATCH /v1/fraud-cases/{id}/risk-score`
+Update the risk score (0–100) at any active stage.
+```json
+{ "risk_score": 95, "updated_by": "user-uuid" }
+```
+
+---
+
+### 5.2 Risk Signals
+
+#### `POST /v1/risk-signals`
+Ingest a risk signal (append-only).
+```json
+{
+  "fraud_case_id": "uuid (optional — links signal to a case)",
+  "signal_source": "AI_MODEL",
+  "signal_type": "SIM_SWAP_ALERT",
+  "signal_score": 91,
+  "raw_signal": { "event": "port_out_request", "ip": "203.0.113.55" },
+  "model_id": "fraud-scorer-v2",
+  "model_version": "2.1.0",
+  "model_confidence": 0.913,
+  "model_explanation": "High velocity PIN failures followed by new device fingerprint."
+}
+```
+`signal_source`: `USAGE_ANOMALY` · `VELOCITY_CHECK` · `AI_MODEL` · `RULE_ENGINE` · `MANUAL` · `EXTERNAL_FEED` · `PAYMENT_PATTERN` · `SIM_SWAP_ALERT`
+
+> AI signals **must** include `model_id`, `model_version`, `model_confidence`, and `model_explanation`.
+
+Returns **201** with the created signal.
+
+#### `GET /v1/risk-signals`
+List all signals for the tenant. Query params: `page_size` (default 50), `cursor`.
+Returns `{ data: [...], next_cursor: "..." }`.
+
+---
+
+### 5.3 Fraud Rules
+
+#### `POST /v1/fraud-rules`
+Create a new rule (starts in `DRAFT`).
+```json
+{
+  "name": "PIN Failure Velocity",
+  "description": "Flags 3+ PIN failures in 5 minutes.",
+  "rule_type": "VELOCITY",
+  "config_json": "{\"max_count\": 3, \"window_seconds\": 300}",
+  "output_type": "RISK_SCORE",
+  "output_score": 75,
+  "created_by": "user-uuid"
+}
+```
+`rule_type`: `VELOCITY` · `THRESHOLD` · `PATTERN` · `GEOFENCE` · `BLACKLIST`
+
+Returns **201** with the created rule.
+
+#### `GET /v1/fraud-rules`
+List all rules for the tenant. Query params: `page_size`, `cursor`.
+
+#### `GET /v1/fraud-rules/active`
+Returns `{ data: [...] }` — rules with `status = ACTIVE` only.
+
+#### `GET /v1/fraud-rules/{id}`
+Returns the rule. **404** if not found.
+
+#### `PUT /v1/fraud-rules/{id}`
+Update rule config (only allowed in `DRAFT` or `DISABLED`).
+```json
+{
+  "name": "Updated Name",
+  "description": "...",
+  "config_json": "{\"max_count\": 5}",
+  "output_type": "RISK_SCORE",
+  "output_score": 80,
+  "updated_by": "user-uuid"
+}
+```
+
+#### `POST /v1/fraud-rules/{id}/activate`
+Transition `DRAFT → ACTIVE`.
+```json
+{ "updated_by": "user-uuid" }
+```
+
+#### `POST /v1/fraud-rules/{id}/disable`
+Transition `ACTIVE → DISABLED`.
+```json
+{ "updated_by": "user-uuid" }
+```
+
+#### `POST /v1/fraud-rules/{id}/archive`
+Transition `DISABLED → ARCHIVED`.
+```json
+{ "updated_by": "user-uuid" }
+```
+
+---
+
+## 6. Gotchas
+
+1. **No `X-Tenant-Id` header** — tenant is bound to the JWT.
+2. **Need identity-tenancy running** for any authenticated call.
+3. **Risk signals are append-only** — no update or delete endpoints.
+4. **Lifecycle actions are state-sensitive** — e.g. you can only `investigate`
+   an `OPEN` case; otherwise 409.
+5. **AI guardrail** — `recommended_action` is advisory. Frontend should label
+   it clearly as a suggestion and route actual actions through a governed workflow.
+6. **Fraud ≠ Revenue Assurance** — this service detects abuse patterns; leakage
+   detection lives in `revenue-assurance` (`:8087`).
+
+## 7. Smoke-test
+
+```bash
+cd services/fraud-risk
+( cd ../identity-tenancy && go run ./cmd/server & )
+IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &
+go run ./seed
+bash ./scripts/smoke_test.sh
+```

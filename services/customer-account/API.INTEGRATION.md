@@ -1,0 +1,203 @@
+# customer-account — Frontend API Integration Guide
+
+Everything the frontend needs to integrate with the customer-account service.
+For seeded test data and per-endpoint request/response bodies, see
+[`seed/SEED.md`](seed/SEED.md). Live API docs: **http://localhost:8081/swagger**.
+
+This service owns the **Party → Customer → Account** domain (TMF629/TMF666-shaped)
+with three platform invariants the frontend must respect:
+
+- **ZN-ADR-013 — PII is vaulted.** Names/DOB/legal name never travel through this
+  API. You store PII in the identity-tenancy vault and pass only the opaque
+  `pii_token` here. Reads return `pii_token`, never plaintext.
+- **ZN-ADR-011 — Exact money.** Credit limits are **integer minor units + currency
+  code**, never floats. `50000` + `USD` = `$500.00`.
+- **ZN-ADR auth — Tenant from the token.** `tenant_id`/`brand_id` come from the
+  JWT, never from a header or body.
+
+---
+
+## 1. Connection
+
+| | Value |
+|---|---|
+| REST base URL (dev) | `http://localhost:8081` |
+| Token issuer (identity-tenancy) | `http://localhost:8080` |
+| Protocol | JSON over HTTP/1.1 |
+| gRPC `:50052` | **Internal service-to-service only — do NOT call from the browser.** |
+
+> The frontend talks **only** to the REST gateway on `:8081`. Ignore gRPC.
+
+---
+
+## 2. Auth — federated, no login endpoint here
+
+customer-account does **not** authenticate users. It **verifies** RS256 JWTs
+issued by identity-tenancy against that service's JWKS
+(`IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks`, configured on the
+backend). Your flow:
+
+```
+  ┌─ identity-tenancy ───────────────────────────────────────────────┐
+  │ POST /v1/sessions  (email+pwd, X-Tenant-ID)  → access_token       │
+  │   …or POST /oauth/v1/token (machine / dev)   → access_token       │
+  └───────────────────────────────────────────────────────────────────┘
+                         │  Bearer <access_token>
+                         ▼
+  ┌─ customer-account ───────────────────────────────────────────────┐
+  │ Authorization: Bearer <token>  →  tenant/brand read from claims   │
+  └───────────────────────────────────────────────────────────────────┘
+```
+
+There are **only two headers** that matter:
+
+| Header | When | Format |
+|---|---|---|
+| `Authorization: Bearer <token>` | Every route except `/health`, `/swagger*` | JWT from identity-tenancy |
+| `X-Correlation-ID: <uuid>` | Optional | Echoed back in the response + error body; auto-generated if omitted. **Log it.** |
+
+> **No `X-Tenant-ID` header.** Sending one is ignored — the tenant is bound to the
+> token. This differs from identity-tenancy.
+
+### Dev token (quick start)
+
+```js
+const tok = await fetch("http://localhost:8080/oauth/v1/token", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ grant_type: "authorization_code", code: "code_pkce_zoikonex_test_value_12345" }),
+}).then(r => r.json());
+// tok.access_token → use as Bearer against :8081
+```
+
+Token lifetime is **15 minutes**. identity-tenancy regenerates its signing key on
+restart, so re-mint after restarting it; customer-account refreshes the JWKS
+automatically (5-min cache).
+
+---
+
+## 3. The two domain invariants the UI must encode
+
+### 3a. PII vault (ZN-ADR-013)
+Before creating a Party, POST the person's PII to the identity-tenancy vault and
+keep the returned token. Send that as `pii_token` (a UUID). To display a name,
+resolve `pii_token` against the vault — it is **not** in any customer-account
+response.
+
+### 3b. Exact money (ZN-ADR-011)
+```js
+// reading
+const dollars = account.credit_limit_minor_units / 100;        // 50000 → 500.00
+// writing $250.00
+body.credit_limit_minor_units = Math.round(250.00 * 100);      // 25000
+body.credit_limit_currency_code = "USD";
+```
+Never send a decimal `credit_limit`. The float column was removed (ADR-011).
+
+---
+
+## 4. Error handling — one consistent envelope
+
+Every non-2xx response is shaped like this:
+
+```json
+{
+  "code": "INVALID_INPUT",
+  "message": "pii_token is required — store PII in the vault first (ZN-ADR-013).",
+  "details": {},
+  "correlation_id": "f1e2d3c4-…",
+  "retryable": false
+}
+```
+
+Branch on **`code`**, show **`message`**, log **`correlation_id`**, auto-retry only
+when **`retryable: true`**.
+
+| HTTP | `code` | What the frontend should do |
+|---|---|---|
+| 400 | `INVALID_INPUT` | Fix the request — bad JSON, missing required field, bad action. |
+| 401 | `UNAUTHORIZED` | Token missing/expired/invalid → re-mint from identity. |
+| 404 | `INVALID_INPUT` | Resource doesn't exist (the body's `message` says which). |
+| 422 | `INVALID_INPUT` | Invalid **lifecycle transition** (e.g. ACTIVATE from a non-PENDING_KYC state). Don't retry; refetch state. |
+| 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) — retry with backoff, then surface. |
+
+---
+
+## 5. Endpoint matrix
+
+All routes require `Authorization: Bearer <token>` (tenant from claims).
+`{id}` path params and `party_id`/`customer_id`/`parent_account_id`/`pii_token`
+in bodies must be **UUIDs**.
+
+| Method & Path | Body | Success |
+|---|---|---|
+| `GET /health` | – | 200 `{status:"ok"}` (public) |
+| `GET /swagger` · `GET /swagger/openapi.yaml` | – | 200 (public) |
+| `POST /v1/parties` | `{party_type, pii_token, data_residency_region?, jurisdiction_code?}` | 201 |
+| `GET /v1/parties/{id}` | – | 200 / 404 |
+| `PATCH /v1/parties/{id}` | `{pii_token}` | 200 |
+| `POST /v1/customers` | `{party_id, customer_type, segment?}` | 201 |
+| `GET /v1/customers/{id}` | – | 200 / 404 |
+| `PATCH /v1/customers/{id}` | `{action, reason?}` | 200 / 422 |
+| `GET /v1/customers/{id}/accounts` | – | 200 `{accounts:[…]}` |
+| `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?}` | 201 |
+| `GET /v1/accounts/{id}` | – | 200 / 404 |
+| `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 422 |
+
+### Allowed enum values
+- `party_type`: `INDIVIDUAL`, `BUSINESS`, `GOVERNMENT`, `PARTNER`, `RESELLER`
+- `customer_type`: `RETAIL`, `ENTERPRISE`, `WHOLESALE`, `PARTNER`, `GOVERNMENT`
+- `account_type`: `RETAIL`, `ENTERPRISE`, `WHOLESALE`, `PARTNER`, `GOVERNMENT`, `DEPARTMENT`
+- Customer `action`: `SUBMIT_KYC`, `ACTIVATE`, `SUSPEND`, `TERMINATE`
+- Account `action`: `ACTIVATE`, `SUSPEND`, `CLOSE`
+
+### State machines (why you get a 422)
+- **Customer lifecycle:** `DRAFT → PENDING_KYC → ACTIVE → SUSPENDED ⇄ ACTIVE`, any → `TERMINATED`. `SUBMIT_KYC` only from `DRAFT`; `ACTIVATE` only from `PENDING_KYC`.
+- **Account status:** `CREATED → ACTIVE → SUSPENDED ⇄ ACTIVE`, any → `CLOSED`. A freshly created account is `CREATED` — `ACTIVATE` it before `SUSPEND`.
+
+---
+
+## 6. CORS
+
+The server allows origins from `ALLOWED_ORIGINS` (default **`http://localhost:3000`**).
+If your dev server runs elsewhere, set:
+
+```
+ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5173
+```
+
+Credentials are allowed and the allowed request headers include `Authorization,
+Content-Type, X-Correlation-ID`. Preflight (`OPTIONS`) is handled automatically.
+
+---
+
+## 7. Gotchas / things that will surprise you
+
+1. **No `X-Tenant-ID` header.** Tenant is bound to the JWT. Unlike identity-tenancy,
+   sending the header does nothing.
+2. **You need identity-tenancy running** for any authed call — customer-account
+   fetches its JWKS to verify tokens. If `IDENTITY_JWKS_URL` is unset, the backend
+   falls back to a local dev key and identity tokens will **not** verify (401).
+3. **Tokens die on identity restart** (its signing key is regenerated). Re-mint.
+4. **PII never appears in responses** — only `pii_token`. Resolve names via the vault.
+5. **Money is integer minor units** — dividing/formatting is a display-only concern.
+6. **404s arrive as `INVALID_INPUT`** with a "not found" message, not a `NOT_FOUND`
+   code — branch on the HTTP status, not just `code`.
+7. **Invalid lifecycle actions return 422**, not 400 — the request was well-formed
+   but illegal for the current state.
+
+---
+
+## 8. Smoke-test before you start
+
+```bash
+cd services/customer-account
+# both services must be up; customer-account needs the JWKS URL
+( cd ../identity-tenancy && go run ./cmd/server & )
+IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &
+go run ./seed                       # production-shaped seed data
+bash ./scripts/smoke_test.sh        # expect: ✔ All N endpoint checks passed.
+```
+
+Seeded data to read immediately: customer `cc000001-0000-4000-8000-000000000001`
+(retail, ACTIVE). Full list in [`seed/SEED.md`](seed/SEED.md).

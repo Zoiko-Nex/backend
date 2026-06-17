@@ -11,6 +11,14 @@ import (
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 )
 
+// ucActor identifies the provisioning usecase as the source/actor when no
+// end-user subject is propagated. defaultResidencyRegion mirrors the migration
+// default; ZN-ADR-007 requires production to resolve residency from tenant config.
+const (
+	ucActor                = "provisioning-usecase"
+	defaultResidencyRegion = "us-east-1"
+)
+
 type ProvisioningUsecase interface {
 	CreateProvisioningRecord(ctx context.Context,
 		id, orderID, tenantID, brandID, customerID, accountID, subscriberID,
@@ -89,10 +97,13 @@ func (u *provisioningUsecase) CreateProvisioningRecord(ctx context.Context,
 	var created *provisioning.ProvisioningRecord
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		p := &provisioning.ProvisioningRecord{}
+		// Domain Create also takes data residency and audit/causation fields:
+		// residency defaults to the migration default (production resolves from
+		// tenant config), correlation id seeds the causation id, actor is this usecase.
 		event, err := p.Create(
 			id, orderID, tenantID, brandID, customerID, accountID, subscriberID,
-			productID, networkIdentity, serviceType, jurisdictionCode,
-			correlationID, traceID,
+			productID, networkIdentity, serviceType, jurisdictionCode, defaultResidencyRegion,
+			correlationID, correlationID, traceID, ucActor, ucActor,
 		)
 		if err != nil {
 			return err
@@ -134,7 +145,7 @@ func (u *provisioningUsecase) StartProvisioning(ctx context.Context, tenantID, p
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Start()
+		event, err := p.Start(p.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -158,7 +169,7 @@ func (u *provisioningUsecase) ActivateProvisioning(ctx context.Context, tenantID
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Activate(providerRef, networkIdentity)
+		event, err := p.Activate(providerRef, networkIdentity, p.CorrelationID, "", ucActor)
 		if err != nil {
 			return err
 		}
@@ -182,7 +193,7 @@ func (u *provisioningUsecase) SuspendProvisioning(ctx context.Context, tenantID,
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Suspend(reason)
+		event, err := p.Suspend(reason, p.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -206,7 +217,7 @@ func (u *provisioningUsecase) ReactivateProvisioning(ctx context.Context, tenant
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Reactivate()
+		event, err := p.Reactivate(p.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -230,7 +241,7 @@ func (u *provisioningUsecase) DeactivateProvisioning(ctx context.Context, tenant
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Deactivate(reason)
+		event, err := p.Deactivate(reason, p.CorrelationID, "", ucActor)
 		if err != nil {
 			return err
 		}
@@ -254,7 +265,7 @@ func (u *provisioningUsecase) FailProvisioning(ctx context.Context, tenantID, pr
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Fail(reason)
+		event, err := p.Fail(reason, p.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -276,7 +287,8 @@ func (u *provisioningUsecase) AddSIMToInventory(ctx context.Context,
 	var created *sim.SIMRecord
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		s := &sim.SIMRecord{}
-		event, err := s.AddToInventory(simID, tenantID, brandID, iccid, eid, imsi, msisdn, simType, jurisdictionCode, correlationID, traceID)
+		event, err := s.AddToInventory(simID, tenantID, brandID, iccid, eid, imsi, msisdn, simType,
+			jurisdictionCode, defaultResidencyRegion, correlationID, correlationID, traceID, ucActor, ucActor)
 		if err != nil {
 			return err
 		}
@@ -317,7 +329,7 @@ func (u *provisioningUsecase) AssignSIM(ctx context.Context, tenantID, simID, cu
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Assign(customerID, accountID, subscriberID, orderID)
+		event, err := s.Assign(customerID, accountID, subscriberID, orderID, s.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -341,7 +353,7 @@ func (u *provisioningUsecase) ActivateSIM(ctx context.Context, tenantID, simID, 
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Activate(msisdn)
+		event, err := s.Activate(msisdn, s.CorrelationID, "", ucActor)
 		if err != nil {
 			return err
 		}
@@ -365,7 +377,7 @@ func (u *provisioningUsecase) SuspendSIM(ctx context.Context, tenantID, simID, r
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Suspend(reason)
+		event, err := s.Suspend(reason, s.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -389,7 +401,7 @@ func (u *provisioningUsecase) ReactivateSIM(ctx context.Context, tenantID, simID
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Reactivate()
+		event, err := s.Reactivate(s.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -413,7 +425,7 @@ func (u *provisioningUsecase) TerminateSIM(ctx context.Context, tenantID, simID,
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Terminate(reason)
+		event, err := s.Terminate(reason, s.CorrelationID, "", ucActor)
 		if err != nil {
 			return err
 		}
@@ -437,7 +449,7 @@ func (u *provisioningUsecase) ReplaceSIM(ctx context.Context, tenantID, simID, r
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Replace(reason)
+		event, err := s.Replace(reason, s.CorrelationID, "", ucActor)
 		if err != nil {
 			return err
 		}
