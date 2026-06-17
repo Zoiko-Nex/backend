@@ -4,14 +4,14 @@
 #
 # Usage:
 #   ./scripts/smoke_test.sh
-#   BASE_URL=http://localhost:8081 IDENTITY_URL=http://localhost:8080 ./scripts/smoke_test.sh
+#   BASE_URL=http://localhost:8090 IDENTITY_URL=http://localhost:8080 ./scripts/smoke_test.sh
 #
 # AUTH: verifies RS256 JWTs from identity-tenancy via JWKS. Start with
 #   IDENTITY_JWKS_URL=$IDENTITY_URL/oauth/v1/jwks
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
-BASE_URL="${BASE_URL:-http://localhost:8081}"
+BASE_URL="${BASE_URL:-http://localhost:8090}"
 IDENTITY_URL="${IDENTITY_URL:-http://localhost:8080}"
 
 SEED_OPEN_CASE='fc110001-0000-4000-8000-000000000001'
