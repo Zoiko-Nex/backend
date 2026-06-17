@@ -2,14 +2,32 @@ package order
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"zoikonex/order-management-provisioning/internal/domain/order"
 	"zoikonex/order-management-provisioning/internal/domain/orderitem"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 )
+
+// ucActor identifies the order usecase as the source/actor when no end-user
+// subject is propagated. defaultResidencyRegion mirrors the migration default;
+// ZN-ADR-007 requires production to resolve residency from tenant config.
+const (
+	ucActor                = "order-management-usecase"
+	defaultResidencyRegion = "us-east-1"
+)
+
+// newWorkflowID mints the Temporal saga workflow id an order's lifecycle runs
+// under (ZN-ADR saga). Deterministic format, random suffix.
+func newWorkflowID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("order-saga-%x", b)
+}
 
 type OrderUsecase interface {
 	CreateOrder(ctx context.Context,
@@ -49,10 +67,10 @@ type OrderUsecase interface {
 }
 
 type orderUsecase struct {
-	orderRepo     order.OrderRepository
-	itemRepo      orderitem.OrderItemRepository
-	outboxRepo    outbox.OutboxRepository
-	txManager     pgstore.TxManager
+	orderRepo  order.OrderRepository
+	itemRepo   orderitem.OrderItemRepository
+	outboxRepo outbox.OutboxRepository
+	txManager  pgstore.TxManager
 }
 
 func NewOrderUsecase(
@@ -77,10 +95,16 @@ func (u *orderUsecase) CreateOrder(ctx context.Context,
 	var created *order.Order
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		o := &order.Order{}
+		// The domain Create signature also takes data residency, the saga workflow
+		// id, and audit/causation fields. Fill them here: residency defaults to the
+		// migration default (production resolves it from tenant config), the
+		// correlation id doubles as the initial causation id, and the actor is this
+		// usecase when no end-user subject is propagated.
 		event, err := o.Create(
 			id, tenantID, brandID, customerID, accountID, subscriberID,
 			orderType, catalogVersionID, policyVersionID, jurisdictionCode,
-			countryCode, currencyCode, correlationID, traceID,
+			countryCode, currencyCode, defaultResidencyRegion,
+			newWorkflowID(), correlationID, correlationID, traceID, ucActor, ucActor,
 		)
 		if err != nil {
 			return err
@@ -159,7 +183,7 @@ func (u *orderUsecase) ValidateOrder(ctx context.Context, tenantID, orderID stri
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Validate_()
+		event, err := o.BeginValidation(o.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -183,7 +207,7 @@ func (u *orderUsecase) ConfirmOrder(ctx context.Context, tenantID, orderID strin
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Confirm()
+		event, err := o.Confirm(o.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -207,7 +231,7 @@ func (u *orderUsecase) StartProvisioning(ctx context.Context, tenantID, orderID 
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.StartProvisioning()
+		event, err := o.StartProvisioning(o.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -231,7 +255,7 @@ func (u *orderUsecase) CompleteOrder(ctx context.Context, tenantID, orderID stri
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Complete()
+		event, err := o.Complete(o.CorrelationID, "", ucActor)
 		if err != nil {
 			return err
 		}
@@ -255,7 +279,7 @@ func (u *orderUsecase) ActivateOrder(ctx context.Context, tenantID, orderID stri
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Activate()
+		event, err := o.Activate(o.CorrelationID, "", ucActor)
 		if err != nil {
 			return err
 		}
@@ -279,7 +303,7 @@ func (u *orderUsecase) FailOrder(ctx context.Context, tenantID, orderID, reason 
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Fail(reason)
+		event, err := o.Fail(reason, o.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
@@ -303,7 +327,7 @@ func (u *orderUsecase) CancelOrder(ctx context.Context, tenantID, orderID, reaso
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Cancel(reason)
+		event, err := o.Cancel(reason, o.CorrelationID, ucActor)
 		if err != nil {
 			return err
 		}
