@@ -97,8 +97,8 @@ func (r *journalRepository) GetByID(ctx context.Context, tenantID, journalEntryI
 		       data_residency_region, jurisdiction_code,
 		       entry_type, source_aggregate_type, source_aggregate_id,
 		       total_debit_minor_units, total_credit_minor_units, currency_code,
-		       description, reversal_of_entry_id, policy_version_id, evidence_id,
-		       ledger_period, correlation_id, causation_id, posted_at, version, created_by
+		       COALESCE(description,''), reversal_of_entry_id, COALESCE(policy_version_id,''), COALESCE(evidence_id,''),
+		       COALESCE(ledger_period,''), COALESCE(correlation_id,''), COALESCE(causation_id,''), posted_at, version, created_by
 		FROM finance.journal_entries
 		WHERE journal_entry_id=$1::uuid AND tenant_id=$2::uuid`,
 		journalEntryID, tenantID,
@@ -133,7 +133,7 @@ func (r *journalRepository) fetchLines(ctx context.Context, db Queryer, journalE
 		SELECT ledger_line_id, journal_entry_id, tenant_id, data_residency_region,
 		       account_code, account_name, debit_credit,
 		       amount_minor_units, currency_code,
-		       tax_category, description, posted_at
+		       COALESCE(tax_category,''), COALESCE(description,''), posted_at
 		FROM finance.ledger_lines
 		WHERE journal_entry_id=$1::uuid AND tenant_id=$2::uuid
 		ORDER BY posted_at ASC`,
@@ -167,8 +167,8 @@ func (r *journalRepository) List(ctx context.Context, tenantID, ledgerPeriod str
 		       data_residency_region, jurisdiction_code,
 		       entry_type, source_aggregate_type, source_aggregate_id,
 		       total_debit_minor_units, total_credit_minor_units, currency_code,
-		       description, reversal_of_entry_id, policy_version_id, evidence_id,
-		       ledger_period, correlation_id, causation_id, posted_at, version, created_by
+		       COALESCE(description,''), reversal_of_entry_id, COALESCE(policy_version_id,''), COALESCE(evidence_id,''),
+		       COALESCE(ledger_period,''), COALESCE(correlation_id,''), COALESCE(causation_id,''), posted_at, version, created_by
 		FROM finance.journal_entries
 		WHERE tenant_id=$1::uuid
 		  AND ($2 = '' OR ledger_period=$2)
@@ -209,7 +209,7 @@ func (r *journalRepository) GetLedgerLines(ctx context.Context, tenantID, accoun
 		SELECT ll.ledger_line_id, ll.journal_entry_id, ll.tenant_id, ll.data_residency_region,
 		       ll.account_code, ll.account_name, ll.debit_credit,
 		       ll.amount_minor_units, ll.currency_code,
-		       ll.tax_category, ll.description, ll.posted_at
+		       COALESCE(ll.tax_category,''), COALESCE(ll.description,''), ll.posted_at
 		FROM finance.ledger_lines ll
 		JOIN finance.journal_entries je ON je.journal_entry_id = ll.journal_entry_id
 		WHERE ll.tenant_id=$1::uuid

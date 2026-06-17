@@ -114,13 +114,50 @@ func TenantContextMiddleware(next http.Handler) http.Handler {
 
 func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tenantID := r.Header.Get("X-Tenant-Id")
-		if tenantID == "" {
-			writeError(w, http.StatusBadRequest, "MISSING_TENANT_ID", "X-Tenant-Id header is required", false)
+		if getTenantIDFromCtx(r.Context()) == "" {
+			writeError(w, http.StatusBadRequest, "MISSING_TENANT_ID", "tenant context is required", false)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// normalizeID strips identity-tenancy display prefixes (ten_, brnd_, usr_) so the
+// identifier can be cast to ::uuid by the repositories.
+func normalizeID(id string) string {
+	for _, prefix := range []string{"ten_", "brnd_", "brand_", "usr_", "user_"} {
+		if strings.HasPrefix(id, prefix) {
+			return strings.TrimPrefix(id, prefix)
+		}
+	}
+	return id
+}
+
+// AuthMiddleware validates the Bearer JWT issued by identity-tenancy and binds
+// tenant/brand from the verified claims (architecture rule: tenant comes from the
+// token, never a header).
+func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authHeader := r.Header.Get("Authorization")
+			if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
+				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid Bearer token", false)
+				return
+			}
+			claims, err := verifier.VerifyToken(strings.TrimPrefix(authHeader, "Bearer "))
+			if err != nil {
+				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("token validation failed: %s", err.Error()), false)
+				return
+			}
+			tenantID := normalizeID(claims.TenantID)
+			brandID := normalizeID(claims.BrandID)
+			ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenantID)
+			ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
+			ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
+			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
 }
 
 // ─── CORS Middleware ────────────────────────────────────────────────────────

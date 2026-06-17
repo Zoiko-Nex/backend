@@ -18,8 +18,8 @@ import (
 	httpDelivery "zoikonex/partner-settlement/internal/delivery/http"
 	pgstore "zoikonex/partner-settlement/internal/repository/postgres"
 	costlineUC "zoikonex/partner-settlement/internal/usecase/costline"
-	settlementrunUC "zoikonex/partner-settlement/internal/usecase/settlementrun"
 	disputeUC "zoikonex/partner-settlement/internal/usecase/dispute"
+	settlementrunUC "zoikonex/partner-settlement/internal/usecase/settlementrun"
 )
 
 func main() {
@@ -55,19 +55,25 @@ func main() {
 	// ─── Repositories ────────────────────────────────────────────────────────
 	txManager := pgstore.NewTxManager(pool)
 
-	costLineRepo   := pgstore.NewPartnerCostLineRepository(pool)
-	runRepo        := pgstore.NewSettlementRunRepository(pool)
-	disputeRepo    := pgstore.NewSettlementDisputeRepository(pool)
-	outboxRepo     := pgstore.NewOutboxRepository(pool)
+	costLineRepo := pgstore.NewPartnerCostLineRepository(pool)
+	runRepo := pgstore.NewSettlementRunRepository(pool)
+	disputeRepo := pgstore.NewSettlementDisputeRepository(pool)
+	outboxRepo := pgstore.NewOutboxRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	costlineUsecase     := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager)
+	costlineUsecase := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager)
 	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, txManager)
-	disputeUsecase      := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
+	disputeUsecase := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
+	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to initialize JWT verifier", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
 	httpHandler := httpDelivery.NewHTTPHandler(logger, costlineUsecase, settlementRunUsecase, disputeUsecase)
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
