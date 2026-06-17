@@ -404,6 +404,53 @@ services:
     labels:
       <<: *common-labels
 
+  # ── Tax & Jurisdiction Migrations ─────────────────────────────────────────────
+  tax-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-tax-migrate
+    restart: "no"
+    volumes:
+      - ./services/tax-jurisdiction/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=tax_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Tax & Jurisdiction Service ─────────────────────────────────────────────────
+  tax-jurisdiction:
+    build:
+      context: ./services/tax-jurisdiction
+      dockerfile: Dockerfile
+    image: zoikonex/tax-jurisdiction:local
+    container_name: zoikonex-tax-jurisdiction
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:         :8089
+      GRPC_ADDR:         :50065
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+    ports:
+      - "8089:8089"
+      - "50065:50065"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      tax-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8089/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
   # ── Confluent Zookeeper ───────────────────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
