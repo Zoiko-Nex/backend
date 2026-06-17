@@ -19,6 +19,15 @@ func NewOfferRepository(pool *pgxpool.Pool) offer.OfferRepository {
 	return &offerRepository{pool: pool}
 }
 
+// offerColumns is the canonical SELECT list. Nullable text columns are COALESCEd
+// to '' so they scan into plain Go strings; effective_to stays nullable.
+const offerColumns = `
+	offer_id, product_id, tenant_id, brand_id, COALESCE(country_code,''), COALESCE(jurisdiction_code,''),
+	offer_name, COALESCE(description,''), COALESCE(eligibility_rules,''), COALESCE(discount_rules,''), COALESCE(contract_rules,''),
+	validity_days, status, COALESCE(catalog_version_id,''), COALESCE(policy_version_id,''),
+	effective_from, effective_to, COALESCE(trace_id,''), COALESCE(correlation_id,''), COALESCE(evidence_id,''),
+	created_at, updated_at`
+
 func (r *offerRepository) Create(ctx context.Context, o *offer.Offer) error {
 	db := GetQueryer(ctx, r.pool)
 	now := time.Now().UTC()
@@ -52,15 +61,9 @@ func (r *offerRepository) Create(ctx context.Context, o *offer.Offer) error {
 
 func (r *offerRepository) GetByID(ctx context.Context, tenantID, offerID string) (*offer.Offer, error) {
 	db := GetQueryer(ctx, r.pool)
-	query := `
-		SELECT offer_id, product_id, tenant_id, brand_id, country_code, jurisdiction_code,
-		       offer_name, description, eligibility_rules, discount_rules, contract_rules,
-		       validity_days, status, catalog_version_id, policy_version_id,
-		       effective_from, effective_to, trace_id, correlation_id, evidence_id,
-		       created_at, updated_at
+	query := `SELECT ` + offerColumns + `
 		FROM catalogue.offers
-		WHERE offer_id=$1::uuid AND tenant_id=$2::uuid
-	`
+		WHERE offer_id=$1::uuid AND tenant_id=$2::uuid`
 	var o offer.Offer
 	err := db.QueryRow(ctx, query, offerID, tenantID).Scan(
 		&o.OfferID, &o.ProductID, &o.TenantID, &o.BrandID, &o.CountryCode, &o.JurisdictionCode,
@@ -101,17 +104,11 @@ func (r *offerRepository) Update(ctx context.Context, o *offer.Offer) error {
 
 func (r *offerRepository) ListByProduct(ctx context.Context, tenantID, productID string, limit, offset int) ([]*offer.Offer, error) {
 	db := GetQueryer(ctx, r.pool)
-	query := `
-		SELECT offer_id, product_id, tenant_id, brand_id, country_code, jurisdiction_code,
-		       offer_name, description, eligibility_rules, discount_rules, contract_rules,
-		       validity_days, status, catalog_version_id, policy_version_id,
-		       effective_from, effective_to, trace_id, correlation_id, evidence_id,
-		       created_at, updated_at
+	query := `SELECT ` + offerColumns + `
 		FROM catalogue.offers
 		WHERE tenant_id=$1::uuid AND product_id=$2::uuid
 		ORDER BY created_at DESC
-		LIMIT $3 OFFSET $4
-	`
+		LIMIT $3 OFFSET $4`
 	rows, err := db.Query(ctx, query, tenantID, productID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("offer list: %w", err)

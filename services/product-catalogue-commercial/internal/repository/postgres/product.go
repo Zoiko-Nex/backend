@@ -19,6 +19,16 @@ func NewProductRepository(pool *pgxpool.Pool) product.ProductRepository {
 	return &productRepository{pool: pool}
 }
 
+// productColumns is the canonical SELECT list. Nullable text columns are
+// COALESCEd to '' so they scan into plain Go strings; effective_to stays nullable
+// (the domain field is *time.Time).
+const productColumns = `
+	product_id, tenant_id, brand_id, COALESCE(country_code,''), COALESCE(jurisdiction_code,''),
+	product_name, product_type, charging_model, charge_structure,
+	currency_code, COALESCE(tax_category,''), status, COALESCE(catalog_version_id,''), COALESCE(policy_version_id,''),
+	effective_from, effective_to, COALESCE(trace_id,''), COALESCE(correlation_id,''), COALESCE(evidence_id,''),
+	created_at, updated_at`
+
 func (r *productRepository) Create(ctx context.Context, p *product.Product) error {
 	db := GetQueryer(ctx, r.pool)
 	now := time.Now().UTC()
@@ -52,15 +62,9 @@ func (r *productRepository) Create(ctx context.Context, p *product.Product) erro
 
 func (r *productRepository) GetByID(ctx context.Context, tenantID, productID string) (*product.Product, error) {
 	db := GetQueryer(ctx, r.pool)
-	query := `
-		SELECT product_id, tenant_id, brand_id, country_code, jurisdiction_code,
-		       product_name, product_type, charging_model, charge_structure,
-		       currency_code, tax_category, status, catalog_version_id, policy_version_id,
-		       effective_from, effective_to, trace_id, correlation_id, evidence_id,
-		       created_at, updated_at
+	query := `SELECT ` + productColumns + `
 		FROM catalogue.products
-		WHERE product_id=$1::uuid AND tenant_id=$2::uuid
-	`
+		WHERE product_id=$1::uuid AND tenant_id=$2::uuid`
 	var p product.Product
 	err := db.QueryRow(ctx, query, productID, tenantID).Scan(
 		&p.ProductID, &p.TenantID, &p.BrandID, &p.CountryCode, &p.JurisdictionCode,
@@ -103,19 +107,13 @@ func (r *productRepository) Update(ctx context.Context, p *product.Product) erro
 
 func (r *productRepository) List(ctx context.Context, tenantID, brandID, status string, limit, offset int) ([]*product.Product, error) {
 	db := GetQueryer(ctx, r.pool)
-	query := `
-		SELECT product_id, tenant_id, brand_id, country_code, jurisdiction_code,
-		       product_name, product_type, charging_model, charge_structure,
-		       currency_code, tax_category, status, catalog_version_id, policy_version_id,
-		       effective_from, effective_to, trace_id, correlation_id, evidence_id,
-		       created_at, updated_at
+	query := `SELECT ` + productColumns + `
 		FROM catalogue.products
 		WHERE tenant_id=$1::uuid
 		  AND ($2 = '' OR brand_id=$2::uuid)
 		  AND ($3 = '' OR status=$3)
 		ORDER BY created_at DESC
-		LIMIT $4 OFFSET $5
-	`
+		LIMIT $4 OFFSET $5`
 	rows, err := db.Query(ctx, query, tenantID, brandID, status, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("product list: %w", err)
