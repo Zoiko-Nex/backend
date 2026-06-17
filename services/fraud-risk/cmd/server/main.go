@@ -1,0 +1,113 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
+	googlegrpc "google.golang.org/grpc"
+
+	"zoikonex/fraud-risk/internal/config"
+	grpcDelivery "zoikonex/fraud-risk/internal/delivery/grpc"
+	httpDelivery "zoikonex/fraud-risk/internal/delivery/http"
+	pgstore "zoikonex/fraud-risk/internal/repository/postgres"
+	caseUC "zoikonex/fraud-risk/internal/usecase/fraudcase"
+	ruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
+	signalUC "zoikonex/fraud-risk/internal/usecase/risksignal"
+)
+
+func main() {
+	_ = godotenv.Load()
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg := config.Load()
+	logger.Info("starting fraud-risk service",
+		slog.String("grpc_addr", cfg.GRPCAddr),
+		slog.String("http_addr", cfg.HTTPAddr),
+	)
+
+	// ─── PostgreSQL ──────────────────────────────────────────────────────────
+	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		logger.Error("failed to create postgres pool", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(context.Background()); err != nil {
+		logger.Error("postgres ping failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	logger.Info("postgres connected successfully")
+
+	// ─── Repositories ────────────────────────────────────────────────────────
+	txManager := pgstore.NewTxManager(pool)
+	caseRepo := pgstore.NewFraudCaseRepository(pool)
+	ruleRepo := pgstore.NewFraudRuleRepository(pool)
+	signalRepo := pgstore.NewRiskSignalRepository(pool)
+	outboxRepo := pgstore.NewOutboxRepository(pool)
+
+	// ─── Use Cases ───────────────────────────────────────────────────────────
+	caseUsecase := caseUC.NewFraudCaseUsecase(caseRepo, outboxRepo, txManager)
+	ruleUsecase := ruleUC.NewFraudRuleUsecase(ruleRepo, outboxRepo, txManager)
+	signalUsecase := signalUC.NewRiskSignalUsecase(signalRepo, outboxRepo, txManager)
+
+	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
+	httpHandler := httpDelivery.NewHTTPHandler(logger, caseUsecase, signalUsecase, ruleUsecase)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler)
+
+	// ─── gRPC Server ─────────────────────────────────────────────────────────
+	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
+		grpcDelivery.RecoveryInterceptor(logger),
+		grpcDelivery.LoggingInterceptor(logger),
+		grpcDelivery.TenantInterceptor(),
+	)
+
+	grpcServer := googlegrpc.NewServer(
+		googlegrpc.UnaryInterceptor(interceptorChain),
+	)
+
+	// ─── Net Listener ────────────────────────────────────────────────────────
+	lis, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		logger.Error("failed to open TCP listener for gRPC", slog.String("addr", cfg.GRPCAddr), slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		logger.Info(fmt.Sprintf("gRPC server listening on %s", cfg.GRPCAddr))
+		if err := grpcServer.Serve(lis); err != nil {
+			logger.Error("gRPC server terminated", slog.String("error", err.Error()))
+		}
+	}()
+
+	go func() {
+		if err := httpServer.Start(); err != nil {
+			logger.Error("HTTP server terminated", slog.String("error", err.Error()))
+		}
+	}()
+
+	sig := <-quit
+	logger.Info("shutdown signal received", slog.String("signal", sig.String()))
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
+	defer cancel()
+
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("HTTP server shutdown error", slog.String("error", err.Error()))
+	}
+	grpcServer.GracefulStop()
+	logger.Info("fraud-risk service stopped gracefully")
+}

@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
+	"google.golang.org/grpc"
+
+	"zoikonex/custmr-lfc-kyc/internal/config"
+	delivgrpc "zoikonex/custmr-lfc-kyc/internal/delivery/grpc"
+	"zoikonex/custmr-lfc-kyc/internal/delivery/grpc/pb"
+	delivhttp "zoikonex/custmr-lfc-kyc/internal/delivery/http"
+	pgrepo "zoikonex/custmr-lfc-kyc/internal/repository/postgres"
+	uckyc "zoikonex/custmr-lfc-kyc/internal/usecase/kyc"
+)
+
+func main() {
+	_ = godotenv.Load()
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg := config.Load()
+
+	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		logger.Error("failed to connect to postgres", "error", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(context.Background()); err != nil {
+		logger.Error("postgres ping failed", "error", err)
+		os.Exit(1)
+	}
+
+	// Repositories
+	kycRepo := pgrepo.NewKYCRepository(pool)
+	docRepo := pgrepo.NewDocumentRepository(pool)
+	lcRepo := pgrepo.NewLifecycleRepository(pool)
+	outboxRepo := pgrepo.NewOutboxRepository(pool)
+	txMgr := pgrepo.NewTxManager(pool)
+
+	// Usecases
+	kycUC := uckyc.NewKYCUsecase(kycRepo, docRepo, lcRepo, outboxRepo, txMgr)
+
+	// HTTP
+	httpHandler := delivhttp.NewHTTPHandler(kycUC)
+	httpServer := delivhttp.NewHTTPServer(cfg.HTTPAddr, cfg.AllowedOrigins, httpHandler, logger)
+
+	// gRPC
+	interceptor := delivgrpc.ChainUnaryInterceptors(
+		delivgrpc.RecoveryInterceptor(logger),
+		delivgrpc.LoggingInterceptor(logger),
+		delivgrpc.TenantInterceptor(),
+	)
+	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(interceptor))
+	pb.RegisterKYCCaseServiceServer(grpcServer, delivgrpc.NewKYCCaseGRPCServer(kycUC, logger))
+	pb.RegisterDocumentServiceServer(grpcServer, delivgrpc.NewDocumentGRPCServer(kycUC, logger))
+	pb.RegisterLifecycleServiceServer(grpcServer, delivgrpc.NewLifecycleGRPCServer(kycUC, logger))
+
+	lis, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		logger.Error("failed to listen for grpc", "error", err)
+		os.Exit(1)
+	}
+
+	go func() {
+		logger.Info("gRPC server starting", "addr", cfg.GRPCAddr)
+		if err := grpcServer.Serve(lis); err != nil {
+			logger.Error("gRPC server error", "error", err)
+		}
+	}()
+
+	go func() {
+		logger.Info("HTTP server starting", "addr", cfg.HTTPAddr)
+		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("HTTP server error", "error", err)
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	logger.Info("shutting down custmr-lfc-kyc service")
+	grpcServer.GracefulStop()
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
+	defer cancel()
+	if err := httpServer.Shutdown(ctx); err != nil {
+		logger.Error("HTTP shutdown error", "error", err)
+	}
+	logger.Info("service stopped")
+}
