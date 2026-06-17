@@ -12,5 +12,5 @@ WORKDIR /app
 COPY --from=builder /dunning-collections-disputes .
 COPY migrations/ ./migrations/
 COPY .env .
-EXPOSE 8087
+EXPOSE 8095
 CMD ["./dunning-collections-disputes"]

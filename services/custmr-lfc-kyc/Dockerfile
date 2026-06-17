@@ -16,6 +16,6 @@ COPY --from=builder /bin/custmr-lfc-kyc /usr/local/bin/custmr-lfc-kyc
 
 USER appuser
 
-EXPOSE 8084 50055
+EXPOSE 8091 50059
 
 ENTRYPOINT ["custmr-lfc-kyc"]

@@ -24,7 +24,7 @@ func Load() (*Config, error) {
 
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {
-		addr = ":8087"
+		addr = ":8095"
 	}
 
 	return &Config{

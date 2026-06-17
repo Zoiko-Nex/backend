@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Smoke test for dunning-collections-disputes service (port 8087)
+# Smoke test for dunning-collections-disputes service (port 8095)
 # Full spec: Dunning, Collections & Disputes per ZoikoNex Domain 15
 set -euo pipefail
 
-BASE="http://localhost:8087"
+BASE="http://localhost:8095"
 TENANT="11111111-1111-1111-1111-111111111111"
 BRAND="22222222-2222-2222-2222-222222222222"
 INVOICE="33333333-3333-3333-3333-333333333333"

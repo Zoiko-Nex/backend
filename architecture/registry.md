@@ -124,3 +124,47 @@ Tracks open questions, unmade decisions, or ambiguities identified in reviews th
 | Dec ID | Decision Area | Impacted Bounded Context(s) | Current Status | Description of Gap | Owner |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **ZN-DEC-001** | JWT Stateless Revocation | Human Identity | Resolved | Redis Bloom Filter with precise cache fallback strategy approved. | Identity & Tenancy Team |
+
+---
+
+## 7. Canonical Service Port Map
+
+Single source of truth for service network ports. Every domain is an owned
+source-of-truth service with a unique, non-conflicting HTTP (REST gateway) and
+gRPC (internal) port. **Locked** ports back live frontend integrations and must
+not change. Service `config.go` defaults, `Dockerfile` `EXPOSE`, and
+`docker-compose.yml` mappings must all agree with this table.
+
+| Domain | Service | HTTP | gRPC | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| 1. Identity & Tenancy | `identity-tenancy` | 8080 | 50051 | **Locked** |
+| 3. Customer & Account | `customer-account` | 8081 | 50052 | **Locked** |
+| 2. Product Catalogue & Commercial | `product-catalogue-commercial` | 8082 | 50053 | **Locked** |
+| 4. Order Management & Provisioning | `order-management-provisioning` | 8083 | 50054 | **Locked** |
+| 13. Finance Fabric & Ledger | `finance-fabric-ledger` | 8084 | 50055 | **Locked** |
+| 7. Rating & Charging | `rating-charging` | 8085 | 50057 | Active |
+| 12. Partner Settlement | `partner-settlement` | 8086 | 50063 | **Locked** |
+| 15. Revenue Assurance | `revenue-assurance` | 8087 | 50062 | **Locked** |
+| 10. Tax & Jurisdiction | `tax-jurisdiction` | 8089 | 50065 | Active |
+| 17. Fraud & Risk | `fraud-risk` | 8090 | 50061 | Active |
+| 5. Customer Lifecycle & KYC | `custmr-lfc-kyc` | 8091 | 50059 | Active |
+| 8. Billing & Invoice | `billing-invoice` | 8092 | 50058 | Active |
+| 14. Evidence Ledger | `evidence-ledger` | 8093 | 50056 | Active |
+| 6. Usage Ingestion & Mediation | `usage-ingestion-mediation` | 8094 | 50064 | Planned |
+| 16. Dunning, Collections & Disputes | `dunning-collections-disputes` | 8095 | — (HTTP only) | Active |
+| 9. Payments | `payments` | 8096 | 50066 | Planned |
+| 18. Integration Ecosystem | `integration-ecosystem` | 8097 | 50067 | Planned |
+| 19. Reporting & Regulatory | `reporting-regulatory` | 8098 | 50068 | Planned |
+
+**Reserved / infrastructure (host ports):** PostgreSQL `5432`, Redis `6379`,
+Temporal `7233`, Temporal UI `8088`, Kafka `9092`, Schema Registry `8099`
+(host-mapped → container `8081`, remapped to free `8081` for Customer & Account).
+
+**Rules:**
+* `8088` is reserved for Temporal UI — no application service may use it.
+* `8085` is the single gap in the locked 8080–8087 block and is assigned to
+  Rating & Charging.
+* New application services take the next free port from `8096` upward (HTTP) and
+  `50064` upward (gRPC), and must be recorded here before merge.
+* Schema Registry's internal listener stays `8081` for the Kafka network; only
+  its host mapping moved to `8099`.
