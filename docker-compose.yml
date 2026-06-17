@@ -216,6 +216,50 @@ services:
     labels:
       <<: *common-labels
 
+  # ── Usage Ingestion & Mediation Migrations ───────────────────────────────────
+  usage-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-usage-migrate
+    restart: "no"
+    volumes:
+      - ./services/usage-ingestion-mediation/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=usage_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Usage Ingestion & Mediation Service ──────────────────────────────────────
+  usage-ingestion-mediation:
+    build:
+      context: ./services/usage-ingestion-mediation
+      dockerfile: Dockerfile
+    image: zoikonex/usage-ingestion-mediation:local
+    container_name: zoikonex-usage-ingestion-mediation
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: "postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable"
+      HTTP_ADDR:    :8089
+    ports:
+      - "8089:8089"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      usage-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8089/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
   # ── Confluent Zookeeper ───────────────────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
