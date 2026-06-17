@@ -1,0 +1,82 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
+
+	"zoikonex/finance-fabric-ledger/internal/config"
+	httpDelivery "zoikonex/finance-fabric-ledger/internal/delivery/http"
+	pgstore "zoikonex/finance-fabric-ledger/internal/repository/postgres"
+	journalUC "zoikonex/finance-fabric-ledger/internal/usecase/journal"
+)
+
+func main() {
+	_ = godotenv.Load()
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	cfg := config.Load()
+	logger.Info("configuration loaded",
+		slog.String("grpc_addr", cfg.GRPCAddr),
+		slog.String("http_addr", cfg.HTTPAddr),
+	)
+
+	// ─── PostgreSQL ──────────────────────────────────────────────────────────
+	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		logger.Error("failed to create postgres pool", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	defer pool.Close()
+
+	if err := pool.Ping(context.Background()); err != nil {
+		logger.Error("postgres ping failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	logger.Info("postgres connected")
+
+	// ─── Repositories ────────────────────────────────────────────────────────
+	txManager := pgstore.NewTxManager(pool)
+	journalRepo := pgstore.NewJournalRepository(pool)
+	outboxRepo := pgstore.NewOutboxRepository(pool)
+
+	// ─── Use Cases ───────────────────────────────────────────────────────────
+	journalUsecase := journalUC.NewJournalUsecase(journalRepo, outboxRepo, txManager)
+
+	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
+	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to initialize JWT verifier", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	httpHandler := httpDelivery.NewHTTPHandler(logger, journalUsecase)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
+
+	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		if err := httpServer.Start(); err != nil {
+			logger.Error("HTTP server terminated", slog.String("error", err.Error()))
+		}
+	}()
+
+	sig := <-quit
+	logger.Info("shutdown signal received", slog.String("signal", sig.String()))
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		logger.Error("HTTP server shutdown error", slog.String("error", err.Error()))
+	}
+	logger.Info("finance-fabric-ledger service stopped gracefully")
+}
