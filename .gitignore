@@ -70,3 +70,7 @@ tmp/
 server.exe
 server
 identity-tenancy-server
+# ...but never ignore the cmd/server source directories (the bare `server`
+# pattern above otherwise swallows every service's Go entrypoint).
+!**/cmd/server/
+!**/cmd/server/**

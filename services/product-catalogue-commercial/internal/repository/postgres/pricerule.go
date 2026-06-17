@@ -19,6 +19,16 @@ func NewPriceRuleRepository(pool *pgxpool.Pool) pricerule.PriceRuleRepository {
 	return &priceRuleRepository{pool: pool}
 }
 
+// priceRuleColumns is the canonical SELECT list. offer_id and all nullable text
+// columns are COALESCEd to '' so they scan into plain Go strings; effective_to
+// stays nullable.
+const priceRuleColumns = `
+	price_rule_id, product_id, COALESCE(offer_id::text,''), tenant_id, brand_id,
+	COALESCE(country_code,''), COALESCE(jurisdiction_code,''), amount_minor_units, currency_code,
+	COALESCE(rounding_policy_id,''), charge_structure, billing_period,
+	COALESCE(catalog_version_id,''), COALESCE(policy_version_id,''), effective_from, effective_to,
+	COALESCE(trace_id,''), COALESCE(correlation_id,''), COALESCE(evidence_id,''), created_at, updated_at`
+
 func (r *priceRuleRepository) Create(ctx context.Context, pr *pricerule.PriceRule) error {
 	db := GetQueryer(ctx, r.pool)
 	now := time.Now().UTC()
@@ -57,15 +67,9 @@ func (r *priceRuleRepository) Create(ctx context.Context, pr *pricerule.PriceRul
 
 func (r *priceRuleRepository) GetByID(ctx context.Context, tenantID, priceRuleID string) (*pricerule.PriceRule, error) {
 	db := GetQueryer(ctx, r.pool)
-	query := `
-		SELECT price_rule_id, product_id, COALESCE(offer_id::text,''), tenant_id, brand_id,
-		       country_code, jurisdiction_code, amount_minor_units, currency_code,
-		       rounding_policy_id, charge_structure, billing_period,
-		       catalog_version_id, policy_version_id, effective_from, effective_to,
-		       trace_id, correlation_id, evidence_id, created_at, updated_at
+	query := `SELECT ` + priceRuleColumns + `
 		FROM catalogue.price_rules
-		WHERE price_rule_id=$1::uuid AND tenant_id=$2::uuid
-	`
+		WHERE price_rule_id=$1::uuid AND tenant_id=$2::uuid`
 	var pr pricerule.PriceRule
 	err := db.QueryRow(ctx, query, priceRuleID, tenantID).Scan(
 		&pr.PriceRuleID, &pr.ProductID, &pr.OfferID, &pr.TenantID, &pr.BrandID,
@@ -106,16 +110,10 @@ func (r *priceRuleRepository) Update(ctx context.Context, pr *pricerule.PriceRul
 
 func (r *priceRuleRepository) ListByProduct(ctx context.Context, tenantID, productID string) ([]*pricerule.PriceRule, error) {
 	db := GetQueryer(ctx, r.pool)
-	query := `
-		SELECT price_rule_id, product_id, COALESCE(offer_id::text,''), tenant_id, brand_id,
-		       country_code, jurisdiction_code, amount_minor_units, currency_code,
-		       rounding_policy_id, charge_structure, billing_period,
-		       catalog_version_id, policy_version_id, effective_from, effective_to,
-		       trace_id, correlation_id, evidence_id, created_at, updated_at
+	query := `SELECT ` + priceRuleColumns + `
 		FROM catalogue.price_rules
 		WHERE tenant_id=$1::uuid AND product_id=$2::uuid
-		ORDER BY effective_from DESC
-	`
+		ORDER BY effective_from DESC`
 	rows, err := db.Query(ctx, query, tenantID, productID)
 	if err != nil {
 		return nil, fmt.Errorf("price_rule list: %w", err)
