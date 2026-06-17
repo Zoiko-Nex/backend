@@ -25,7 +25,7 @@ go run ./seed
 Run end-to-end:
 ```bash
 ( cd ../identity-tenancy && go run ./cmd/server & )                            # :8080
-IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &   # :8081
+IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &   # :8090
 bash ./scripts/smoke_test.sh
 ```
 
@@ -35,7 +35,7 @@ bash ./scripts/smoke_test.sh
 
 | | |
 |---|---|
-| REST base URL (dev) | `http://localhost:8081` |
+| REST base URL (dev) | `http://localhost:8090` |
 | Token issuer | identity-tenancy `http://localhost:8080` |
 | Auth | `Authorization: Bearer <token>` (every route except `/health`) |
 | Tenant | bound to the JWT — no `X-Tenant-Id` header |

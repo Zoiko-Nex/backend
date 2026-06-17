@@ -13,7 +13,7 @@ info:
   contact:
     name: ZoikoNex Backend Engineering
 servers:
-  - url: http://localhost:8081
+  - url: http://localhost:8090
     description: Local development
 
 paths:

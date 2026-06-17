@@ -19,7 +19,7 @@ Invariants:
 
 | | Value |
 |---|---|
-| REST base URL (dev) | `http://localhost:8081` |
+| REST base URL (dev) | `http://localhost:8090` |
 | Token issuer | identity-tenancy `http://localhost:8080` |
 
 ## 2. Auth — federated
@@ -32,7 +32,7 @@ const tok = await fetch("http://localhost:8080/oauth/v1/token", {
   method: "POST", headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ grant_type: "authorization_code", code: "code_pkce_zoikonex_test_value_12345" }),
 }).then(r => r.json());
-// tok.access_token → Bearer against :8081
+// tok.access_token → Bearer against :8090
 ```
 Tenant is bound to the token. **No `X-Tenant-Id` header.**
 
