@@ -42,7 +42,9 @@ const tok = await fetch("http://localhost:8080/oauth/v1/token", {
 }).then(r => r.json());
 // tok.access_token → Bearer against :8096
 ```
-Tenant is bound to the token. **No `X-Tenant-Id` header.**
+Tenant is bound to the token. **No `X-Tenant-Id` header.** Authenticated routes
+also require the `payments` scope (or a tenant/platform admin role) — enforced by
+`RequireScope("payments")`, consistent with the other ZoikoNex services.
 
 ## 3. Error envelope
 
@@ -54,6 +56,7 @@ Tenant is bound to the token. **No `X-Tenant-Id` header.**
 |---|---|---|
 | 400 | `INVALID_INPUT` | Bad/missing field, bad rail, malformed JSON |
 | 401 | `UNAUTHORIZED` | Token missing/expired/invalid, or bad webhook signature |
+| 403 | `UNAUTHORIZED` | Authenticated but missing the `payments` scope/role |
 | 404 | `NOT_FOUND` | Payment intent / refund / settlement not found |
 | 409 | `STATE_CONFLICT` | Illegal lifecycle transition |
 | 409 | `CONCURRENCY_CONFLICT` | Optimistic lock mismatch (retryable) |

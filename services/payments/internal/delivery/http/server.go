@@ -77,6 +77,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// /health, /swagger* and /v1/webhooks/* skip JWT — the webhook authenticates
 	// by HMAC and resolves tenant from its signed payload.
 	authed := RequireTenantID(mux)
+	authed = RequireScope("payments")(authed)
 	authed = AuthMiddleware(verifier)(authed)
 
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
