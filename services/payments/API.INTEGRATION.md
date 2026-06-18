@@ -1,0 +1,190 @@
+# payments — Frontend API Integration Guide
+
+The Payments domain for ZoikoNex (Domain 10). It owns payment **intents**,
+authorization, capture, refund, settlement, chargeback, and webhook
+reconciliation. Billing asks this service to take money against an invoice; this
+service drives the rail and records the immutable result. For seeded data and
+bodies see [`seed/SEED.md`](seed/SEED.md).
+
+Invariants:
+- **Auth via identity-tenancy.** Bearer JWT; tenant/brand from the token, never a
+  header. `/health` and `/v1/webhooks/*` are public.
+- **PCI boundary.** Only tokenised method references are stored
+  (`payment_method_token`). Raw card data is **never** accepted or stored.
+- **Class A after capture.** A payment intent is immutable once `CAPTURED`; the
+  only legal forward moves are `SETTLED` and `REFUNDED`, recorded through
+  governed workflows — never an edit.
+- **Exact money (ZN-ADR-011).** Amounts are integer minor units; no floats.
+- **Idempotent mutations.** Create-intent and create-refund are idempotent on
+  the `Idempotency-Key`. Webhooks dedup on `provider_event_id`.
+- **Provider boundary.** This service never calls Stripe/Adyen/MoMo directly; it
+  crosses the Integration & Ecosystem adapter (dev uses a simulated gateway).
+
+---
+
+## 1. Connection
+
+| | Value |
+|---|---|
+| REST base URL (dev) | `http://localhost:8096` |
+| gRPC (dev) | `localhost:50066` |
+| Token issuer | identity-tenancy `http://localhost:8080` |
+
+## 2. Auth — federated
+
+Verifies RS256 JWTs against identity-tenancy's JWKS (`IDENTITY_JWKS_URL` on the
+backend). Mint a dev token:
+
+```js
+const tok = await fetch("http://localhost:8080/oauth/v1/token", {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ grant_type: "authorization_code", code: "code_pkce_zoikonex_test_value_12345" }),
+}).then(r => r.json());
+// tok.access_token → Bearer against :8096
+```
+Tenant is bound to the token. **No `X-Tenant-Id` header.** Authenticated routes
+also require the `payments` scope (or a tenant/platform admin role) — enforced by
+`RequireScope("payments")`, consistent with the other ZoikoNex services.
+
+## 3. Error envelope
+
+```json
+{ "code": "INVALID_INPUT", "message": "...", "retryable": false }
+```
+
+| HTTP | Code | Meaning |
+|---|---|---|
+| 400 | `INVALID_INPUT` | Bad/missing field, bad rail, malformed JSON |
+| 401 | `UNAUTHORIZED` | Token missing/expired/invalid, or bad webhook signature |
+| 403 | `UNAUTHORIZED` | Authenticated but missing the `payments` scope/role |
+| 404 | `NOT_FOUND` | Payment intent / refund / settlement not found |
+| 409 | `STATE_CONFLICT` | Illegal lifecycle transition |
+| 409 | `CONCURRENCY_CONFLICT` | Optimistic lock mismatch (retryable) |
+| 422 | `UNPROCESSABLE` | Currency mismatch, or refund exceeds captured amount |
+| 502 | `PROVIDER_TIMEOUT` | Provider/adapter unavailable (retryable) |
+| 500 | `INTERNAL_ERROR` | Transient (`retryable: true`) |
+
+## 4. Payment intent lifecycle
+
+```
+CREATED ──authorise──▶ AUTHORISED ──capture──▶ CAPTURED ──settle──▶ SETTLED
+   │                       │                       │                   │
+   ├──void──▶ VOIDED ◀─────┤                       └────refund────▶ REFUNDED
+   └──fail──▶ FAILED ◀─────┘                       (full refund only)
+```
+
+Async rails (`ACH`, `DIRECT_DEBIT`, `MOBILE_MONEY`, `WIRE`) stay `CREATED` after
+`authorise` until the provider confirms via webhook.
+
+## 5. Endpoints
+
+### Payment intents
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/v1/payment-intents` | Create. `Idempotency-Key` header (mandatory for replay safety). |
+| `GET` | `/v1/payment-intents` | List. Filters: `account_id`, `status`. Cursor pagination: `cursor`, `page_size`. |
+| `GET` | `/v1/payment-intents/dashboard` | Counts by status. |
+| `GET` | `/v1/payment-intents/{id}` | Fetch one. |
+| `POST` | `/v1/payment-intents/{id}/authorise` | `CREATED → AUTHORISED` (idempotent). |
+| `POST` | `/v1/payment-intents/{id}/capture` | `AUTHORISED → CAPTURED` (idempotent; stamps evidence). |
+| `POST` | `/v1/payment-intents/{id}/void` | `CREATED/AUTHORISED → VOIDED`. Body: `{ "reason": "…" }`. |
+| `GET` | `/v1/payment-intents/{id}/events` | Append-only event log. |
+
+### Refunds
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/v1/payment-intents/{id}/refunds` | Refund captured payment (full/partial); idempotent on `idempotency_key`. |
+| `GET` | `/v1/payment-intents/{id}/refunds` | List refunds for an intent. |
+| `GET` | `/v1/refunds/{id}` | Fetch one. |
+
+### Settlements
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/v1/payment-intents/{id}/settlements` | Record settlement; `CAPTURED → SETTLED`. Net = gross − fee. |
+| `GET` | `/v1/payment-intents/{id}/settlements` | List settlements for an intent. |
+| `GET` | `/v1/settlements/{id}` | Fetch one. |
+
+### Webhooks (public, HMAC-signed)
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/v1/webhooks/{provider}` | Provider reconciliation. `X-ZoikoNex-Signature: sha256=<hmac>` over the raw body. Dedup on `provider_event_id`. |
+
+## 6. Request examples
+
+Create a card payment intent:
+```bash
+curl -X POST http://localhost:8096/v1/payment-intents \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{
+    "invoice_id": "a9900001-0000-4000-8000-000000000001",
+    "account_id": "acc00001-0000-4000-8000-000000000001",
+    "customer_id": "c0570001-0000-4000-8000-000000000001",
+    "payment_rail": "CARD",
+    "provider_name": "STRIPE",
+    "amount_minor_units": 10000,
+    "currency_code": "USD",
+    "payment_method_token": "pm_visa_4242"
+  }'
+```
+
+Refund (partial):
+```bash
+curl -X POST http://localhost:8096/v1/payment-intents/pay00001-.../refunds \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{ "refund_amount_minor_units": 2500, "currency_code": "USD",
+        "reason_code": "CUSTOMER_REQUEST", "idempotency_key": "rf-001" }'
+```
+
+Provider webhook (normalised by the integration connector):
+```bash
+curl -X POST http://localhost:8096/v1/webhooks/mtn_momo \
+  -H "Content-Type: application/json" \
+  -H "X-ZoikoNex-Signature: sha256=<hmac-of-body>" \
+  -d '{ "tenant_id": "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
+        "provider_event_id": "evt_123", "kind": "AUTHORISED",
+        "provider_payment_id": "sim_pay000030000",
+        "amount_minor_units": 25000, "currency_code": "USD" }'
+```
+
+## 6a. Internal gRPC (`zoikonex.payments.v1.PaymentsService`)
+
+For service-to-service callers (e.g. Billing). Contract:
+[`proto/zoikonex/payments.proto`](../../proto/zoikonex/payments.proto); service
+glue in [`internal/delivery/grpc/pb`](internal/delivery/grpc/pb). Tenant/brand/
+correlation are read from request **metadata** (`x-tenant-id`, `x-brand-id`,
+`x-correlation-id`), never the message body.
+
+| RPC | Maps to |
+|---|---|
+| `CreatePaymentIntent` | open intent (idempotent on `idempotency_key`) |
+| `GetPaymentIntent` | fetch |
+| `AuthorisePayment` | CREATED → AUTHORISED |
+| `CapturePayment` | AUTHORISED → CAPTURED |
+| `VoidPayment` | CREATED/AUTHORISED → VOIDED |
+| `RefundPayment` | refund a captured payment |
+| `RecordSettlement` | CAPTURED → SETTLED |
+
+## 7. Published events (Kafka, via transactional outbox)
+
+| Event | When |
+|---|---|
+| `payment.intent.created.v1` | Intent opened |
+| `payment.authorisation.succeeded.v1` | Authorised |
+| `payment.capture.succeeded.v1` | Captured |
+| `payment.payment.failed.v1` | Provider declined |
+| `payment.intent.voided.v1` | Voided |
+| `payment.settlement.recorded.v1` | Settled |
+| `payment.refund.completed.v1` | Refund accepted/completed |
+
+All events use the standard envelope (`event_name`, `event_id`, `occurred_at`,
+`tenant_id`, `correlation_id`, `schema_version`, `payload`) and are written
+inside the same transaction as the state change.
+
+## 8. Smoke test
+
+```bash
+cd services/payments
+IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server   # terminal 1
+./scripts/smoke_test.sh                                                      # terminal 2
+```

@@ -1,0 +1,170 @@
+// Package webhook is the inbound provider-webhook reconciliation usecase
+// (platform-interface-control §5.2, §7). Providers notify Payments
+// asynchronously of authorization, capture, settlement, and chargeback
+// outcomes. Handlers are idempotent on the provider event id (dedup), append a
+// WEBHOOK row to the payment_events log, and drive the matching state
+// transition through the aggregate + outbox in one transaction.
+//
+// Note: webhooks NEVER re-call the provider — the notification IS the provider's
+// word. The HTTP layer verifies the HMAC signature before this runs.
+package webhook
+
+import (
+	"context"
+	"time"
+
+	"zoikonex/payments/internal/domain/outbox"
+	paymentDomain "zoikonex/payments/internal/domain/payment"
+	pgstore "zoikonex/payments/internal/repository/postgres"
+)
+
+// Normalised webhook event types the adapter maps provider payloads into.
+const (
+	KindAuthorised = "AUTHORISED"
+	KindCaptured   = "CAPTURED"
+	KindFailed     = "FAILED"
+	KindChargeback = "CHARGEBACK"
+)
+
+type Input struct {
+	ProviderName      string
+	ProviderEventID   string
+	Kind              string
+	ProviderPaymentID string
+	AmountMinor       int64
+	CurrencyCode      string
+	RawData           map[string]any
+	CorrelationID     string
+}
+
+// Result reports what reconciliation did, so the handler can answer the provider.
+type Result struct {
+	Duplicate       bool   `json:"duplicate"`
+	PaymentIntentID string `json:"payment_intent_id,omitempty"`
+	NewStatus       string `json:"new_status,omitempty"`
+	Applied         string `json:"applied"`
+}
+
+type WebhookUsecase interface {
+	Process(ctx context.Context, tenantID string, in Input) (*Result, error)
+}
+
+type webhookUsecase struct {
+	paymentRepo paymentDomain.Repository
+	outbox      outbox.Repository
+	txManager   pgstore.TxManager
+}
+
+func NewWebhookUsecase(paymentRepo paymentDomain.Repository, outboxRepo outbox.Repository, txManager pgstore.TxManager) WebhookUsecase {
+	return &webhookUsecase{paymentRepo: paymentRepo, outbox: outboxRepo, txManager: txManager}
+}
+
+func (uc *webhookUsecase) Process(ctx context.Context, tenantID string, in Input) (*Result, error) {
+	// 1. Idempotency: dedup by provider event id.
+	if seen, err := uc.paymentRepo.ProviderEventSeen(ctx, tenantID, in.ProviderEventID); err != nil {
+		return nil, err
+	} else if seen {
+		return &Result{Duplicate: true, Applied: "none"}, nil
+	}
+
+	// 2. Resolve the payment intent this webhook refers to.
+	pi, err := uc.paymentRepo.FindByProviderPaymentID(ctx, tenantID, in.ProviderName, in.ProviderPaymentID)
+	if err != nil {
+		return nil, err
+	}
+	if pi == nil {
+		return nil, paymentDomain.ErrNotFound
+	}
+
+	now := time.Now().UTC()
+	from := pi.Status
+	applied := "recorded"
+	integrationEvent := ""
+
+	switch in.Kind {
+	case KindAuthorised:
+		if pi.Status == paymentDomain.StatusCreated {
+			if err := pi.Authorise(in.ProviderPaymentID, now); err != nil {
+				return nil, err
+			}
+			applied = "authorised"
+			integrationEvent = paymentDomain.EventAuthorised
+		}
+	case KindCaptured:
+		if pi.Status == paymentDomain.StatusAuthorised {
+			if err := pi.Capture(in.ProviderPaymentID, now); err != nil {
+				return nil, err
+			}
+			pi.EvidenceID = "ev_sim_" + pi.ID
+			applied = "captured"
+			integrationEvent = paymentDomain.EventCaptureSucceeded
+		}
+	case KindFailed:
+		if pi.Status == paymentDomain.StatusCreated || pi.Status == paymentDomain.StatusAuthorised {
+			if err := pi.Fail("provider webhook reported failure", now); err != nil {
+				return nil, err
+			}
+			applied = "failed"
+			integrationEvent = paymentDomain.EventPaymentFailed
+		}
+	case KindChargeback:
+		// Chargeback is recorded here; the dispute lifecycle is owned by the
+		// Dunning, Collections & Disputes domain (ownership map row 15).
+		applied = "chargeback_recorded"
+	}
+
+	statusChanged := pi.Status != from
+
+	err = uc.txManager.WithinTransaction(ctx, func(txCtx context.Context) error {
+		// Always record the inbound webhook (this row is also the dedup key).
+		wev := paymentDomain.NewTransitionEvent(pi, webhookEventType(in.Kind), from, in.AmountMinor)
+		wev.ProviderEventID = in.ProviderEventID
+		wev.ProviderEventData = in.RawData
+		wev.CorrelationID = in.CorrelationID
+		if err := uc.paymentRepo.AppendEvent(txCtx, wev); err != nil {
+			return err
+		}
+		if statusChanged {
+			if err := uc.paymentRepo.Update(txCtx, pi); err != nil {
+				return err
+			}
+			if integrationEvent != "" {
+				if err := uc.emit(txCtx, integrationEvent, pi); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &Result{
+		PaymentIntentID: pi.ID,
+		NewStatus:       pi.Status,
+		Applied:         applied,
+	}, nil
+}
+
+func webhookEventType(kind string) string {
+	switch kind {
+	case KindChargeback:
+		return paymentDomain.EventChargeback
+	default:
+		return paymentDomain.EventWebhook
+	}
+}
+
+func (uc *webhookUsecase) emit(ctx context.Context, eventName string, pi *paymentDomain.PaymentIntent) error {
+	envelopeJSON, err := pgstore.WrapEvent(eventName, pi.TenantID, pi.CorrelationID, pi.Event())
+	if err != nil {
+		return err
+	}
+	return uc.outbox.Create(ctx, &outbox.Outbox{
+		AggregateType: "payment_intent",
+		AggregateID:   pi.ID,
+		EventType:     eventName,
+		PayloadJSON:   envelopeJSON,
+	})
+}

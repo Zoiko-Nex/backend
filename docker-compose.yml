@@ -456,6 +456,54 @@ services:
     labels:
       <<: *common-labels
 
+  # ── Payments Migrations ───────────────────────────────────────────────────────
+  payments-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-payments-migrate
+    restart: "no"
+    volumes:
+      - ./services/payments/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=payments_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Payments Service ───────────────────────────────────────────────────────────
+  payments:
+    build:
+      context: ./services/payments
+      dockerfile: Dockerfile
+    image: zoikonex/payments:local
+    container_name: zoikonex-payments
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:          ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:             :8096
+      GRPC_ADDR:             :50066
+      IDENTITY_JWKS_URL:     http://identity-tenancy:8080/oauth/v1/jwks
+      WEBHOOK_SIGNING_SECRET: ${PAYMENTS_WEBHOOK_SIGNING_SECRET:-}
+    ports:
+      - "8096:8096"
+      - "50066:50066"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payments-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8096/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
   # ── Usage Ingestion & Mediation Migrations ───────────────────────────────────
   usage-migrate:
     image: migrate/migrate:v4.18.1
