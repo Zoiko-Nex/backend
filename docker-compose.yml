@@ -155,32 +155,22 @@ services:
     restart: unless-stopped
     profiles: ["full"]
     environment:
-<<<<<<< HEAD
-      POSTGRES_DSN:          ${PARTNER_SETTLEMENT_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:             ${PARTNER_SETTLEMENT_HTTP_ADDR:-:8083}
-      GRPC_ADDR:             ${PARTNER_SETTLEMENT_GRPC_ADDR:-:50063}
-      KAFKA_BROKERS:         ${KAFKA_BROKERS:-kafka:29092}
-      EVIDENCE_LEDGER_URL:   ${EVIDENCE_LEDGER_URL:-http://evidence-ledger:8080}
+      POSTGRES_DSN:            ${PARTNER_SETTLEMENT_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:               ${PARTNER_SETTLEMENT_HTTP_ADDR:-:8086}
+      GRPC_ADDR:               ${PARTNER_SETTLEMENT_GRPC_ADDR:-:50063}
+      KAFKA_BROKERS:           ${KAFKA_BROKERS:-kafka:29092}
+      EVIDENCE_LEDGER_URL:     ${EVIDENCE_LEDGER_URL:-http://evidence-ledger:8080}
       JURISDICTION_POLICY_URL: ${JURISDICTION_POLICY_URL:-http://jurisdiction-policy:8090}
     ports:
-      - "8083:8083"  # HTTP REST Gateway
+      - "8086:8086"  # HTTP REST Gateway
       - "50063:50063" # gRPC
-=======
-      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:       :8093
-      GRPC_ADDR:       :50056
-      SIGNING_HMAC_KEY: change-me-use-a-long-random-secret-here
-    ports:
-      - "8093:8093"
-      - "50056:50056"
->>>>>>> 131db72af56a5ad2cbbd9f08b3b0ca3dced0a37a
     depends_on:
       postgres:
         condition: service_healthy
       partner-settlement-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8093/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8086/health || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 3
@@ -188,11 +178,6 @@ services:
     labels:
       <<: *common-labels
 
-<<<<<<< HEAD
-  # ── Evidence / Fraud / Rating / Billing / Finance services ────────────────────
-  # (These services are scaffolded but do not yet have a cmd/server entry-point;
-  #  uncomment them once the main package is implemented.)
-=======
   # ── Fraud & Risk Migrations ───────────────────────────────────────────────────
   fraud-migrate:
     image: migrate/migrate:v4.18.1
@@ -514,7 +499,6 @@ services:
       start_period: 15s
     labels:
       <<: *common-labels
->>>>>>> 131db72af56a5ad2cbbd9f08b3b0ca3dced0a37a
 
   # ── Confluent Zookeeper ───────────────────────────────────────────────────────
   zookeeper:
