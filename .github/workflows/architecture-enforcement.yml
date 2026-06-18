@@ -68,11 +68,23 @@ jobs:
           go-version: "1.22"
           cache: true
 
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
       - name: Build all services
         run: |
           set -e
           for service in services/*/; do
             if [ -f "$service/go.mod" ]; then
+              echo "Preparing $service..."
+              (cd "$service" && go mod download)
               echo "Building $service..."
               (cd "$service" && go build ./...)
             fi
@@ -83,6 +95,8 @@ jobs:
           set -e
           for pkg in packages/platform/*/; do
             if [ -f "$pkg/go.mod" ]; then
+              echo "Preparing $pkg..."
+              (cd "$pkg" && go mod download)
               echo "Building $pkg..."
               (cd "$pkg" && go build ./...)
             fi
@@ -93,6 +107,8 @@ jobs:
           set -e
           for service in services/*/; do
             if [ -f "$service/go.mod" ]; then
+              echo "Preparing $service for tests..."
+              (cd "$service" && go mod download)
               echo "Testing $service..."
               (cd "$service" && go test ./... -count=1 -timeout 120s)
             fi
@@ -133,7 +149,7 @@ jobs:
               echo "NAMING VIOLATION: $file — expected format: 000001_description.(up|down).sql"
               FAILED=$((FAILED+1))
             fi
-          done < <(find services -name "*.sql" -print0)
+          done < <(find services -path "*/migrations/*.sql" -print0)
 
           if [ "$FAILED" -gt 0 ]; then
             echo "FAILED: $FAILED migration(s) with incorrect naming."
