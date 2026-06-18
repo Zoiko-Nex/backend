@@ -15,6 +15,7 @@ var (
 	ErrMissingCurrency = errors.New("currency_code is required")
 	ErrNegativeAmount  = errors.New("settlement amounts must not be negative")
 	ErrNetMismatch     = errors.New("net_amount must equal gross_amount minus fee_amount")
+	ErrFXRateRequired  = errors.New("fx rate (id and value) is required for cross-currency settlement")
 	ErrNotFound        = errors.New("settlement record not found")
 )
 

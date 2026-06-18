@@ -240,9 +240,14 @@ paths:
                 fee_amount_minor_units: { type: integer, format: int64 }
                 currency_code: { type: string }
                 settled_at: { type: string, format: date-time }
+                fx_rate_id: { type: string, description: "Required when currency_code differs from the intent currency" }
+                fx_rate_source: { type: string }
+                fx_rate_value: { type: string, description: "Decimal string — audit only; arithmetic stays in minor units" }
+                fx_rate_timestamp: { type: string, format: date-time }
       responses:
         "201": { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/Settlement' } } } }
         "409": { description: illegal transition }
+        "422": { description: cross-currency without fx rate }
     get:
       summary: List settlements for an intent
       parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]

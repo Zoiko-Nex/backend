@@ -69,6 +69,7 @@ const (
 	EventPaymentVoided      = "payment.intent.voided.v1"
 	EventSettlementRecorded = "payment.settlement.recorded.v1"
 	EventRefundCompleted    = "payment.refund.completed.v1"
+	EventChargebackRecorded = "payment.chargeback.recorded.v1"
 )
 
 // IntentEvent is the payload carried on payment intent lifecycle events.

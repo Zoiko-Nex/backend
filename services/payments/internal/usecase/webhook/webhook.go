@@ -134,6 +134,15 @@ func (uc *webhookUsecase) Process(ctx context.Context, tenantID string, in Input
 				}
 			}
 		}
+		// A chargeback never changes intent status (CHARGEBACK is not a valid
+		// state; disputes are owned by Dunning, Collections & Disputes — row 15),
+		// but Payments must still notify downstream domains so they can open the
+		// dispute / clawback workflow.
+		if in.Kind == KindChargeback {
+			if err := uc.emitChargeback(txCtx, pi, in); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -165,6 +174,51 @@ func (uc *webhookUsecase) emit(ctx context.Context, eventName string, pi *paymen
 		AggregateType: "payment_intent",
 		AggregateID:   pi.ID,
 		EventType:     eventName,
+		PayloadJSON:   envelopeJSON,
+	})
+}
+
+// chargebackEvent is the payload for payment.chargeback.recorded.v1. It is
+// payload-complete (ai-build-contract §Event Rules) so Dunning/Finance/RA can
+// act without a callback read.
+type chargebackEvent struct {
+	PaymentIntentID  string    `json:"payment_intent_id"`
+	TenantID         string    `json:"tenant_id"`
+	AccountID        string    `json:"account_id"`
+	CustomerID       string    `json:"customer_id"`
+	ProviderName     string    `json:"provider_name"`
+	ProviderEventID  string    `json:"provider_event_id"`
+	AmountMinorUnits int64     `json:"amount_minor_units"`
+	CurrencyCode     string    `json:"currency_code"`
+	PaymentStatus    string    `json:"payment_status"`
+	Timestamp        time.Time `json:"timestamp"`
+}
+
+func (uc *webhookUsecase) emitChargeback(ctx context.Context, pi *paymentDomain.PaymentIntent, in Input) error {
+	currency := in.CurrencyCode
+	if currency == "" {
+		currency = pi.CurrencyCode
+	}
+	payload := chargebackEvent{
+		PaymentIntentID:  pi.ID,
+		TenantID:         pi.TenantID,
+		AccountID:        pi.AccountID,
+		CustomerID:       pi.CustomerID,
+		ProviderName:     pi.ProviderName,
+		ProviderEventID:  in.ProviderEventID,
+		AmountMinorUnits: in.AmountMinor,
+		CurrencyCode:     currency,
+		PaymentStatus:    pi.Status,
+		Timestamp:        time.Now().UTC(),
+	}
+	envelopeJSON, err := pgstore.WrapEvent(paymentDomain.EventChargebackRecorded, pi.TenantID, in.CorrelationID, payload)
+	if err != nil {
+		return err
+	}
+	return uc.outbox.Create(ctx, &outbox.Outbox{
+		AggregateType: "payment_intent",
+		AggregateID:   pi.ID,
+		EventType:     paymentDomain.EventChargebackRecorded,
 		PayloadJSON:   envelopeJSON,
 	})
 }

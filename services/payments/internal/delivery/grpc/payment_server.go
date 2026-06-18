@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -99,6 +100,11 @@ func (s *paymentServer) RefundPayment(ctx context.Context, req *pb.RefundPayment
 }
 
 func (s *paymentServer) RecordSettlement(ctx context.Context, req *pb.RecordSettlementRequest) (*pb.Settlement, error) {
+	var fxTS *time.Time
+	if req.FxRateTimestamp != nil {
+		t := req.FxRateTimestamp.AsTime()
+		fxTS = &t
+	}
 	st, err := s.settlements.RecordSettlement(ctx, TenantIDFromCtx(ctx), settlementUC.RecordInput{
 		PaymentIntentID:   req.PaymentIntentId,
 		ProviderName:      req.ProviderName,
@@ -108,6 +114,10 @@ func (s *paymentServer) RecordSettlement(ctx context.Context, req *pb.RecordSett
 		FeeAmountMinor:    req.FeeAmountMinorUnits,
 		CurrencyCode:      req.CurrencyCode,
 		CorrelationID:     CorrelationIDFromCtx(ctx),
+		FXRateID:          req.FxRateId,
+		FXRateSource:      req.FxRateSource,
+		FXRateValue:       req.FxRateValue,
+		FXRateTimestamp:   fxTS,
 	})
 	if err != nil {
 		return nil, err

@@ -95,13 +95,17 @@ type RefundPaymentRequest struct {
 }
 
 type RecordSettlementRequest struct {
-	PaymentIntentId       string `protobuf:"bytes,1,opt,name=payment_intent_id,json=paymentIntentId,proto3" json:"payment_intent_id,omitempty"`
-	ProviderName          string `protobuf:"bytes,2,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
-	SettlementBatchId     string `protobuf:"bytes,3,opt,name=settlement_batch_id,json=settlementBatchId,proto3" json:"settlement_batch_id,omitempty"`
-	SettlementFileRef     string `protobuf:"bytes,4,opt,name=settlement_file_ref,json=settlementFileRef,proto3" json:"settlement_file_ref,omitempty"`
-	GrossAmountMinorUnits int64  `protobuf:"varint,5,opt,name=gross_amount_minor_units,json=grossAmountMinorUnits,proto3" json:"gross_amount_minor_units,omitempty"`
-	FeeAmountMinorUnits   int64  `protobuf:"varint,6,opt,name=fee_amount_minor_units,json=feeAmountMinorUnits,proto3" json:"fee_amount_minor_units,omitempty"`
-	CurrencyCode          string `protobuf:"bytes,7,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
+	PaymentIntentId       string                 `protobuf:"bytes,1,opt,name=payment_intent_id,json=paymentIntentId,proto3" json:"payment_intent_id,omitempty"`
+	ProviderName          string                 `protobuf:"bytes,2,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
+	SettlementBatchId     string                 `protobuf:"bytes,3,opt,name=settlement_batch_id,json=settlementBatchId,proto3" json:"settlement_batch_id,omitempty"`
+	SettlementFileRef     string                 `protobuf:"bytes,4,opt,name=settlement_file_ref,json=settlementFileRef,proto3" json:"settlement_file_ref,omitempty"`
+	GrossAmountMinorUnits int64                  `protobuf:"varint,5,opt,name=gross_amount_minor_units,json=grossAmountMinorUnits,proto3" json:"gross_amount_minor_units,omitempty"`
+	FeeAmountMinorUnits   int64                  `protobuf:"varint,6,opt,name=fee_amount_minor_units,json=feeAmountMinorUnits,proto3" json:"fee_amount_minor_units,omitempty"`
+	CurrencyCode          string                 `protobuf:"bytes,7,opt,name=currency_code,json=currencyCode,proto3" json:"currency_code,omitempty"`
+	FxRateId              string                 `protobuf:"bytes,8,opt,name=fx_rate_id,json=fxRateId,proto3" json:"fx_rate_id,omitempty"`
+	FxRateSource          string                 `protobuf:"bytes,9,opt,name=fx_rate_source,json=fxRateSource,proto3" json:"fx_rate_source,omitempty"`
+	FxRateValue           string                 `protobuf:"bytes,10,opt,name=fx_rate_value,json=fxRateValue,proto3" json:"fx_rate_value,omitempty"`
+	FxRateTimestamp       *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=fx_rate_timestamp,json=fxRateTimestamp,proto3" json:"fx_rate_timestamp,omitempty"`
 }
 
 // ─── Service contract ───────────────────────────────────────────────────────
