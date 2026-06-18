@@ -45,6 +45,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 				Sub:      "dev-smoke-test",
 				Email:    "dev@zoikonex.local",
 				Roles:    []string{"role_tenant_admin"},
+				Exp:      time.Now().Add(time.Hour).Unix(),
 			})
 			if err != nil {
 				writeError(w, r, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error(), false)

@@ -26,13 +26,36 @@ const exportColumns = `
 
 func scanExport(row pgx.Row) (*export.RegulatoryExport, error) {
 	e := &export.RegulatoryExport{}
+	var storageRef, signingKeyID, signature, evidenceID, policyVersionID, correlationID *string
 	err := row.Scan(
 		&e.ExportID, &e.TenantID, &e.BrandID, &e.DataResidencyRegion, &e.JurisdictionCode,
-		&e.ExportType, &e.ReportPeriod, &e.Status, &e.StorageRef, &e.SigningKeyID, &e.Signature,
-		&e.EvidenceID, &e.PolicyVersionID, &e.SourceIDs, &e.SubmittedAt, &e.CorrelationID,
+		&e.ExportType, &e.ReportPeriod, &e.Status,
+		&storageRef, &signingKeyID, &signature, &evidenceID, &policyVersionID,
+		&e.SourceIDs, &e.SubmittedAt, &correlationID,
 		&e.CreatedAt, &e.UpdatedAt, &e.Version,
 	)
-	return e, err
+	if err != nil {
+		return nil, err
+	}
+	if storageRef != nil {
+		e.StorageRef = *storageRef
+	}
+	if signingKeyID != nil {
+		e.SigningKeyID = *signingKeyID
+	}
+	if signature != nil {
+		e.Signature = *signature
+	}
+	if evidenceID != nil {
+		e.EvidenceID = *evidenceID
+	}
+	if policyVersionID != nil {
+		e.PolicyVersionID = *policyVersionID
+	}
+	if correlationID != nil {
+		e.CorrelationID = *correlationID
+	}
+	return e, nil
 }
 
 func (r *ExportRepository) Create(ctx context.Context, e *export.RegulatoryExport) error {

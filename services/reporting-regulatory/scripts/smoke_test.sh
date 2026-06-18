@@ -43,7 +43,7 @@ check() {
 # req METHOD PATH [data] [extra curl args...]
 # Returns status code on last line; body on preceding lines.
 req() {
-  local method="$1" path="$2" data="${3:-}"; shift 3 || true
+  local method="$1" path="$2" data="${3:-}"; shift; shift; [ $# -gt 0 ] && shift || true
   if [ -n "$data" ]; then
     curl -s -w $'\n%{http_code}' -X "$method" "$BASE_URL$path" \
       -H 'Content-Type: application/json' "$@" -d "$data"
