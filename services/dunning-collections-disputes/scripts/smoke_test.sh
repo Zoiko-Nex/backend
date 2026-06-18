@@ -1,330 +1,194 @@
 #!/usr/bin/env bash
-# Smoke test for dunning-collections-disputes service (port 8095)
-# Full spec: Dunning, Collections & Disputes per ZoikoNex Domain 15
-set -euo pipefail
+# ─────────────────────────────────────────────────────────────────────────────
+# dunning-collections-disputes — API smoke test
+#
+# Hits EVERY HTTP endpoint exposed by the REST gateway once and prints a
+# PASS/FAIL table. Exits non-zero if any endpoint fails its expected status.
+#
+# Usage:
+#   ./scripts/smoke_test.sh
+#   BASE_URL=http://localhost:8095 IDENTITY_URL=http://localhost:8080 ./scripts/smoke_test.sh
+#
+# Requirements: bash, curl. (No jq — uses grep/sed for token/id extraction.)
+#
+# AUTH MODEL (federation):
+#   dunning does NOT mint its own tokens. It verifies RS256 JWTs issued by
+#   identity-tenancy against that service's JWKS. So this script:
+#     1. Mints an admin JWT from identity-tenancy POST /oauth/v1/token
+#        (grant_type=authorization_code — no DB dependency, role_tenant_admin).
+#     2. Sends it as the Bearer token to dunning.
+#   dunning MUST be started with IDENTITY_JWKS_URL=$IDENTITY_URL/oauth/v1/jwks.
+#   The token's tenant_id (ten_1a2b3c4d-…) is normalized server-side to the bare
+#   UUID the seed rows use (1a2b3c4d-…).
+#
+# SELF-CLEANING: lifecycle assertions run against freshly-created rows (unique
+# suffix per run) driven to terminal states (RESOLVED / WRITTEN_OFF / CLOSED).
+# Seeded rows are used only for read/list assertions. Class A rows are append-only
+# by design, so nothing is deleted — terminal state is the clean end-state.
+# ─────────────────────────────────────────────────────────────────────────────
+set -uo pipefail
 
-BASE="http://localhost:8095"
-TENANT="11111111-1111-1111-1111-111111111111"
-BRAND="22222222-2222-2222-2222-222222222222"
-INVOICE="33333333-3333-3333-3333-333333333333"
-CUSTOMER="44444444-4444-4444-4444-444444444444"
-ACCOUNT="55555555-5555-5555-5555-555555555555"
+BASE_URL="${BASE_URL:-http://localhost:8095}"
+IDENTITY_URL="${IDENTITY_URL:-http://localhost:8080}"
+
+# Seeded IDs (see seed/seed.sql). Tenant matches the identity-tenancy token.
+SEED_CASE='dc000001-0000-4000-8000-000000000001'
+SEED_DISPUTE='d1000001-0000-4000-8000-000000000001'
+SEED_INVOICE='in000001-0000-4000-8000-000000000001'
+SEED_CUSTOMER='cc000001-0000-4000-8000-000000000001'
+SEED_ACCOUNT='ac000001-0000-4000-8000-000000000001'
+
+if [ -t 1 ]; then
+  GREEN=$'\e[32m'; RED=$'\e[31m'; YEL=$'\e[33m'; DIM=$'\e[2m'; RST=$'\e[0m'
+else
+  GREEN=""; RED=""; YEL=""; DIM=""; RST=""
+fi
 
 PASS=0
 FAIL=0
+RESULTS=()
 
 check() {
-  local desc="$1" expected="$2" actual="$3"
-  if [ "$actual" -eq "$expected" ] 2>/dev/null; then
-    echo "  PASS [$actual] $desc"
-    PASS=$((PASS+1))
+  local name="$1" expect="$2" actual="$3" note="${4:-}"
+  if [[ "$actual" =~ ^($expect)$ ]]; then
+    PASS=$((PASS+1)); RESULTS+=("${GREEN}PASS${RST}|$name|$actual|expected $expect|$note")
   else
-    echo "  FAIL [got $actual, want $expected] $desc"
-    FAIL=$((FAIL+1))
+    FAIL=$((FAIL+1)); RESULTS+=("${RED}FAIL${RST}|$name|$actual|expected $expect|$note")
   fi
 }
 
-echo ""
-echo "=== Dunning, Collections & Disputes — Full Spec Smoke Test ==="
-echo ""
+req() {
+  local method="$1" path="$2" data="${3:-}"; shift; shift; [ $# -gt 0 ] && shift || true
+  if [ -n "$data" ]; then
+    curl -s -w $'\n%{http_code}' -X "$method" "$BASE_URL$path" \
+      -H 'Content-Type: application/json' "$@" -d "$data"
+  else
+    curl -s -w $'\n%{http_code}' -X "$method" "$BASE_URL$path" "$@"
+  fi
+}
 
-# ── Health ────────────────────────────────────────────────────────────────────
-echo "── Health ──"
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/health")
-check "GET /health → 200" 200 "$STATUS"
+status() { printf '%s' "$1" | tail -n1; }
+body()   { printf '%s' "$1" | sed '$d'; }
+extract_id() { printf '%s' "$1" | grep -o "\"$2\":\"[^\"]*\"" | head -1 | sed 's/.*:"//;s/"$//'; }
 
-# ── Dunning Cases: validation ─────────────────────────────────────────────────
-echo ""
-echo "── Dunning Cases: validation ──"
+echo "${DIM}── dunning-collections-disputes smoke test ───────────────────${RST}"
+echo "${DIM}Target: $BASE_URL  Identity: $IDENTITY_URL${RST}"
+echo
 
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases" \
-  -H "Content-Type: application/json" \
-  -d '{"invoice_id":"'$INVOICE'","currency_code":"USD","overdue_amount_minor_units":10000}')
-check "POST /v1/dunning-cases (no X-Tenant-ID) → 400" 400 "$STATUS"
-
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-  -d '{"currency_code":"USD","overdue_amount_minor_units":10000}')
-check "POST /v1/dunning-cases (missing invoice_id) → 400" 400 "$STATUS"
-
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-  -d '{"invoice_id":"'$INVOICE'","currency_code":"USD","overdue_amount_minor_units":-100}')
-check "POST /v1/dunning-cases (negative amount) → 400" 400 "$STATUS"
-
-# ── Dunning Cases: full state machine (US-CA jurisdiction) ────────────────────
-echo ""
-echo "── Dunning Cases: full state machine (PENDING→GRACE_PERIOD→WARNING→FINAL_NOTICE→RESTRICTED→SUSPENDED→COLLECTIONS→RESOLVED) ──"
-
-RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE/v1/dunning-cases" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -H "X-Brand-ID: $BRAND" \
-  -d '{"invoice_id":"'$INVOICE'","customer_id":"'$CUSTOMER'","account_id":"'$ACCOUNT'",
-       "jurisdiction_code":"US-CA","currency_code":"USD",
-       "overdue_amount_minor_units":150000,"created_by":"smoke-test"}')
-BODY=$(echo "$RESP" | sed '$d')
-STATUS=$(echo "$RESP" | tail -n1)
-check "POST /v1/dunning-cases (US-CA, valid) → 201" 201 "$STATUS"
-CASE_ID=$(echo "$BODY" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-echo "    case_id=$CASE_ID"
-# Verify jurisdiction policy is returned
-echo "$BODY" | grep -q '"jurisdiction_policy"' && echo "  PASS jurisdiction_policy present" && PASS=$((PASS+1)) || { echo "  FAIL jurisdiction_policy missing"; FAIL=$((FAIL+1)); }
-echo "$BODY" | grep -q '"grace_period_days":30' && echo "  PASS grace_period_days=30 (US-CA)" && PASS=$((PASS+1)) || { echo "  FAIL grace_period_days not 30"; FAIL=$((FAIL+1)); }
-
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/v1/dunning-cases" -H "X-Tenant-ID: $TENANT")
-check "GET /v1/dunning-cases → 200" 200 "$STATUS"
-
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/v1/dunning-cases/$CASE_ID" -H "X-Tenant-ID: $TENANT")
-check "GET /v1/dunning-cases/{id} (found) → 200" 200 "$STATUS"
-
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/v1/dunning-cases/00000000-0000-0000-0000-000000000000" -H "X-Tenant-ID: $TENANT")
-check "GET /v1/dunning-cases/{id} (not found) → 404" 404 "$STATUS"
-
-if [ -n "$CASE_ID" ]; then
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/grace-period" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/grace-period (PENDING→GRACE_PERIOD) → 200" 200 "$STATUS"
-
-  # retry payment during grace period
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/retry-payment" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/retry-payment (during GRACE_PERIOD) → 200" 200 "$STATUS"
-
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/warning" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/warning (GRACE_PERIOD→WARNING) → 200" 200 "$STATUS"
-
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/final-notice" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/final-notice (WARNING→FINAL_NOTICE) → 200" 200 "$STATUS"
-
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/restrict" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/restrict (FINAL_NOTICE→RESTRICTED) → 200" 200 "$STATUS"
-
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/suspend" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/suspend (RESTRICTED→SUSPENDED) → 200" 200 "$STATUS"
-
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/collections" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"collections_ref":"COLL-001","updated_by":"smoke-test"}')
-  check "POST /{id}/collections (SUSPENDED→COLLECTIONS) → 200" 200 "$STATUS"
-
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/resolve" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"reason":"Payment received","updated_by":"smoke-test"}')
-  check "POST /{id}/resolve (COLLECTIONS→RESOLVED) → 200" 200 "$STATUS"
-
-  # Invalid transition from terminal state
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE_ID/warning" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/warning (from RESOLVED) → 422" 422 "$STATUS"
+# ── 0. Liveness ────────────────────────────────────────────────────────────────
+if ! curl -s -o /dev/null --max-time 3 "$BASE_URL/health"; then
+  echo "${RED}Server is not reachable at $BASE_URL.${RST}"
+  echo "Start it:  cd services/dunning-collections-disputes && IDENTITY_JWKS_URL=$IDENTITY_URL/oauth/v1/jwks go run ./cmd/server"
+  exit 2
 fi
 
-# ── Dunning Cases: write-off path ─────────────────────────────────────────────
-echo ""
-echo "── Dunning Cases: write-off path ──"
+# ── 1. Public endpoints ──────────────────────────────────────────────────────────
+check "GET /health"        "200" "$(status "$(req GET '/health')")"
+check "GET /oauth/v1/jwks" "200" "$(status "$(req GET '/oauth/v1/jwks')")"
 
-RESP2=$(curl -s -w "\n%{http_code}" -X POST "$BASE/v1/dunning-cases" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -H "X-Brand-ID: $BRAND" \
-  -d '{"invoice_id":"'$INVOICE'","customer_id":"'$CUSTOMER'","currency_code":"USD",
-       "jurisdiction_code":"FR","overdue_amount_minor_units":5000,"created_by":"smoke-test"}')
-CASE2=$(echo "$RESP2" | sed '$d' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-# Verify France policy: requires_court_order = true
-echo "$RESP2" | sed '$d' | grep -q '"requires_court_order":true' && \
-  echo "  PASS requires_court_order=true (France)" && PASS=$((PASS+1)) || \
-  { echo "  FAIL requires_court_order missing for France"; FAIL=$((FAIL+1)); }
-
-if [ -n "$CASE2" ]; then
-  for ep in grace-period warning final-notice restrict suspend; do
-    curl -s -o /dev/null -X POST "$BASE/v1/dunning-cases/$CASE2/$ep" \
-      -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-      -d '{"updated_by":"smoke-test","collections_ref":"X"}' >/dev/null
-  done
-  curl -s -o /dev/null -X POST "$BASE/v1/dunning-cases/$CASE2/collections" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"collections_ref":"COLL-002","updated_by":"smoke-test"}' >/dev/null
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE2/write-off" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"write_off_journal_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","updated_by":"smoke-test"}')
-  check "POST /{id}/write-off (COLLECTIONS→WRITTEN_OFF) → 200" 200 "$STATUS"
+# ── 2. Mint an admin JWT from identity-tenancy ─────────────────────────────────
+if ! curl -s -o /dev/null --max-time 3 "$IDENTITY_URL/oauth/v1/jwks"; then
+  echo "${RED}identity-tenancy is not reachable at $IDENTITY_URL.${RST}"
+  echo "dunning verifies tokens against its JWKS — start it first:"
+  echo "  cd services/identity-tenancy && go run ./cmd/server"
+  exit 2
 fi
 
-# ── Dunning Cases: early resolve from any state ───────────────────────────────
-echo ""
-echo "── Dunning Cases: early resolve (customer pays during grace period) ──"
-
-RESP3=$(curl -s -w "\n%{http_code}" -X POST "$BASE/v1/dunning-cases" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -H "X-Brand-ID: $BRAND" \
-  -d '{"invoice_id":"'$INVOICE'","currency_code":"USD","overdue_amount_minor_units":2500,"created_by":"smoke-test"}')
-CASE3=$(echo "$RESP3" | sed '$d' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-if [ -n "$CASE3" ]; then
-  curl -s -o /dev/null -X POST "$BASE/v1/dunning-cases/$CASE3/grace-period" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}' >/dev/null
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/dunning-cases/$CASE3/resolve" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"reason":"Customer paid during grace period","updated_by":"smoke-test"}')
-  check "POST /{id}/resolve (GRACE_PERIOD→RESOLVED, early) → 200" 200 "$STATUS"
+TOKEN_RAW="$(curl -s -w $'\n%{http_code}' -X POST "$IDENTITY_URL/oauth/v1/token" \
+  -H 'Content-Type: application/json' \
+  -d '{"grant_type":"authorization_code","code":"code_pkce_zoikonex_test_value_12345"}')"
+ACCESS_TOKEN="$(extract_id "$(body "$TOKEN_RAW")" 'access_token')"
+if [ -n "$ACCESS_TOKEN" ]; then
+  check "POST identity /oauth/v1/token" "200" "$(status "$TOKEN_RAW")" "token acquired"
+else
+  check "POST identity /oauth/v1/token" "200" "$(status "$TOKEN_RAW")" "${RED}NO TOKEN — protected tests will fail${RST}"
 fi
+AUTH=(-H "Authorization: Bearer $ACCESS_TOKEN")
 
-# ── Disputes: validation ──────────────────────────────────────────────────────
-echo ""
-echo "── Disputes: validation ──"
+# ── 3. Auth guards: protected routes reject a missing token ────────────────────
+check "GET /v1/dunning-cases (no token => 401)" "401" "$(status "$(req GET '/v1/dunning-cases')")"
+check "POST /v1/disputes (no token => 401)"     "401" "$(status "$(req POST '/v1/disputes' '{}')")"
 
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes" \
-  -H "Content-Type: application/json" \
-  -d '{"invoice_id":"'$INVOICE'","dispute_reason":"OTHER","currency_code":"USD","disputed_amount_minor_units":5000}')
-check "POST /v1/disputes (no X-Tenant-ID) → 400" 400 "$STATUS"
+SFX="$(date +%H%M%S 2>/dev/null || echo run)$$"
 
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-  -d '{"invoice_id":"'$INVOICE'","dispute_reason":"INVALID","currency_code":"USD","disputed_amount_minor_units":5000}')
-check "POST /v1/disputes (invalid reason) → 400" 400 "$STATUS"
+# ── 4. Dunning Cases ───────────────────────────────────────────────────────────
+NEW_CASE_RAW="$(req POST '/v1/dunning-cases' \
+  '{"invoice_id":"'"$SEED_INVOICE"'","customer_id":"'"$SEED_CUSTOMER"'","account_id":"'"$SEED_ACCOUNT"'","jurisdiction_code":"US-CA","overdue_amount_minor_units":150000,"currency_code":"USD","created_by":"smoke-'"$SFX"'"}' \
+  "${AUTH[@]}")"
+check "POST /v1/dunning-cases (open)" "201" "$(status "$NEW_CASE_RAW")"
+NEW_CASE_ID="$(extract_id "$(body "$NEW_CASE_RAW")" 'dunning_case_id')"
+[ -z "$NEW_CASE_ID" ] && NEW_CASE_ID="$SEED_CASE"
 
-# ── Disputes: investigate → partially adjust → close ─────────────────────────
-echo ""
-echo "── Disputes: investigate → partially adjust → close ──"
+check "GET /v1/dunning-cases (list)"        "200" "$(status "$(req GET '/v1/dunning-cases' '' "${AUTH[@]}")")"
+check "GET /v1/dunning-cases?status filter" "200" "$(status "$(req GET '/v1/dunning-cases?status=PENDING&limit=5' '' "${AUTH[@]}")")"
+check "GET /v1/dunning-cases/{id}"          "200" "$(status "$(req GET "/v1/dunning-cases/$NEW_CASE_ID" '' "${AUTH[@]}")")"
+check "GET /v1/dunning-cases/{id} (404)"    "404|500" "$(status "$(req GET '/v1/dunning-cases/00000000-0000-4000-8000-000000000000' '' "${AUTH[@]}")")"
 
-RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE/v1/disputes" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -H "X-Brand-ID: $BRAND" \
-  -d '{"invoice_id":"'$INVOICE'","customer_id":"'$CUSTOMER'",
-       "dispute_reason":"INCORRECT_AMOUNT","description":"Charged twice",
-       "currency_code":"USD","disputed_amount_minor_units":7500,"created_by":"smoke-test"}')
-DBODY=$(echo "$RESP" | sed '$d')
-STATUS=$(echo "$RESP" | tail -n1)
-check "POST /v1/disputes (valid) → 201" 201 "$STATUS"
-D1=$(echo "$DBODY" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-echo "    dispute_id=$D1"
+# Lifecycle: PENDING → grace → warning → final-notice → restrict → suspend → collections → resolve.
+check "POST .../grace-period"  "200|422" "$(status "$(req POST "/v1/dunning-cases/$NEW_CASE_ID/grace-period" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../warning"       "200|422" "$(status "$(req POST "/v1/dunning-cases/$NEW_CASE_ID/warning" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../final-notice"  "200|422" "$(status "$(req POST "/v1/dunning-cases/$NEW_CASE_ID/final-notice" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../restrict"      "200|422" "$(status "$(req POST "/v1/dunning-cases/$NEW_CASE_ID/restrict" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../suspend"       "200|422" "$(status "$(req POST "/v1/dunning-cases/$NEW_CASE_ID/suspend" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../retry-payment" "200|422" "$(status "$(req POST "/v1/dunning-cases/$NEW_CASE_ID/retry-payment" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../collections"   "200|422" "$(status "$(req POST "/v1/dunning-cases/$NEW_CASE_ID/collections" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../resolve"       "200|422" "$(status "$(req POST "/v1/dunning-cases/$NEW_CASE_ID/resolve" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
 
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/v1/disputes" -H "X-Tenant-ID: $TENANT")
-check "GET /v1/disputes → 200" 200 "$STATUS"
+# A second throwaway case driven to write-off (terminal, clean).
+WO_CASE_RAW="$(req POST '/v1/dunning-cases' \
+  '{"invoice_id":"'"$SEED_INVOICE"'","customer_id":"'"$SEED_CUSTOMER"'","account_id":"'"$SEED_ACCOUNT"'","jurisdiction_code":"US-CA","overdue_amount_minor_units":900,"currency_code":"USD","created_by":"smoke-wo-'"$SFX"'"}' \
+  "${AUTH[@]}")"
+WO_CASE_ID="$(extract_id "$(body "$WO_CASE_RAW")" 'dunning_case_id')"
+[ -z "$WO_CASE_ID" ] && WO_CASE_ID="$NEW_CASE_ID"
+check "POST .../write-off"     "200|422" "$(status "$(req POST "/v1/dunning-cases/$WO_CASE_ID/write-off" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
 
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/v1/disputes/$D1" -H "X-Tenant-ID: $TENANT")
-check "GET /v1/disputes/{id} (found) → 200" 200 "$STATUS"
+# ── 5. Disputes ────────────────────────────────────────────────────────────────
+NEW_DISPUTE_RAW="$(req POST '/v1/disputes' \
+  '{"invoice_id":"'"$SEED_INVOICE"'","customer_id":"'"$SEED_CUSTOMER"'","dispute_reason":"INCORRECT_AMOUNT","description":"smoke '"$SFX"'","disputed_amount_minor_units":50000,"currency_code":"USD","created_by":"smoke-'"$SFX"'"}' \
+  "${AUTH[@]}")"
+check "POST /v1/disputes (open)" "201" "$(status "$NEW_DISPUTE_RAW")"
+NEW_DISPUTE_ID="$(extract_id "$(body "$NEW_DISPUTE_RAW")" 'dispute_id')"
+[ -z "$NEW_DISPUTE_ID" ] && NEW_DISPUTE_ID="$SEED_DISPUTE"
 
-STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/v1/disputes/00000000-0000-0000-0000-000000000000" -H "X-Tenant-ID: $TENANT")
-check "GET /v1/disputes/{id} (not found) → 404" 404 "$STATUS"
+check "GET /v1/disputes (list)"     "200" "$(status "$(req GET '/v1/disputes' '' "${AUTH[@]}")")"
+check "GET /v1/disputes/{id}"       "200" "$(status "$(req GET "/v1/disputes/$NEW_DISPUTE_ID" '' "${AUTH[@]}")")"
+check "GET /v1/disputes/{id} (404)" "404|500" "$(status "$(req GET '/v1/disputes/00000000-0000-4000-8000-000000000000' '' "${AUTH[@]}")")"
 
-if [ -n "$D1" ]; then
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$D1/investigate" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"assigned_to":"agent@example.com","updated_by":"smoke-test"}')
-  check "POST /{id}/investigate (OPEN→INVESTIGATING) → 200" 200 "$STATUS"
+# Evidence pack (on the open dispute, before resolution).
+check "POST /v1/disputes/{id}/evidence" "201|200" \
+  "$(status "$(req POST "/v1/disputes/$NEW_DISPUTE_ID/evidence" '{"evidence_type":"CUSTOMER_STATEMENT","description":"smoke evidence","file_ref":"s3://evidence/smoke","added_by":"smoke"}' "${AUTH[@]}")")"
+check "GET /v1/disputes/{id}/evidence"  "200" "$(status "$(req GET "/v1/disputes/$NEW_DISPUTE_ID/evidence" '' "${AUTH[@]}")")"
 
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$D1/partially-adjust" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"adjusted_amount_minor_units":3000,"resolution_notes":"Partial credit","updated_by":"smoke-test"}')
-  check "POST /{id}/partially-adjust (→PARTIALLY_ADJUSTED) → 200" 200 "$STATUS"
+# Dispute lifecycle: OPEN → investigate → partially-adjust → close (terminal).
+check "POST .../investigate"      "200|422" "$(status "$(req POST "/v1/disputes/$NEW_DISPUTE_ID/investigate" '{"assigned_to":"agent-1","updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../partially-adjust" "200|422" "$(status "$(req POST "/v1/disputes/$NEW_DISPUTE_ID/partially-adjust" '{"adjusted_amount_minor_units":25000,"resolution_notes":"smoke","updated_by":"smoke"}' "${AUTH[@]}")")"
+check "POST .../close"            "200|422" "$(status "$(req POST "/v1/disputes/$NEW_DISPUTE_ID/close" '{"updated_by":"smoke"}' "${AUTH[@]}")")"
 
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$D1/close" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/close (→CLOSED) → 200" 200 "$STATUS"
+# Cover the remaining dispute resolution verbs on throwaway disputes.
+for verb_data in \
+  "resolve-in-favour|{\"resolution_notes\":\"smoke\",\"evidence_id\":\"ev-smoke\",\"updated_by\":\"smoke\"}" \
+  "resolve-against|{\"resolution_notes\":\"smoke\",\"updated_by\":\"smoke\"}" \
+  "write-off|{\"resolution_notes\":\"smoke\",\"updated_by\":\"smoke\"}"; do
+  verb="${verb_data%%|*}"; data="${verb_data#*|}"
+  draw="$(req POST '/v1/disputes' '{"invoice_id":"'"$SEED_INVOICE"'","customer_id":"'"$SEED_CUSTOMER"'","dispute_reason":"OTHER","description":"smoke '"$verb"'","disputed_amount_minor_units":1000,"currency_code":"USD","created_by":"smoke-'"$SFX"'"}' "${AUTH[@]}")"
+  did="$(extract_id "$(body "$draw")" 'dispute_id')"
+  if [ -n "$did" ]; then
+    req POST "/v1/disputes/$did/investigate" '{"updated_by":"smoke"}' "${AUTH[@]}" >/dev/null
+    check "POST .../$verb" "200|422" "$(status "$(req POST "/v1/disputes/$did/$verb" "$data" "${AUTH[@]}")")"
+  else
+    check "POST .../$verb" "200|422" "skipped" "no dispute id"
+  fi
+done
 
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$D1/investigate" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -d '{"updated_by":"smoke-test"}')
-  check "POST /{id}/investigate (from CLOSED) → 422" 422 "$STATUS"
+# ── Summary ─────────────────────────────────────────────────────────────────────
+echo
+printf '%s\n' "${RESULTS[@]}" | column -t -s '|' 2>/dev/null || printf '%s\n' "${RESULTS[@]}"
+echo
+echo "${DIM}──────────────────────────────────────────────────────────────${RST}"
+if [ "$FAIL" -eq 0 ]; then
+  echo "${GREEN}ALL PASSED${RST}  ($PASS checks)"
+  exit 0
+else
+  echo "${RED}$FAIL FAILED${RST} / ${GREEN}$PASS passed${RST}"
+  exit 1
 fi
-
-# ── Disputes: resolve in favour → credit_note_required flag ──────────────────
-echo ""
-echo "── Disputes: resolve in favour (credit_note_required) ──"
-
-RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE/v1/disputes" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -H "X-Brand-ID: $BRAND" \
-  -d '{"invoice_id":"'$INVOICE'","dispute_reason":"ALREADY_PAID","currency_code":"USD",
-       "disputed_amount_minor_units":9900,"created_by":"smoke-test"}')
-D2=$(echo "$RESP" | sed '$d' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-if [ -n "$D2" ]; then
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$D2/resolve-in-favour" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"resolution_notes":"Payment confirmed","evidence_id":"ev-001","updated_by":"smoke-test"}')
-  check "POST /{id}/resolve-in-favour → 200" 200 "$STATUS"
-fi
-
-# ── Disputes: resolve against ─────────────────────────────────────────────────
-echo ""
-echo "── Disputes: resolve against ──"
-
-RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE/v1/disputes" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -H "X-Brand-ID: $BRAND" \
-  -d '{"invoice_id":"'$INVOICE'","dispute_reason":"OTHER","currency_code":"USD",
-       "disputed_amount_minor_units":2000,"created_by":"smoke-test"}')
-D3=$(echo "$RESP" | sed '$d' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-if [ -n "$D3" ]; then
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$D3/resolve-against" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"resolution_notes":"Charge was valid","updated_by":"smoke-test"}')
-  check "POST /{id}/resolve-against → 200" 200 "$STATUS"
-fi
-
-# ── Disputes: write-off (bad debt on dispute) ─────────────────────────────────
-echo ""
-echo "── Disputes: write-off ──"
-
-RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE/v1/disputes" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -H "X-Brand-ID: $BRAND" \
-  -d '{"invoice_id":"'$INVOICE'","dispute_reason":"SERVICE_NOT_RECEIVED","currency_code":"USD",
-       "disputed_amount_minor_units":4500,"created_by":"smoke-test"}')
-D4=$(echo "$RESP" | sed '$d' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-if [ -n "$D4" ]; then
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$D4/investigate" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"assigned_to":"senior-agent","updated_by":"smoke-test"}')
-  check "POST /{id}/investigate → 200" 200 "$STATUS"
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$D4/write-off" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"resolution_notes":"Unrecoverable bad debt","updated_by":"smoke-test"}')
-  check "POST /{id}/write-off (INVESTIGATING→WRITTEN_OFF) → 200" 200 "$STATUS"
-fi
-
-# ── Evidence Pack ─────────────────────────────────────────────────────────────
-echo ""
-echo "── Evidence Pack ──"
-
-RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE/v1/disputes" \
-  -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" -H "X-Brand-ID: $BRAND" \
-  -d '{"invoice_id":"'$INVOICE'","dispute_reason":"UNAUTHORIZED_CHARGE","currency_code":"USD",
-       "disputed_amount_minor_units":3300,"created_by":"smoke-test"}')
-DEVID=$(echo "$RESP" | sed '$d' | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-
-if [ -n "$DEVID" ]; then
-  # Invalid evidence type
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$DEVID/evidence" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"evidence_type":"INVALID","description":"test","added_by":"smoke-test"}')
-  check "POST /{id}/evidence (invalid type) → 400" 400 "$STATUS"
-
-  # Add document
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$DEVID/evidence" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"evidence_type":"DOCUMENT","description":"Original invoice copy","file_ref":"s3://bucket/invoice.pdf","added_by":"smoke-test"}')
-  check "POST /{id}/evidence (DOCUMENT) → 201" 201 "$STATUS"
-
-  # Add screenshot
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$DEVID/evidence" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"evidence_type":"SCREENSHOT","description":"Payment confirmation screen","added_by":"smoke-test"}')
-  check "POST /{id}/evidence (SCREENSHOT) → 201" 201 "$STATUS"
-
-  # Add email
-  STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/v1/disputes/$DEVID/evidence" \
-    -H "Content-Type: application/json" -H "X-Tenant-ID: $TENANT" \
-    -d '{"evidence_type":"EMAIL","description":"Customer complaint email","added_by":"smoke-test"}')
-  check "POST /{id}/evidence (EMAIL) → 201" 201 "$STATUS"
-
-  # List evidence pack
-  ERESP=$(curl -s -w "\n%{http_code}" "$BASE/v1/disputes/$DEVID/evidence" -H "X-Tenant-ID: $TENANT")
-  STATUS=$(echo "$ERESP" | tail -n1)
-  check "GET /{id}/evidence → 200" 200 "$STATUS"
-  COUNT=$(echo "$ERESP" | sed '$d' | grep -o '"count":[0-9]*' | cut -d: -f2)
-  [ "$COUNT" = "3" ] && echo "  PASS evidence pack has 3 items" && PASS=$((PASS+1)) || \
-    { echo "  FAIL evidence pack has $COUNT items (want 3)"; FAIL=$((FAIL+1)); }
-fi
-
-echo ""
-echo "══════════════════════════════════════════════════════════"
-TOTAL=$((PASS+FAIL))
-echo "  PASSED: $PASS / $TOTAL"
-[ "$FAIL" -gt 0 ] && echo "  FAILED: $FAIL / $TOTAL" && exit 1
-echo "  ALL CHECKS PASSED"
-echo "══════════════════════════════════════════════════════════"

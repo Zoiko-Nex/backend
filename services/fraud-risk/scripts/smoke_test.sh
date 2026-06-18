@@ -28,6 +28,7 @@ req() { local m="$1" p="$2" d="${3:-}"; shift; shift; [ $# -gt 0 ] && shift || t
   else curl -s -w $'\n%{http_code}' -X "$m" "$BASE_URL$p" "$@"; fi; }
 status() { printf '%s' "$1" | tail -n1; }
 body()   { printf '%s' "$1" | sed '$d'; }
+extract_id() { printf '%s' "$1" | grep -o "\"$2\":\"[^\"]*\"" | head -1 | sed 's/.*:"//;s/"$//'; }
 
 echo "${DIM}── fraud-risk smoke test ───────────────────────────────────${RST}"
 echo "${DIM}Target: $BASE_URL  Identity: $IDENTITY_URL${RST}"; echo
@@ -117,6 +118,39 @@ check "GET /v1/fraud-rules/{id} (seeded ACTIVE)" "200" \
 
 check "POST /v1/fraud-rules/{id}/disable (ACTIVE→DISABLED)" "200|409|422" \
   "$(status "$(req POST "/v1/fraud-rules/$SEED_RULE/disable" \
+    '{"updated_by":"smoke-test"}' "${AUTH[@]}")")"
+
+# ── Remaining case verbs (false-positive, close, risk-score) ───────────────────
+# Drive throwaway cases so we don't depend on the mutated seed state. The verbs
+# accept 200 on the happy path or 409/422 if the freshly-created case is not in a
+# transitionable state for that verb — both prove the route is wired.
+FP_CASE_ID="$(extract_id "$(body "$(req POST '/v1/fraud-cases' '{"case_type":"PAYMENT_FRAUD","description":"smoke fp","risk_score":40}' "${AUTH[@]}")")" 'id')"
+[ -z "$FP_CASE_ID" ] && FP_CASE_ID="$SEED_OPEN_CASE"
+check "POST /v1/fraud-cases/{id}/false-positive" "200|409|422" \
+  "$(status "$(req POST "/v1/fraud-cases/$FP_CASE_ID/false-positive" \
+    '{"reason":"benign — smoke","updated_by":"smoke-test"}' "${AUTH[@]}")")"
+
+check "PATCH /v1/fraud-cases/{id}/risk-score" "200|409|422" \
+  "$(status "$(req PATCH "/v1/fraud-cases/$SEED_OPEN_CASE/risk-score" \
+    '{"risk_score":75,"updated_by":"smoke-test"}' "${AUTH[@]}")")"
+
+CLOSE_CASE_ID="$(extract_id "$(body "$(req POST '/v1/fraud-cases' '{"case_type":"OTHER","description":"smoke close","risk_score":10}' "${AUTH[@]}")")" 'id')"
+[ -z "$CLOSE_CASE_ID" ] && CLOSE_CASE_ID="$SEED_INVESTIGATING_CASE"
+check "POST /v1/fraud-cases/{id}/close" "200|409|422" \
+  "$(status "$(req POST "/v1/fraud-cases/$CLOSE_CASE_ID/close" \
+    '{"updated_by":"smoke-test"}' "${AUTH[@]}")")"
+
+# ── Remaining rule verbs (PUT update, activate, archive) ───────────────────────
+NEW_RULE_ID="$(extract_id "$(body "$(req POST '/v1/fraud-rules' '{"name":"Smoke Lifecycle Rule","rule_type":"THRESHOLD","config_json":"{\"max\":9}","output_type":"RISK_SCORE","output_score":30}' "${AUTH[@]}")")" 'id')"
+[ -z "$NEW_RULE_ID" ] && NEW_RULE_ID="$SEED_RULE"
+check "PUT /v1/fraud-rules/{id} (update config)" "200|409|422" \
+  "$(status "$(req PUT "/v1/fraud-rules/$NEW_RULE_ID" \
+    '{"name":"Smoke Lifecycle Rule v2","description":"updated","config_json":"{\"max\":12}","output_type":"RISK_SCORE","output_score":35,"updated_by":"smoke-test"}' "${AUTH[@]}")")"
+check "POST /v1/fraud-rules/{id}/activate" "200|409|422" \
+  "$(status "$(req POST "/v1/fraud-rules/$NEW_RULE_ID/activate" \
+    '{"updated_by":"smoke-test"}' "${AUTH[@]}")")"
+check "POST /v1/fraud-rules/{id}/archive" "200|409|422" \
+  "$(status "$(req POST "/v1/fraud-rules/$NEW_RULE_ID/archive" \
     '{"updated_by":"smoke-test"}' "${AUTH[@]}")")"
 
 # ── Negative cases ────────────────────────────────────────────────────────────

@@ -26,7 +26,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// a token somehow carries no tenant claim.
 	tenant := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
-		return standard(auth(RequireTenantID(h)))
+		scope := RequireScope("catalog")
+		return standard(auth(scope(RequireTenantID(h))))
 	}
 
 	// Health

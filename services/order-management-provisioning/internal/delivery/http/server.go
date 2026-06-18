@@ -25,7 +25,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// never a header. RequireTenantID is a defensive guard for a tokenless claim.
 	tenant := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
-		return standard(auth(RequireTenantID(h)))
+		scope := RequireScope("order")
+		return standard(auth(scope(RequireTenantID(h))))
 	}
 
 	// Health

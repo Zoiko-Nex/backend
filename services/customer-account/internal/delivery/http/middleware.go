@@ -201,6 +201,43 @@ func RequireRole(role string) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireScope asserts the authenticated subject holds the required scope/role.
+// Tenant and platform admins pass every check; otherwise a role substring match
+// against the required scope is required. Mirrors identity-tenancy's gate.
+func RequireScope(requiredScope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := GetClaims(r.Context())
+			if claims == nil {
+				respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.")
+				return
+			}
+
+			hasAccess := false
+			for _, role := range claims.Roles {
+				if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
+					hasAccess = true
+					break
+				}
+			}
+			if !hasAccess {
+				for _, role := range claims.Roles {
+					if strings.Contains(strings.ToLower(role), strings.ToLower(requiredScope)) {
+						hasAccess = true
+						break
+					}
+				}
+			}
+
+			if !hasAccess {
+				respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required scope: %s", requiredScope))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // CORSMiddleware handles Cross-Origin Resource Sharing (CORS) dynamically.
 func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 	originMap := make(map[string]bool)

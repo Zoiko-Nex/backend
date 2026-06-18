@@ -13,6 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	grpc_health_v1 "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 
 	"zoikonex/partner-settlement/internal/config"
 	grpcDelivery "zoikonex/partner-settlement/internal/delivery/grpc"
@@ -65,25 +68,8 @@ func main() {
 	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-<<<<<<< HEAD
-	costlineUsecase     := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager)
-	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, costLineRepo, txManager)
-	disputeUsecase      := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
-
-	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
-	httpHandler := httpDelivery.NewHTTPHandler(
-		logger,
-		costlineUsecase,
-		settlementRunUsecase,
-		disputeUsecase,
-		idempotencyRepo,
-		cfg.EvidenceLedgerURL,
-		cfg.JurisdictionPolicyURL,
-	)
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler)
-=======
 	costlineUsecase := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager)
-	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, txManager)
+	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, costLineRepo, txManager)
 	disputeUsecase := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
@@ -93,9 +79,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	httpHandler := httpDelivery.NewHTTPHandler(logger, costlineUsecase, settlementRunUsecase, disputeUsecase)
+	httpHandler := httpDelivery.NewHTTPHandler(
+		logger,
+		costlineUsecase,
+		settlementRunUsecase,
+		disputeUsecase,
+		idempotencyRepo,
+		cfg.EvidenceLedgerURL,
+		cfg.JurisdictionPolicyURL,
+	)
 	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
->>>>>>> 131db72af56a5ad2cbbd9f08b3b0ca3dced0a37a
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
@@ -110,7 +103,11 @@ func main() {
 
 	// NOTE: gRPC service registration will be added when proto definitions
 	// are generated. The gRPC server is wired and ready.
-	_ = grpcServer
+	healthSrv := health.NewServer()
+	healthSrv.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
+	healthSrv.SetServingStatus("partner-settlement", grpc_health_v1.HealthCheckResponse_SERVING)
+	grpc_health_v1.RegisterHealthServer(grpcServer, healthSrv)
+	reflection.Register(grpcServer)
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
 	ctx, cancelOutbox := context.WithCancel(context.Background())

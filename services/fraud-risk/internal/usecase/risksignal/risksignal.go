@@ -45,12 +45,19 @@ func NewRiskSignalUsecase(
 }
 
 func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correlationID, eventType, rawPayload string) (*risksignal.RiskSignal, error) {
-	// 1. Call AI Scorer
+	// 1. Call AI Scorer. The wire payload is the raw JSON string from the HTTP
+	// call / Kafka message; the scorer wants a structured map for feature
+	// extraction, so decode it (falling back to a single-field wrapper when the
+	// payload is not a JSON object — e.g. a bare string or malformed body).
+	rawMap := map[string]any{}
+	if err := json.Unmarshal([]byte(rawPayload), &rawMap); err != nil {
+		rawMap = map[string]any{"raw": rawPayload}
+	}
 	scoreReq := risksignal.AIScoreRequest{
 		TenantID:      tenantID,
 		CorrelationID: correlationID,
 		EventType:     eventType,
-		Payload:       rawPayload,
+		RawPayload:    rawMap,
 	}
 
 	scoreResp, err := u.scorer.Score(ctx, scoreReq)

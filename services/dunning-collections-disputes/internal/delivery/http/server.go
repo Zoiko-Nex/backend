@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,7 +17,7 @@ type Server struct {
 	srv *http.Server
 }
 
-func NewServer(addr string, logger *slog.Logger, dUC dcUC.Usecase, disUC dispUC.Usecase, evU evUC.Usecase) *Server {
+func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedOrigins []string, dUC dcUC.Usecase, disUC dispUC.Usecase, evU evUC.Usecase) *Server {
 	h := NewHandler(logger, dUC, disUC, evU)
 
 	tenantMux := http.NewServeMux()
@@ -50,18 +51,30 @@ func NewServer(addr string, logger *slog.Logger, dUC dcUC.Usecase, disUC dispUC.
 	tenantMux.HandleFunc("POST /v1/disputes/{id}/evidence", h.AddEvidence)
 	tenantMux.HandleFunc("GET /v1/disputes/{id}/evidence", h.ListEvidence)
 
-	tenantChain := TenantContextMiddleware(RequireTenantID(tenantMux))
+	// Every business route requires a valid identity-tenancy JWT; tenant context
+	// is taken from the token claims, then RequireTenantID guards against a token
+	// that somehow carries no tenant. The dunning-write scope gates mutations.
+	auth := AuthMiddleware(verifier)
+	tenantChain := auth(RequireScope("dunning")(RequireTenantID(tenantMux)))
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintln(w, `{"status":"ok","service":"dunning-collections-disputes"}`)
 	})
+	// JWKS endpoint: serves the local dev key when running standalone (dev mode),
+	// empty in federation mode where identity-tenancy is the authoritative issuer.
+	root.HandleFunc("GET /oauth/v1/jwks", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(verifier.GetJWKS())
+	})
 	root.Handle("/", tenantChain)
 
 	chain := RecoveryMiddleware(logger)(
 		LoggingMiddleware(logger)(
-			CorrelationIDMiddleware(root),
+			CorrelationIDMiddleware(
+				CORSMiddleware(allowedOrigins)(root),
+			),
 		),
 	)
 

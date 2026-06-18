@@ -85,7 +85,8 @@ func (r *outboxRepository) Create(ctx context.Context, msg *outbox.Message) erro
 		INSERT INTO dunning.outbox
 		  (aggregate_type, aggregate_id, event_type, payload_json, status,
 		   schema_version, tenant_id, brand_id)
-		VALUES ($1, $2::uuid, $3, $4::jsonb, 'PENDING', 'v1', $5::uuid, $6::uuid)`,
+		VALUES ($1, $2::uuid, $3, $4::jsonb, 'PENDING', 'v1',
+		        NULLIF($5,'')::uuid, NULLIF($6,'')::uuid)`,
 		msg.AggregateType,
 		msg.AggregateID,
 		mapEventName(msg.EventType),
@@ -93,5 +94,50 @@ func (r *outboxRepository) Create(ctx context.Context, msg *outbox.Message) erro
 		msg.TenantID,
 		msg.BrandID,
 	)
+	return err
+}
+
+// GetPending returns the oldest PENDING outbox messages for the relay to publish.
+func (r *outboxRepository) GetPending(ctx context.Context, limit int) ([]outbox.Message, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, aggregate_type, aggregate_id, event_type, payload_json,
+		       status, schema_version, COALESCE(tenant_id::text,''), COALESCE(brand_id::text,'')
+		FROM dunning.outbox
+		WHERE status = 'PENDING'
+		ORDER BY created_at ASC
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("outbox get pending: %w", err)
+	}
+	defer rows.Close()
+
+	var msgs []outbox.Message
+	for rows.Next() {
+		var m outbox.Message
+		if err := rows.Scan(&m.ID, &m.AggregateType, &m.AggregateID, &m.EventType,
+			&m.PayloadJSON, &m.Status, &m.SchemaVersion, &m.TenantID, &m.BrandID); err != nil {
+			return nil, fmt.Errorf("outbox scan: %w", err)
+		}
+		msgs = append(msgs, m)
+	}
+	return msgs, rows.Err()
+}
+
+// MarkProcessed flips a message to PROCESSED. The status guard makes the relay
+// idempotent under at-least-once polling: a row already processed is a no-op.
+func (r *outboxRepository) MarkProcessed(ctx context.Context, id string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE dunning.outbox
+		SET status = 'PROCESSED', processed_at = NOW()
+		WHERE id = $1::uuid AND status = 'PENDING'`, id)
+	return err
+}
+
+// MarkFailed records a publish error and bumps retry_count for observability.
+func (r *outboxRepository) MarkFailed(ctx context.Context, id, reason string) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE dunning.outbox
+		SET status = 'FAILED', retry_count = retry_count + 1, last_error = $2
+		WHERE id = $1::uuid`, id, reason)
 	return err
 }

@@ -1,0 +1,232 @@
+# usage-ingestion-mediation — Frontend API Integration Guide
+
+Everything the frontend needs to integrate with the usage-ingestion-mediation
+service (ZoikoNex **Domain 6 — Usage Ingestion, Mediation & Rating**).
+
+This service ingests raw usage events (CDRs, roaming, IoT, eSIM, commercial
+charges), **mediates** them (dedup → validate → normalise), parks anything it
+cannot resolve in a **suspense** queue, and **rates** normalised records into
+billable charges. Platform invariants the frontend must respect:
+
+- **ZN-ADR-011 — Exact money.** All amounts are **integer minor units + currency
+  code**, never floats. `1048576000` + `USD` = `$10,485,760.00`.
+- **ZN-ADR auth — Tenant from the token.** `tenant_id`/`brand_id` come from the
+  JWT, never from a header or body. (The previous `X-Tenant-ID` header-trust path
+  was removed — it was a tenant-isolation hole.)
+- **Append-only mediation.** Raw and normalised records move through a state
+  machine (`RECEIVED → NORMALISED | SUSPENDED | DUPLICATE`, then `→ RATED`); they
+  are never edited or deleted. Illegal suspense transitions return
+  `422 INVALID_TRANSITION`; re-rating a record returns `422 ALREADY_RATED`.
+
+---
+
+## 1. Connection
+
+| | Value |
+|---|---|
+| REST base URL (dev) | `http://localhost:8088` |
+| Token issuer (identity-tenancy) | `http://localhost:8080` |
+| Protocol | JSON over HTTP/1.1 |
+
+> The frontend talks **only** to the REST gateway on `:8088`.
+
+---
+
+## 2. Auth — federated, no login endpoint here
+
+usage-ingestion-mediation does **not** authenticate users. It **verifies** RS256
+JWTs issued by identity-tenancy against that service's JWKS
+(`IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks`, configured on the
+backend). Flow:
+
+```
+  identity-tenancy: POST /v1/sessions (email+pwd)  → access_token
+                    POST /oauth/v1/token (machine)  → access_token
+                         │  Authorization: Bearer <access_token>
+                         ▼
+  usage-ingestion-mediation: tenant/brand read from token claims
+```
+
+| Header | When | Format |
+|---|---|---|
+| `Authorization: Bearer <token>` | Every route except `/health`, `/healthz` | JWT from identity-tenancy |
+| `X-Correlation-ID: <uuid>` | Optional | Echoed back; auto-generated if omitted. **Log it.** |
+| `Idempotency-Key: <key>` | Optional on writes | Replays return `409 IDEMPOTENCY_KEY_USED` |
+
+Missing/invalid token → `401 UNAUTHORIZED`. If the token carries no tenant claim
+the request is rejected `400 MISSING_TENANT_ID`. Tenant prefixes (`ten_`,
+`brnd_`) are normalised server-side to bare UUIDs.
+
+---
+
+## 3. Error envelope
+
+Every error shares one shape:
+
+```json
+{ "code": "ALREADY_RATED", "message": "...", "details": {},
+  "correlation_id": "…", "retryable": false }
+```
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| 400 | `INVALID_INPUT` | Malformed body / missing or invalid `source_type` |
+| 400 | `MISSING_TENANT_ID` | Token carried no tenant claim |
+| 401 | `UNAUTHORIZED` | Missing/invalid Bearer token |
+| 404 | `NOT_FOUND` | Normalised / rated / suspense record not found |
+| 409 | `IDEMPOTENCY_KEY_USED` | Replay of a used `Idempotency-Key` |
+| 422 | `ALREADY_RATED` | Normalised record already rated |
+| 422 | `INVALID_STATUS` | Record is not in a rateable state |
+| 422 | `INVALID_TRANSITION` | Suspense state machine rejected the action |
+| 500 | `INTERNAL_ERROR` | Server fault (`retryable: true`) |
+
+---
+
+## 4. Ingestion
+
+`POST /v1/usage/ingest` accepts a single raw usage event. The mediation pipeline
+runs synchronously and the response tells you the outcome.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/v1/usage/ingest` | Ingest + mediate one raw usage record |
+
+**Ingest**
+```http
+POST /v1/usage/ingest
+Authorization: Bearer <token>
+
+{ "source_type": "CDR_DATA", "source_system": "MNO-FEED-1",
+  "external_record_id": "EXT-DATA-001",
+  "msisdn": "+14155550100",
+  "subscriber_id": "…", "account_id": "…", "customer_id": "…",
+  "usage_start_at": "2026-06-17T10:00:00Z",
+  "usage_end_at": "2026-06-17T10:05:00Z",
+  "quantity": 104857600, "quantity_unit": "BYTES",
+  "raw_payload": { "bytes": 104857600, "apn": "internet" },
+  "created_by": "feed@brand" }
+→ 201 { "raw_record_id": "…", "status": "NORMALISED", "normalised_id": "…" }
+```
+
+`source_type ∈ {CDR_VOICE, CDR_DATA, CDR_SMS, CDR_MMS, ROAMING, ILD, IOT,
+NETWORK_API, ESIM, COMMERCIAL, ACTIVATION_FEE, DEVICE_PROTECTION}`. An unknown
+value → `400 INVALID_INPUT`.
+
+Outcomes (response `status`, and the HTTP code returned):
+
+| `status` | HTTP | Meaning |
+|---|---|---|
+| `NORMALISED` | 201 | Validated and normalised; ready for rating (`normalised_id` returned) |
+| `SUSPENDED` | 201 | Could not be resolved; parked in suspense (`suspense_id` + `failure_reason` returned) |
+| `DUPLICATE` | 200 | `external_record_id` already seen for this tenant — ignored |
+
+Mediation suspends a record when subscriber context is missing — at least one of
+`subscriber_id`/`msisdn`/`imsi`/`iccid`, **and** `account_id`, **and**
+`customer_id` are required, plus a resolvable `usage_type`.
+
+---
+
+## 5. Rating
+
+Turn a `NORMALISED` record into a rated charge. Money math is performed
+server-side in minor units: `charge_amount = round(quantity × rate_per_unit)` and
+`tax_amount = round(charge_amount × tax_rate_bps / 10000)`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/v1/usage/normalised/{id}/rate` | Rate a normalised record |
+| GET | `/v1/usage/rated` | List rated records (filters: `usage_type`, `is_billable`, `limit`, `offset`) |
+| GET | `/v1/usage/rated/{id}` | Fetch one rated record |
+
+**Rate a normalised record**
+```http
+POST /v1/usage/normalised/{id}/rate
+{ "product_id": "…", "catalog_version_id": "v2.1", "charge_code": "DATA-BASIC",
+  "rate_per_unit": 10, "currency_code": "USD",
+  "tax_category": "TELECOM_DATA", "tax_rate_bps": 800,
+  "is_billable": true,
+  "partner_cost_minor_units": 5, "partner_currency_code": "USD",
+  "evidence_id": "ev-usage-001", "rated_by": "rater@brand" }
+→ 201 {
+  "id": "…", "normalised_id": "…", "is_billable": true,
+  "rate_per_unit": 10, "quantity_rated": 104857600,
+  "charge_amount_minor_units": 1048576000, "currency_code": "USD",
+  "tax_rate_bps": 800, "tax_amount_minor_units": 83886080,
+  "usage_type": "DATA", "rated_at": "…" }
+```
+
+`currency_code` is required (omitting it → `500 INTERNAL_ERROR`). Non-billable
+records (e.g. bundle allowance consumed) pass `"is_billable": false` with a
+`non_billable_reason` and optional `allowance_id` / `allowance_consumed` /
+`allowance_unit`. Re-rating an already-rated record → `422 ALREADY_RATED`; a
+record not in a pending/late state → `422 INVALID_STATUS`.
+
+`GET /v1/usage/rated` returns `{ "rated_records": [...], "count": N }`.
+
+---
+
+## 6. Suspense queue
+
+Records the pipeline could not resolve. Operators review, then either recycle
+(re-attempt mediation) or write off (terminal).
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/usage/suspense` | List entries (filters: `status`, `limit`, `offset`) |
+| GET | `/v1/usage/suspense/{id}` | Fetch one entry |
+| POST | `/v1/usage/suspense/{id}/review` | Assign for review (`assigned_to`) → `UNDER_REVIEW` |
+| POST | `/v1/usage/suspense/{id}/recycle` | Re-attempt mediation of the raw record |
+| POST | `/v1/usage/suspense/{id}/write-off` | Write off (`resolution_notes`) → `WRITTEN_OFF` (terminal) |
+
+```http
+POST /v1/usage/suspense/{id}/review
+{ "assigned_to": "ops-agent@brand" }
+→ 200 { "status": "UNDER_REVIEW" }
+
+POST /v1/usage/suspense/{id}/write-off
+{ "resolution_notes": "Unresolvable subscriber" }
+→ 200 { "status": "WRITTEN_OFF" }
+```
+
+`GET /v1/usage/suspense` returns `{ "suspense_entries": [...], "count": N }`.
+Recycle returns the same `IngestResult` shape as ingestion (`status` becomes
+`RECYCLED` on success, or `SUSPENDED` again if it still cannot be resolved).
+Acting on a terminal entry → `422 INVALID_TRANSITION`.
+
+---
+
+## 7. Events emitted (transactional outbox)
+
+Each successful state change writes an event in the same DB transaction (P0-4),
+drained by the outbox relay so downstream domains (billing-invoice, fraud-risk)
+can consume them:
+
+| `event_type` | Aggregate | Emitted when |
+|---|---|---|
+| `UsageNormalised` | `NormalisedRecord` | A raw record is validated and normalised |
+| `UsageRated` | `RatedRecord` | A normalised record is rated (carries charge/tax minor units, currency) |
+
+Events carry `tenant_id` / `brand_id` and `schema_version: v1`.
+
+---
+
+## 8. Health
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Liveness — `{ "status": "healthy" }` (public) |
+| GET | `/healthz` | Readiness — pings the DB pool (public) |
+
+---
+
+## 9. Quick start
+
+```bash
+# 1. start identity-tenancy (token issuer)        :8080
+# 2. apply migrations / seed (if applicable)
+# 3. run with federation auth
+cd services/usage-ingestion-mediation
+IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server   # :8088
+# 4. smoke test
+IDENTITY_URL=http://localhost:8080 ./scripts/smoke_test.sh
+```

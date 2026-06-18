@@ -64,6 +64,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).
 	// /health stays public — auth + tenant guard are skipped for it.
 	authed := RequireTenantID(mux)
+	authed = RequireScope("revenue")(authed)
 	authed = AuthMiddleware(verifier)(authed)
 
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	grpc_health_v1 "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 
 	"zoikonex/tax-jurisdiction/internal/config"
 	grpcDelivery "zoikonex/tax-jurisdiction/internal/delivery/grpc"
@@ -81,7 +84,11 @@ func main() {
 	)
 	// NOTE: gRPC service registration will be added when proto definitions are
 	// generated. The gRPC server is wired and ready.
-	_ = grpcServer
+	healthSrv := health.NewServer()
+	healthSrv.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
+	healthSrv.SetServingStatus("tax-jurisdiction", grpc_health_v1.HealthCheckResponse_SERVING)
+	grpc_health_v1.RegisterHealthServer(grpcServer, healthSrv)
+	reflection.Register(grpcServer)
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {

@@ -24,7 +24,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).
 	tenant := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
-		return standard(auth(RequireTenantID(h)))
+		return standard(auth(RequireScope("ledger")(RequireTenantID(h))))
 	}
 
 	mux.Handle("GET /health", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -19,6 +19,7 @@ const (
 	tenantIDCtxKey      contextKey = "tenant_id"
 	brandIDCtxKey       contextKey = "brand_id"
 	correlationIDCtxKey contextKey = "correlation_id"
+	claimsCtxKey        contextKey = "jwt_claims"
 )
 
 // ─── Recovery Middleware ────────────────────────────────────────────────────
@@ -153,9 +154,49 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			brandID := normalizeID(claims.BrandID)
 			ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenantID)
 			ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
+			ctx = context.WithValue(ctx, claimsCtxKey, claims)
 			ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
 			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// GetClaims returns the verified JWT claims bound by AuthMiddleware, or nil.
+func GetClaims(ctx context.Context) *JWTClaims {
+	claims, _ := ctx.Value(claimsCtxKey).(*JWTClaims)
+	return claims
+}
+
+// RequireScope asserts the authenticated subject holds the required scope/role.
+func RequireScope(requiredScope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := GetClaims(r.Context())
+			if claims == nil {
+				writeError(w, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.", false)
+				return
+			}
+			hasAccess := false
+			for _, role := range claims.Roles {
+				if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
+					hasAccess = true
+					break
+				}
+			}
+			if !hasAccess {
+				for _, role := range claims.Roles {
+					if strings.Contains(strings.ToLower(role), strings.ToLower(requiredScope)) {
+						hasAccess = true
+						break
+					}
+				}
+			}
+			if !hasAccess {
+				writeError(w, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required scope: %s", requiredScope), false)
+				return
+			}
+			next.ServeHTTP(w, r)
 		})
 	}
 }

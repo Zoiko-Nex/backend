@@ -3,15 +3,19 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	HTTPAddr    string
-	DatabaseURL string
-	LogLevel    string
-	ServiceName string
+	HTTPAddr        string
+	DatabaseURL     string
+	RedisURL        string
+	IdentityJWKSURL string
+	AllowedOrigins  []string
+	LogLevel        string
+	ServiceName     string
 }
 
 func Load() (*Config, error) {
@@ -28,10 +32,13 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		HTTPAddr:    addr,
-		DatabaseURL: db,
-		LogLevel:    getEnv("LOG_LEVEL", "info"),
-		ServiceName: getEnv("SERVICE_NAME", "dunning-collections-disputes"),
+		HTTPAddr:        addr,
+		DatabaseURL:     db,
+		RedisURL:        os.Getenv("REDIS_URL"),
+		IdentityJWKSURL: os.Getenv("IDENTITY_JWKS_URL"),
+		AllowedOrigins:  strings.Split(getEnv("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
+		LogLevel:        getEnv("LOG_LEVEL", "info"),
+		ServiceName:     getEnv("SERVICE_NAME", "dunning-collections-disputes"),
 	}, nil
 }
 

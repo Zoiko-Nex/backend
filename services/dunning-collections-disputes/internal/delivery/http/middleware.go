@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,11 +18,38 @@ const (
 	tenantIDKey      ctxKey = "tenant_id"
 	brandIDKey       ctxKey = "brand_id"
 	correlationIDKey ctxKey = "correlation_id"
+	claimsKey        ctxKey = "claims"
 )
 
 func GetTenantID(ctx context.Context) string      { v, _ := ctx.Value(tenantIDKey).(string); return v }
 func GetBrandID(ctx context.Context) string       { v, _ := ctx.Value(brandIDKey).(string); return v }
 func GetCorrelationID(ctx context.Context) string { v, _ := ctx.Value(correlationIDKey).(string); return v }
+
+func GetClaims(ctx context.Context) *JWTClaims { v, _ := ctx.Value(claimsKey).(*JWTClaims); return v }
+
+// normalizeID strips the identity-tenancy human-readable prefix (ten_, brnd_)
+// from an identifier, leaving the bare UUID that this service's tables store and
+// cast with ::uuid. Tokens carry ten_<uuid>/brnd_<uuid>; our rows hold <uuid>.
+func normalizeID(id string) string {
+	if i := strings.IndexByte(id, '_'); i >= 0 {
+		return id[i+1:]
+	}
+	return id
+}
+
+// respondMiddlewareError writes the platform-standard error envelope from inside
+// a middleware, where the handler-level respondError is not in scope.
+func respondMiddlewareError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"code":           code,
+		"message":        msg,
+		"details":        map[string]any{},
+		"correlation_id": GetCorrelationID(r.Context()),
+		"retryable":      code == "INTERNAL_ERROR",
+	})
+}
 
 func newUUID() string {
 	b := make([]byte, 16)
@@ -99,6 +127,68 @@ func RequireTenantID(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// AuthMiddleware validates the Bearer RS256 JWT issued by identity-tenancy and
+// attaches its claims to the request context. Tenant and brand are derived from
+// the token (never from a header or body) per ZN-ADR auth / P0-1 — the prior
+// header-based tenant trust was a tenant-isolation hole and has been removed.
+func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authHeader := r.Header.Get("Authorization")
+			if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
+				respondMiddlewareError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Missing or invalid Bearer authentication token.")
+				return
+			}
+			claims, err := verifier.VerifyToken(strings.TrimPrefix(authHeader, "Bearer "))
+			if err != nil {
+				respondMiddlewareError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("Token validation failed: %s", err.Error()))
+				return
+			}
+			ctx := context.WithValue(r.Context(), claimsKey, claims)
+			ctx = context.WithValue(ctx, tenantIDKey, normalizeID(claims.TenantID))
+			ctx = context.WithValue(ctx, brandIDKey, normalizeID(claims.BrandID))
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// RequireScope asserts the authenticated subject holds the required scope/role.
+// Tenant and platform admins pass every check; otherwise a role substring match
+// against the required scope is required. Mirrors identity-tenancy's gate.
+func RequireScope(requiredScope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := GetClaims(r.Context())
+			if claims == nil {
+				respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.")
+				return
+			}
+
+			hasAccess := false
+			for _, role := range claims.Roles {
+				if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
+					hasAccess = true
+					break
+				}
+			}
+			if !hasAccess {
+				for _, role := range claims.Roles {
+					if strings.Contains(strings.ToLower(role), strings.ToLower(requiredScope)) {
+						hasAccess = true
+						break
+					}
+				}
+			}
+
+			if !hasAccess {
+				respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required scope: %s", requiredScope))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func CORSMiddleware(origins []string) func(http.Handler) http.Handler {

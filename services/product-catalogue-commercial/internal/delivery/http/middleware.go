@@ -52,7 +52,54 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			}
 			ctx := context.WithValue(r.Context(), pgstore.TenantIDKey, normalizeID(claims.TenantID))
 			ctx = context.WithValue(ctx, pgstore.BrandIDKey, normalizeID(claims.BrandID))
+			ctx = context.WithValue(ctx, claimsContextKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// claimsCtxKey is the private context key under which AuthMiddleware stores the
+// verified *JWTClaims for downstream authorization middleware (e.g. RequireScope).
+type claimsCtxKey struct{}
+
+var claimsContextKey = claimsCtxKey{}
+
+// GetClaims returns the verified *JWTClaims bound by AuthMiddleware, or nil if
+// the request did not pass through authentication.
+func GetClaims(ctx context.Context) *JWTClaims {
+	v, _ := ctx.Value(claimsContextKey).(*JWTClaims)
+	return v
+}
+
+// RequireScope asserts the authenticated subject holds the required scope/role.
+func RequireScope(requiredScope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := GetClaims(r.Context())
+			if claims == nil {
+				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.")
+				return
+			}
+			hasAccess := false
+			for _, role := range claims.Roles {
+				if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
+					hasAccess = true
+					break
+				}
+			}
+			if !hasAccess {
+				for _, role := range claims.Roles {
+					if strings.Contains(strings.ToLower(role), strings.ToLower(requiredScope)) {
+						hasAccess = true
+						break
+					}
+				}
+			}
+			if !hasAccess {
+				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required scope: %s", requiredScope))
+				return
+			}
+			next.ServeHTTP(w, r)
 		})
 	}
 }

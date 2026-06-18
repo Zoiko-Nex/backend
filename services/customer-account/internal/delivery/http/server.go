@@ -38,7 +38,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// RequireTenantID. The header-based middleware is intentionally omitted.
 	authed := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
-		return standard(auth(RequireTenantID(h)))
+		scope := RequireScope("customer")
+		return standard(auth(scope(RequireTenantID(h))))
 	}
 
 	// ─── Documentation ────────────────────────────────────────────────────────

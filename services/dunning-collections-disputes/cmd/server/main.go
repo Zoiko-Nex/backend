@@ -50,7 +50,60 @@ func main() {
 	disputeUsecase := dispUC.New(disputeRepo, outboxRepo, txMgr)
 	evidenceUsecase := evUC.New(evidenceRepo, txMgr)
 
-	srv := deliveryHTTP.NewServer(cfg.HTTPAddr, logger, dunningUsecase, disputeUsecase, evidenceUsecase)
+	// JWT verifier: federates to identity-tenancy's JWKS in production; falls back
+	// to a self-signed dev key when IDENTITY_JWKS_URL is unset (P0-1 / ZN-ADR auth).
+	verifier, err := deliveryHTTP.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("jwt verifier init failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	if cfg.IdentityJWKSURL == "" {
+		logger.Warn("IDENTITY_JWKS_URL not set – running in dev JWT mode; identity-tenancy tokens will NOT verify")
+	}
+
+	srv := deliveryHTTP.NewServer(cfg.HTTPAddr, logger, verifier, cfg.AllowedOrigins, dunningUsecase, disputeUsecase, evidenceUsecase)
+
+	// ─── Outbox Relay ──────────────────────────────────────────────────────────
+	// Drains committed PENDING events written in the same DB transaction as each
+	// state change (transactional outbox, P0-4). Publishing to Kafka is the next
+	// step; until then the relay marks events PROCESSED so the table does not grow
+	// unbounded and the path is exercised end to end.
+	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
+	defer cancelOutbox()
+	go func() {
+		const pollInterval = 5 * time.Second
+		const batchSize = 100
+		logger.Info("outbox relay started", slog.Duration("poll_interval", pollInterval))
+		ticker := time.NewTicker(pollInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-outboxCtx.Done():
+				logger.Info("outbox relay stopped")
+				return
+			case <-ticker.C:
+				pending, err := outboxRepo.GetPending(outboxCtx, batchSize)
+				if err != nil {
+					logger.Error("outbox relay: get pending failed", slog.String("error", err.Error()))
+					continue
+				}
+				for _, msg := range pending {
+					logger.Info("outbox relay: publishing event",
+						slog.String("id", msg.ID),
+						slog.String("event_type", msg.EventType),
+						slog.String("aggregate_type", msg.AggregateType),
+					)
+					// TODO: publish to Kafka when the producer is wired (P0-4).
+					if err := outboxRepo.MarkProcessed(outboxCtx, msg.ID); err != nil {
+						logger.Error("outbox relay: mark processed failed",
+							slog.String("id", msg.ID),
+							slog.String("error", err.Error()),
+						)
+					}
+				}
+			}
+		}
+	}()
 
 	go func() {
 		logger.Info("dunning-collections-disputes starting", slog.String("addr", cfg.HTTPAddr))
@@ -64,6 +117,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
+	cancelOutbox()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

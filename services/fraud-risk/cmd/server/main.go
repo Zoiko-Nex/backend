@@ -12,6 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 
 	"zoikonex/fraud-risk/internal/config"
 	grpcDelivery "zoikonex/fraud-risk/internal/delivery/grpc"
@@ -56,7 +59,7 @@ func main() {
 		aiScorer = httpDelivery.NewScorerClient(cfg.AIScorerURL, cfg.AIScorerTimeout)
 		logger.Info("AI Scorer initialized", slog.String("url", cfg.AIScorerURL))
 	} else {
-		aiScorer = risksignalDomain.NewNoOpScorer()
+		aiScorer = &risksignalDomain.NoOpScorer{}
 		logger.Warn("AI Scorer bypassed: Using NoOpScorer (dev mode)")
 	}
 
@@ -116,6 +119,15 @@ func main() {
 	grpcServer := googlegrpc.NewServer(
 		googlegrpc.UnaryInterceptor(interceptorChain),
 	)
+
+	// Standard gRPC health + reflection. Health lets infra (k8s/Envoy) probe the
+	// server; reflection lets grpcurl/clients discover services without a proto.
+	// Domain RPC services will be registered here once their pb stubs are generated.
+	healthSrv := health.NewServer()
+	healthSrv.SetServingStatus("", grpc_health_v1.HealthCheckResponse_SERVING)
+	healthSrv.SetServingStatus("fraud-risk", grpc_health_v1.HealthCheckResponse_SERVING)
+	grpc_health_v1.RegisterHealthServer(grpcServer, healthSrv)
+	reflection.Register(grpcServer)
 
 	// ─── Net Listener ────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
