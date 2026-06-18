@@ -1,0 +1,117 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"zoikonex/reporting-regulatory/internal/domain/export"
+)
+
+type ExportRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewExportRepository(pool *pgxpool.Pool) *ExportRepository {
+	return &ExportRepository{pool: pool}
+}
+
+const exportColumns = `
+	export_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
+	export_type, report_period, status, storage_ref, signing_key_id, signature,
+	evidence_id, policy_version_id, source_ids, submitted_at, correlation_id,
+	created_at, updated_at, version`
+
+func scanExport(row pgx.Row) (*export.RegulatoryExport, error) {
+	e := &export.RegulatoryExport{}
+	err := row.Scan(
+		&e.ExportID, &e.TenantID, &e.BrandID, &e.DataResidencyRegion, &e.JurisdictionCode,
+		&e.ExportType, &e.ReportPeriod, &e.Status, &e.StorageRef, &e.SigningKeyID, &e.Signature,
+		&e.EvidenceID, &e.PolicyVersionID, &e.SourceIDs, &e.SubmittedAt, &e.CorrelationID,
+		&e.CreatedAt, &e.UpdatedAt, &e.Version,
+	)
+	return e, err
+}
+
+func (r *ExportRepository) Create(ctx context.Context, e *export.RegulatoryExport) error {
+	qr := GetQueryer(ctx, r.pool)
+	_, err := qr.Exec(ctx, `
+		INSERT INTO reporting.regulatory_exports (
+			export_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
+			export_type, report_period, status, source_ids, correlation_id, created_at, updated_at, version
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		e.ExportID, e.TenantID, e.BrandID, e.DataResidencyRegion, e.JurisdictionCode,
+		e.ExportType, e.ReportPeriod, e.Status, e.SourceIDs, e.CorrelationID,
+		e.CreatedAt, e.UpdatedAt, e.Version,
+	)
+	return err
+}
+
+func (r *ExportRepository) GetByID(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error) {
+	row := r.pool.QueryRow(ctx,
+		`SELECT `+exportColumns+` FROM reporting.regulatory_exports WHERE tenant_id=$1::uuid AND export_id=$2::uuid`,
+		tenantID, exportID,
+	)
+	e, err := scanExport(row)
+	if err == pgx.ErrNoRows {
+		return nil, fmt.Errorf("export not found: %s", exportID)
+	}
+	return e, err
+}
+
+func (r *ExportRepository) List(ctx context.Context, tenantID, exportType, status string, limit, offset int) ([]*export.RegulatoryExport, error) {
+	query := `SELECT ` + exportColumns + ` FROM reporting.regulatory_exports WHERE tenant_id=$1::uuid`
+	args := []any{tenantID}
+	i := 2
+	if exportType != "" {
+		query += fmt.Sprintf(" AND export_type=$%d", i)
+		args = append(args, exportType)
+		i++
+	}
+	if status != "" {
+		query += fmt.Sprintf(" AND status=$%d", i)
+		args = append(args, status)
+		i++
+	}
+	query += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", i, i+1)
+	args = append(args, limit, offset)
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []*export.RegulatoryExport
+	for rows.Next() {
+		e, err := scanExport(rows)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, e)
+	}
+	return results, rows.Err()
+}
+
+func (r *ExportRepository) Update(ctx context.Context, e *export.RegulatoryExport) error {
+	qr := GetQueryer(ctx, r.pool)
+	tag, err := qr.Exec(ctx, `
+		UPDATE reporting.regulatory_exports SET
+			status=$1, storage_ref=$2, signing_key_id=$3, signature=$4,
+			evidence_id=$5, policy_version_id=$6, submitted_at=$7,
+			updated_at=$8, version=version+1
+		WHERE export_id=$9::uuid AND tenant_id=$10::uuid AND version=$11`,
+		e.Status, e.StorageRef, e.SigningKeyID, e.Signature,
+		e.EvidenceID, e.PolicyVersionID, e.SubmittedAt,
+		e.UpdatedAt, e.ExportID, e.TenantID, e.Version-1,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("optimistic concurrency conflict on export %s", e.ExportID)
+	}
+	return nil
+}

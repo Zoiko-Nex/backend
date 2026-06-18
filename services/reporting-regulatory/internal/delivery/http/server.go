@@ -1,0 +1,70 @@
+package http
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"zoikonex/reporting-regulatory/internal/config"
+)
+
+type HTTPServer struct {
+	server *http.Server
+	logger *slog.Logger
+	cfg    config.Config
+}
+
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idempotency IdempotencyStore) *HTTPServer {
+	mux := http.NewServeMux()
+
+	// ── Regulatory Export routes ───────────────────────────────────────────────
+	mux.HandleFunc("POST /v1/exports", handler.CreateExport)
+	mux.HandleFunc("GET /v1/exports", handler.ListExports)
+	mux.HandleFunc("GET /v1/exports/{id}", handler.GetExport)
+	mux.HandleFunc("POST /v1/exports/{id}/ready", handler.MarkReady)
+	mux.HandleFunc("POST /v1/exports/{id}/submit", handler.Submit)
+	mux.HandleFunc("POST /v1/exports/{id}/acknowledge", handler.Acknowledge)
+	mux.HandleFunc("POST /v1/exports/{id}/fail", handler.Fail)
+
+	// ── Auth chain — tenant/brand from JWT only (never a header) ──────────────
+	authed := RequireTenantID(mux)
+	authed = AuthMiddleware(verifier)(authed)
+
+	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" || r.URL.Path == "/healthz" {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "reporting-regulatory"})
+			return
+		}
+		authed.ServeHTTP(w, r)
+	})
+
+	root = CorrelationIDMiddleware(root)
+	root = IdempotencyMiddleware(idempotency)(root)
+	root = LoggingMiddleware(logger)(root)
+	root = CORSMiddleware(cfg.AllowedOrigins)(root)
+	root = RecoveryMiddleware(logger)(root)
+
+	srv := &http.Server{
+		Addr:         cfg.HTTPAddr,
+		Handler:      root,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 15 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+	return &HTTPServer{server: srv, logger: logger, cfg: cfg}
+}
+
+func (s *HTTPServer) Start() error {
+	s.logger.Info(fmt.Sprintf("REST HTTP Gateway listening on %s", s.cfg.HTTPAddr))
+	if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+func (s *HTTPServer) Shutdown(ctx context.Context) error {
+	s.logger.Info("stopping REST HTTP Gateway")
+	return s.server.Shutdown(ctx)
+}

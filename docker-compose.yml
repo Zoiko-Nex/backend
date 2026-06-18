@@ -548,6 +548,98 @@ services:
     labels:
       <<: *common-labels
 
+  # ── Integration Ecosystem Migrations ────────────────────────────────────────
+  integration-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-integration-migrate
+    restart: "no"
+    volumes:
+      - ./services/integration-ecosystem/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=integration_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Integration Ecosystem Service ────────────────────────────────────────────
+  integration-ecosystem:
+    build:
+      context: ./services/integration-ecosystem
+      dockerfile: Dockerfile
+    image: zoikonex/integration-ecosystem:local
+    container_name: zoikonex-integration-ecosystem
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:    :8097
+      GRPC_ADDR:    :50067
+    ports:
+      - "8097:8097"   # HTTP REST Gateway
+      - "50067:50067" # gRPC
+    depends_on:
+      postgres:
+        condition: service_healthy
+      integration-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8097/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
+  # ── Reporting & Regulatory Migrations ───────────────────────────────────────
+  reporting-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-reporting-migrate
+    restart: "no"
+    volumes:
+      - ./services/reporting-regulatory/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=reporting_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Reporting & Regulatory Service ──────────────────────────────────────────
+  reporting-regulatory:
+    build:
+      context: ./services/reporting-regulatory
+      dockerfile: Dockerfile
+    image: zoikonex/reporting-regulatory:local
+    container_name: zoikonex-reporting-regulatory
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:    :8098
+      GRPC_ADDR:    :50068
+    ports:
+      - "8098:8098"   # HTTP REST Gateway
+      - "50068:50068" # gRPC
+    depends_on:
+      postgres:
+        condition: service_healthy
+      reporting-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8098/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
   # ── Confluent Zookeeper ───────────────────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
