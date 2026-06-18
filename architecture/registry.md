@@ -45,7 +45,7 @@ This table lists the defined domains of ZoikoNex, their bounded contexts, owners
 | **8. Rating & Charging (OCS + Offline)** | Balance Account, OCS Reservation, Rated Charge, Bill Cycle Accumulation | `zoikonex_rating` | PostgreSQL, Redis | `rating.charge.reserved.v1`, `rating.charge.debited.v1`, `rating.usage.rated.v1` | — | **Schema Created (Migration 000001)** |
 | **9. Tax & Jurisdiction** | Jurisdiction Policy, Tax Decision | `zoikonex_tax` | PostgreSQL | `tax.decision.recorded.v1` | — | **Schema Created (Migration 000001)** |
 | **10. Billing & Invoice** | Bill Cycle, Invoice, Line Item, Credit Note, Debit Note | `zoikonex_billing` | PostgreSQL | `billing.invoice.issued.v1`, `billing.invoice.cancelled.v1`, `billing.credit_note.issued.v1` | Temporal (BillingRunSaga) | **Schema Created (Migration 000001)** |
-| **11. Payments** | Payment Intent, Payment Event, Refund, Settlement | `zoikonex_payments` | PostgreSQL | `payment.capture.succeeded.v1`, `payment.refund.completed.v1` | — | **Schema Created (Migration 000001)** |
+| **11. Payments** | Payment Intent, Payment Event, Refund, Settlement | `zoikonex_payments` | PostgreSQL | `payment.intent.created.v1`, `payment.authorisation.succeeded.v1`, `payment.capture.succeeded.v1`, `payment.settlement.recorded.v1`, `payment.refund.completed.v1` | — | **Service Built** (hexagonal: domain/usecase/repo/delivery, JWT auth, provider port + simulated adapter, webhook reconciliation, outbox, seed, smoke test, API.INTEGRATION.md) |
 | **12. Partner Settlement** | Partner Cost, Revenue Share, Settlement | `zoikonex_settlement` | PostgreSQL | `settlement.partner_cost.recorded.v1` | — | **Schema Created (Migration 000001)** |
 | **13. Finance Fabric & Ledger** | Journal Entry, Ledger Line, AR/AP | `zoikonex_finance` | PostgreSQL | `finance.journal.posted.v1` | — | **Schema Created (Migration 000001)** |
 | **14. Evidence Ledger** | Evidence Record, Merkle Anchor, Verification Log | `zoikonex_evidence` | PostgreSQL (WORM) | — (no outbound events — append-only API) | — | **Schema Created (Migration 000001)** |
@@ -152,7 +152,7 @@ not change. Service `config.go` defaults, `Dockerfile` `EXPOSE`, and
 | 14. Evidence Ledger | `evidence-ledger` | 8093 | 50056 | Active |
 | 6. Usage Ingestion & Mediation | `usage-ingestion-mediation` | 8094 | 50064 | Planned |
 | 16. Dunning, Collections & Disputes | `dunning-collections-disputes` | 8095 | — (HTTP only) | Active |
-| 9. Payments | `payments` | 8096 | 50066 | Planned |
+| 9. Payments | `payments` | 8096 | 50066 | Active |
 | 18. Integration Ecosystem | `integration-ecosystem` | 8097 | 50067 | Planned |
 | 19. Reporting & Regulatory | `reporting-regulatory` | 8098 | 50068 | Planned |
 

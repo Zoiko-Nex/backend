@@ -1,0 +1,153 @@
+// Package settlement is the settlement usecase layer. Recording a settlement is
+// the point where Payments confirms funds cleared and hands the money trace to
+// Finance Fabric & Ledger and Partner Settlement: it writes an immutable
+// settlement record and transitions the intent CAPTURED → SETTLED.
+package settlement
+
+import (
+	"context"
+	"crypto/rand"
+	"fmt"
+	"time"
+
+	"zoikonex/payments/internal/domain/outbox"
+	paymentDomain "zoikonex/payments/internal/domain/payment"
+	domain "zoikonex/payments/internal/domain/settlement"
+	pgstore "zoikonex/payments/internal/repository/postgres"
+)
+
+type RecordInput struct {
+	PaymentIntentID   string
+	ProviderName      string
+	SettlementBatchID string
+	SettlementFileRef string
+	GrossAmountMinor  int64
+	FeeAmountMinor    int64
+	CurrencyCode      string
+	SettledAt         *time.Time
+	CorrelationID     string
+}
+
+type SettlementUsecase interface {
+	RecordSettlement(ctx context.Context, tenantID string, in RecordInput) (*domain.Settlement, error)
+	GetSettlement(ctx context.Context, tenantID, settlementID string) (*domain.Settlement, error)
+	ListByIntent(ctx context.Context, tenantID, paymentIntentID string) ([]domain.Settlement, error)
+}
+
+type settlementUsecase struct {
+	settlementRepo domain.Repository
+	paymentRepo    paymentDomain.Repository
+	outbox         outbox.Repository
+	txManager      pgstore.TxManager
+}
+
+func NewSettlementUsecase(settlementRepo domain.Repository, paymentRepo paymentDomain.Repository, outboxRepo outbox.Repository, txManager pgstore.TxManager) SettlementUsecase {
+	return &settlementUsecase{
+		settlementRepo: settlementRepo,
+		paymentRepo:    paymentRepo,
+		outbox:         outboxRepo,
+		txManager:      txManager,
+	}
+}
+
+func (uc *settlementUsecase) RecordSettlement(ctx context.Context, tenantID string, in RecordInput) (*domain.Settlement, error) {
+	pi, err := uc.paymentRepo.GetByID(ctx, tenantID, in.PaymentIntentID)
+	if err != nil {
+		return nil, err
+	}
+	if pi == nil {
+		return nil, paymentDomain.ErrNotFound
+	}
+	if pi.Status != paymentDomain.StatusCaptured {
+		return nil, paymentDomain.ErrIllegalTransition
+	}
+	currency := in.CurrencyCode
+	if currency == "" {
+		currency = pi.CurrencyCode
+	}
+
+	var settledAt time.Time
+	if in.SettledAt != nil {
+		settledAt = *in.SettledAt
+	}
+	s, err := domain.New(domain.NewSettlementParams{
+		ID:                  generateUUID(),
+		PaymentIntentID:     pi.ID,
+		TenantID:            tenantID,
+		DataResidencyRegion: pi.DataResidencyRegion,
+		ProviderName:        in.ProviderName,
+		SettlementBatchID:   in.SettlementBatchID,
+		SettlementFileRef:   in.SettlementFileRef,
+		GrossAmountMinor:    in.GrossAmountMinor,
+		FeeAmountMinor:      in.FeeAmountMinor,
+		CurrencyCode:        currency,
+		SettledAt:           settledAt,
+		CorrelationID:       in.CorrelationID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.EvidenceID = generateEvidenceRef()
+
+	from := pi.Status
+	if err := pi.Settle(s.NetAmountMinor, currency, nil, s.SettledAt); err != nil {
+		return nil, err
+	}
+
+	err = uc.txManager.WithinTransaction(ctx, func(txCtx context.Context) error {
+		if err := uc.settlementRepo.Create(txCtx, s); err != nil {
+			return err
+		}
+		if err := uc.paymentRepo.Update(txCtx, pi); err != nil {
+			return err
+		}
+		ev := paymentDomain.NewTransitionEvent(pi, paymentDomain.EventSettlement, from, s.NetAmountMinor)
+		ev.EvidenceID = s.EvidenceID
+		if err := uc.paymentRepo.AppendEvent(txCtx, ev); err != nil {
+			return err
+		}
+		return uc.emit(txCtx, s)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (uc *settlementUsecase) GetSettlement(ctx context.Context, tenantID, settlementID string) (*domain.Settlement, error) {
+	s, err := uc.settlementRepo.GetByID(ctx, tenantID, settlementID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, domain.ErrNotFound
+	}
+	return s, nil
+}
+
+func (uc *settlementUsecase) ListByIntent(ctx context.Context, tenantID, paymentIntentID string) ([]domain.Settlement, error) {
+	return uc.settlementRepo.ListByIntent(ctx, tenantID, paymentIntentID)
+}
+
+func (uc *settlementUsecase) emit(ctx context.Context, s *domain.Settlement) error {
+	envelopeJSON, err := pgstore.WrapEvent(paymentDomain.EventSettlementRecorded, s.TenantID, s.CorrelationID, s)
+	if err != nil {
+		return err
+	}
+	return uc.outbox.Create(ctx, &outbox.Outbox{
+		AggregateType: "settlement",
+		AggregateID:   s.ID,
+		EventType:     paymentDomain.EventSettlementRecorded,
+		PayloadJSON:   envelopeJSON,
+	})
+}
+
+func generateUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func generateEvidenceRef() string { return "ev_sim_" + generateUUID() }

@@ -1,0 +1,289 @@
+openapi: 3.0.3
+info:
+  title: ZoikoNex Payments API
+  version: "1.0"
+  description: >
+    Payments domain (ZoikoNex Domain 10). Owns payment intents, authorization,
+    capture, refund, settlement, chargeback, and webhook reconciliation.
+    PCI boundary: only tokenised method references are stored — never raw card
+    data. Money is exact integer minor units (ZN-ADR-011). A payment intent is
+    Class A (immutable) once CAPTURED. Auth is a Bearer JWT from identity-tenancy;
+    tenant/brand come from the token, never a header.
+servers:
+  - url: http://localhost:8096
+    description: Local dev
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string }
+      description: Mandatory for mutating ops; same key returns the same result.
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      schema: { type: string, format: uuid }
+  schemas:
+    Error:
+      type: object
+      properties:
+        code: { type: string, example: INVALID_INPUT }
+        message: { type: string }
+        retryable: { type: boolean }
+    PaymentIntent:
+      type: object
+      properties:
+        payment_intent_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        payment_rail:
+          type: string
+          enum: [CARD, ACH, DIRECT_DEBIT, MOBILE_MONEY, WALLET, WIRE, MANUAL]
+        provider_name: { type: string, example: STRIPE }
+        status:
+          type: string
+          enum: [CREATED, AUTHORISED, CAPTURED, SETTLED, REFUNDED, FAILED, VOIDED]
+        amount_minor_units: { type: integer, format: int64, example: 10000 }
+        currency_code: { type: string, example: USD }
+        payment_method_token:
+          type: string
+          description: Tokenised reference only — never raw card data.
+        provider_payment_id: { type: string }
+        idempotency_key: { type: string }
+        evidence_id: { type: string }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreatePaymentIntentRequest:
+      type: object
+      required: [account_id, customer_id, payment_rail, provider_name, amount_minor_units, currency_code]
+      properties:
+        invoice_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        payment_rail:
+          type: string
+          enum: [CARD, ACH, DIRECT_DEBIT, MOBILE_MONEY, WALLET, WIRE, MANUAL]
+        provider_name: { type: string }
+        amount_minor_units: { type: integer, format: int64 }
+        currency_code: { type: string }
+        payment_method_token: { type: string }
+        jurisdiction_code: { type: string }
+    Refund:
+      type: object
+      properties:
+        refund_id: { type: string, format: uuid }
+        payment_intent_id: { type: string, format: uuid }
+        refund_amount_minor_units: { type: integer, format: int64 }
+        currency_code: { type: string }
+        reason_code: { type: string }
+        status: { type: string, enum: [PENDING, PROCESSING, COMPLETED, FAILED] }
+        provider_refund_id: { type: string }
+    Settlement:
+      type: object
+      properties:
+        settlement_id: { type: string, format: uuid }
+        payment_intent_id: { type: string, format: uuid }
+        provider_name: { type: string }
+        gross_amount_minor_units: { type: integer, format: int64 }
+        fee_amount_minor_units: { type: integer, format: int64 }
+        net_amount_minor_units: { type: integer, format: int64 }
+        currency_code: { type: string }
+        settled_at: { type: string, format: date-time }
+
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      summary: Liveness probe (public)
+      security: []
+      responses:
+        "200": { description: healthy }
+
+  /v1/payment-intents:
+    post:
+      summary: Open a payment intent (idempotent)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreatePaymentIntentRequest' }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        "400": { description: invalid input, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        "401": { description: unauthorized }
+    get:
+      summary: List payment intents
+      parameters:
+        - { name: account_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: page_size, in: query, schema: { type: integer } }
+      responses:
+        "200": { description: list }
+
+  /v1/payment-intents/dashboard:
+    get:
+      summary: Counts by status
+      responses:
+        "200": { description: dashboard }
+
+  /v1/payment-intents/{id}:
+    get:
+      summary: Fetch a payment intent
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        "404": { description: not found }
+
+  /v1/payment-intents/{id}/authorise:
+    post:
+      summary: Authorise (CREATED → AUTHORISED), idempotent
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        "409": { description: illegal transition }
+
+  /v1/payment-intents/{id}/capture:
+    post:
+      summary: Capture (AUTHORISED → CAPTURED), idempotent; stamps evidence
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        "409": { description: illegal transition }
+
+  /v1/payment-intents/{id}/void:
+    post:
+      summary: Void (CREATED/AUTHORISED → VOIDED)
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { reason: { type: string } } }
+      responses:
+        "200": { description: ok }
+        "409": { description: illegal transition }
+
+  /v1/payment-intents/{id}/events:
+    get:
+      summary: Append-only payment event log
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses:
+        "200": { description: events }
+
+  /v1/payment-intents/{id}/refunds:
+    post:
+      summary: Refund a captured payment (full/partial), idempotent
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refund_amount_minor_units, reason_code, idempotency_key]
+              properties:
+                refund_amount_minor_units: { type: integer, format: int64 }
+                currency_code: { type: string }
+                reason_code: { type: string }
+                reason_description: { type: string }
+                idempotency_key: { type: string }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/Refund' } } } }
+        "422": { description: over-refund or currency mismatch }
+    get:
+      summary: List refunds for an intent
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses:
+        "200": { description: list }
+
+  /v1/refunds/{id}:
+    get:
+      summary: Fetch a refund
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Refund' } } } }
+        "404": { description: not found }
+
+  /v1/payment-intents/{id}/settlements:
+    post:
+      summary: Record a settlement (CAPTURED → SETTLED); net = gross − fee
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider_name, gross_amount_minor_units, currency_code]
+              properties:
+                provider_name: { type: string }
+                settlement_batch_id: { type: string }
+                settlement_file_ref: { type: string }
+                gross_amount_minor_units: { type: integer, format: int64 }
+                fee_amount_minor_units: { type: integer, format: int64 }
+                currency_code: { type: string }
+                settled_at: { type: string, format: date-time }
+      responses:
+        "201": { description: created, content: { application/json: { schema: { $ref: '#/components/schemas/Settlement' } } } }
+        "409": { description: illegal transition }
+    get:
+      summary: List settlements for an intent
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses:
+        "200": { description: list }
+
+  /v1/settlements/{id}:
+    get:
+      summary: Fetch a settlement
+      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
+      responses:
+        "200": { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Settlement' } } } }
+        "404": { description: not found }
+
+  /v1/webhooks/{provider}:
+    post:
+      summary: Inbound provider webhook (public, HMAC-signed)
+      description: >
+        Authenticated by the X-ZoikoNex-Signature HMAC-SHA256 header over the raw
+        body — not a JWT. Idempotent on provider_event_id. Tenant is resolved
+        from the signed payload.
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: X-ZoikoNex-Signature, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, provider_event_id, provider_payment_id, kind]
+              properties:
+                tenant_id: { type: string, format: uuid }
+                provider_event_id: { type: string }
+                kind: { type: string, enum: [AUTHORISED, CAPTURED, FAILED, CHARGEBACK] }
+                provider_payment_id: { type: string }
+                amount_minor_units: { type: integer, format: int64 }
+                currency_code: { type: string }
+                data: { type: object }
+      responses:
+        "200": { description: reconciled (or duplicate) }
+        "400": { description: invalid payload }
+        "401": { description: invalid signature }

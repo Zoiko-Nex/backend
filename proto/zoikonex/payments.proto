@@ -1,0 +1,112 @@
+syntax = "proto3";
+
+package zoikonex.payments.v1;
+
+option go_package = "github.com/zoikonex/platform/proto/zoikonex/payments/v1;paymentsv1";
+
+import "google/protobuf/timestamp.proto";
+
+// PaymentsService is the internal (service-to-service) gRPC surface for the
+// Payments domain (ZoikoNex Domain 10). Billing and other domains call it to
+// take and reconcile money. PCI boundary: only tokenised method references
+// cross this surface — never raw card data. Amounts are exact integer minor
+// units (ZN-ADR-011). A payment intent is Class A (immutable) once CAPTURED.
+service PaymentsService {
+  rpc CreatePaymentIntent(CreatePaymentIntentRequest) returns (PaymentIntent);
+  rpc GetPaymentIntent(GetPaymentIntentRequest) returns (PaymentIntent);
+  rpc AuthorisePayment(AuthorisePaymentRequest) returns (PaymentIntent);
+  rpc CapturePayment(CapturePaymentRequest) returns (PaymentIntent);
+  rpc VoidPayment(VoidPaymentRequest) returns (PaymentIntent);
+  rpc RefundPayment(RefundPaymentRequest) returns (Refund);
+  rpc RecordSettlement(RecordSettlementRequest) returns (Settlement);
+}
+
+message PaymentIntent {
+  string payment_intent_id = 1;
+  string tenant_id = 2;
+  string brand_id = 3;
+  string invoice_id = 4;
+  string account_id = 5;
+  string customer_id = 6;
+  string payment_rail = 7;   // CARD, ACH, DIRECT_DEBIT, MOBILE_MONEY, WALLET, WIRE, MANUAL
+  string provider_name = 8;
+  string status = 9;         // CREATED, AUTHORISED, CAPTURED, SETTLED, REFUNDED, FAILED, VOIDED
+  int64 amount_minor_units = 10;
+  string currency_code = 11;
+  string provider_payment_id = 12;
+  string evidence_id = 13;
+  string failure_reason = 14;
+  int32 version = 15;
+  google.protobuf.Timestamp created_at = 16;
+  google.protobuf.Timestamp updated_at = 17;
+}
+
+message Refund {
+  string refund_id = 1;
+  string payment_intent_id = 2;
+  int64 refund_amount_minor_units = 3;
+  string currency_code = 4;
+  string reason_code = 5;
+  string status = 6;         // PENDING, PROCESSING, COMPLETED, FAILED
+  string provider_refund_id = 7;
+}
+
+message Settlement {
+  string settlement_id = 1;
+  string payment_intent_id = 2;
+  string provider_name = 3;
+  int64 gross_amount_minor_units = 4;
+  int64 fee_amount_minor_units = 5;
+  int64 net_amount_minor_units = 6;
+  string currency_code = 7;
+  google.protobuf.Timestamp settled_at = 8;
+}
+
+message CreatePaymentIntentRequest {
+  string invoice_id = 1;
+  string account_id = 2;
+  string customer_id = 3;
+  string payment_rail = 4;
+  string provider_name = 5;
+  int64 amount_minor_units = 6;
+  string currency_code = 7;
+  string payment_method_token = 8;  // tokenised reference only
+  string jurisdiction_code = 9;
+  string idempotency_key = 10;
+}
+
+message GetPaymentIntentRequest {
+  string payment_intent_id = 1;
+}
+
+message AuthorisePaymentRequest {
+  string payment_intent_id = 1;
+}
+
+message CapturePaymentRequest {
+  string payment_intent_id = 1;
+}
+
+message VoidPaymentRequest {
+  string payment_intent_id = 1;
+  string reason = 2;
+}
+
+message RefundPaymentRequest {
+  string payment_intent_id = 1;
+  int64 refund_amount_minor_units = 2;
+  string currency_code = 3;
+  string reason_code = 4;
+  string reason_description = 5;
+  string idempotency_key = 6;
+}
+
+message RecordSettlementRequest {
+  string payment_intent_id = 1;
+  string provider_name = 2;
+  string settlement_batch_id = 3;
+  string settlement_file_ref = 4;
+  int64 gross_amount_minor_units = 5;
+  int64 fee_amount_minor_units = 6;
+  string currency_code = 7;
+}
