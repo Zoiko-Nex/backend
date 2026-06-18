@@ -9,31 +9,142 @@ import (
 	"zoikonex/fraud-risk/internal/repository/postgres"
 )
 
-// RiskSignalUsecase defines the application-level operations for risk signal management.
 type RiskSignalUsecase interface {
 	IngestSignal(ctx context.Context, tenantID, caseID, source, signalType string, score int, rawSignal string, modelID, modelVersion string, modelConfidence float64, modelExplanation string) (*risksignal.RiskSignal, error)
+	ScoreAndIngest(ctx context.Context, tenantID, correlationID, eventType, rawPayload string) (*risksignal.RiskSignal, error)
 	ListByCaseID(ctx context.Context, caseID string, limit int) ([]risksignal.RiskSignal, error)
 	ListByTenant(ctx context.Context, tenantID string, limit int, cursor string) ([]risksignal.RiskSignal, string, error)
 	AggregateScoreForCase(ctx context.Context, caseID string) (int, string, error)
 }
 
 type riskSignalUsecase struct {
-	signalRepo risksignal.RiskSignalRepository
-	outboxRepo fraudcase.OutboxRepository
-	txManager  postgres.TxManager
+	signalRepo     risksignal.RiskSignalRepository
+	caseRepo       fraudcase.FraudCaseRepository
+	outboxRepo     fraudcase.OutboxRepository
+	txManager      postgres.TxManager
+	scorer         risksignal.AIScorer
+	scoreThreshold int
 }
 
 func NewRiskSignalUsecase(
 	signalRepo risksignal.RiskSignalRepository,
+	caseRepo fraudcase.FraudCaseRepository,
 	outboxRepo fraudcase.OutboxRepository,
 	txManager postgres.TxManager,
+	scorer risksignal.AIScorer,
+	scoreThreshold int,
 ) RiskSignalUsecase {
 	return &riskSignalUsecase{
-		signalRepo: signalRepo,
-		outboxRepo: outboxRepo,
-		txManager:  txManager,
+		signalRepo:     signalRepo,
+		caseRepo:       caseRepo,
+		outboxRepo:     outboxRepo,
+		txManager:      txManager,
+		scorer:         scorer,
+		scoreThreshold: scoreThreshold,
 	}
 }
+
+func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correlationID, eventType, rawPayload string) (*risksignal.RiskSignal, error) {
+	// 1. Call AI Scorer
+	scoreReq := risksignal.AIScoreRequest{
+		TenantID:      tenantID,
+		CorrelationID: correlationID,
+		EventType:     eventType,
+		Payload:       rawPayload,
+	}
+
+	scoreResp, err := u.scorer.Score(ctx, scoreReq)
+	if err != nil {
+		// Fallback to NoOpScorer logic if external AI fails (fail-open/safe per ADR)
+		scoreResp = &risksignal.AIScoreResponse{
+			Score:       0,
+			Confidence:  0.0,
+			Explanation: "AI Scoring failed, falling back to manual: " + err.Error(),
+			ModelID:     "fallback-noop",
+		}
+	}
+
+	var created *risksignal.RiskSignal
+
+	// 2. Transact: Create Signal + Auto-Escalate Case
+	err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		// Identify which case this signal belongs to (logic omitted for brevity, assuming existing mapping or new case)
+		// For now, we'll try to find an open case for this correlation_id or tenant
+		// (In a real system, this would be more complex event-to-case mapping)
+		caseID := "" // Placeholder
+
+		signal, err := risksignal.NewRiskSignal("", tenantID, caseID, risksignal.SourceAIModel, eventType, scoreResp.Score, rawPayload)
+		if err != nil {
+			return err
+		}
+		signal.WithAIMetadata(scoreResp.ModelID, scoreResp.ModelVersion, scoreResp.Confidence, scoreResp.Explanation)
+
+		if err := u.signalRepo.Create(ctx, signal); err != nil {
+			return err
+		}
+
+		// 3. Auto-Escalation Logic
+		if caseID != "" && signal.SignalScore >= u.scoreThreshold {
+			fc, err := u.caseRepo.GetByID(ctx, tenantID, caseID)
+			if err == nil && fc != nil {
+				// Auto-move to INVESTIGATING if OPEN
+				if fc.Status == fraudcase.StatusOpen {
+					event, err := fc.Investigate("ai-auto-triage", "system")
+					if err == nil {
+						_ = u.caseRepo.Update(ctx, fc)
+						_ = u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event)
+					}
+				}
+				// Auto-move to ESCALATED if HIGH enough
+				if signal.SignalScore >= 90 && (fc.Status == fraudcase.StatusOpen || fc.Status == fraudcase.StatusInvestigating) {
+					event, err := fc.Escalate(scoreResp.Explanation, "system")
+					if err == nil {
+						_ = u.caseRepo.Update(ctx, fc)
+						_ = u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event)
+					}
+				}
+			}
+		}
+
+		// Publish signal event
+		payload, _ := json.Marshal(map[string]any{
+			"signal_id":     signal.ID,
+			"tenant_id":     signal.TenantID,
+			"signal_source": signal.SignalSource,
+			"signal_score":  signal.SignalScore,
+			"model_explanation": scoreResp.Explanation,
+		})
+
+		outboxMsg := &fraudcase.Outbox{
+			AggregateType: "RiskSignal",
+			AggregateID:   signal.ID,
+			EventType:     "SignalIngested",
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		}
+
+		if err := u.outboxRepo.Create(ctx, outboxMsg); err != nil {
+			return err
+		}
+
+		created = signal
+		return nil
+	})
+
+	return created, err
+}
+
+func (u *riskSignalUsecase) publishOutbox(ctx context.Context, aggType, aggID, evtType string, payload any) error {
+	p, _ := json.Marshal(payload)
+	return u.outboxRepo.Create(ctx, &fraudcase.Outbox{
+		AggregateType: aggType,
+		AggregateID:   aggID,
+		EventType:     evtType,
+		PayloadJSON:   string(p),
+		Status:        "PENDING",
+	})
+}
+
 
 func (u *riskSignalUsecase) IngestSignal(ctx context.Context, tenantID, caseID, source, signalType string, score int, rawSignal string, modelID, modelVersion string, modelConfidence float64, modelExplanation string) (*risksignal.RiskSignal, error) {
 	var created *risksignal.RiskSignal
