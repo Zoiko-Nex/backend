@@ -1,0 +1,780 @@
+openapi: 3.0.3
+info:
+  title: ZoikoNex KYC & Customer Lifecycle Service
+  description: |
+    Customer identity verification (KYC) and lifecycle management.
+    Every secured endpoint requires a JWT Bearer token with a specific OAuth2 scope.
+    State transitions follow the KYC case state machine:
+    `DRAFT → SUBMITTED → IN_REVIEW → APPROVED | REJECTED | EXPIRED`
+  version: 1.0.0
+  contact:
+    name: ZoikoNex Platform
+    email: platform@zoiko.com
+
+servers:
+  - url: http://localhost:8091
+    description: Local development (dev-token mode)
+  - url: https://kyc.zoikonex.internal
+    description: Internal production
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: KYC Cases
+    description: Manage KYC verification cases. Read requires `scope_kyc_read`, mutations require `scope_kyc_write`.
+  - name: Documents
+    description: Upload and verify identity documents attached to a KYC case.
+  - name: Lifecycle
+    description: Immutable audit trail of customer lifecycle events.
+  - name: Dev
+    description: Local development helpers (unavailable in production).
+  - name: Ops
+    description: Health and documentation endpoints.
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        RS256-signed JWT issued by the ZoikoNex Identity service.
+        Required claims: `tenant_id`, `brand_id`, `groups` (scopes).
+        In local dev mode obtain a token via `POST /dev/token`.
+
+  schemas:
+    # ── Standard Error ────────────────────────────────────────────────────────
+    Error:
+      type: object
+      required: [code, message, details, correlation_id, retryable]
+      properties:
+        code:           { type: string, example: INVALID_INPUT }
+        message:        { type: string, example: customer_id is required }
+        details:        { type: object, additionalProperties: true }
+        correlation_id: { type: string, format: uuid }
+        retryable:      { type: boolean }
+
+    # ── Pagination ────────────────────────────────────────────────────────────
+    PaginatedList:
+      type: object
+      properties:
+        items:
+          type: array
+          items: {}
+
+    # ── KYC Case ──────────────────────────────────────────────────────────────
+    KYCCase:
+      type: object
+      properties:
+        case_id:            { type: string, format: uuid }
+        customer_id:        { type: string, format: uuid }
+        tenant_id:          { type: string, format: uuid }
+        brand_id:           { type: string, format: uuid }
+        status:
+          type: string
+          enum: [DRAFT, SUBMITTED, IN_REVIEW, APPROVED, REJECTED, EXPIRED]
+        verification_level:
+          type: string
+          enum: [BASIC, ENHANCED, PEP_SANCTIONS]
+        risk_score:
+          type: integer
+          minimum: 0
+          maximum: 100
+        risk_level:
+          type: string
+          enum: [LOW, MEDIUM, HIGH, BLOCKED]
+        provider_case_ref:  { type: string, nullable: true }
+        provider_name:      { type: string, nullable: true }
+        rejection_reason:   { type: string, nullable: true }
+        reviewed_by:        { type: string, nullable: true }
+        reviewed_at:        { type: string, format: date-time, nullable: true }
+        expires_at:         { type: string, format: date-time, nullable: true }
+        evidence_id:
+          type: string
+          nullable: true
+          description: "ZN-ADR-012: Populated before outbox write when status transitions to APPROVED."
+        correlation_id:     { type: string, nullable: true }
+        created_at:         { type: string, format: date-time }
+        updated_at:         { type: string, format: date-time }
+
+    CreateCaseRequest:
+      type: object
+      required: [customer_id]
+      properties:
+        customer_id:
+          type: string
+          description: "UUID of the customer undergoing KYC."
+        brand_id:
+          type: string
+          description: "Brand UUID. Falls back to tenant default if omitted."
+        verification_level:
+          type: string
+          enum: [BASIC, ENHANCED, PEP_SANCTIONS]
+          default: BASIC
+        correlation_id:  { type: string }
+        trace_id:        { type: string }
+
+    UpdateCaseRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [SUBMIT, START_REVIEW, APPROVE, REJECT, EXPIRE]
+          description: |
+            State transition to apply:
+            - `SUBMIT`: DRAFT → SUBMITTED (requires provider_ref + provider_name)
+            - `START_REVIEW`: SUBMITTED → IN_REVIEW
+            - `APPROVE`: IN_REVIEW → APPROVED (requires reviewed_by)
+            - `REJECT`: IN_REVIEW → REJECTED (requires reviewed_by + reason)
+            - `EXPIRE`: any non-terminal → EXPIRED
+        provider_ref:   { type: string, description: "External KYC provider case reference (required for SUBMIT)." }
+        provider_name:  { type: string, description: "KYC provider name (required for SUBMIT)." }
+        reviewed_by:    { type: string, description: "Reviewer ID (required for APPROVE / REJECT)." }
+        risk_score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: "Risk score 0–100 (required for APPROVE)."
+        risk_level:
+          type: string
+          enum: [LOW, MEDIUM, HIGH, BLOCKED]
+          description: "Risk classification (required for APPROVE)."
+        reason:         { type: string, description: "Rejection reason (required for REJECT)." }
+
+    # ── KYC Document ─────────────────────────────────────────────────────────
+    KYCDocument:
+      type: object
+      properties:
+        document_id:     { type: string, format: uuid }
+        case_id:         { type: string, format: uuid }
+        customer_id:     { type: string, format: uuid }
+        tenant_id:       { type: string, format: uuid }
+        document_type:
+          type: string
+          enum:
+            - PASSPORT
+            - NATIONAL_ID
+            - DRIVING_LICENCE
+            - UTILITY_BILL
+            - BANK_STATEMENT
+            - COMPANY_REGISTRATION
+            - PROOF_OF_ADDRESS
+            - SELFIE
+        storage_ref:
+          type: string
+          description: "Storage reference URI (e.g. s3://zoiko-kyc/…)."
+        mime_type:       { type: string, example: image/jpeg }
+        file_size_bytes: { type: integer, format: int64 }
+        status:
+          type: string
+          enum: [PENDING, UPLOADED, VERIFIED, REJECTED, EXPIRED]
+        rejection_reason: { type: string, nullable: true }
+        verified_at:      { type: string, format: date-time, nullable: true }
+        correlation_id:   { type: string, nullable: true }
+        created_at:       { type: string, format: date-time }
+        updated_at:       { type: string, format: date-time }
+
+    UploadDocumentRequest:
+      type: object
+      required: [case_id, customer_id, document_type, storage_ref]
+      properties:
+        case_id:         { type: string, format: uuid }
+        customer_id:     { type: string, format: uuid }
+        document_type:
+          type: string
+          enum:
+            - PASSPORT
+            - NATIONAL_ID
+            - DRIVING_LICENCE
+            - UTILITY_BILL
+            - BANK_STATEMENT
+            - COMPANY_REGISTRATION
+            - PROOF_OF_ADDRESS
+            - SELFIE
+        storage_ref:     { type: string, description: "Pre-signed S3/GCS URI where the document bytes were uploaded." }
+        mime_type:       { type: string, example: image/jpeg }
+        file_size_bytes: { type: integer, format: int64, default: 0 }
+        correlation_id:  { type: string }
+        trace_id:        { type: string }
+
+    UpdateDocumentRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [VERIFY, REJECT]
+        reason:
+          type: string
+          description: "Rejection reason (required for REJECT)."
+
+    # ── Lifecycle Event ───────────────────────────────────────────────────────
+    LifecycleEvent:
+      type: object
+      properties:
+        event_id:      { type: string, format: uuid }
+        customer_id:   { type: string, format: uuid }
+        tenant_id:     { type: string, format: uuid }
+        brand_id:      { type: string, format: uuid }
+        event_type:    { type: string, example: KYC_APPROVED }
+        from_status:   { type: string, nullable: true }
+        to_status:     { type: string, nullable: true }
+        actor:         { type: string, nullable: true }
+        reason:        { type: string, nullable: true }
+        metadata:      { type: object, additionalProperties: true, nullable: true }
+        evidence_id:   { type: string, nullable: true }
+        correlation_id: { type: string, nullable: true }
+        occurred_at:   { type: string, format: date-time }
+
+    # ── Dev Token ─────────────────────────────────────────────────────────────
+    DevTokenRequest:
+      type: object
+      properties:
+        tenant_id: { type: string, format: uuid }
+        brand_id:  { type: string, format: uuid }
+        scopes:
+          type: array
+          items:
+            type: string
+            enum: [scope_kyc_read, scope_kyc_write, scope_platform_admin]
+          example: [scope_kyc_write, scope_kyc_read]
+
+    DevTokenResponse:
+      type: object
+      properties:
+        token: { type: string, description: "RS256-signed dev JWT valid for 1 hour." }
+
+paths:
+  # ── Ops ──────────────────────────────────────────────────────────────────
+  /health:
+    get:
+      tags: [Ops]
+      operationId: getHealth
+      summary: Health check
+      description: Returns 200 when healthy, 503 when the database is unreachable.
+      security: []
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:   { type: string, example: ok }
+                  service:  { type: string, example: custmr-lfc-kyc }
+                  database: { type: string, enum: [up, down] }
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:   { type: string }
+                  service:  { type: string }
+                  database: { type: string, example: down }
+
+  /swagger:
+    get:
+      tags: [Ops]
+      operationId: getSwaggerUI
+      summary: Swagger UI
+      security: []
+      responses:
+        '200':
+          description: HTML page
+          content:
+            text/html:
+              schema: { type: string }
+
+  /swagger/openapi.yaml:
+    get:
+      tags: [Ops]
+      operationId: getOpenAPISpec
+      summary: OpenAPI specification (this file)
+      security: []
+      responses:
+        '200':
+          description: YAML document
+          content:
+            application/x-yaml:
+              schema: { type: string }
+
+  # ── Dev Token ─────────────────────────────────────────────────────────────
+  /dev/token:
+    post:
+      tags: [Dev]
+      operationId: generateDevToken
+      summary: Generate a development JWT
+      description: |
+        **Only available when `IDENTITY_JWKS_URL` is unset (local dev mode).**
+        Returns a self-signed RS256 JWT valid for 1 hour.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevTokenRequest'
+            example:
+              tenant_id: "00000000-0000-0000-0000-000000000001"
+              brand_id:  "00000000-0000-0000-0000-000000000001"
+              scopes:    [scope_kyc_write, scope_kyc_read]
+      responses:
+        '200':
+          description: JWT issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevTokenResponse'
+        '403':
+          description: Endpoint disabled in production
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ── KYC Cases ─────────────────────────────────────────────────────────────
+  /v1/kyc/cases:
+    post:
+      tags: [KYC Cases]
+      operationId: createCase
+      summary: Open a new KYC case
+      description: |
+        Creates a KYC case for a customer. Initial status is `DRAFT`.
+        Requires scope: `scope_kyc_write` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCaseRequest'
+            example:
+              customer_id:        "cu990000-0000-0000-0000-000000000001"
+              brand_id:           "00000000-0000-0000-0000-000000000001"
+              verification_level: "BASIC"
+      responses:
+        '201':
+          description: KYC case created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KYCCase' }
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Business rule violation (e.g. duplicate active case for customer)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+    get:
+      tags: [KYC Cases]
+      operationId: listCases
+      summary: List KYC cases for the tenant
+      description: Requires scope `scope_kyc_read` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0, minimum: 0 }
+      responses:
+        '200':
+          description: Paginated list of KYC cases
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/KYCCase' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/kyc/cases/{id}:
+    get:
+      tags: [KYC Cases]
+      operationId: getCase
+      summary: Get a KYC case by ID
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: KYC case
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KYCCase' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Case not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+    patch:
+      tags: [KYC Cases]
+      operationId: updateCase
+      summary: Apply a state transition to a KYC case
+      description: |
+        Drives the KYC case state machine.
+        Valid transitions:
+        - `SUBMIT`: DRAFT → SUBMITTED
+        - `START_REVIEW`: SUBMITTED → IN_REVIEW
+        - `APPROVE`: IN_REVIEW → APPROVED
+        - `REJECT`: IN_REVIEW → REJECTED
+        - `EXPIRE`: any non-terminal → EXPIRED
+
+        Requires scope: `scope_kyc_write` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateCaseRequest' }
+            examples:
+              submit:
+                summary: Submit to KYC provider
+                value: { action: SUBMIT, provider_ref: "prov-001", provider_name: AcmeKYC }
+              approve:
+                summary: Approve after review
+                value: { action: APPROVE, reviewed_by: "agent-1", risk_score: 10, risk_level: LOW }
+              reject:
+                summary: Reject with reason
+                value: { action: REJECT, reviewed_by: "agent-1", reason: "Document expired" }
+      responses:
+        '200':
+          description: Updated KYC case
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KYCCase' }
+        '400':
+          description: Unknown action
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Case not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Invalid state transition
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/kyc/customers/{customer_id}/case:
+    get:
+      tags: [KYC Cases]
+      operationId: getCaseByCustomer
+      summary: Get the active KYC case for a customer
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: customer_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: KYC case
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KYCCase' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: No active case for this customer
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ── Documents ─────────────────────────────────────────────────────────────
+  /v1/kyc/documents:
+    post:
+      tags: [Documents]
+      operationId: uploadDocument
+      summary: Register an uploaded identity document
+      description: |
+        Associates a document (already uploaded to object storage) with a KYC case.
+        The document starts in `UPLOADED` status.
+        Requires scope: `scope_kyc_write` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadDocumentRequest' }
+            example:
+              case_id:         "c0000000-0000-0000-0000-000000000001"
+              customer_id:     "cu990000-0000-0000-0000-000000000001"
+              document_type:   "PASSPORT"
+              storage_ref:     "s3://zoiko-kyc/passports/abc.jpg"
+              mime_type:       "image/jpeg"
+              file_size_bytes: 204800
+      responses:
+        '201':
+          description: Document registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KYCDocument' }
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Case not found or invalid document type
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/kyc/documents/{id}:
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: Get a document by ID
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Document
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KYCDocument' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Document not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+    patch:
+      tags: [Documents]
+      operationId: updateDocument
+      summary: Verify or reject a document
+      description: |
+        Transitions the document status.
+        - `VERIFY`: UPLOADED → VERIFIED
+        - `REJECT`: UPLOADED → REJECTED (requires reason)
+
+        Requires scope: `scope_kyc_write` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateDocumentRequest' }
+            examples:
+              verify:
+                value: { action: VERIFY }
+              reject:
+                value: { action: REJECT, reason: "Photo is blurry" }
+      responses:
+        '200':
+          description: Updated document
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KYCDocument' }
+        '400':
+          description: Unknown action
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Document not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Invalid state transition
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/kyc/cases/{case_id}/documents:
+    get:
+      tags: [Documents]
+      operationId: listDocumentsByCase
+      summary: List all documents for a KYC case
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: case_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Documents belonging to the case
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/KYCDocument' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ── Lifecycle Events ──────────────────────────────────────────────────────
+  /v1/kyc/customers/{customer_id}/lifecycle:
+    get:
+      tags: [Lifecycle]
+      operationId: listLifecycleEvents
+      summary: List lifecycle events for a customer
+      description: |
+        Returns the immutable audit trail of all KYC and lifecycle state transitions
+        for the given customer, ordered by `occurred_at` descending.
+        Requires scope: `scope_kyc_read` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: customer_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0, minimum: 0 }
+      responses:
+        '200':
+          description: Lifecycle events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/LifecycleEvent' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }

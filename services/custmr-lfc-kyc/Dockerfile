@@ -10,12 +10,17 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o /bin/custmr-lfc-kyc ./
 
 FROM alpine:3.20
 
-RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+RUN apk add --no-cache ca-certificates tzdata && \
+    addgroup -S appgroup && adduser -S appuser -G appgroup
 
-COPY --from=builder /bin/custmr-lfc-kyc /usr/local/bin/custmr-lfc-kyc
+WORKDIR /app
+COPY --from=builder /bin/custmr-lfc-kyc ./custmr-lfc-kyc
+COPY migrations/ ./migrations/
 
+RUN chown -R appuser:appgroup /app
 USER appuser
 
 EXPOSE 8091 50059
 
-ENTRYPOINT ["custmr-lfc-kyc"]
+ENTRYPOINT ["./custmr-lfc-kyc"]
+

@@ -45,9 +45,16 @@ func main() {
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	usecase := rating.NewRatingUsecase(repo, txManager)
 
+	// ─── JWT Verifier ────────────────────────────────────────────────────────
+	verifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to initialize JWT verifier", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	handler := delivery.NewHTTPHandler(logger, usecase)
-	server := delivery.NewHTTPServer(cfg, logger, handler)
+	server := delivery.NewHTTPServer(cfg, logger, handler, verifier, pool)
 
 	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)

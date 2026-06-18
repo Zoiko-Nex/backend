@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -52,8 +51,13 @@ func main() {
 	kycUC := uckyc.NewKYCUsecase(kycRepo, docRepo, lcRepo, outboxRepo, txMgr)
 
 	// HTTP
+	verifier, err := delivhttp.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to initialize jwt verifier", "error", err)
+		os.Exit(1)
+	}
 	httpHandler := delivhttp.NewHTTPHandler(kycUC)
-	httpServer := delivhttp.NewHTTPServer(cfg.HTTPAddr, cfg.AllowedOrigins, httpHandler, logger)
+	httpServerWrapper := delivhttp.NewHTTPServer(cfg, httpHandler, logger, verifier, pool)
 
 	// gRPC
 	interceptor := delivgrpc.ChainUnaryInterceptors(
@@ -80,8 +84,7 @@ func main() {
 	}()
 
 	go func() {
-		logger.Info("HTTP server starting", "addr", cfg.HTTPAddr)
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpServerWrapper.Start(); err != nil {
 			logger.Error("HTTP server error", "error", err)
 		}
 	}()
@@ -94,7 +97,7 @@ func main() {
 	grpcServer.GracefulStop()
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
 	defer cancel()
-	if err := httpServer.Shutdown(ctx); err != nil {
+	if err := httpServerWrapper.Shutdown(ctx); err != nil {
 		logger.Error("HTTP shutdown error", "error", err)
 	}
 	logger.Info("service stopped")
