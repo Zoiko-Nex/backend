@@ -268,6 +268,12 @@ func (h *HTTPHandler) RecordSettlement(w http.ResponseWriter, r *http.Request) {
 		FeeAmountMinor    int64   `json:"fee_amount_minor_units"`
 		CurrencyCode      string  `json:"currency_code"`
 		SettledAt         *string `json:"settled_at"`
+		// FX snapshot — required when currency_code differs from the intent's
+		// currency (cross-currency settlement, ZN-ADR-011 §6).
+		FXRateID        string  `json:"fx_rate_id"`
+		FXRateSource    string  `json:"fx_rate_source"`
+		FXRateValue     string  `json:"fx_rate_value"`
+		FXRateTimestamp *string `json:"fx_rate_timestamp"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -284,6 +290,16 @@ func (h *HTTPHandler) RecordSettlement(w http.ResponseWriter, r *http.Request) {
 		settledAt = &t
 	}
 
+	var fxTS *time.Time
+	if req.FXRateTimestamp != nil && *req.FXRateTimestamp != "" {
+		t, err := time.Parse(time.RFC3339, *req.FXRateTimestamp)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "fx_rate_timestamp must be RFC3339: "+err.Error(), false)
+			return
+		}
+		fxTS = &t
+	}
+
 	s, err := h.settlementUC.RecordSettlement(r.Context(), tenantID, settlementUC.RecordInput{
 		PaymentIntentID:   r.PathValue("id"),
 		ProviderName:      req.ProviderName,
@@ -294,6 +310,10 @@ func (h *HTTPHandler) RecordSettlement(w http.ResponseWriter, r *http.Request) {
 		CurrencyCode:      req.CurrencyCode,
 		SettledAt:         settledAt,
 		CorrelationID:     pgstore.GetCorrelationID(r.Context()),
+		FXRateID:          req.FXRateID,
+		FXRateSource:      req.FXRateSource,
+		FXRateValue:       req.FXRateValue,
+		FXRateTimestamp:   fxTS,
 	})
 	if err != nil {
 		h.handleDomainError(w, err)
@@ -372,7 +392,8 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 
 	case errors.Is(err, paymentDomain.ErrCurrencyMismatch),
 		errors.Is(err, paymentDomain.ErrAmountExceeds),
-		errors.Is(err, settlementDomain.ErrNetMismatch):
+		errors.Is(err, settlementDomain.ErrNetMismatch),
+		errors.Is(err, settlementDomain.ErrFXRateRequired):
 		writeError(w, http.StatusUnprocessableEntity, "UNPROCESSABLE", err.Error(), false)
 
 	case errors.Is(err, provider.ErrProviderUnavailable):

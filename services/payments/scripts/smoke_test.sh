@@ -128,6 +128,17 @@ check "POST .../settlements (CAPTURED => SETTLED)" "200|201|409" \
 check "GET .../settlements (list)" "200" \
   "$(status "$(req GET "/v1/payment-intents/$SEED_CAPTURED/settlements" '' "${AUTH[@]}")")"
 
+# ── Cross-currency settlement (FX) on the captured lifecycle intent ───────────────
+# Settling in a currency != the intent currency requires an FX snapshot.
+check "POST .../settlements (cross-currency, no FX => 422)" "422|409" \
+  "$(status "$(req POST "/v1/payment-intents/$NEW_ID/settlements" \
+    '{"provider_name":"STRIPE","gross_amount_minor_units":1500,"fee_amount_minor_units":50,"currency_code":"EUR"}' \
+    "${AUTH[@]}")")"
+check "POST .../settlements (cross-currency, with FX => SETTLED)" "200|201|409" \
+  "$(status "$(req POST "/v1/payment-intents/$NEW_ID/settlements" \
+    '{"provider_name":"STRIPE","gross_amount_minor_units":1500,"fee_amount_minor_units":50,"currency_code":"EUR","fx_rate_id":"fx-smoke-1","fx_rate_source":"ECB","fx_rate_value":"0.9210"}' \
+    "${AUTH[@]}")")"
+
 # ── Webhook reconciliation (public, HMAC skipped in dev) ──────────────────────────
 WEBHOOK_BODY='{"tenant_id":"1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d","provider_event_id":"evt-smoke-momo-1","kind":"AUTHORISED","provider_payment_id":"'"$SEED_MOMO_PROVIDER_ID"'","amount_minor_units":25000,"currency_code":"USD"}'
 check "POST /v1/webhooks/mtn_momo (confirm async auth)" "200" \
@@ -136,6 +147,13 @@ check "POST /v1/webhooks/mtn_momo (duplicate => 200 dedup)" "200" \
   "$(status "$(req POST '/v1/webhooks/mtn_momo' "$WEBHOOK_BODY")")"
 check "POST /v1/webhooks/mtn_momo (missing tenant => 400)" "400" \
   "$(status "$(req POST '/v1/webhooks/mtn_momo' '{"provider_event_id":"x","kind":"AUTHORISED","provider_payment_id":"y"}')")"
+
+# ── Chargeback webhook (recorded + emits payment.chargeback.recorded.v1) ──────────
+CHARGEBACK_BODY='{"tenant_id":"1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d","provider_event_id":"evt-smoke-cb-1","kind":"CHARGEBACK","provider_payment_id":"sim_pay000010000","amount_minor_units":10000,"currency_code":"USD"}'
+check "POST /v1/webhooks/stripe (chargeback => 200 recorded)" "200" \
+  "$(status "$(req POST '/v1/webhooks/stripe' "$CHARGEBACK_BODY")")"
+check "POST /v1/webhooks/stripe (chargeback duplicate => 200 dedup)" "200" \
+  "$(status "$(req POST '/v1/webhooks/stripe' "$CHARGEBACK_BODY")")"
 
 # ── Negative ──────────────────────────────────────────────────────────────────────
 check "POST /v1/payment-intents (bad json => 400)" "400" \

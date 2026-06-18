@@ -109,4 +109,10 @@ message RecordSettlementRequest {
   int64 gross_amount_minor_units = 5;
   int64 fee_amount_minor_units = 6;
   string currency_code = 7;
+  // FX snapshot — required when currency_code differs from the intent's
+  // currency (cross-currency settlement, ZN-ADR-011 §6).
+  string fx_rate_id = 8;
+  string fx_rate_source = 9;
+  string fx_rate_value = 10;
+  google.protobuf.Timestamp fx_rate_timestamp = 11;
 }

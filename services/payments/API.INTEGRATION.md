@@ -100,7 +100,7 @@ Async rails (`ACH`, `DIRECT_DEBIT`, `MOBILE_MONEY`, `WIRE`) stay `CREATED` after
 ### Settlements
 | Method | Path | Notes |
 |---|---|---|
-| `POST` | `/v1/payment-intents/{id}/settlements` | Record settlement; `CAPTURED → SETTLED`. Net = gross − fee. |
+| `POST` | `/v1/payment-intents/{id}/settlements` | Record settlement; `CAPTURED → SETTLED`. Net = gross − fee. Cross-currency (settlement `currency_code` ≠ intent currency) requires `fx_rate_id` + `fx_rate_value` (ZN-ADR-011 §6). |
 | `GET` | `/v1/payment-intents/{id}/settlements` | List settlements for an intent. |
 | `GET` | `/v1/settlements/{id}` | Fetch one. |
 
@@ -176,6 +176,7 @@ correlation are read from request **metadata** (`x-tenant-id`, `x-brand-id`,
 | `payment.intent.voided.v1` | Voided |
 | `payment.settlement.recorded.v1` | Settled |
 | `payment.refund.completed.v1` | Refund accepted/completed |
+| `payment.chargeback.recorded.v1` | Chargeback webhook received (dispute lifecycle owned by Dunning/Disputes) |
 
 All events use the standard envelope (`event_name`, `event_id`, `occurred_at`,
 `tenant_id`, `correlation_id`, `schema_version`, `payload`) and are written

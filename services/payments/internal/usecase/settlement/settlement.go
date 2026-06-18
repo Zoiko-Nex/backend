@@ -26,6 +26,14 @@ type RecordInput struct {
 	CurrencyCode      string
 	SettledAt         *time.Time
 	CorrelationID     string
+
+	// FX snapshot — required when the settlement currency differs from the
+	// payment intent's currency (ZN-ADR-011 §6). Rate is stored for audit only;
+	// arithmetic stays in minor units.
+	FXRateID        string
+	FXRateSource    string
+	FXRateValue     string
+	FXRateTimestamp *time.Time
 }
 
 type SettlementUsecase interface {
@@ -66,6 +74,24 @@ func (uc *settlementUsecase) RecordSettlement(ctx context.Context, tenantID stri
 		currency = pi.CurrencyCode
 	}
 
+	// Cross-currency settlement must carry an FX rate snapshot (ZN-ADR-011 §6).
+	var fx *paymentDomain.FXSnapshot
+	if currency != pi.CurrencyCode {
+		if in.FXRateID == "" || in.FXRateValue == "" {
+			return nil, domain.ErrFXRateRequired
+		}
+		fx = &paymentDomain.FXSnapshot{
+			RateID:         in.FXRateID,
+			RateSource:     in.FXRateSource,
+			RateValue:      in.FXRateValue,
+			BaseCurrency:   pi.CurrencyCode,
+			TargetCurrency: currency,
+		}
+		if in.FXRateTimestamp != nil {
+			fx.RateTimestamp = *in.FXRateTimestamp
+		}
+	}
+
 	var settledAt time.Time
 	if in.SettledAt != nil {
 		settledAt = *in.SettledAt
@@ -90,7 +116,7 @@ func (uc *settlementUsecase) RecordSettlement(ctx context.Context, tenantID stri
 	s.EvidenceID = generateEvidenceRef()
 
 	from := pi.Status
-	if err := pi.Settle(s.NetAmountMinor, currency, nil, s.SettledAt); err != nil {
+	if err := pi.Settle(s.NetAmountMinor, currency, fx, s.SettledAt); err != nil {
 		return nil, err
 	}
 
