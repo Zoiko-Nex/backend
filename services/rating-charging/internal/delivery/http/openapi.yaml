@@ -1,0 +1,552 @@
+openapi: 3.0.3
+info:
+  title: ZoikoNex Rating & Charging Service
+  description: |
+    Real-time rating engine for prepaid (OCS) and postpaid charging.
+    All monetary amounts are **integer minor units** (ZN-ADR-011) — never floats.
+    Every secured endpoint requires a JWT Bearer token with a specific OAuth2 scope.
+  version: 1.0.0
+  contact:
+    name: ZoikoNex Platform
+    email: platform@zoiko.com
+
+servers:
+  - url: http://localhost:8085
+    description: Local development (dev-token mode)
+  - url: https://rating.zoikonex.internal
+    description: Internal production
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: Balance Accounts
+    description: Manage prepaid balance accounts (OCS). Requires `scope_rating_admin`.
+  - name: Prepaid OCS
+    description: Real-time reservation and debit cycle. Requires `scope_rating_ocs`.
+  - name: Postpaid Rating
+    description: Rate CDR usage events for postpaid subscribers. Requires `scope_rating_internal`.
+  - name: Dev
+    description: Local development helpers (unavailable in production).
+  - name: Ops
+    description: Health and documentation endpoints.
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        RS256-signed JWT issued by the ZoikoNex Identity service.
+        Required claims: `tenant_id`, `brand_id`, `groups` (scopes).
+        In local dev mode obtain a token via `POST /dev/token`.
+
+  schemas:
+    # ── Standard Error ────────────────────────────────────────────────────────
+    Error:
+      type: object
+      required: [code, message, details, correlation_id, retryable]
+      properties:
+        code:
+          type: string
+          example: INVALID_INPUT
+        message:
+          type: string
+          example: subscriber_id is required
+        details:
+          type: object
+          additionalProperties: true
+        correlation_id:
+          type: string
+          format: uuid
+        retryable:
+          type: boolean
+
+    # ── Balance Account ───────────────────────────────────────────────────────
+    BalanceAccount:
+      type: object
+      properties:
+        balance_account_id:   { type: string, format: uuid }
+        tenant_id:            { type: string, format: uuid }
+        brand_id:             { type: string, format: uuid }
+        subscriber_id:        { type: string, format: uuid }
+        account_id:           { type: string, format: uuid }
+        customer_id:          { type: string, format: uuid }
+        product_id:           { type: string, format: uuid, nullable: true }
+        balance_minor_units:
+          type: integer
+          format: int64
+          description: >
+            ADR-011: Available balance in integer minor units.
+            For USD: 100 = $1.00. NEVER float.
+        reserved_minor_units: { type: integer, format: int64 }
+        currency_code:        { type: string, minLength: 3, maxLength: 3, example: USD }
+        status:
+          type: string
+          enum: [ACTIVE, SUSPENDED, EXHAUSTED, EXPIRED, CLOSED]
+        version:              { type: integer }
+        created_at:           { type: string, format: date-time }
+        updated_at:           { type: string, format: date-time }
+
+    CreateBalanceAccountRequest:
+      type: object
+      required: [subscriber_id, currency_code]
+      properties:
+        brand_id:        { type: string }
+        subscriber_id:   { type: string, description: "Subscriber UUID" }
+        account_id:      { type: string }
+        customer_id:     { type: string }
+        currency_code:   { type: string, minLength: 3, maxLength: 3, example: USD }
+        initial_balance:
+          type: integer
+          format: int64
+          description: "Initial balance in minor units. Default 0."
+          default: 0
+
+    # ── OCS Reservation ───────────────────────────────────────────────────────
+    OCSReservation:
+      type: object
+      properties:
+        reservation_id:       { type: string, format: uuid }
+        tenant_id:            { type: string, format: uuid }
+        balance_account_id:   { type: string, format: uuid }
+        subscriber_id:        { type: string, format: uuid }
+        idempotency_key:      { type: string }
+        reserved_minor_units:
+          type: integer
+          format: int64
+          description: "ADR-011: Amount locked in minor units."
+        debited_minor_units:
+          type: integer
+          format: int64
+          nullable: true
+        currency_code:        { type: string }
+        status:
+          type: string
+          enum: [REQUESTED, RESERVED, AUTHORISED, DEBITED, REFUND_ISSUED, REJECTED, TIMED_OUT]
+        expires_at:           { type: string, format: date-time, nullable: true }
+        version:              { type: integer }
+
+    ReservePrepaidRequest:
+      type: object
+      required: [subscriber_id, idempotency_key, currency_code, amount]
+      properties:
+        subscriber_id:   { type: string, description: "Subscriber UUID" }
+        idempotency_key: { type: string, description: "Client-supplied idempotency key. Duplicate requests with same key return the existing reservation." }
+        currency_code:   { type: string, minLength: 3, maxLength: 3 }
+        amount:
+          type: integer
+          format: int64
+          description: "Amount to reserve in minor units (ADR-011). Must be > 0."
+          minimum: 1
+
+    DebitPrepaidRequest:
+      type: object
+      required: [reservation_id, amount]
+      properties:
+        reservation_id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          description: "Actual consumed amount in minor units. May differ from reservation."
+          minimum: 0
+        evidence_id:
+          type: string
+          description: "Optional evidence ledger ID (ZN-ADR-012). Auto-generated if omitted."
+
+    # ── Rated Charge (Postpaid) ───────────────────────────────────────────────
+    RatedCharge:
+      type: object
+      properties:
+        rated_charge_id:      { type: string, format: uuid }
+        tenant_id:            { type: string, format: uuid }
+        normalised_usage_id:  { type: string, format: uuid }
+        subscriber_id:        { type: string, format: uuid }
+        account_id:           { type: string, format: uuid }
+        catalog_version_id:   { type: string }
+        amount_minor_units:
+          type: integer
+          format: int64
+          description: "ADR-011: Total charge in minor units."
+        net_amount_minor_units:   { type: integer, format: int64, nullable: true }
+        tax_amount_minor_units:   { type: integer, format: int64, nullable: true }
+        currency_code:            { type: string }
+        usage_type:               { type: string, example: DATA }
+        quantity:                 { type: number }
+        quantity_unit:            { type: string, example: BYTES }
+        usage_occurred_at:        { type: string, format: date-time }
+        rated_at:                 { type: string, format: date-time }
+        bill_cycle_id:            { type: string, format: uuid, nullable: true }
+        evidence_id:              { type: string }
+
+    RatePostpaidUsageRequest:
+      type: object
+      required: [normalised_usage_id, raw_record_id, subscriber_id, account_id,
+                 customer_id, catalog_version_id, currency_code,
+                 usage_type, quantity, quantity_unit, amount_minor_units, usage_occurred_at]
+      properties:
+        normalised_usage_id:  { type: string, format: uuid }
+        raw_record_id:        { type: string, format: uuid }
+        subscriber_id:        { type: string, format: uuid }
+        account_id:           { type: string, format: uuid }
+        customer_id:          { type: string, format: uuid }
+        product_id:           { type: string, format: uuid, nullable: true }
+        catalog_version_id:
+          type: string
+          description: "MUST reference the catalog version active at usage_occurred_at (ZN-ADR-008)."
+        rating_rule_version_id: { type: string, nullable: true }
+        currency_code:        { type: string, minLength: 3, maxLength: 3 }
+        usage_type:           { type: string, example: DATA }
+        quantity:             { type: string, description: "Usage quantity as string to avoid float precision loss." }
+        quantity_unit:        { type: string, enum: [BYTES, SECONDS, UNITS], example: BYTES }
+        amount_minor_units:
+          type: integer
+          format: int64
+          description: "ADR-011: Pre-computed charge in minor units."
+        tax_category:         { type: string, nullable: true }
+        usage_occurred_at:    { type: string, format: date-time }
+        bill_cycle_id:        { type: string, format: uuid, nullable: true }
+
+    # ── Dev Token ─────────────────────────────────────────────────────────────
+    DevTokenRequest:
+      type: object
+      properties:
+        tenant_id: { type: string, format: uuid }
+        brand_id:  { type: string, format: uuid }
+        scopes:
+          type: array
+          items:
+            type: string
+            enum:
+              - scope_rating_admin
+              - scope_rating_ocs
+              - scope_rating_internal
+              - scope_platform_admin
+          example: [scope_rating_admin, scope_rating_ocs]
+
+    DevTokenResponse:
+      type: object
+      properties:
+        token: { type: string, description: "RS256-signed dev JWT valid for 1 hour." }
+
+paths:
+  # ── Ops ─────────────────────────────────────────────────────────────────────
+  /health:
+    get:
+      tags: [Ops]
+      operationId: getHealth
+      summary: Health check
+      description: Returns 200 when the service and database are healthy. Returns 503 when the database is unreachable.
+      security: []
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:   { type: string, example: ok }
+                  service:  { type: string, example: rating-charging }
+                  database: { type: string, enum: [up, down] }
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:   { type: string, example: ok }
+                  service:  { type: string }
+                  database: { type: string, example: down }
+
+  /swagger:
+    get:
+      tags: [Ops]
+      operationId: getSwaggerUI
+      summary: Swagger UI
+      security: []
+      responses:
+        '200':
+          description: HTML page
+          content:
+            text/html:
+              schema: { type: string }
+
+  /swagger/openapi.yaml:
+    get:
+      tags: [Ops]
+      operationId: getOpenAPISpec
+      summary: OpenAPI specification (this file)
+      security: []
+      responses:
+        '200':
+          description: YAML document
+          content:
+            application/x-yaml:
+              schema: { type: string }
+
+  # ── Dev Token ─────────────────────────────────────────────────────────────
+  /dev/token:
+    post:
+      tags: [Dev]
+      operationId: generateDevToken
+      summary: Generate a development JWT
+      description: |
+        **Only available when `IDENTITY_JWKS_URL` is unset (local dev mode).**
+        Returns a self-signed RS256 JWT valid for 1 hour.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevTokenRequest'
+            example:
+              tenant_id: "00000000-0000-0000-0000-000000000001"
+              brand_id:  "00000000-0000-0000-0000-000000000001"
+              scopes:    [scope_rating_admin, scope_rating_ocs]
+      responses:
+        '200':
+          description: JWT issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevTokenResponse'
+        '403':
+          description: Endpoint disabled in production (JWKS URL configured)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ── Balance Accounts ──────────────────────────────────────────────────────
+  /v1/balance-accounts:
+    post:
+      tags: [Balance Accounts]
+      operationId: createBalanceAccount
+      summary: Create a prepaid balance account
+      description: |
+        Creates a new OCS balance account for a subscriber.
+        Requires scope: `scope_rating_admin` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBalanceAccountRequest'
+            example:
+              subscriber_id:   "77700000-0000-0000-0000-000000000001"
+              account_id:      "ac700000-0000-0000-0000-000000000001"
+              customer_id:     "cu700000-0000-0000-0000-000000000001"
+              currency_code:   "USD"
+              initial_balance: 100000
+      responses:
+        '201':
+          description: Balance account created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BalanceAccount'
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '500':
+          description: Internal error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ── Prepaid OCS ───────────────────────────────────────────────────────────
+  /v1/prepaid/reserve:
+    post:
+      tags: [Prepaid OCS]
+      operationId: reservePrepaid
+      summary: Reserve prepaid credit (Ccr-Initial equivalent)
+      description: |
+        Locks `amount` minor units against the subscriber's balance account.
+        Idempotent: replaying the same `idempotency_key` returns the existing reservation.
+        Requires scope: `scope_rating_ocs` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReservePrepaidRequest'
+            example:
+              subscriber_id:   "77700000-0000-0000-0000-000000000001"
+              idempotency_key: "call-abc-123-initial"
+              currency_code:   "USD"
+              amount:          5000
+      responses:
+        '200':
+          description: Reservation created or existing reservation returned (idempotency replay)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OCSReservation'
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Insufficient balance or subscriber not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '500':
+          description: Internal error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /v1/prepaid/debit:
+    post:
+      tags: [Prepaid OCS]
+      operationId: debitPrepaid
+      summary: Finalise a prepaid reservation (Ccr-Terminate equivalent)
+      description: |
+        Transitions a RESERVED reservation to DEBITED and atomically updates the
+        balance account. `amount` may differ from the original reservation.
+        Requires scope: `scope_rating_ocs` or `scope_platform_admin`.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebitPrepaidRequest'
+            example:
+              reservation_id: "11111111-0000-0000-0000-000000000001"
+              amount:         4800
+              evidence_id:    "evid-abc-001"
+      responses:
+        '200':
+          description: Debit applied, balance updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OCSReservation'
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Invalid state transition (e.g. reservation already DEBITED or TIMED_OUT)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '500':
+          description: Internal error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  # ── Postpaid Rating ───────────────────────────────────────────────────────
+  /v1/postpaid/rate:
+    post:
+      tags: [Postpaid Rating]
+      operationId: ratePostpaidUsage
+      summary: Rate a normalised usage event for postpaid billing
+      description: |
+        Receives a normalised CDR from the Mediation service and creates an
+        immutable `rated_charge` record. Also updates the bill cycle accumulation.
+        Requires scope: `scope_rating_internal` or `scope_platform_admin`.
+
+        **Important (ZN-ADR-008):** `catalog_version_id` MUST reference the
+        catalog version active at `usage_occurred_at`, not the current version.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RatePostpaidUsageRequest'
+            example:
+              normalised_usage_id: "aaaaaaaa-0000-0000-0000-000000000001"
+              raw_record_id:       "bbbbbbbb-0000-0000-0000-000000000001"
+              subscriber_id:       "77700000-0000-0000-0000-000000000001"
+              account_id:          "ac700000-0000-0000-0000-000000000001"
+              customer_id:         "cu700000-0000-0000-0000-000000000001"
+              catalog_version_id:  "v1-2026-01"
+              currency_code:       "USD"
+              usage_type:          "DATA"
+              quantity:            "1048576"
+              quantity_unit:       "BYTES"
+              amount_minor_units:  100
+              usage_occurred_at:   "2026-01-15T10:00:00Z"
+              bill_cycle_id:       "cccccccc-0000-0000-0000-000000000001"
+      responses:
+        '200':
+          description: Usage rated and recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RatedCharge'
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Missing required scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Rating rule not found or catalog version mismatch
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '500':
+          description: Internal error
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	uckyc "zoikonex/custmr-lfc-kyc/internal/usecase/kyc"
 )
@@ -17,10 +18,7 @@ func NewHTTPHandler(uc uckyc.KYCUsecase) *HTTPHandler {
 }
 
 func tenantFromCtx(r *http.Request) string {
-	if v, ok := r.Context().Value(tenantKey{}).(string); ok {
-		return v
-	}
-	return ""
+	return GetTenantID(r.Context())
 }
 
 // ── Health ───────────────────────────────────────────────────────────────────
@@ -48,7 +46,7 @@ func (h *HTTPHandler) CreateCase(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := h.uc.OpenCase(r.Context(), req.CustomerID, tenantID, req.BrandID, req.VerificationLevel, req.CorrelationID, req.TraceID)
 	if err != nil {
-		respondError(w, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
+		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
 		return
 	}
 	respondJSON(w, http.StatusCreated, c)
@@ -59,11 +57,11 @@ func (h *HTTPHandler) GetCase(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantFromCtx(r)
 	c, err := h.uc.GetCase(r.Context(), tenantID, caseID)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	if c == nil {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "KYC case not found")
+		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "KYC case not found")
 		return
 	}
 	respondJSON(w, http.StatusOK, c)
@@ -74,11 +72,11 @@ func (h *HTTPHandler) GetCaseByCustomer(w http.ResponseWriter, r *http.Request) 
 	tenantID := tenantFromCtx(r)
 	c, err := h.uc.GetCaseByCustomer(r.Context(), tenantID, customerID)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	if c == nil {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "KYC case not found")
+		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "KYC case not found")
 		return
 	}
 	respondJSON(w, http.StatusOK, c)
@@ -89,7 +87,7 @@ func (h *HTTPHandler) ListCases(w http.ResponseWriter, r *http.Request) {
 	limit, offset := parsePagination(r)
 	cases, err := h.uc.ListCases(r.Context(), tenantID, limit, offset)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]interface{}{"items": cases})
@@ -123,16 +121,16 @@ func (h *HTTPHandler) UpdateCase(w http.ResponseWriter, r *http.Request) {
 	case "EXPIRE":
 		_, err = h.uc.ExpireCase(r.Context(), tenantID, caseID)
 	default:
-		respondError(w, http.StatusBadRequest, "INVALID_ACTION", "unknown action: "+req.Action)
+		respondError(w, r, http.StatusBadRequest, "INVALID_ACTION", "unknown action: "+req.Action)
 		return
 	}
 	if err != nil {
-		respondError(w, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
+		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
 		return
 	}
 	c, err := h.uc.GetCase(r.Context(), tenantID, caseID)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	respondJSON(w, http.StatusOK, c)
@@ -157,7 +155,7 @@ func (h *HTTPHandler) UploadDocument(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantFromCtx(r)
 	d, err := h.uc.UploadDocument(r.Context(), req.CaseID, req.CustomerID, tenantID, req.DocumentType, req.StorageRef, req.MimeType, req.FileSizeBytes, req.CorrelationID, req.TraceID)
 	if err != nil {
-		respondError(w, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
+		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
 		return
 	}
 	respondJSON(w, http.StatusCreated, d)
@@ -168,11 +166,11 @@ func (h *HTTPHandler) GetDocument(w http.ResponseWriter, r *http.Request) {
 	tenantID := tenantFromCtx(r)
 	d, err := h.uc.GetDocument(r.Context(), tenantID, docID)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	if d == nil {
-		respondError(w, http.StatusNotFound, "NOT_FOUND", "document not found")
+		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "document not found")
 		return
 	}
 	respondJSON(w, http.StatusOK, d)
@@ -183,7 +181,7 @@ func (h *HTTPHandler) ListDocumentsByCase(w http.ResponseWriter, r *http.Request
 	tenantID := tenantFromCtx(r)
 	docs, err := h.uc.ListDocumentsByCase(r.Context(), tenantID, caseID)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]interface{}{"items": docs})
@@ -206,16 +204,16 @@ func (h *HTTPHandler) UpdateDocument(w http.ResponseWriter, r *http.Request) {
 	case "REJECT":
 		_, err = h.uc.RejectDocument(r.Context(), tenantID, docID, req.Reason)
 	default:
-		respondError(w, http.StatusBadRequest, "INVALID_ACTION", "unknown action: "+req.Action)
+		respondError(w, r, http.StatusBadRequest, "INVALID_ACTION", "unknown action: "+req.Action)
 		return
 	}
 	if err != nil {
-		respondError(w, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
+		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
 		return
 	}
 	d, err := h.uc.GetDocument(r.Context(), tenantID, docID)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	respondJSON(w, http.StatusOK, d)
@@ -229,10 +227,47 @@ func (h *HTTPHandler) ListLifecycleEvents(w http.ResponseWriter, r *http.Request
 	limit, offset := parsePagination(r)
 	events, err := h.uc.ListLifecycleEvents(r.Context(), tenantID, customerID, limit, offset)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]interface{}{"items": events})
+}
+
+func (h *HTTPHandler) GenerateDevToken(verifier *JWTVerifier) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if verifier.jwksURL != "" {
+			respondError(w, r, http.StatusForbidden, "FORBIDDEN", "Dev token only available in local dev mode.")
+			return
+		}
+
+		var req struct {
+			TenantID string   `json:"tenant_id"`
+			BrandID  string   `json:"brand_id"`
+			Scopes   []string `json:"scopes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			req.TenantID = "00000000-0000-0000-0000-000000000001"
+			req.BrandID = "00000000-0000-0000-0000-000000000001"
+			req.Scopes = []string{"scope_kyc_write", "scope_kyc_read", "scope_platform_admin"}
+		}
+
+		claims := JWTClaims{
+			Iss:      "zoiko-dev-issuer",
+			Sub:      "dev-user",
+			Exp:      time.Now().Add(1 * time.Hour).Unix(),
+			TenantID: req.TenantID,
+			BrandID:  req.BrandID,
+			Groups:   req.Scopes,
+		}
+
+		token, err := verifier.SignToken(claims)
+		if err != nil {
+			respondError(w, r, http.StatusInternalServerError, "SIGN_FAILED", err.Error())
+			return
+		}
+
+		respondJSON(w, http.StatusOK, map[string]string{"token": token})
+	}
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -243,13 +278,21 @@ func respondJSON(w http.ResponseWriter, code int, v interface{}) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func respondError(w http.ResponseWriter, code int, errCode, msg string) {
-	respondJSON(w, code, map[string]string{"error": errCode, "message": msg})
+// respondError writes a standard ZoikoNex error envelope:
+// {code, message, details, correlation_id, retryable}
+func respondError(w http.ResponseWriter, r *http.Request, code int, errCode, msg string) {
+	respondJSON(w, code, map[string]any{
+		"code":           errCode,
+		"message":        msg,
+		"details":        map[string]any{},
+		"correlation_id": GetCorrelationID(r.Context()),
+		"retryable":      errCode == "INTERNAL_ERROR",
+	})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v interface{}) bool {
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
-		respondError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		respondError(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return false
 	}
 	return true

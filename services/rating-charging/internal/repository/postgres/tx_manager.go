@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type contextKey string
-
 const txKey contextKey = "pgx_tx"
 
 type Queryer interface {

@@ -10,11 +10,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-)
 
-type tenantKey struct{}
-type brandKey struct{}
-type correlationKey struct{}
+	"zoikonex/custmr-lfc-kyc/internal/repository/postgres"
+)
 
 func ChainUnaryInterceptors(interceptors ...grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
@@ -55,18 +53,23 @@ func LoggingInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
+// TenantInterceptor extracts X-Tenant-ID, X-Brand-ID, and X-Correlation-ID from
+// incoming gRPC metadata and injects them using the **same** postgres context keys
+// that GetQueryer / GetTenantID / GetBrandID read. Without this, repository-layer
+// tenant scoping is silently bypassed for all gRPC calls.
 func TenantInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
 		md, _ := metadata.FromIncomingContext(ctx)
 		if vals := md.Get("x-tenant-id"); len(vals) > 0 {
-			ctx = context.WithValue(ctx, tenantKey{}, vals[0])
+			ctx = context.WithValue(ctx, postgres.TenantIDKey, vals[0])
 		}
 		if vals := md.Get("x-brand-id"); len(vals) > 0 {
-			ctx = context.WithValue(ctx, brandKey{}, vals[0])
+			ctx = context.WithValue(ctx, postgres.BrandIDKey, vals[0])
 		}
 		if vals := md.Get("x-correlation-id"); len(vals) > 0 {
-			ctx = context.WithValue(ctx, correlationKey{}, vals[0])
+			ctx = context.WithValue(ctx, postgres.CorrelationIDKey, vals[0])
 		}
 		return handler(ctx, req)
 	}
 }
+

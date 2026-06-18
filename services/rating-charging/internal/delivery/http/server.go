@@ -2,48 +2,86 @@ package http
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"runtime/debug"
-	"strings"
 	"time"
-
-	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zoiko/zoikonex/services/rating-charging/internal/config"
 )
+
+//go:embed openapi.yaml
+var openapiYAML []byte
+
+//go:embed swagger.html
+var swaggerHTML []byte
 
 type HTTPServer struct {
 	server *http.Server
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, pool *pgxpool.Pool) *HTTPServer {
 	mux := http.NewServeMux()
 
 	recovery := RecoveryMiddleware(logger)
 	logging := LoggingMiddleware(logger)
 
-	standardChain := func(h http.Handler) http.Handler {
+	standard := func(h http.Handler) http.Handler {
 		return CorrelationIDMiddleware(recovery(logging(h)))
 	}
 
-	tenantChain := func(h http.Handler) http.Handler {
-		return standardChain(RequireTenantID(h))
+	// authed chain: Recovery -> Logging -> Auth (JWT) -> Tenant Enforcement -> Scope Enforcement
+	authed := func(requiredScope string) func(http.Handler) http.Handler {
+		return func(h http.Handler) http.Handler {
+			auth := AuthMiddleware(verifier)
+			scope := RequireScope(requiredScope)
+			return standard(auth(RequireTenantID(scope(h))))
+		}
 	}
 
-	// ─── Health ───────────────────────────────────────────────────────────────
-	mux.Handle("GET /health", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"healthy","service":"rating-charging"}`))
+	// ─── Documentation ────────────────────────────────────────────────────────
+	mux.Handle("GET /swagger/openapi.yaml", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-yaml")
+		_, _ = w.Write(openapiYAML)
+	})))
+	mux.Handle("GET /swagger", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(swaggerHTML)
 	})))
 
+	// ─── Health ───────────────────────────────────────────────────────────────
+	// Production-level health check pings the database
+	mux.Handle("GET /health", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+
+		dbStatus := "up"
+		httpStatus := http.StatusOK
+		if err := pool.Ping(ctx); err != nil {
+			dbStatus = "down"
+			httpStatus = http.StatusServiceUnavailable
+			logger.ErrorContext(ctx, "health check: database down", slog.String("error", err.Error()))
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(httpStatus)
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"ok","service":"rating-charging","database":"%s"}`, dbStatus)))
+	})))
+
+	// ─── Dev Helper ───────────────────────────────────────────────────────────
+	// Only enabled if explicitly in dev mode AND no identity provider is configured
+	isDev := cfg.Env == "development" || cfg.Env == "local" || cfg.Env == "dev"
+	if isDev && verifier.jwksURL == "" {
+		mux.Handle("POST /dev/token", standard(handler.GenerateDevToken(verifier)))
+	}
+
 	// ─── API Routes ───────────────────────────────────────────────────────────
-	mux.Handle("POST /v1/balance-accounts", tenantChain(http.HandlerFunc(handler.CreateBalanceAccount)))
-	mux.Handle("POST /v1/prepaid/reserve", tenantChain(http.HandlerFunc(handler.ReservePrepaid)))
-	mux.Handle("POST /v1/prepaid/debit", tenantChain(http.HandlerFunc(handler.DebitPrepaid)))
-	mux.Handle("POST /v1/postpaid/rate", tenantChain(http.HandlerFunc(handler.RatePostpaid)))
+	mux.Handle("POST /v1/balance-accounts", authed("scope_rating_admin")(http.HandlerFunc(handler.CreateBalanceAccount)))
+	mux.Handle("POST /v1/prepaid/reserve", authed("scope_rating_ocs")(http.HandlerFunc(handler.ReservePrepaid)))
+	mux.Handle("POST /v1/prepaid/debit", authed("scope_rating_ocs")(http.HandlerFunc(handler.DebitPrepaid)))
+	mux.Handle("POST /v1/postpaid/rate", authed("scope_rating_internal")(http.HandlerFunc(handler.RatePostpaid)))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
@@ -67,92 +105,4 @@ func (s *HTTPServer) Start() error {
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.logger.Info("Stopping Rating & Charging HTTP Gateway...")
 	return s.server.Shutdown(ctx)
-}
-
-// ─── Middleware ─────────────────────────────────────────────────────────────
-
-func CorrelationIDMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		corrID := r.Header.Get("X-Correlation-ID")
-		if corrID == "" {
-			corrID = r.Header.Get("x-correlation-id")
-		}
-		if corrID == "" {
-			corrID = uuid.NewString()
-		}
-		ctx := context.WithValue(r.Context(), "correlation_id", corrID)
-		w.Header().Set("X-Correlation-ID", corrID)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-func RequireTenantID(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if tenantID == "" {
-			tenantID = r.Header.Get("x-tenant-id")
-		}
-		if tenantID == "" {
-			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Missing mandatory X-Tenant-ID header.")
-			return
-		}
-		ctx := context.WithValue(r.Context(), "tenant_id", tenantID)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-func RecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			defer func() {
-				if err := recover(); err != nil {
-					logger.Error("panic recovered",
-						slog.String("error", fmt.Sprintf("%v", err)),
-						slog.String("stack", string(debug.Stack())),
-					)
-					writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred.")
-				}
-			}()
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
-func LoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-			next.ServeHTTP(w, r)
-			logger.Info("request processed",
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Duration("duration", time.Since(start)),
-			)
-		})
-	}
-}
-
-func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
-	originMap := make(map[string]bool)
-	for _, o := range allowedOrigins {
-		originMap[strings.TrimSpace(o)] = true
-	}
-
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			origin := r.Header.Get("Origin")
-			if origin != "" && (originMap["*"] || originMap[origin]) {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-			}
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Tenant-ID, X-Correlation-ID")
-
-			if r.Method == http.MethodOptions {
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
 }
