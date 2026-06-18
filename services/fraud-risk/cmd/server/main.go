@@ -16,6 +16,8 @@ import (
 	"zoikonex/fraud-risk/internal/config"
 	grpcDelivery "zoikonex/fraud-risk/internal/delivery/grpc"
 	httpDelivery "zoikonex/fraud-risk/internal/delivery/http"
+	"zoikonex/fraud-risk/internal/delivery/kafka"
+	risksignalDomain "zoikonex/fraud-risk/internal/domain/risksignal"
 	pgstore "zoikonex/fraud-risk/internal/repository/postgres"
 	caseUC "zoikonex/fraud-risk/internal/usecase/fraudcase"
 	ruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
@@ -48,6 +50,16 @@ func main() {
 	}
 	logger.Info("postgres connected successfully")
 
+	// ─── AI Scorer Adapter ───────────────────────────────────────────────────
+	var aiScorer risksignalDomain.AIScorer
+	if cfg.AIScorerURL != "" {
+		aiScorer = httpDelivery.NewScorerClient(cfg.AIScorerURL, cfg.AIScorerTimeout)
+		logger.Info("AI Scorer initialized", slog.String("url", cfg.AIScorerURL))
+	} else {
+		aiScorer = risksignalDomain.NewNoOpScorer()
+		logger.Warn("AI Scorer bypassed: Using NoOpScorer (dev mode)")
+	}
+
 	// ─── Repositories ────────────────────────────────────────────────────────
 	txManager := pgstore.NewTxManager(pool)
 	caseRepo := pgstore.NewFraudCaseRepository(pool)
@@ -58,7 +70,31 @@ func main() {
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	caseUsecase := caseUC.NewFraudCaseUsecase(caseRepo, outboxRepo, txManager)
 	ruleUsecase := ruleUC.NewFraudRuleUsecase(ruleRepo, outboxRepo, txManager)
-	signalUsecase := signalUC.NewRiskSignalUsecase(signalRepo, outboxRepo, txManager)
+	signalUsecase := signalUC.NewRiskSignalUsecase(signalRepo, caseRepo, outboxRepo, txManager, aiScorer, cfg.AutoEscalationThreshold)
+
+	// ─── Infrastructure Workers (Kafka) ──────────────────────────────────────
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// 1. Transactional Outbox Poller
+	poller, err := kafka.NewOutboxPoller(logger, outboxRepo, cfg.KafkaBrokers, cfg.OutboxPollInterval, cfg.OutboxBatchSize)
+	if err != nil {
+		logger.Error("failed to initialize outbox poller", slog.Any("error", err))
+	} else {
+		go poller.Start(ctx)
+	}
+
+	// 2. Kafka Event Consumer
+	if len(cfg.KafkaBrokers) > 0 {
+		consumerHandler := kafka.NewConsumerGroupHandler(logger, signalUsecase)
+		err := kafka.StartConsumer(ctx, cfg.KafkaBrokers, cfg.KafkaGroupID, cfg.KafkaConsumerTopics, consumerHandler)
+		if err != nil {
+			logger.Error("failed to start Kafka consumer", slog.Any("error", err))
+		}
+	} else {
+		logger.Warn("Kafka brokers not configured: Consumer disabled (dev mode)")
+	}
+
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -88,10 +124,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-
+	// ─── Start + Wait ────────────────────────────────────────────────────────
 	go func() {
 		logger.Info(fmt.Sprintf("gRPC server listening on %s", cfg.GRPCAddr))
 		if err := grpcServer.Serve(lis); err != nil {
@@ -105,8 +138,8 @@ func main() {
 		}
 	}()
 
-	sig := <-quit
-	logger.Info("shutdown signal received", slog.String("signal", sig.String()))
+	<-ctx.Done()
+	logger.Info("shutdown signal received, stopping service")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
 	defer cancel()
