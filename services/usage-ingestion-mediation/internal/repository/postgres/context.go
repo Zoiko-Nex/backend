@@ -8,9 +8,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type ctxKey string
+type PostgresContextKey string
 
-const txKey ctxKey = "tx"
+const (
+	TenantIDKey      PostgresContextKey = "tenant_id"
+	BrandIDKey       PostgresContextKey = "brand_id"
+	CorrelationIDKey PostgresContextKey = "correlation_id"
+
+	txKey PostgresContextKey = "tx"
+)
 
 type Queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -23,4 +29,19 @@ func GetQueryer(ctx context.Context, pool *pgxpool.Pool) Queryer {
 		return tx
 	}
 	return pool
+}
+
+func GetTenantID(ctx context.Context) string {
+	v, _ := ctx.Value(TenantIDKey).(string)
+	return v
+}
+
+func GetBrandID(ctx context.Context) string {
+	v, _ := ctx.Value(BrandIDKey).(string)
+	return v
+}
+
+func GetCorrelationID(ctx context.Context) string {
+	v, _ := ctx.Value(CorrelationIDKey).(string)
+	return v
 }

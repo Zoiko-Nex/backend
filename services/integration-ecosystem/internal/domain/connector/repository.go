@@ -1,0 +1,50 @@
+package connector
+
+import (
+	"context"
+	"time"
+)
+
+// RetryPolicy configures backoff behaviour for failed outbound calls.
+type RetryPolicy struct {
+	MaxAttempts    int    `json:"max_attempts"`
+	BackoffSeconds int    `json:"backoff_seconds"`
+	BackoffType    string `json:"backoff_type"` // FIXED | EXPONENTIAL
+}
+
+// Connector is the aggregate root for the Connector Registry bounded context.
+// Credentials are NEVER stored here — only the path to the secret in HashiCorp Vault.
+type Connector struct {
+	ConnectorID            string       `json:"connector_id"`
+	TenantID               string       `json:"tenant_id"`
+	BrandID                string       `json:"brand_id"`
+	DataResidencyRegion    string       `json:"data_residency_region"`
+	ConnectorName          string       `json:"connector_name"`
+	ConnectorType          string       `json:"connector_type"`
+	ProviderName           string       `json:"provider_name"`
+	Status                 string       `json:"status"`
+	BaseURL                string       `json:"base_url,omitempty"`
+	APIVersion             string       `json:"api_version,omitempty"`
+	AuthType               string       `json:"auth_type"`
+	VaultCredentialPath    string       `json:"vault_credential_path"`
+	SandboxVaultPath       string       `json:"sandbox_vault_path,omitempty"`
+	RateLimitPerMinute     int          `json:"rate_limit_per_minute,omitempty"`
+	TimeoutMs              int          `json:"timeout_ms"`
+	RetryPolicy            *RetryPolicy `json:"retry_policy,omitempty"`
+	HealthCheckURL         string       `json:"health_check_url,omitempty"`
+	WebhookSecretVaultPath string       `json:"webhook_secret_vault_path,omitempty"`
+	ContractVersion        string       `json:"contract_version,omitempty"`
+	EvidenceID             string       `json:"evidence_id,omitempty"`
+	CorrelationID          string       `json:"correlation_id,omitempty"`
+	CreatedAt              time.Time    `json:"created_at"`
+	UpdatedAt              time.Time    `json:"updated_at"`
+	Version                int          `json:"version"`
+}
+
+// ConnectorRepository is the persistence contract for the Connector aggregate.
+type ConnectorRepository interface {
+	Create(ctx context.Context, c *Connector) error
+	GetByID(ctx context.Context, id string) (*Connector, error)
+	ListByTenant(ctx context.Context, tenantID, connectorType, status string) ([]Connector, error)
+	Update(ctx context.Context, c *Connector) error
+}

@@ -9,20 +9,28 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"zoikonex/usage-ingestion-mediation/internal/config"
 	ingestionUC "zoikonex/usage-ingestion-mediation/internal/usecase/ingestion"
 	ratingUC "zoikonex/usage-ingestion-mediation/internal/usecase/rating"
 	suspenseUC "zoikonex/usage-ingestion-mediation/internal/usecase/suspense"
 )
 
-type Server struct{ srv *http.Server }
+type Server struct {
+	server  *http.Server
+	logger  *slog.Logger
+	handler *Handler
+	cfg     config.Config
+}
 
 func NewServer(
-	addr string,
+	cfg config.Config,
 	logger *slog.Logger,
 	pool *pgxpool.Pool,
 	iUC ingestionUC.Usecase,
 	rUC ratingUC.Usecase,
 	sUC suspenseUC.Usecase,
+	verifier *JWTVerifier,
+	idempotency IdempotencyStore,
 ) *Server {
 	h := NewHandler(logger, iUC, rUC, sUC)
 
@@ -45,34 +53,50 @@ func NewServer(
 	mux.HandleFunc("POST /v1/usage/suspense/{id}/recycle", h.RecycleSuspense)
 	mux.HandleFunc("POST /v1/usage/suspense/{id}/write-off", h.WriteOffSuspense)
 
-	tenantChain := TenantContextMiddleware(RequireTenantID(mux))
+	// ── Middleware Chain ────────────────────────────────────────────────────────
+	// Tenant/brand come from the verified JWT (architecture rule: never a header).
+	// /health and /healthz stay public — auth + tenant guard are skipped for them.
+	authed := RequireTenantID(mux)
+	authed = AuthMiddleware(verifier)(authed)
 
-	root := http.NewServeMux()
-	root.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"status":"ok","service":"usage-ingestion-mediation"}`)
+	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "usage-ingestion-mediation"})
+		case "/healthz":
+			PingHandler(pool)(w, r)
+		default:
+			authed.ServeHTTP(w, r)
+		}
 	})
-	root.HandleFunc("GET /healthz", PingHandler(pool))
-	root.Handle("/", tenantChain)
 
-	chain := RecoveryMiddleware(logger)(
-		LoggingMiddleware(logger)(
-			CORSMiddleware(
-				CorrelationIDMiddleware(root),
-			),
-		),
-	)
+	root = CorrelationIDMiddleware(root)
+	root = IdempotencyMiddleware(idempotency)(root)
+	root = LoggingMiddleware(logger)(root)
+	root = CORSMiddleware(cfg.AllowedOrigins)(root)
+	root = RecoveryMiddleware(logger)(root)
+
+	srv := &http.Server{
+		Addr:         cfg.HTTPAddr,
+		Handler:      root,
+		ReadTimeout:  15 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
 
 	return &Server{
-		srv: &http.Server{
-			Addr:         addr,
-			Handler:      chain,
-			ReadTimeout:  15 * time.Second,
-			WriteTimeout: 30 * time.Second,
-			IdleTimeout:  60 * time.Second,
-		},
+		server:  srv,
+		logger:  logger,
+		handler: h,
+		cfg:     cfg,
 	}
 }
 
-func (s *Server) Start() error          { return s.srv.ListenAndServe() }
-func (s *Server) Shutdown(ctx context.Context) error { return s.srv.Shutdown(ctx) }
+func (s *Server) Start() error {
+	s.logger.Info(fmt.Sprintf("REST HTTP Gateway listening on %s", s.cfg.HTTPAddr))
+	return s.server.ListenAndServe()
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.server.Shutdown(ctx)
+}

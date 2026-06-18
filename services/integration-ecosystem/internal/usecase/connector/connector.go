@@ -1,0 +1,194 @@
+package connector
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"zoikonex/integration-ecosystem/internal/domain/connector"
+	"zoikonex/integration-ecosystem/internal/domain/outbox"
+	"zoikonex/integration-ecosystem/internal/repository/postgres"
+)
+
+// ConnectorUsecase orchestrates all connector lifecycle operations.
+type ConnectorUsecase interface {
+	RegisterConnector(ctx context.Context, req RegisterConnectorRequest) error
+	ActivateConnector(ctx context.Context, id string) error
+	SuspendConnector(ctx context.Context, id, reason string) error
+	RetireConnector(ctx context.Context, id string) error
+	GetConnector(ctx context.Context, id string) (*connector.Connector, error)
+	ListConnectors(ctx context.Context, tenantID, connType, status string) ([]connector.Connector, error)
+}
+
+// RegisterConnectorRequest carries the inputs for registering a new connector.
+type RegisterConnectorRequest struct {
+	ConnectorID         string
+	TenantID            string
+	BrandID             string
+	DataResidencyRegion string
+	ConnectorName       string
+	ConnectorType       string
+	ProviderName        string
+	AuthType            string
+	VaultCredentialPath string
+}
+
+type connectorUsecase struct {
+	repo       connector.ConnectorRepository
+	outboxRepo outbox.OutboxRepository
+	txManager  postgres.TxManager
+}
+
+func NewConnectorUsecase(
+	repo connector.ConnectorRepository,
+	outboxRepo outbox.OutboxRepository,
+	txManager postgres.TxManager,
+) ConnectorUsecase {
+	return &connectorUsecase{
+		repo:       repo,
+		outboxRepo: outboxRepo,
+		txManager:  txManager,
+	}
+}
+
+func (u *connectorUsecase) RegisterConnector(ctx context.Context, req RegisterConnectorRequest) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		c := &connector.Connector{}
+		event, err := c.Register(
+			req.ConnectorID, req.TenantID, req.BrandID,
+			req.DataResidencyRegion, req.ConnectorName,
+			req.ConnectorType, req.ProviderName,
+			req.AuthType, req.VaultCredentialPath,
+		)
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.Create(ctx, c); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		return u.outboxRepo.Create(ctx, &outbox.Outbox{
+			AggregateType: "Connector",
+			AggregateID:   c.ConnectorID,
+			EventType:     event.EventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+}
+
+func (u *connectorUsecase) ActivateConnector(ctx context.Context, id string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		c, err := u.repo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return errors.New("connector not found")
+		}
+
+		event, err := c.Activate()
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.Update(ctx, c); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		return u.outboxRepo.Create(ctx, &outbox.Outbox{
+			AggregateType: "Connector",
+			AggregateID:   c.ConnectorID,
+			EventType:     event.EventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+}
+
+func (u *connectorUsecase) SuspendConnector(ctx context.Context, id, reason string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		c, err := u.repo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return errors.New("connector not found")
+		}
+
+		event, err := c.Suspend(reason)
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.Update(ctx, c); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		return u.outboxRepo.Create(ctx, &outbox.Outbox{
+			AggregateType: "Connector",
+			AggregateID:   c.ConnectorID,
+			EventType:     event.EventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+}
+
+func (u *connectorUsecase) RetireConnector(ctx context.Context, id string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		c, err := u.repo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return errors.New("connector not found")
+		}
+
+		event, err := c.Retire()
+		if err != nil {
+			return err
+		}
+
+		if err := u.repo.Update(ctx, c); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		return u.outboxRepo.Create(ctx, &outbox.Outbox{
+			AggregateType: "Connector",
+			AggregateID:   c.ConnectorID,
+			EventType:     event.EventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+}
+
+func (u *connectorUsecase) GetConnector(ctx context.Context, id string) (*connector.Connector, error) {
+	return u.repo.GetByID(ctx, id)
+}
+
+func (u *connectorUsecase) ListConnectors(ctx context.Context, tenantID, connType, status string) ([]connector.Connector, error) {
+	return u.repo.ListByTenant(ctx, tenantID, connType, status)
+}

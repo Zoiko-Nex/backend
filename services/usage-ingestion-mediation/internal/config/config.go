@@ -1,26 +1,48 @@
 package config
 
 import (
-	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	DatabaseURL string
-	HTTPAddr    string
+	GRPCAddr        string
+	HTTPAddr        string
+	AllowedOrigins  []string
+	PostgresDSN     string
+	IdentityJWKSURL string
+
+	OutboxPollInterval      time.Duration
+	OutboxBatchSize         int
+	GracefulShutdownTimeout time.Duration
 }
 
-func Load() (*Config, error) {
+func Load() Config {
 	_ = godotenv.Load()
-	db := os.Getenv("DATABASE_URL")
-	if db == "" {
-		return nil, fmt.Errorf("DATABASE_URL is required")
+	// Accept POSTGRES_DSN or DATABASE_URL for backward compatibility with
+	// existing docker-compose configuration which uses DATABASE_URL.
+	dsn := envOrDefault("POSTGRES_DSN", envOrDefault("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"))
+
+	return Config{
+		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50068"),
+		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8088"),
+		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
+		PostgresDSN:    dsn,
+		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
+		// service can verify the RS256 JWTs it issues. Empty = dev fallback.
+		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
+		OutboxPollInterval:      5 * time.Second,
+		OutboxBatchSize:         100,
+		GracefulShutdownTimeout: 15 * time.Second,
 	}
-	addr := os.Getenv("HTTP_ADDR")
-	if addr == "" {
-		addr = ":8088"
+}
+
+func envOrDefault(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
 	}
-	return &Config{DatabaseURL: db, HTTPAddr: addr}, nil
+	return def
 }
