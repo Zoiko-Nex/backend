@@ -5,56 +5,51 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/IBM/sarama"
 	"zoikonex/fraud-risk/internal/domain/fraudcase"
 )
 
 // ─── Transactional Outbox Poller ───────────────────────────────────────────
 // Pattern: ZN-ADR-007 reliable event delivery via transactional outbox.
-// This worker polls the database for pending events and pushes them to Kafka.
+// This worker polls the database for pending events and publishes them to Kafka.
 
+// Producer defines the contract for publishing messages to Kafka.
+// Implement this interface using sarama, confluent-kafka-go, or franz-go.
+type Producer interface {
+	// Publish sends a message to the given topic with the given key and value.
+	Publish(ctx context.Context, topic string, key string, value []byte) error
+	Close() error
+}
+
+// OutboxPoller is a background worker that processes the outbox table.
 type OutboxPoller struct {
-	logger     *slog.Logger
-	repo       fraudcase.OutboxRepository
-	producer   sarama.SyncProducer
-	interval   time.Duration
-	batchSize  int
+	logger    *slog.Logger
+	repo      fraudcase.OutboxRepository
+	producer  Producer
+	interval  time.Duration
+	batchSize int
 }
 
 // NewOutboxPoller creates a background worker that processes the outbox table.
+// If producer is nil, events are marked as PROCESSED immediately (dev mode).
 func NewOutboxPoller(
 	logger *slog.Logger,
 	repo fraudcase.OutboxRepository,
-	brokers []string,
+	producer Producer,
 	interval time.Duration,
 	batchSize int,
-) (*OutboxPoller, error) {
-	var producer sarama.SyncProducer
-	if len(brokers) > 0 {
-		config := sarama.NewConfig()
-		config.Producer.Return.Successes = true
-		config.Producer.RequiredAcks = sarama.WaitForAll // High reliability
-		config.Producer.Retry.Max = 5
-
-		p, err := sarama.NewSyncProducer(brokers, config)
-		if err != nil {
-			return nil, err
-		}
-		producer = p
-	}
-
+) *OutboxPoller {
 	return &OutboxPoller{
 		logger:    logger,
 		repo:      repo,
 		producer:  producer,
 		interval:  interval,
 		batchSize: batchSize,
-	}, nil
+	}
 }
 
 // Start runs the polling loop until the context is canceled.
 func (p *OutboxPoller) Start(ctx context.Context) {
-	p.logger.Info("Outbox poller started", 
+	p.logger.Info("Outbox poller started",
 		slog.Duration("interval", p.interval),
 		slog.Int("batch_size", p.batchSize))
 
@@ -83,7 +78,7 @@ func (p *OutboxPoller) processBatch(ctx context.Context) {
 	}
 
 	for _, msg := range messages {
-		// If Kafka is disabled (dev mode), just mark as processed
+		// If Kafka producer is nil (dev mode), just mark as processed
 		if p.producer == nil {
 			_ = p.repo.MarkProcessed(ctx, msg.ID)
 			continue
@@ -91,23 +86,14 @@ func (p *OutboxPoller) processBatch(ctx context.Context) {
 
 		// ZN-ADR Event Rule: topic naming domain.entity.action.v1
 		// We use the EventType (already versioned from domain) as the topic.
-		topic := msg.EventType
-
-		kafkaMsg := &sarama.ProducerMessage{
-			Topic: topic,
-			Key:   sarama.StringEncoder(msg.AggregateID),
-			Value: sarama.StringEncoder(msg.PayloadJSON),
-		}
-
-		_, _, err := p.producer.SendMessage(kafkaMsg)
+		err := p.producer.Publish(ctx, msg.EventType, msg.AggregateID, []byte(msg.PayloadJSON))
 		if err != nil {
 			p.logger.Error("Failed to publish outbox event to Kafka",
 				slog.String("id", msg.ID),
 				slog.String("type", msg.EventType),
 				slog.Any("error", err),
 			)
-			// Increment retry count in DB (logic usually handled by a dedicated update method)
-			// For simplicity here, we leave it pending for the next poll
+			// Leave as pending for retry on next poll
 			continue
 		}
 

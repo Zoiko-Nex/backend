@@ -5,76 +5,56 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
-	"github.com/IBM/sarama"
 	"zoikonex/fraud-risk/internal/usecase/risksignal"
 )
 
-// ─── Kafka Consumer Group Handler ───────────────────────────────────────────
+// ─── Kafka Abstractions ─────────────────────────────────────────────────────
+// These interfaces decouple the consumer from any specific Kafka client library.
+// In production, implement these using sarama, confluent-kafka-go, or franz-go.
 
-// ConsumerGroupHandler implements sarama.ConsumerGroupHandler.
-type ConsumerGroupHandler struct {
+// Message represents a single consumed Kafka message.
+type Message struct {
+	Topic     string
+	Partition int32
+	Offset    int64
+	Key       []byte
+	Value     []byte
+}
+
+// Consumer defines the contract for consuming messages from Kafka topics.
+type Consumer interface {
+	// Subscribe begins consuming from the given topics in a consumer group.
+	// Messages are delivered to the handler function.
+	// Blocks until the context is canceled.
+	Subscribe(ctx context.Context, topics []string, handler func(ctx context.Context, msg Message) error) error
+	Close() error
+}
+
+// ─── Event Handler ──────────────────────────────────────────────────────────
+
+// EventHandler processes cross-domain Kafka events and triggers AI scoring.
+type EventHandler struct {
 	logger        *slog.Logger
 	signalUsecase risksignal.RiskSignalUsecase
-	ready         chan bool
 }
 
-// NewConsumerGroupHandler creates a new handler for Kafka event consumption.
-func NewConsumerGroupHandler(logger *slog.Logger, signalUsecase risksignal.RiskSignalUsecase) *ConsumerGroupHandler {
-	return &ConsumerGroupHandler{
+// NewEventHandler creates a new handler for Kafka event consumption.
+func NewEventHandler(logger *slog.Logger, signalUsecase risksignal.RiskSignalUsecase) *EventHandler {
+	return &EventHandler{
 		logger:        logger,
 		signalUsecase: signalUsecase,
-		ready:         make(chan bool),
 	}
 }
 
-// Setup is run at the beginning of a new session, before ConsumeClaim.
-func (h *ConsumerGroupHandler) Setup(sarama.ConsumerGroupSession) error {
-	close(h.ready)
-	return nil
-}
+// HandleMessage deserializes the ZoikoNex standard event envelope and triggers scoring.
+func (h *EventHandler) HandleMessage(ctx context.Context, msg Message) error {
+	h.logger.Debug("Kafka message received",
+		slog.String("topic", msg.Topic),
+		slog.Int64("offset", msg.Offset),
+	)
 
-// Cleanup is run at the end of a session, once all ConsumeClaim goroutines have exited.
-func (h *ConsumerGroupHandler) Cleanup(sarama.ConsumerGroupSession) error {
-	return nil
-}
-
-// ConsumeClaim must start a consumer loop of ConsumerGroupClaim's Messages().
-func (h *ConsumerGroupHandler) ConsumeClaim(session sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
-	for {
-		select {
-		case msg, ok := <-claim.Messages():
-			if !ok {
-				return nil
-			}
-
-			h.logger.Debug("Kafka message received",
-				slog.String("topic", msg.Topic),
-				slog.Int64("offset", msg.Offset),
-			)
-
-			if err := h.handleMessage(session.Context(), msg); err != nil {
-				h.logger.Error("Failed to handle Kafka message",
-					slog.String("topic", msg.Topic),
-					slog.Int64("offset", msg.Offset),
-					slog.Any("error", err),
-				)
-				// ZN-ADR Event Rule: Idempotent consumers keep moving.
-				// In production, we'd send to DLQ here.
-			}
-
-			session.MarkMessage(msg, "")
-
-		case <-session.Context().Done():
-			return nil
-		}
-	}
-}
-
-// handleMessage deserializes the ZoikoNex standard event envelope and triggers scoring.
-func (h *ConsumerGroupHandler) handleMessage(ctx context.Context, msg *sarama.ConsumerMessage) error {
 	// Standard ZoikoNex V2.3 Event Envelope
 	var envelope struct {
 		EventName     string          `json:"event_name"`
@@ -102,42 +82,41 @@ func (h *ConsumerGroupHandler) handleMessage(ctx context.Context, msg *sarama.Co
 		string(envelope.Payload),
 	)
 
+	if err != nil {
+		h.logger.Error("Failed to score event",
+			slog.String("event", envelope.EventName),
+			slog.String("tenant", envelope.TenantID),
+			slog.Any("error", err),
+		)
+	}
+
 	return err
 }
 
-// ─── Consumer Lifecycle ──────────────────────────────────────────────────────
+// ─── Consumer Lifecycle ─────────────────────────────────────────────────────
 
-// StartConsumer starts a sarama ConsumerGroup in a background goroutine.
-func StartConsumer(ctx context.Context, brokers []string, groupID string, topics []string, handler *ConsumerGroupHandler) error {
-	config := sarama.NewConfig()
-	config.Version = sarama.V3_6_0_0 // Use latest stable version
-	config.Consumer.Offsets.Initial = sarama.OffsetOldest
-	config.Consumer.Return.Errors = true
-
-	client, err := sarama.NewConsumerGroup(brokers, groupID, config)
-	if err != nil {
-		return fmt.Errorf("failed to create consumer group: %w", err)
+// StartConsumer starts the Kafka consumer with the given handler.
+// If no Consumer implementation is provided, logging a warning and returning nil
+// allows the service to start without Kafka (dev mode).
+func StartConsumer(ctx context.Context, consumer Consumer, topics []string, handler *EventHandler, logger *slog.Logger) error {
+	if consumer == nil {
+		logger.Warn("Kafka consumer is nil, skipping startup (dev mode)")
+		return nil
 	}
 
 	go func() {
-		defer func() { _ = client.Close() }()
 		for {
-			// This method will block until the session is over
-			if err := client.Consume(ctx, topics, handler); err != nil {
-				handler.logger.Error("Kafka consumer error", slog.Any("error", err))
+			if err := consumer.Subscribe(ctx, topics, handler.HandleMessage); err != nil {
+				logger.Error("Kafka consumer error", slog.Any("error", err))
 				time.Sleep(5 * time.Second) // Backoff
 			}
 			if ctx.Err() != nil {
+				_ = consumer.Close()
 				return
 			}
-			handler.ready = make(chan bool)
 		}
 	}()
 
-	<-handler.ready // Await setup
-	handler.logger.Info("Kafka consumer started", 
-		slog.Any("topics", topics), 
-		slog.String("group", groupID))
-	
+	logger.Info("Kafka consumer started", slog.Any("topics", topics))
 	return nil
 }

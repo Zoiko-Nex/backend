@@ -77,23 +77,21 @@ func main() {
 	defer stop()
 
 	// 1. Transactional Outbox Poller
-	poller, err := kafka.NewOutboxPoller(logger, outboxRepo, cfg.KafkaBrokers, cfg.OutboxPollInterval, cfg.OutboxBatchSize)
-	if err != nil {
-		logger.Error("failed to initialize outbox poller", slog.Any("error", err))
-	} else {
-		go poller.Start(ctx)
-	}
+	// Producer is nil in dev mode — events are marked processed immediately.
+	// In production, inject a concrete Producer backed by sarama/confluent-kafka-go.
+	var kafkaProducer kafka.Producer // nil = dev mode
+	poller := kafka.NewOutboxPoller(logger, outboxRepo, kafkaProducer, cfg.OutboxPollInterval, cfg.OutboxBatchSize)
+	go poller.Start(ctx)
 
 	// 2. Kafka Event Consumer
-	if len(cfg.KafkaBrokers) > 0 {
-		consumerHandler := kafka.NewConsumerGroupHandler(logger, signalUsecase)
-		err := kafka.StartConsumer(ctx, cfg.KafkaBrokers, cfg.KafkaGroupID, cfg.KafkaConsumerTopics, consumerHandler)
-		if err != nil {
-			logger.Error("failed to start Kafka consumer", slog.Any("error", err))
-		}
-	} else {
-		logger.Warn("Kafka brokers not configured: Consumer disabled (dev mode)")
+	// Consumer is nil in dev mode — StartConsumer handles nil gracefully.
+	// In production, inject a concrete Consumer backed by sarama/confluent-kafka-go.
+	eventHandler := kafka.NewEventHandler(logger, signalUsecase)
+	var kafkaConsumer kafka.Consumer // nil = dev mode
+	if err := kafka.StartConsumer(ctx, kafkaConsumer, cfg.KafkaConsumerTopics, eventHandler, logger); err != nil {
+		logger.Error("failed to start Kafka consumer", slog.Any("error", err))
 	}
+
 
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
