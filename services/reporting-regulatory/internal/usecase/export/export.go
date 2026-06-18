@@ -14,7 +14,7 @@ import (
 type Usecase interface {
 	CreateExport(ctx context.Context, req CreateExportRequest) (*export.RegulatoryExport, error)
 	GetExport(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error)
-	ListExports(ctx context.Context, tenantID, exportType, status string, limit, offset int) ([]*export.RegulatoryExport, error)
+	ListExports(ctx context.Context, tenantID, exportType, status, region string, limit, offset int) ([]*export.RegulatoryExport, error)
 	MarkReady(ctx context.Context, tenantID, exportID, storageRef, signingKeyID, signature, evidenceID, policyVersionID string) (*export.RegulatoryExport, error)
 	Submit(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error)
 	Acknowledge(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error)
@@ -80,11 +80,11 @@ func (u *exportUsecase) GetExport(ctx context.Context, tenantID, exportID string
 	return u.repo.GetByID(ctx, tenantID, exportID)
 }
 
-func (u *exportUsecase) ListExports(ctx context.Context, tenantID, exportType, status string, limit, offset int) ([]*export.RegulatoryExport, error) {
+func (u *exportUsecase) ListExports(ctx context.Context, tenantID, exportType, status, region string, limit, offset int) ([]*export.RegulatoryExport, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	return u.repo.List(ctx, tenantID, exportType, status, limit, offset)
+	return u.repo.List(ctx, tenantID, exportType, status, region, limit, offset)
 }
 
 func (u *exportUsecase) MarkReady(ctx context.Context, tenantID, exportID, storageRef, signingKeyID, signature, evidenceID, policyVersionID string) (*export.RegulatoryExport, error) {

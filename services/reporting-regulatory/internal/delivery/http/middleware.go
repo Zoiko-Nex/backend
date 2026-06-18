@@ -185,10 +185,7 @@ func IdempotencyMiddleware(store IdempotencyStore) func(http.Handler) http.Handl
 				return
 			}
 			if exists {
-				writeJSON(w, http.StatusConflict, map[string]string{
-					"code":    "IDEMPOTENCY_KEY_USED",
-					"message": "request with this idempotency key has already been processed",
-				})
+				writeError(w, r, http.StatusConflict, "IDEMPOTENCY_KEY_USED", "request with this idempotency key has already been processed", false)
 				return
 			}
 			if err := store.Set(r.Context(), key, 24*time.Hour); err != nil {

@@ -99,12 +99,24 @@ func main() {
 					logger.Error("outbox relay: get pending failed", slog.String("error", err.Error()))
 					continue
 				}
+				const maxRetries = 5
 				for _, msg := range pending {
 					logger.Info("outbox relay: publishing event",
 						slog.String("id", msg.ID),
 						slog.String("event_type", msg.EventType),
 					)
-					// TODO: publish to Kafka when producer is wired
+					// TODO: publish to Kafka when producer is wired (ADR-010: never publish directly from handler)
+					publishErr := error(nil)
+					if publishErr != nil {
+						// Increment retry_count; set status=FAILED after maxRetries (ADR-010 §2)
+						if err := outboxRepository.MarkFailed(outboxCtx, msg.ID, publishErr.Error(), maxRetries); err != nil {
+							logger.Error("outbox relay: mark failed error",
+								slog.String("id", msg.ID),
+								slog.String("error", err.Error()),
+							)
+						}
+						continue
+					}
 					if err := outboxRepository.MarkProcessed(outboxCtx, msg.ID); err != nil {
 						logger.Error("outbox relay: mark processed failed",
 							slog.String("id", msg.ID),

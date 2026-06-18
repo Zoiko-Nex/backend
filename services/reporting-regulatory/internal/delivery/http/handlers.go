@@ -69,10 +69,11 @@ func (h *HTTPHandler) ListExports(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
 	exportType := r.URL.Query().Get("export_type")
 	status := r.URL.Query().Get("status")
+	region := r.URL.Query().Get("region")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
 
-	exports, err := h.exportUC.ListExports(r.Context(), tenantID, exportType, status, limit, offset)
+	exports, err := h.exportUC.ListExports(r.Context(), tenantID, exportType, status, region, limit, offset)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, "LIST_FAILED", err.Error(), true)
 		return

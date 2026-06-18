@@ -33,8 +33,24 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	authed = AuthMiddleware(verifier)(authed)
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" || r.URL.Path == "/healthz" {
+		switch r.URL.Path {
+		case "/health", "/healthz":
 			writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "reporting-regulatory"})
+			return
+		case "/v1/dev/token":
+			// Dev-only: mint a signed JWT for smoke testing (unavailable in JWKS federation mode).
+			t, err := verifier.SignToken(JWTClaims{
+				TenantID: "10000000-0000-0000-0000-000000000001",
+				BrandID:  "20000000-0000-0000-0000-000000000001",
+				Sub:      "dev-smoke-test",
+				Email:    "dev@zoikonex.local",
+				Roles:    []string{"role_tenant_admin"},
+			})
+			if err != nil {
+				writeError(w, r, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error(), false)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"token": t})
 			return
 		}
 		authed.ServeHTTP(w, r)

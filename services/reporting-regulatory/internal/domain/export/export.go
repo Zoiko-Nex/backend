@@ -93,7 +93,7 @@ func (e *RegulatoryExport) Create(
 	e.CreatedAt = now
 	e.UpdatedAt = now
 	e.Version = 1
-	return &ExportEvent{ExportID: id, TenantID: tenantID, EventType: "ExportCreated", OccuredAt: now}, nil
+	return &ExportEvent{ExportID: id, TenantID: tenantID, EventType: "reporting.export.created.v1", OccuredAt: now}, nil
 }
 
 // MarkReady transitions a GENERATING export to READY and records the storage ref.
@@ -110,7 +110,7 @@ func (e *RegulatoryExport) MarkReady(storageRef, signingKeyID, signature, eviden
 	e.PolicyVersionID = policyVersionID
 	e.UpdatedAt = now
 	e.Version++
-	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "ExportReady", OccuredAt: now}, nil
+	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "reporting.export.ready.v1", OccuredAt: now}, nil
 }
 
 // Submit marks a READY export as submitted to the regulatory body.
@@ -123,7 +123,7 @@ func (e *RegulatoryExport) Submit() (*ExportEvent, error) {
 	e.SubmittedAt = &now
 	e.UpdatedAt = now
 	e.Version++
-	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "ExportSubmitted", OccuredAt: now}, nil
+	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "reporting.export.submitted.v1", OccuredAt: now}, nil
 }
 
 // Acknowledge marks a SUBMITTED export as acknowledged by the regulatory body.
@@ -135,7 +135,7 @@ func (e *RegulatoryExport) Acknowledge() (*ExportEvent, error) {
 	e.Status = StatusAcknowledged
 	e.UpdatedAt = now
 	e.Version++
-	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "ExportAcknowledged", OccuredAt: now}, nil
+	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "reporting.export.acknowledged.v1", OccuredAt: now}, nil
 }
 
 // Fail marks an export as FAILED at any non-terminal state.
@@ -147,5 +147,5 @@ func (e *RegulatoryExport) Fail() (*ExportEvent, error) {
 	e.Status = StatusFailed
 	e.UpdatedAt = now
 	e.Version++
-	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "ExportFailed", OccuredAt: now}, nil
+	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "reporting.export.failed.v1", OccuredAt: now}, nil
 }

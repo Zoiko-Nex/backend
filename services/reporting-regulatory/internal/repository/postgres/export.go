@@ -61,7 +61,7 @@ func (r *ExportRepository) GetByID(ctx context.Context, tenantID, exportID strin
 	return e, err
 }
 
-func (r *ExportRepository) List(ctx context.Context, tenantID, exportType, status string, limit, offset int) ([]*export.RegulatoryExport, error) {
+func (r *ExportRepository) List(ctx context.Context, tenantID, exportType, status, region string, limit, offset int) ([]*export.RegulatoryExport, error) {
 	query := `SELECT ` + exportColumns + ` FROM reporting.regulatory_exports WHERE tenant_id=$1::uuid`
 	args := []any{tenantID}
 	i := 2
@@ -73,6 +73,12 @@ func (r *ExportRepository) List(ctx context.Context, tenantID, exportType, statu
 	if status != "" {
 		query += fmt.Sprintf(" AND status=$%d", i)
 		args = append(args, status)
+		i++
+	}
+	// ADR-007: filter by data_residency_region when supplied to prevent cross-region data leakage
+	if region != "" {
+		query += fmt.Sprintf(" AND data_residency_region=$%d", i)
+		args = append(args, region)
 		i++
 	}
 	query += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", i, i+1)
