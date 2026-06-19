@@ -39,6 +39,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler)
 		_, _ = w.Write([]byte(`{"status":"healthy","service":"rating-charging"}`))
 	})))
 
+	// ─── Development ──────────────────────────────────────────────────────────
+	mux.Handle("POST /dev/token", logging(http.HandlerFunc(handler.GenerateDevToken)))
+
 	// ─── API Routes ───────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/balance-accounts", tenantChain(http.HandlerFunc(handler.CreateBalanceAccount)))
 	mux.Handle("POST /v1/prepaid/reserve", tenantChain(http.HandlerFunc(handler.ReservePrepaid)))
@@ -92,8 +95,16 @@ func RequireTenantID(next http.Handler) http.Handler {
 		if tenantID == "" {
 			tenantID = r.Header.Get("x-tenant-id")
 		}
+		// Fallback for dev-tokens: "Bearer dev-token-for-UUID"
 		if tenantID == "" {
-			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Missing mandatory X-Tenant-ID header.")
+			auth := r.Header.Get("Authorization")
+			if strings.HasPrefix(auth, "Bearer dev-token-for-") {
+				tenantID = strings.TrimPrefix(auth, "Bearer dev-token-for-")
+			}
+		}
+
+		if tenantID == "" {
+			writeError(w, http.StatusUnauthorized, "MISSING_TENANT", "X-Tenant-ID header or Bearer dev-token is required.")
 			return
 		}
 		ctx := context.WithValue(r.Context(), "tenant_id", tenantID)

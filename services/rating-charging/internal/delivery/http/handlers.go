@@ -191,3 +191,23 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 		"retryable": false,
 	})
 }
+
+// GenerateDevToken handles POST /dev/token for local development and smoke testing.
+func (h *HTTPHandler) GenerateDevToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TenantID string   `json:"tenant_id"`
+		BrandID  string   `json:"brand_id"`
+		Scopes   []string `json:"scopes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+	if req.TenantID == "" {
+		req.TenantID = "00000000-0000-0000-0000-000000000001"
+	}
+	// This token is a mock for local dev use only.
+	writeJSON(w, http.StatusOK, map[string]string{
+		"token": "dev-token-for-" + req.TenantID,
+	})
+}

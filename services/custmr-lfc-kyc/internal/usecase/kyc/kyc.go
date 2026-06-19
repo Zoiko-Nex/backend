@@ -3,6 +3,7 @@ package kyc
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	domkyc "zoikonex/custmr-lfc-kyc/internal/domain/kyc"
@@ -76,6 +77,7 @@ func (u *kycUsecase) OpenCase(ctx context.Context, customerID, tenantID, brandID
 		})
 	})
 	if err != nil {
+		slog.Error("OpenCase failed", "error", err, "customer_id", customerID, "tenant_id", tenantID)
 		return nil, err
 	}
 	return &c, nil
