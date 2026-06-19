@@ -1,0 +1,383 @@
+openapi: "3.0.3"
+info:
+  title: ZoikoNex Integration Ecosystem API
+  version: "1.0.0"
+  description: |
+    Domain 18 — Integration Ecosystem. Owns the **connector registry** (external
+    provider adapters: tax, payment, mobile money, eSIM RSP, KYC, carriers, CRM,
+    ERP, analytics), their lifecycle, and the **dead-letter queue (DLQ)** for
+    failed external deliveries.
+
+    **Domain ownership**: This service owns connector definitions and integration
+    job/DLQ state. It does NOT own core business truth from external systems —
+    that belongs to the consuming domains. Provider credentials are stored in
+    **Vault**; this service persists only the `vault_credential_path`, never a
+    secret.
+
+    **Auth**: All `/v1` endpoints require an RS256 JWT issued by Identity &
+    Tenancy (`Authorization: Bearer <token>`). Tenant/brand are derived from the
+    JWT claims — never from a header or body. `/health` and `/swagger*` are public.
+
+    **Idempotency**: Mutating requests may carry an `Idempotency-Key` header; a
+    replayed key returns `409`.
+
+    **Connector lifecycle**
+    ```
+    DRAFT → ACTIVE → SUSPENDED → RETIRED
+              ↑__________│  (reactivate)
+    ```
+
+    **DLQ record lifecycle**
+    ```
+    PENDING → REPROCESSED
+            ↘ WRITTEN_OFF
+    ```
+
+    **Port**: HTTP `:8097` · gRPC `:50067`
+
+servers:
+  - url: http://localhost:8097
+    description: Local development
+
+tags:
+  - name: Connectors
+    description: External provider connector registry & lifecycle
+  - name: DLQ
+    description: Dead-letter queue for failed external deliveries
+
+security:
+  - BearerAuth: []
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      security: []
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: healthy }
+                  service: { type: string, example: integration-ecosystem }
+
+  # ── Connectors ──────────────────────────────────────────────────────────────
+  /v1/connectors:
+    post:
+      summary: Register a connector (starts in DRAFT)
+      operationId: registerConnector
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/XCorrelationID" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterConnectorRequest" }
+      responses:
+        "201":
+          description: Connector registered
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connector_id: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "422": { $ref: "#/components/responses/BusinessError" }
+    get:
+      summary: List connectors for the tenant
+      operationId: listConnectors
+      tags: [Connectors]
+      parameters:
+        - name: connector_type
+          in: query
+          schema: { $ref: "#/components/schemas/ConnectorType" }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/ConnectorStatus" }
+      responses:
+        "200":
+          description: Connector list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connectors:
+                    type: array
+                    items: { $ref: "#/components/schemas/Connector" }
+
+  /v1/connectors/{id}:
+    get:
+      summary: Get a connector by ID
+      operationId: getConnector
+      tags: [Connectors]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Connector
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connector" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/connectors/{id}/activate:
+    post:
+      summary: Activate a connector (DRAFT|SUSPENDED → ACTIVE)
+      operationId: activateConnector
+      tags: [Connectors]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Connector activated
+          content:
+            application/json:
+              schema: { type: object, properties: { status: { type: string, example: ACTIVE } } }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/connectors/{id}/suspend:
+    post:
+      summary: Suspend a connector (ACTIVE → SUSPENDED)
+      operationId: suspendConnector
+      tags: [Connectors]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { reason: { type: string } }
+      responses:
+        "200":
+          description: Connector suspended
+          content:
+            application/json:
+              schema: { type: object, properties: { status: { type: string, example: SUSPENDED } } }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/connectors/{id}/retire:
+    post:
+      summary: Retire a connector (SUSPENDED → RETIRED, terminal)
+      operationId: retireConnector
+      tags: [Connectors]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Connector retired
+          content:
+            application/json:
+              schema: { type: object, properties: { status: { type: string, example: RETIRED } } }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  # ── DLQ ───────────────────────────────────────────────────────────────────────
+  /v1/dlq:
+    post:
+      summary: Enqueue a failed delivery into the DLQ
+      operationId: enqueueDLQ
+      tags: [DLQ]
+      parameters:
+        - { $ref: "#/components/parameters/XCorrelationID" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EnqueueDLQRequest" }
+      responses:
+        "201":
+          description: DLQ record created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dlq_id: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "422": { $ref: "#/components/responses/BusinessError" }
+    get:
+      summary: List pending DLQ records for the tenant
+      operationId: listDLQ
+      tags: [DLQ]
+      responses:
+        "200":
+          description: DLQ record list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  records:
+                    type: array
+                    items: { $ref: "#/components/schemas/DLQRecord" }
+
+  /v1/dlq/{id}:
+    get:
+      summary: Get a DLQ record by ID
+      operationId: getDLQRecord
+      tags: [DLQ]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: DLQ record
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DLQRecord" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/dlq/{id}/reprocess:
+    post:
+      summary: Reprocess a DLQ record (PENDING → REPROCESSED)
+      operationId: reprocessDLQ
+      tags: [DLQ]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Record reprocessed
+          content:
+            application/json:
+              schema: { type: object, properties: { status: { type: string, example: REPROCESSED } } }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/dlq/{id}/write-off:
+    post:
+      summary: Write off a DLQ record (PENDING → WRITTEN_OFF)
+      operationId: writeOffDLQ
+      tags: [DLQ]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Record written off
+          content:
+            application/json:
+              schema: { type: object, properties: { status: { type: string, example: WRITTEN_OFF } } }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+components:
+  parameters:
+    PathID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    XCorrelationID:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Replay-safe key for mutating requests; a reused key returns 409.
+      schema: { type: string }
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InvalidInput:
+      description: Request body validation failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    BusinessError:
+      description: Business rule or lifecycle transition violation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        code: { type: string, example: VALIDATION_ERROR }
+        message: { type: string, example: invalid connector state transition }
+        correlation_id: { type: string, format: uuid }
+        retryable: { type: boolean, example: false }
+
+    ConnectorType:
+      type: string
+      enum: [TAX_PROVIDER, PAYMENT_GATEWAY, MOBILE_MONEY, ILD_CARRIER, ESIM_RSP, KYC_VENDOR, ROAMING_CLEARING, DEVICE_PROTECTION, CRM, ERP, ANALYTICS]
+
+    ConnectorStatus:
+      type: string
+      enum: [DRAFT, ACTIVE, SUSPENDED, RETIRED]
+
+    AuthType:
+      type: string
+      enum: [OAUTH2_CLIENT_CREDENTIALS, API_KEY, MTLS, HMAC]
+
+    RegisterConnectorRequest:
+      type: object
+      required: [connector_name, connector_type, provider_name, auth_type, vault_credential_path]
+      properties:
+        connector_id: { type: string, format: uuid, description: "Auto-generated if omitted" }
+        brand_id: { type: string, format: uuid }
+        data_residency_region: { type: string, example: us-east-1 }
+        connector_name: { type: string, example: Stripe Payment Gateway }
+        connector_type: { $ref: "#/components/schemas/ConnectorType" }
+        provider_name: { type: string, example: stripe.com }
+        auth_type: { $ref: "#/components/schemas/AuthType" }
+        vault_credential_path:
+          type: string
+          example: secret/integration/stripe/api-key
+          description: Vault path to the credential — NEVER a plaintext secret.
+
+    Connector:
+      type: object
+      properties:
+        ConnectorID: { type: string, format: uuid }
+        TenantID: { type: string, format: uuid }
+        BrandID: { type: string, format: uuid }
+        ConnectorName: { type: string }
+        ConnectorType: { $ref: "#/components/schemas/ConnectorType" }
+        ProviderName: { type: string }
+        Status: { $ref: "#/components/schemas/ConnectorStatus" }
+        AuthType: { $ref: "#/components/schemas/AuthType" }
+        VaultCredentialPath: { type: string }
+        TimeoutMs: { type: integer }
+        Version: { type: integer }
+        CreatedAt: { type: string, format: date-time }
+        UpdatedAt: { type: string, format: date-time }
+
+    EnqueueDLQRequest:
+      type: object
+      required: [connector_id, event_type, payload_json, failure_reason]
+      properties:
+        dlq_id: { type: string, format: uuid, description: "Auto-generated if omitted" }
+        connector_id: { type: string, format: uuid }
+        data_residency_region: { type: string }
+        event_type: { type: string, example: PaymentWebhookReceived }
+        payload_json: { type: string, description: "Opaque JSON string of the failed payload" }
+        failure_reason: { type: string, example: "downstream timeout after 3 retries" }
+
+    DLQRecord:
+      type: object
+      properties:
+        DLQID: { type: string, format: uuid }
+        ConnectorID: { type: string, format: uuid }
+        TenantID: { type: string, format: uuid }
+        EventType: { type: string }
+        PayloadJSON: { type: string }
+        FailureReason: { type: string }
+        RetryCount: { type: integer }
+        Status:
+          type: string
+          enum: [PENDING, REPROCESSED, WRITTEN_OFF]
+        CreatedAt: { type: string, format: date-time }
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT issued by the Identity & Tenancy service
