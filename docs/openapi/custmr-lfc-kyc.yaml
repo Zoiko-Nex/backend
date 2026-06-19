@@ -32,10 +32,10 @@ info:
              ↘ REJECTED
     ```
 
-    **Port**: HTTP `:8084` · gRPC `:50055`
+    **Port**: HTTP `:8091` · gRPC `:50059`
 
 servers:
-  - url: http://localhost:8084
+  - url: http://localhost:8091
     description: Local development
 
 tags:
