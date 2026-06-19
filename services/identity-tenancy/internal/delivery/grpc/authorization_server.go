@@ -11,11 +11,15 @@ import (
 )
 
 type authorizationServer struct {
-	usecase authorizationUsecase.AuthorizationUsecase
+	usecase       authorizationUsecase.AuthorizationUsecase
+	policyHMACKey []byte
 }
 
-func NewAuthorizationServer(usecase authorizationUsecase.AuthorizationUsecase) pb.AuthorizationAdminServiceServer {
-	return &authorizationServer{usecase: usecase}
+// NewAuthorizationServer creates a new gRPC authorization admin server.
+// policyHMACKey is the HMAC-SHA256 secret used to sign access policy fingerprints.
+// It must be injected from the service config (POLICY_HMAC_KEY env var); never hardcoded.
+func NewAuthorizationServer(usecase authorizationUsecase.AuthorizationUsecase, policyHMACKey []byte) pb.AuthorizationAdminServiceServer {
+	return &authorizationServer{usecase: usecase, policyHMACKey: policyHMACKey}
 }
 
 type accessEvaluatorServer struct {
@@ -62,8 +66,7 @@ func (s *authorizationServer) MapAccessPolicy(ctx context.Context, req *pb.MapPo
 		})
 	}
 
-	hmacKey := []byte("secret-symmetric-hmac-key")
-	err = s.usecase.CreatePolicy(ctx, policyID, info.TenantID, "Policy-"+req.SubjectId, req.SubjectType, req.SubjectId, rules, hmacKey)
+	err = s.usecase.CreatePolicy(ctx, policyID, info.TenantID, "Policy-"+req.SubjectId, req.SubjectType, req.SubjectId, rules, s.policyHMACKey)
 	if err != nil {
 		return nil, err
 	}

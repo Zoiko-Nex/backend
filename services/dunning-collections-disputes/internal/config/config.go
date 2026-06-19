@@ -4,18 +4,22 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	HTTPAddr        string
-	DatabaseURL     string
-	RedisURL        string
-	IdentityJWKSURL string
-	AllowedOrigins  []string
-	LogLevel        string
-	ServiceName     string
+	HTTPAddr           string
+	DatabaseURL        string
+	RedisURL           string
+	IdentityJWKSURL    string
+	AllowedOrigins     []string
+	LogLevel           string
+	ServiceName        string
+	KafkaBrokers       []string
+	OutboxPollInterval time.Duration
+	OutboxBatchSize    int
 }
 
 func Load() (*Config, error) {
@@ -23,7 +27,11 @@ func Load() (*Config, error) {
 
 	db := os.Getenv("DATABASE_URL")
 	if db == "" {
-		return nil, fmt.Errorf("DATABASE_URL is required")
+		// Try POSTGRES_DSN as fallback
+		db = os.Getenv("POSTGRES_DSN")
+		if db == "" {
+			return nil, fmt.Errorf("DATABASE_URL or POSTGRES_DSN is required")
+		}
 	}
 
 	addr := os.Getenv("HTTP_ADDR")
@@ -31,14 +39,29 @@ func Load() (*Config, error) {
 		addr = ":8095"
 	}
 
+	brokersVal := os.Getenv("KAFKA_BROKERS")
+	var brokers []string
+	if brokersVal != "" {
+		brokers = strings.Split(brokersVal, ",")
+	}
+
+	pollIntervalVal := getEnv("KAFKA_OUTBOX_POLL_INTERVAL", "5s")
+	pollInterval, err := time.ParseDuration(pollIntervalVal)
+	if err != nil {
+		pollInterval = 5 * time.Second
+	}
+
 	return &Config{
-		HTTPAddr:        addr,
-		DatabaseURL:     db,
-		RedisURL:        os.Getenv("REDIS_URL"),
-		IdentityJWKSURL: os.Getenv("IDENTITY_JWKS_URL"),
-		AllowedOrigins:  strings.Split(getEnv("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		LogLevel:        getEnv("LOG_LEVEL", "info"),
-		ServiceName:     getEnv("SERVICE_NAME", "dunning-collections-disputes"),
+		HTTPAddr:           addr,
+		DatabaseURL:        db,
+		RedisURL:           os.Getenv("REDIS_URL"),
+		IdentityJWKSURL:    os.Getenv("IDENTITY_JWKS_URL"),
+		AllowedOrigins:     strings.Split(getEnv("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
+		LogLevel:           getEnv("LOG_LEVEL", "info"),
+		ServiceName:        getEnv("SERVICE_NAME", "dunning-collections-disputes"),
+		KafkaBrokers:       brokers,
+		OutboxPollInterval: pollInterval,
+		OutboxBatchSize:    100,
 	}, nil
 }
 

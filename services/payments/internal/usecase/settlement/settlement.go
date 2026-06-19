@@ -14,6 +14,8 @@ import (
 	paymentDomain "zoikonex/payments/internal/domain/payment"
 	domain "zoikonex/payments/internal/domain/settlement"
 	pgstore "zoikonex/payments/internal/repository/postgres"
+
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 )
 
 type RecordInput struct {
@@ -47,14 +49,16 @@ type settlementUsecase struct {
 	paymentRepo    paymentDomain.Repository
 	outbox         outbox.Repository
 	txManager      pgstore.TxManager
+	evidence       evidenceclient.Client
 }
 
-func NewSettlementUsecase(settlementRepo domain.Repository, paymentRepo paymentDomain.Repository, outboxRepo outbox.Repository, txManager pgstore.TxManager) SettlementUsecase {
+func NewSettlementUsecase(settlementRepo domain.Repository, paymentRepo paymentDomain.Repository, outboxRepo outbox.Repository, txManager pgstore.TxManager, evidence evidenceclient.Client) SettlementUsecase {
 	return &settlementUsecase{
 		settlementRepo: settlementRepo,
 		paymentRepo:    paymentRepo,
 		outbox:         outboxRepo,
 		txManager:      txManager,
+		evidence:       evidence,
 	}
 }
 
@@ -113,7 +117,19 @@ func (uc *settlementUsecase) RecordSettlement(ctx context.Context, tenantID stri
 	if err != nil {
 		return nil, err
 	}
-	s.EvidenceID = generateEvidenceRef()
+	evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
+		TenantID:            s.TenantID,
+		AggregateType:       "Settlement",
+		AggregateID:         s.ID,
+		ProducerService:     "payments",
+		OccurredAt:          time.Now().UTC(),
+		DataResidencyRegion: s.DataResidencyRegion,
+		Payload:             s,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("payments: settlement append evidence failed: %w", err)
+	}
+	s.EvidenceID = evResp.EvidenceID
 
 	from := pi.Status
 	if err := pi.Settle(s.NetAmountMinor, currency, fx, s.SettledAt); err != nil {

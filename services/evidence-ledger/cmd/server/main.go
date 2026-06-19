@@ -45,7 +45,14 @@ func main() {
 	// ─── Repositories & Signer ───────────────────────────────────────────────────
 	repo := pgrepo.NewEvidenceRepository(pool)
 	txm := pgrepo.NewTxManager(pool)
-	signer := evidence.NewHMACSigner(cfg.SigningHMACKey)
+
+	// RSA-PSS signer: loads from PEM key file in production;
+	// falls back to ephemeral key in dev (logged as warning).
+	signer, err := evidence.NewRSASigner(cfg.EvidenceSigningKeyPath)
+	if err != nil {
+		logger.Error("evidence RSA signer init failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 
 	// ─── Use Cases ────────────────────────────────────────────────────────────────
 	appendUC := usecase.NewAppendUseCase(repo, signer, txm)

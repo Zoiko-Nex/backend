@@ -12,6 +12,7 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
 	delivery "github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http"
 	pgrepo "github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 )
 
@@ -42,8 +43,18 @@ func main() {
 	repo := pgrepo.NewInvoiceRepository(pool)
 	txManager := pgrepo.NewTxManager(pool)
 
+	// ─── Tax Jurisdiction REST Client ─────────────────────────────────────────
+	var taxClient tax.Client
+	if cfg.TaxJurisdictionURL != "" {
+		taxClient = tax.NewHTTPClient(cfg.TaxJurisdictionURL)
+		logger.Info("tax jurisdiction HTTP client initialized", slog.String("url", cfg.TaxJurisdictionURL))
+	} else {
+		taxClient = tax.NewNoOpClient()
+		logger.Warn("TAX_JURISDICTION_URL not set — using NoOpClient (dev fallback)")
+	}
+
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	usecase := billing.NewBillingUsecase(repo, txManager)
+	usecase := billing.NewBillingUsecase(repo, txManager, taxClient)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	verifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)

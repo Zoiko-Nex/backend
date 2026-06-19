@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -19,8 +18,10 @@ import (
 	grpcDelivery "zoikonex/reporting-regulatory/internal/delivery/grpc"
 	httpDelivery "zoikonex/reporting-regulatory/internal/delivery/http"
 	pgstore "zoikonex/reporting-regulatory/internal/repository/postgres"
-	exportRepo "zoikonex/reporting-regulatory/internal/repository/postgres"
 	exportUC "zoikonex/reporting-regulatory/internal/usecase/export"
+
+	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
+	"zoikonex/reporting-regulatory/internal/domain/outbox"
 )
 
 func main() {
@@ -53,7 +54,7 @@ func main() {
 
 	// ─── Repositories ─────────────────────────────────────────────────────────
 	txManager       := pgstore.NewTxManager(pool)
-	exportRepository := exportRepo.NewExportRepository(pool)
+	exportRepository := pgstore.NewExportRepository(pool)
 	outboxRepository := pgstore.NewOutboxRepository(pool)
 	idempotencyRepo  := pgstore.NewIdempotencyRepository(pool)
 
@@ -82,51 +83,14 @@ func main() {
 	_ = grpcServer
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
+	relayAdapter := &outboxRelayAdapter{repo: outboxRepository}
+	relay := outboxrelay.New(relayAdapter, cfg.KafkaBrokers, nil, logger)
+	relay.SetPollInterval(cfg.OutboxPollInterval)
+	relay.SetBatchSize(cfg.OutboxBatchSize)
+
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
-	go func() {
-		logger.Info("outbox relay started", slog.Duration("poll_interval", cfg.OutboxPollInterval))
-		ticker := time.NewTicker(cfg.OutboxPollInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-outboxCtx.Done():
-				logger.Info("outbox relay stopped")
-				return
-			case <-ticker.C:
-				pending, err := outboxRepository.GetPending(outboxCtx, cfg.OutboxBatchSize)
-				if err != nil {
-					logger.Error("outbox relay: get pending failed", slog.String("error", err.Error()))
-					continue
-				}
-				const maxRetries = 5
-				for _, msg := range pending {
-					logger.Info("outbox relay: publishing event",
-						slog.String("id", msg.ID),
-						slog.String("event_type", msg.EventType),
-					)
-					// TODO: publish to Kafka when producer is wired (ADR-010: never publish directly from handler)
-					publishErr := error(nil)
-					if publishErr != nil {
-						// Increment retry_count; set status=FAILED after maxRetries (ADR-010 §2)
-						if err := outboxRepository.MarkFailed(outboxCtx, msg.ID, publishErr.Error(), maxRetries); err != nil {
-							logger.Error("outbox relay: mark failed error",
-								slog.String("id", msg.ID),
-								slog.String("error", err.Error()),
-							)
-						}
-						continue
-					}
-					if err := outboxRepository.MarkProcessed(outboxCtx, msg.ID); err != nil {
-						logger.Error("outbox relay: mark processed failed",
-							slog.String("id", msg.ID),
-							slog.String("error", err.Error()),
-						)
-					}
-				}
-			}
-		}
-	}()
+	go relay.Start(outboxCtx)
 
 	// ─── Net Listener ─────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
@@ -164,4 +128,36 @@ func main() {
 
 	grpcServer.GracefulStop()
 	logger.Info("gRPC server stopped gracefully")
+}
+
+// outboxRelayAdapter adapts the service's outbox repository to the platform outbox relay.
+type outboxRelayAdapter struct {
+	repo outbox.Repository
+}
+
+func (a *outboxRelayAdapter) GetPending(ctx context.Context, limit int) ([]outboxrelay.OutboxMessage, error) {
+	msgs, err := a.repo.GetPending(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]outboxrelay.OutboxMessage, len(msgs))
+	for i, m := range msgs {
+		res[i] = outboxrelay.OutboxMessage{
+			ID:            m.ID,
+			AggregateType: m.AggregateType,
+			AggregateID:   m.AggregateID,
+			EventType:     m.EventType,
+			PayloadJSON:   m.Payload,
+		}
+	}
+	return res, nil
+}
+
+func (a *outboxRelayAdapter) MarkProcessed(ctx context.Context, id string) error {
+	return a.repo.MarkProcessed(ctx, id)
+}
+
+func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason string) error {
+	// Map to reporting's signature which includes maxRetries (using a default of 5)
+	return a.repo.MarkFailed(ctx, id, reason, 5)
 }

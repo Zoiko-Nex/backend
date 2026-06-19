@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 )
 
 type BillingUsecase interface {
@@ -34,12 +35,14 @@ type BillingUsecase interface {
 type billingUsecase struct {
 	repo      postgres.InvoiceRepository
 	txManager postgres.TxManager
+	taxClient tax.Client
 }
 
-func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager) BillingUsecase {
+func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager, taxClient tax.Client) BillingUsecase {
 	return &billingUsecase{
 		repo:      repo,
 		txManager: txManager,
+		taxClient: taxClient,
 	}
 }
 
@@ -95,10 +98,35 @@ func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, p
 			return err
 		}
 
+		// Determine tax dynamically via the tax-jurisdiction service if available
+		var taxDecisionID string
+		if u.taxClient != nil {
+			taxReq := &tax.DecisionRequest{
+				AggregateType:           "Invoice",
+				AggregateID:             invoiceID,
+				JurisdictionCode:        inv.JurisdictionCode,
+				TaxCategory:             "TELECOM_USAGE",
+				UsageType:               usageType,
+				TaxableAmountMinorUnits: lineAmount,
+				CurrencyCode:            inv.CurrencyCode,
+				CustomerID:              inv.CustomerID,
+			}
+			taxResp, err := u.taxClient.DetermineTax(ctx, taxReq)
+			if err == nil && taxResp != nil {
+				taxAmount = taxResp.TaxAmountMinorUnits
+				taxDecisionID = taxResp.TaxDecisionID
+				totalAmount = lineAmount + taxAmount
+			}
+		}
+
 		// Calculate new totals
 		newSubtotal := inv.SubtotalMinorUnits + lineAmount
 		newTax := inv.TaxAmountMinorUnits + taxAmount
 		newTotal := inv.TotalMinorUnits + totalAmount
+
+		if taxDecisionID != "" {
+			inv.TaxDecisionID = taxDecisionID
+		}
 
 		event, err := inv.SetAmounts(newSubtotal, newTax, newTotal, inv.CurrencyCode, inv.RoundingPolicyID, inv.TaxDecisionID, "causation-add-line", "system")
 		if err != nil {

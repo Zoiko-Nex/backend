@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -21,6 +20,9 @@ import (
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+
+	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
+	"zoikonex/integration-ecosystem/internal/domain/outbox"
 )
 
 func main() {
@@ -93,40 +95,14 @@ func main() {
 	_ = grpcServer
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
+	relayAdapter := &outboxRelayAdapter{repo: outboxRepo, pool: pool}
+	relay := outboxrelay.New(relayAdapter, cfg.KafkaBrokers, nil, logger)
+	relay.SetPollInterval(cfg.OutboxPollInterval)
+	relay.SetBatchSize(cfg.OutboxBatchSize)
+
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
-	go func() {
-		logger.Info("outbox relay started", slog.Duration("poll_interval", cfg.OutboxPollInterval))
-		ticker := time.NewTicker(cfg.OutboxPollInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-outboxCtx.Done():
-				logger.Info("outbox relay stopped")
-				return
-			case <-ticker.C:
-				pending, err := outboxRepo.GetPending(outboxCtx, cfg.OutboxBatchSize)
-				if err != nil {
-					logger.Error("outbox relay: get pending failed", slog.String("error", err.Error()))
-					continue
-				}
-				for _, msg := range pending {
-					logger.Info("outbox relay: publishing event",
-						slog.String("id", msg.ID),
-						slog.String("event_type", msg.EventType),
-						slog.String("aggregate_type", msg.AggregateType),
-					)
-					// TODO: publish to Kafka when Kafka producer is wired
-					if err := outboxRepo.MarkProcessed(outboxCtx, msg.ID); err != nil {
-						logger.Error("outbox relay: mark processed failed",
-							slog.String("id", msg.ID),
-							slog.String("error", err.Error()),
-						)
-					}
-				}
-			}
-		}
-	}()
+	go relay.Start(outboxCtx)
 
 	// ─── Net Listener ─────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
@@ -167,4 +143,37 @@ func main() {
 
 	grpcServer.GracefulStop()
 	logger.Info("gRPC server stopped gracefully")
+}
+
+// outboxRelayAdapter adapts the service's outbox repository to the platform outbox relay.
+type outboxRelayAdapter struct {
+	repo outbox.OutboxRepository
+	pool *pgxpool.Pool
+}
+
+func (a *outboxRelayAdapter) GetPending(ctx context.Context, limit int) ([]outboxrelay.OutboxMessage, error) {
+	msgs, err := a.repo.GetPending(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]outboxrelay.OutboxMessage, len(msgs))
+	for i, m := range msgs {
+		res[i] = outboxrelay.OutboxMessage{
+			ID:            m.ID,
+			AggregateType: m.AggregateType,
+			AggregateID:   m.AggregateID,
+			EventType:     m.EventType,
+			PayloadJSON:   []byte(m.PayloadJSON),
+		}
+	}
+	return res, nil
+}
+
+func (a *outboxRelayAdapter) MarkProcessed(ctx context.Context, id string) error {
+	return a.repo.MarkProcessed(ctx, id)
+}
+
+func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason string) error {
+	_, err := a.pool.Exec(ctx, `UPDATE integration.outbox SET status = 'FAILED' WHERE id = $1::uuid`, id)
+	return err
 }
