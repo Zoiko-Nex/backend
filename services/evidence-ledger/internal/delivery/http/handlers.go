@@ -121,7 +121,7 @@ func (h *HTTPHandler) GetByAggregate(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"records": records, "count": len(records)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": records, "count": len(records)})
 }
 
 // GET /v1/evidence/{id}/verify — cryptographic verification of a single record.
@@ -137,11 +137,16 @@ func (h *HTTPHandler) VerifySingle(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, r, err)
 		return
 	}
+	if out == nil {
+		writeErrorFull(w, r, http.StatusNotFound, "NOT_FOUND", "evidence record not found", false)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 // GET /v1/evidence/verify-range?from=1&to=100 — verify a contiguous chain range.
 func (h *HTTPHandler) VerifyChainRange(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantID(r.Context())
 	fromStr := r.URL.Query().Get("from")
 	toStr := r.URL.Query().Get("to")
 	fromSeq, err := strconv.ParseInt(fromStr, 10, 64)
@@ -154,7 +159,7 @@ func (h *HTTPHandler) VerifyChainRange(w http.ResponseWriter, r *http.Request) {
 		writeErrorFull(w, r, http.StatusBadRequest, "INVALID_INPUT", "valid 'to' query parameter required (integer >= from)", false)
 		return
 	}
-	out, err := h.verifyUsecase.VerifyChainRange(r.Context(), fromSeq, toSeq)
+	out, err := h.verifyUsecase.VerifyChainRange(r.Context(), tenantID, fromSeq, toSeq)
 	if err != nil {
 		h.handleDomainError(w, r, err)
 		return

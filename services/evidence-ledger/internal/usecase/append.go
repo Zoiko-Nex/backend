@@ -9,6 +9,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -161,67 +162,114 @@ func (uc *VerifyUseCase) VerifySingle(ctx context.Context, tenantID, evidenceID 
 	if err != nil {
 		return nil, fmt.Errorf("evidence.VerifyUseCase.VerifySingle: %w", err)
 	}
+	if r == nil {
+		return nil, nil // not found — caller handles 404
+	}
 
 	out := &VerifyOutput{
 		EvidenceID:    r.EvidenceID,
 		ChainSequence: r.ChainSequence,
 	}
 
+	logResult := "VALID"
+	logDetail := ""
+
 	if err := r.Verify(uc.signer); err != nil {
 		out.Valid = false
 		out.FailureReason = err.Error()
 		switch {
-		case err == evidence.ErrPayloadTampered:
+		case errors.Is(err, evidence.ErrPayloadTampered):
 			out.HashValid = false
 			out.SignatureValid = false
-		case err == evidence.ErrSignatureInvalid:
+			logResult = "TAMPERED"
+		case errors.Is(err, evidence.ErrSignatureInvalid):
 			out.HashValid = true
 			out.SignatureValid = false
+			logResult = "SIGNATURE_INVALID"
 		}
-		return out, nil
+		logDetail = err.Error()
+	} else {
+		out.Valid = true
+		out.HashValid = true
+		out.ChainValid = true
+		out.SignatureValid = true
 	}
 
-	out.Valid = true
-	out.HashValid = true
-	out.ChainValid = true
-	out.SignatureValid = true
+	_ = uc.repo.LogVerification(ctx, &evidence.VerificationLogEntry{
+		EvidenceID:        r.EvidenceID,
+		TenantID:          tenantID,
+		VerifiedByService: "evidence-ledger/http",
+		VerificationType:  "SINGLE",
+		Result:            logResult,
+		ChainFromSeq:      r.ChainSequence,
+		ChainToSeq:        r.ChainSequence,
+		Detail:            logDetail,
+	})
+
 	return out, nil
 }
 
-// VerifyChainRange verifies a contiguous range of records.
-func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, fromSeq, toSeq int64) (*VerifyOutput, error) {
-	records, err := uc.repo.GetChainRange(ctx, fromSeq, toSeq)
+// VerifyChainRange verifies a contiguous range of records scoped to the tenant.
+func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, tenantID string, fromSeq, toSeq int64) (*VerifyOutput, error) {
+	records, err := uc.repo.GetChainRange(ctx, tenantID, fromSeq, toSeq)
 	if err != nil {
 		return nil, fmt.Errorf("evidence.VerifyUseCase.VerifyChainRange: %w", err)
 	}
 
 	out := &VerifyOutput{ChainValid: true, HashValid: true, SignatureValid: true}
+	logResult := "VALID"
+	logDetail := ""
 
 	// Check chain continuity.
 	if err := evidence.VerifyChain(records); err != nil {
 		out.ChainValid = false
 		out.Valid = false
 		out.FailureReason = err.Error()
-		return out, nil
-	}
-	out.ChainValid = true
-
-	// Check each record's hash and signature.
-	for _, r := range records {
-		if err := r.Verify(uc.signer); err != nil {
-			out.Valid = false
-			out.EvidenceID = r.EvidenceID
-			out.ChainSequence = r.ChainSequence
-			out.FailureReason = fmt.Sprintf("record seq=%d: %v", r.ChainSequence, err)
-			return out, nil
+		logResult = "CHAIN_BREAK"
+		logDetail = err.Error()
+	} else {
+		out.ChainValid = true
+		// Check each record's hash and signature.
+		for _, r := range records {
+			if err := r.Verify(uc.signer); err != nil {
+				out.Valid = false
+				out.EvidenceID = r.EvidenceID
+				out.ChainSequence = r.ChainSequence
+				out.FailureReason = fmt.Sprintf("record seq=%d: %v", r.ChainSequence, err)
+				if errors.Is(err, evidence.ErrPayloadTampered) {
+					logResult = "TAMPERED"
+				} else {
+					logResult = "SIGNATURE_INVALID"
+				}
+				logDetail = out.FailureReason
+				break
+			}
 		}
 	}
 
-	out.Valid = true
-	if len(records) > 0 {
-		last := records[len(records)-1]
-		out.EvidenceID = last.EvidenceID
-		out.ChainSequence = last.ChainSequence
+	if out.Valid || (out.ChainValid && out.HashValid) {
+		out.Valid = true
+		if len(records) > 0 {
+			last := records[len(records)-1]
+			out.EvidenceID = last.EvidenceID
+			out.ChainSequence = last.ChainSequence
+		}
 	}
+
+	evID := ""
+	if len(records) > 0 {
+		evID = records[0].EvidenceID
+	}
+	_ = uc.repo.LogVerification(ctx, &evidence.VerificationLogEntry{
+		EvidenceID:        evID,
+		TenantID:          tenantID,
+		VerifiedByService: "evidence-ledger/http",
+		VerificationType:  "CHAIN_RANGE",
+		Result:            logResult,
+		ChainFromSeq:      fromSeq,
+		ChainToSeq:        toSeq,
+		Detail:            logDetail,
+	})
+
 	return out, nil
 }

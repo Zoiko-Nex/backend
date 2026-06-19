@@ -163,6 +163,7 @@ func (s *evidenceServer) Verify(ctx context.Context, req *pb.VerifyRequest) (*pb
 		return nil, status.Error(codes.NotFound, "evidence record not found")
 	}
 
+
 	return &pb.VerifyResponse{
 		EvidenceID:     out.EvidenceID,
 		ChainSequence:  out.ChainSequence,
