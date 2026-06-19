@@ -532,8 +532,10 @@ services:
     environment:
       DATABASE_URL: "postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable"
       HTTP_ADDR:    :8094
+      GRPC_ADDR:    :50064
     ports:
-      - "8094:8094"
+      - "8094:8094"   # HTTP REST Gateway
+      - "50064:50064" # gRPC
     depends_on:
       postgres:
         condition: service_healthy

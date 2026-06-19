@@ -27,8 +27,8 @@ func Load() Config {
 	dsn := envOrDefault("POSTGRES_DSN", envOrDefault("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"))
 
 	return Config{
-		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50068"),
-		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8088"),
+		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50064"),
+		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8094"),
 		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		PostgresDSN:    dsn,
 		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
