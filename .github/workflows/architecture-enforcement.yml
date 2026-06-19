@@ -65,7 +65,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version: "1.25.0"
           cache: true
 
       - name: Build all services
@@ -75,6 +75,16 @@ jobs:
             if [ -f "$service/go.mod" ]; then
               echo "Building $service..."
               (cd "$service" && go build ./...)
+            fi
+          done
+
+      - name: Vet all services
+        run: |
+          set -e
+          for service in services/*/; do
+            if [ -f "$service/go.mod" ]; then
+              echo "Vetting $service..."
+              (cd "$service" && go vet ./...)
             fi
           done
 
