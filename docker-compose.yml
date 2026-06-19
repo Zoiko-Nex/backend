@@ -282,7 +282,7 @@ services:
       - ./services/billing-invoice/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=billing_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -299,9 +299,10 @@ services:
     container_name: zoikonex-billing-invoice
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:       :8092
-      GRPC_ADDR:       :50058
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:         :8092
+      GRPC_ADDR:         :50058
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
       - "8092:8092"
       - "50058:50058"

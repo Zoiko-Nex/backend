@@ -39,9 +39,20 @@ type InvoiceRepository interface {
 	CreateInvoice(ctx context.Context, inv *billing.Invoice) error
 	UpdateInvoice(ctx context.Context, inv *billing.Invoice) error
 	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error)
+	ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error)
 
 	CreateInvoiceLineItem(ctx context.Context, item *InvoiceLineItem) error
 	GetInvoiceLineItems(ctx context.Context, invoiceID string) ([]*InvoiceLineItem, error)
+
+	CreateBillCycle(ctx context.Context, c *billing.BillCycle) error
+	UpdateBillCycle(ctx context.Context, c *billing.BillCycle) error
+	GetBillCycle(ctx context.Context, tenantID, billCycleID string) (*billing.BillCycle, error)
+	ListBillCycles(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.BillCycle, error)
+
+	CreateCreditNote(ctx context.Context, n *billing.CreditNote) error
+	ListCreditNotesByInvoice(ctx context.Context, tenantID, invoiceID string) ([]*billing.CreditNote, error)
+	CreateDebitNote(ctx context.Context, n *billing.DebitNote) error
+	ListDebitNotesByInvoice(ctx context.Context, tenantID, invoiceID string) ([]*billing.DebitNote, error)
 
 	CreateOutbox(ctx context.Context, aggregateType, aggregateID, eventType, payloadJSON, tenantID, brandID string) error
 }
@@ -118,22 +129,23 @@ func (r *invoiceRepository) UpdateInvoice(ctx context.Context, inv *billing.Invo
 	return nil
 }
 
-func (r *invoiceRepository) GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error) {
-	queryer := GetQueryer(ctx, r.pool)
-	row := queryer.QueryRow(ctx, `
-		SELECT
-			invoice_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
-			bill_cycle_id, account_id, customer_id, invoice_number, status,
-			subtotal_minor_units, tax_amount_minor_units, total_minor_units, currency_code, rounding_policy_id,
-			fx_rate_id, fx_rate_source, fx_rate_timestamp, fx_base_currency, fx_target_currency, fx_rate_value,
-			invoice_language_code, invoice_locale_code, template_version_id, legal_text_version_id,
-			tax_decision_id, issue_date, due_date, issued_at,
-			immutable_after_status, policy_version_id, workflow_id, approval_id, ledger_entry_id, evidence_id,
-			correlation_id, causation_id, trace_id, version, created_by, updated_by, created_at, updated_at
-		FROM billing.invoices
-		WHERE tenant_id = $1 AND invoice_id = $2
-	`, tenantID, invoiceID)
+const invoiceSelectColumns = `
+	invoice_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
+	bill_cycle_id, account_id, customer_id, invoice_number, status,
+	subtotal_minor_units, tax_amount_minor_units, total_minor_units, currency_code, rounding_policy_id,
+	fx_rate_id, fx_rate_source, fx_rate_timestamp, fx_base_currency, fx_target_currency, fx_rate_value,
+	invoice_language_code, invoice_locale_code, template_version_id, legal_text_version_id,
+	tax_decision_id, issue_date, due_date, issued_at,
+	immutable_after_status, policy_version_id, workflow_id, approval_id, ledger_entry_id, evidence_id,
+	correlation_id, causation_id, trace_id, version, created_by, updated_by, created_at, updated_at`
 
+// rowScanner is satisfied by both pgx.Row and pgx.Rows, letting GetInvoice and
+// ListInvoices share one column-mapping routine.
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 	var inv billing.Invoice
 	var bCycleID, fxRateID, fxRateSource, fxBase, fxTarget, fxValue sql.NullString
 	var tVersion, lVersion, taxDecID sql.NullString
@@ -150,10 +162,7 @@ func (r *invoiceRepository) GetInvoice(ctx context.Context, tenantID, invoiceID 
 		&inv.CorrelationID, &inv.CausationID, &inv.TraceID, &inv.Version, &inv.CreatedBy, &inv.UpdatedBy, &inv.CreatedAt, &inv.UpdatedAt,
 	)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) || err.Error() == "no rows in result set" {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("postgres.GetInvoice: %w", err)
+		return nil, err
 	}
 
 	inv.BillCycleID = bCycleID.String
@@ -166,8 +175,48 @@ func (r *invoiceRepository) GetInvoice(ctx context.Context, tenantID, invoiceID 
 	inv.TemplateVersionID = tVersion.String
 	inv.LegalTextVersionID = lVersion.String
 	inv.TaxDecisionID = taxDecID.String
-
 	return &inv, nil
+}
+
+func (r *invoiceRepository) GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error) {
+	queryer := GetQueryer(ctx, r.pool)
+	row := queryer.QueryRow(ctx, `SELECT `+invoiceSelectColumns+`
+		FROM billing.invoices
+		WHERE tenant_id = $1 AND invoice_id = $2
+	`, tenantID, invoiceID)
+
+	inv, err := scanInvoice(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || err.Error() == "no rows in result set" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("postgres.GetInvoice: %w", err)
+	}
+	return inv, nil
+}
+
+func (r *invoiceRepository) ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error) {
+	queryer := GetQueryer(ctx, r.pool)
+	rows, err := queryer.Query(ctx, `SELECT `+invoiceSelectColumns+`
+		FROM billing.invoices
+		WHERE tenant_id = $1 AND ($2 = '' OR account_id = $2::uuid)
+		ORDER BY created_at DESC
+		LIMIT $3 OFFSET $4
+	`, tenantID, accountID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("postgres.ListInvoices: %w", err)
+	}
+	defer rows.Close()
+
+	var invoices []*billing.Invoice
+	for rows.Next() {
+		inv, err := scanInvoice(rows)
+		if err != nil {
+			return nil, fmt.Errorf("postgres.ListInvoices scan: %w", err)
+		}
+		invoices = append(invoices, inv)
+	}
+	return invoices, rows.Err()
 }
 
 func (r *invoiceRepository) CreateInvoiceLineItem(ctx context.Context, item *InvoiceLineItem) error {
