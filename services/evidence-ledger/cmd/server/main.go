@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-
 	"log/slog"
 	"os"
 	"os/signal"
@@ -10,11 +9,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
-	"github.com/zoiko/zoikonex/services/evidence-ledger/internal/config"
-	delivery "github.com/zoiko/zoikonex/services/evidence-ledger/internal/delivery/http"
-	"github.com/zoiko/zoikonex/services/evidence-ledger/internal/domain/evidence"
-	pgrepo "github.com/zoiko/zoikonex/services/evidence-ledger/internal/repository/postgres"
-	"github.com/zoiko/zoikonex/services/evidence-ledger/internal/usecase"
+	"zoikonex/evidence-ledger/internal/config"
+	delivery "zoikonex/evidence-ledger/internal/delivery/http"
+	"zoikonex/evidence-ledger/internal/domain/evidence"
+	pgrepo "zoikonex/evidence-ledger/internal/repository/postgres"
+	"zoikonex/evidence-ledger/internal/usecase"
 )
 
 func main() {
@@ -24,41 +23,51 @@ func main() {
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
-	logger.Info("starting evidence ledger service", slog.String("http_addr", cfg.HTTPAddr))
+	logger.Info("starting evidence-ledger service", slog.String("http_addr", cfg.HTTPAddr))
 
-	// ─── PostgreSQL ──────────────────────────────────────────────────────────
+	// ─── PostgreSQL ──────────────────────────────────────────────────────────────
 	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
 	if err != nil {
-		logger.Error("failed to create postgres pool", slog.String("error", err.Error()))
+		logger.Error("postgres pool create failed", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
 	defer pool.Close()
-
 	if err := pool.Ping(context.Background()); err != nil {
 		logger.Error("postgres ping failed", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
-	logger.Info("postgres connected successfully")
+	logger.Info("postgres connected")
 
-	// ─── Repositories & Signer ────────────────────────────────────────────────
+	// ─── Repositories & Signer ───────────────────────────────────────────────────
 	repo := pgrepo.NewEvidenceRepository(pool)
+	txm := pgrepo.NewTxManager(pool)
 	signer := evidence.NewHMACSigner(cfg.SigningHMACKey)
 
-	// ─── Use Cases ───────────────────────────────────────────────────────────
-	appendUC := usecase.NewAppendUseCase(repo, signer)
+	// ─── Use Cases ────────────────────────────────────────────────────────────────
+	appendUC := usecase.NewAppendUseCase(repo, signer, txm)
 	verifyUC := usecase.NewVerifyUseCase(repo, signer)
 
-	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
-	handler := delivery.NewHTTPHandler(logger, appendUC, verifyUC)
-	server := delivery.NewHTTPServer(cfg, logger, handler)
+	// ─── JWT Verifier (dev mode if no IDENTITY_JWKS_URL) ─────────────────────────
+	jwtVerifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("JWT verifier init failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	if cfg.IdentityJWKSURL == "" {
+		logger.Warn("IDENTITY_JWKS_URL not set — running in dev mode with auto-generated RSA key")
+	}
 
-	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
+	// ─── HTTP REST Gateway ────────────────────────────────────────────────────────
+	handler := delivery.NewHTTPHandler(logger, appendUC, verifyUC, repo)
+	server := delivery.NewHTTPServer(cfg, logger, handler, jwtVerifier)
+
+	// ─── Start + Graceful Shutdown ────────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
 		if err := server.Start(); err != nil {
-			logger.Error("HTTP server terminated unexpectedly", slog.String("error", err.Error()))
+			logger.Error("HTTP server error", slog.String("error", err.Error()))
 		}
 	}()
 
@@ -69,7 +78,7 @@ func main() {
 	defer cancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		logger.Error("HTTP server shutdown failed", slog.String("error", err.Error()))
+		logger.Error("HTTP server shutdown error", slog.String("error", err.Error()))
 	}
-	logger.Info("evidence-ledger service stopped gracefully")
+	logger.Info("evidence-ledger stopped gracefully")
 }

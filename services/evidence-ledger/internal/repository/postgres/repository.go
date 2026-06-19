@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/zoiko/zoikonex/services/evidence-ledger/internal/domain/evidence"
+	"zoikonex/evidence-ledger/internal/domain/evidence"
 )
 
 type evidenceRepository struct {

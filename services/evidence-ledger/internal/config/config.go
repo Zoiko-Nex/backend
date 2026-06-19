@@ -12,6 +12,7 @@ type Config struct {
 	AllowedOrigins          []string
 	PostgresDSN             string
 	SigningHMACKey          string
+	IdentityJWKSURL         string
 	GracefulShutdownTimeout time.Duration
 }
 
@@ -22,6 +23,7 @@ func Load() Config {
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable"),
 		SigningHMACKey:          envOrDefault("SIGNING_HMAC_KEY", "dev-evidence-key-change-me-to-something-long"),
+		IdentityJWKSURL:         os.Getenv("IDENTITY_JWKS_URL"),
 		GracefulShutdownTimeout: 15 * time.Second,
 	}
 }

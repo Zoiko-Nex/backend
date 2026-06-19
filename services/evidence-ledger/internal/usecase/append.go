@@ -13,20 +13,25 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zoiko/zoikonex/services/evidence-ledger/internal/domain/evidence"
-	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
+	"zoikonex/evidence-ledger/internal/domain/evidence"
 )
+
+// TxManager wraps operations in a single Serializable transaction.
+type TxManager interface {
+	WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error
+}
 
 // AppendUseCase appends a new evidence record to the chain.
 // Called by the evidence-ledger gRPC handler on behalf of producing services.
 type AppendUseCase struct {
 	repo   evidence.Repository
 	signer evidence.Signer
+	txm    TxManager
 }
 
 // NewAppendUseCase creates a new AppendUseCase.
-func NewAppendUseCase(repo evidence.Repository, signer evidence.Signer) *AppendUseCase {
-	return &AppendUseCase{repo: repo, signer: signer}
+func NewAppendUseCase(repo evidence.Repository, signer evidence.Signer, txm TxManager) *AppendUseCase {
+	return &AppendUseCase{repo: repo, signer: signer, txm: txm}
 }
 
 // AppendInput is the input DTO for the Append use case.
@@ -41,6 +46,8 @@ type AppendInput struct {
 	JurisdictionCode    string
 	DataResidencyRegion string
 	PolicyVersionID     string
+	CorrelationID       string
+	CausationID         string
 	Payload             interface{}
 }
 
@@ -61,59 +68,67 @@ type AppendOutput struct {
 //
 // This entire operation must execute atomically — the repository implementation
 // wraps steps 1 and 3 in a single serialisable database transaction.
+// Execute appends a new immutable record to the evidence chain.
+//
+// Steps 1 and 3 run inside a single Serializable transaction so that
+// concurrent appends cannot produce a sequence gap or hash-chain break.
 func (uc *AppendUseCase) Execute(ctx context.Context, in *AppendInput) (*AppendOutput, error) {
-	correlationID, _ := contextkeys.CorrelationID(ctx)
-	causationID, _ := contextkeys.CausationID(ctx)
+	var out AppendOutput
+	err := uc.txm.WithinTransaction(ctx, func(txCtx context.Context) error {
+		// 1. Get chain position inside the serialisable tx.
+		latestHash, _, err := uc.repo.LatestPayloadHash(txCtx)
+		if err != nil {
+			return fmt.Errorf("read chain position: %w", err)
+		}
 
-	// 1. Get chain position (serialisable read — blocks concurrent appends).
-	latestHash, chainSeq, err := uc.repo.LatestPayloadHash(ctx)
+		nextSeq, err := uc.repo.NextSequence(txCtx)
+		if err != nil {
+			return fmt.Errorf("next sequence: %w", err)
+		}
+
+		// Note: PostgreSQL sequences are non-transactional (nextval is not rolled back
+		// on tx abort), so gaps between chainSeq+1 and nextSeq are normal. Chain
+		// integrity is enforced by the previous_hash link, not the sequence counter.
+
+		previousHash := latestHash
+		if nextSeq == 1 {
+			previousHash = evidence.GenesisHash
+		}
+
+		// 2. Build and sign the domain record (outside tx — KMS call can be slow).
+		id := uuid.NewString()
+		r, err := evidence.Append(
+			id, in.TenantID, in.BrandID,
+			nextSeq,
+			in.AggregateType, in.AggregateID, in.ProducerService, in.EventID,
+			in.OccurredAt,
+			in.JurisdictionCode, in.DataResidencyRegion, in.CorrelationID, in.CausationID, in.PolicyVersionID,
+			in.Payload,
+			previousHash,
+			uc.signer,
+			"evidence-ledger/append",
+		)
+		if err != nil {
+			return fmt.Errorf("domain.Append: %w", err)
+		}
+
+		// 3. Persist atomically (DB trigger blocks UPDATE/DELETE).
+		if err := uc.repo.Append(txCtx, r); err != nil {
+			return fmt.Errorf("repo.Append: %w", err)
+		}
+
+		out = AppendOutput{
+			EvidenceID:    r.EvidenceID,
+			ChainSequence: r.ChainSequence,
+			PayloadHash:   r.PayloadHash,
+			RecordedAt:    r.RecordedAt,
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("evidence.AppendUseCase: read chain position: %w", err)
+		return nil, fmt.Errorf("evidence.AppendUseCase.Execute: %w", err)
 	}
-
-	nextSeq, err := uc.repo.NextSequence(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("evidence.AppendUseCase: next sequence: %w", err)
-	}
-
-	// Sanity: nextSeq must equal latestSeq+1 (or 1 for genesis).
-	if nextSeq != chainSeq+1 {
-		return nil, fmt.Errorf("evidence.AppendUseCase: sequence desync (expected %d, got %d)", chainSeq+1, nextSeq)
-	}
-
-	previousHash := latestHash
-	if nextSeq == 1 {
-		previousHash = evidence.GenesisHash
-	}
-
-	// 2. Build and sign the domain record.
-	id := uuid.NewString()
-	r, err := evidence.Append(
-		id, in.TenantID, in.BrandID,
-		nextSeq,
-		in.AggregateType, in.AggregateID, in.ProducerService, in.EventID,
-		in.OccurredAt,
-		in.JurisdictionCode, in.DataResidencyRegion, correlationID, causationID, in.PolicyVersionID,
-		in.Payload,
-		previousHash,
-		uc.signer,
-		"evidence-ledger/append",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("evidence.AppendUseCase: domain.Append: %w", err)
-	}
-
-	// 3. Persist (append-only; DB trigger blocks UPDATE/DELETE).
-	if err := uc.repo.Append(ctx, r); err != nil {
-		return nil, fmt.Errorf("evidence.AppendUseCase: repo.Append: %w", err)
-	}
-
-	return &AppendOutput{
-		EvidenceID:    r.EvidenceID,
-		ChainSequence: r.ChainSequence,
-		PayloadHash:   r.PayloadHash,
-		RecordedAt:    r.RecordedAt,
-	}, nil
+	return &out, nil
 }
 
 // ─── Verify Use Case ─────────────────────────────────────────────────────────
