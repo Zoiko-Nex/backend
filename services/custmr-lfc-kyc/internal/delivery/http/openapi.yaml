@@ -1,0 +1,593 @@
+openapi: "3.0.3"
+info:
+  title: ZoikoNex Customer Lifecycle & KYC API
+  version: "1.0.0"
+  description: |
+    Manages the KYC (Know Your Customer) verification workflow and customer
+    lifecycle audit trail for the ZoikoNex telecom monetization platform.
+
+    **Domain ownership**: This service owns KYC cases, identity documents,
+    and the immutable lifecycle event log. It does NOT own the master Customer
+    record — that belongs to `customer-account`. When a KYC case is approved,
+    this service emits a `kyc.case.approved.v1` outbox event that
+    `customer-account` consumes to transition the customer to `ACTIVE`.
+
+    **Auth**: All mutating endpoints require a JWT (RS256) issued by the
+    Identity & Tenancy service, passed as `Authorization: Bearer <token>`.
+    Tenant context is derived from the JWT — never from the request body.
+
+    **Tenant isolation**: Every row is scoped to `tenant_id`. The
+    `X-Tenant-ID` header must match the claim in the JWT.
+
+    **KYC Case lifecycle**
+    ```
+    DRAFT → SUBMITTED → IN_REVIEW → APPROVED
+                                  ↘ REJECTED
+    APPROVED → EXPIRED
+    ```
+
+    **Document lifecycle**
+    ```
+    UPLOADED → VERIFIED
+             ↘ REJECTED
+    ```
+
+    **Port**: HTTP `:8091` · gRPC `:50059`
+
+servers:
+  - url: http://localhost:8091
+    description: Local development
+
+tags:
+  - name: KYC Cases
+    description: KYC verification case lifecycle management
+  - name: Documents
+    description: Identity document upload and verification
+  - name: Lifecycle
+    description: Immutable customer lifecycle audit trail
+
+security:
+  - BearerAuth: []
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      security: []
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: custmr-lfc-kyc }
+
+  # ── KYC Cases ───────────────────────────────────────────────────────────────
+
+  /v1/kyc/cases:
+    post:
+      summary: Open a KYC case
+      operationId: openKYCCase
+      tags: [KYC Cases]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XBrandID"
+        - $ref: "#/components/parameters/XCorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenKYCCaseRequest"
+            example:
+              customer_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+              verification_level: BASIC
+      responses:
+        "201":
+          description: KYC case opened
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KYCCase"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+    get:
+      summary: List KYC cases for tenant
+      operationId: listKYCCases
+      tags: [KYC Cases]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: KYC case list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/KYCCase"
+
+  /v1/kyc/cases/{id}:
+    get:
+      summary: Get a KYC case by ID
+      operationId: getKYCCase
+      tags: [KYC Cases]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: KYC case details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KYCCase"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Transition KYC case state
+      operationId: updateKYCCase
+      tags: [KYC Cases]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [SUBMIT, START_REVIEW, APPROVE, REJECT, EXPIRE]
+                  description: |
+                    Valid transitions:
+                    - `SUBMIT`: DRAFT → SUBMITTED (attach provider reference)
+                    - `START_REVIEW`: SUBMITTED → IN_REVIEW
+                    - `APPROVE`: IN_REVIEW|SUBMITTED → APPROVED (emits `kyc.case.approved.v1` — triggers customer activation in customer-account)
+                    - `REJECT`: IN_REVIEW|SUBMITTED → REJECTED
+                    - `EXPIRE`: APPROVED → EXPIRED (re-verification required)
+                provider_ref:
+                  type: string
+                  description: External KYC provider case reference (required for SUBMIT)
+                provider_name:
+                  type: string
+                  description: Name of the KYC provider (e.g. Jumio, Onfido)
+                reviewed_by:
+                  type: string
+                  description: Agent or system ID performing the review (required for APPROVE/REJECT)
+                risk_score:
+                  type: integer
+                  minimum: 0
+                  maximum: 100
+                  description: Risk score 0–100 (required for APPROVE)
+                risk_level:
+                  type: string
+                  enum: [LOW, MEDIUM, HIGH, BLOCKED]
+                  description: Derived risk classification (required for APPROVE)
+                reason:
+                  type: string
+                  description: Rejection reason (required for REJECT)
+      responses:
+        "200":
+          description: KYC case updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KYCCase"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/kyc/customers/{customer_id}/case:
+    get:
+      summary: Get the most recent KYC case for a customer
+      operationId: getKYCCaseByCustomer
+      tags: [KYC Cases]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - name: customer_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: KYC case details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KYCCase"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Documents ────────────────────────────────────────────────────────────────
+
+  /v1/kyc/documents:
+    post:
+      summary: Upload an identity document
+      operationId: uploadDocument
+      tags: [Documents]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XBrandID"
+        - $ref: "#/components/parameters/XCorrelationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadDocumentRequest"
+            example:
+              case_id: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+              customer_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+              document_type: PASSPORT
+              storage_ref: s3://kyc-docs/tenant-abc/passport-xyz.jpg
+              mime_type: image/jpeg
+              file_size_bytes: 245760
+      responses:
+        "201":
+          description: Document uploaded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KYCDocument"
+        "400":
+          $ref: "#/components/responses/InvalidInput"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/kyc/documents/{id}:
+    get:
+      summary: Get a document by ID
+      operationId: getDocument
+      tags: [Documents]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      responses:
+        "200":
+          description: Document details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KYCDocument"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    patch:
+      summary: Verify or reject a document
+      operationId: updateDocument
+      tags: [Documents]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - $ref: "#/components/parameters/PathID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [VERIFY, REJECT]
+                  description: |
+                    Valid transitions:
+                    - `VERIFY`: UPLOADED → VERIFIED
+                    - `REJECT`: UPLOADED → REJECTED
+                reason:
+                  type: string
+                  description: Rejection reason (required for REJECT)
+      responses:
+        "200":
+          description: Document updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KYCDocument"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/BusinessError"
+
+  /v1/kyc/cases/{case_id}/documents:
+    get:
+      summary: List all documents for a KYC case
+      operationId: listDocumentsByCase
+      tags: [Documents]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - name: case_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Document list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/KYCDocument"
+
+  # ── Lifecycle ────────────────────────────────────────────────────────────────
+
+  /v1/kyc/customers/{customer_id}/lifecycle:
+    get:
+      summary: List lifecycle events for a customer
+      operationId: listLifecycleEvents
+      tags: [Lifecycle]
+      parameters:
+        - $ref: "#/components/parameters/XTenantID"
+        - $ref: "#/components/parameters/XCorrelationID"
+        - name: customer_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Lifecycle event list (most recent first)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LifecycleEvent"
+
+components:
+  parameters:
+    XTenantID:
+      name: X-Tenant-ID
+      in: header
+      required: true
+      description: UUID of the tenant making the request
+      schema: { type: string, format: uuid }
+    XBrandID:
+      name: X-Brand-ID
+      in: header
+      required: false
+      description: UUID of the brand context
+      schema: { type: string, format: uuid }
+    XCorrelationID:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: Caller-supplied trace ID; generated server-side if omitted
+      schema: { type: string, format: uuid }
+    PathID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer, default: 0, minimum: 0 }
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InvalidInput:
+      description: Request body validation failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    BusinessError:
+      description: Business rule or lifecycle transition violation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error: { type: string, example: BUSINESS_ERROR }
+        message: { type: string, example: Invalid state transition }
+
+    OpenKYCCaseRequest:
+      type: object
+      required: [customer_id]
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+          description: Customer to open this KYC case for
+        brand_id:
+          type: string
+          format: uuid
+        verification_level:
+          type: string
+          enum: [BASIC, ENHANCED, PEP_SANCTIONS]
+          default: BASIC
+          description: |
+            - `BASIC`: standard ID + liveness check
+            - `ENHANCED`: BASIC + proof of address + source of funds
+            - `PEP_SANCTIONS`: ENHANCED + PEP/sanctions screening
+        correlation_id: { type: string, format: uuid }
+        trace_id: { type: string }
+
+    KYCCase:
+      type: object
+      properties:
+        case_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [DRAFT, SUBMITTED, IN_REVIEW, APPROVED, REJECTED, EXPIRED]
+        verification_level:
+          type: string
+          enum: [BASIC, ENHANCED, PEP_SANCTIONS]
+        risk_score:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Risk score assigned on approval (0 = lowest risk)
+        risk_level:
+          type: string
+          enum: [LOW, MEDIUM, HIGH, BLOCKED]
+        provider_case_ref:
+          type: string
+          description: Reference ID from the external KYC provider
+        provider_name:
+          type: string
+          description: Name of the KYC provider used
+        rejection_reason:
+          type: string
+          description: Populated when status is REJECTED
+        reviewed_by:
+          type: string
+          description: Agent or system that last reviewed this case
+        reviewed_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          description: When this approval expires (requires re-verification)
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    UploadDocumentRequest:
+      type: object
+      required: [case_id, customer_id, document_type, storage_ref]
+      properties:
+        case_id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        document_type:
+          type: string
+          enum:
+            - PASSPORT
+            - NATIONAL_ID
+            - DRIVING_LICENCE
+            - UTILITY_BILL
+            - BANK_STATEMENT
+            - COMPANY_REGISTRATION
+            - PROOF_OF_ADDRESS
+            - SELFIE
+        storage_ref:
+          type: string
+          description: Opaque reference to the stored file (e.g. S3 key, GCS URI)
+        mime_type: { type: string, example: image/jpeg }
+        file_size_bytes:
+          type: integer
+          format: int64
+          description: File size in bytes
+        document_number: { type: string }
+        issuing_country: { type: string, example: GB }
+        correlation_id: { type: string, format: uuid }
+        trace_id: { type: string }
+
+    KYCDocument:
+      type: object
+      properties:
+        document_id: { type: string, format: uuid }
+        case_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        document_type:
+          type: string
+          enum:
+            - PASSPORT
+            - NATIONAL_ID
+            - DRIVING_LICENCE
+            - UTILITY_BILL
+            - BANK_STATEMENT
+            - COMPANY_REGISTRATION
+            - PROOF_OF_ADDRESS
+            - SELFIE
+        document_number: { type: string }
+        issuing_country: { type: string }
+        storage_ref: { type: string }
+        mime_type: { type: string }
+        file_size_bytes: { type: integer, format: int64 }
+        status:
+          type: string
+          enum: [PENDING, UPLOADED, VERIFIED, REJECTED, EXPIRED]
+        rejection_reason: { type: string }
+        verified_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    LifecycleEvent:
+      type: object
+      description: Immutable audit record of a customer lifecycle transition
+      properties:
+        event_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        event_type:
+          type: string
+          enum:
+            - CUSTOMER_CREATED
+            - KYC_SUBMITTED
+            - KYC_APPROVED
+            - KYC_REJECTED
+            - CUSTOMER_ACTIVATED
+            - CUSTOMER_SUSPENDED
+            - CUSTOMER_REINSTATED
+            - CUSTOMER_TERMINATED
+            - RISK_UPDATED
+            - COMPLIANCE_FLAG
+        from_status: { type: string }
+        to_status: { type: string }
+        actor:
+          type: string
+          description: Agent ID, system name, or user ID that caused the transition
+        reason: { type: string }
+        correlation_id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT issued by the Identity & Tenancy service
