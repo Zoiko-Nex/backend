@@ -2,30 +2,57 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
+	billing "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	usecase "github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 )
 
 type HTTPHandler struct {
 	logger  *slog.Logger
-	usecase billing.BillingUsecase
+	usecase usecase.BillingUsecase
 }
 
-func NewHTTPHandler(logger *slog.Logger, usecase billing.BillingUsecase) *HTTPHandler {
-	return &HTTPHandler{
-		logger:  logger,
-		usecase: usecase,
-	}
+func NewHTTPHandler(logger *slog.Logger, uc usecase.BillingUsecase) *HTTPHandler {
+	return &HTTPHandler{logger: logger, usecase: uc}
 }
+
+// tenantID / brandID are derived from the verified JWT by AuthMiddleware.
+func tenantID(r *http.Request) string {
+	v, _ := contextkeys.TenantID(r.Context())
+	return v
+}
+
+func brandID(r *http.Request) string {
+	v, _ := contextkeys.BrandID(r.Context())
+	return v
+}
+
+func parsePagination(r *http.Request) (limit, offset int) {
+	limit, offset = 20, 0
+	if l := r.URL.Query().Get("limit"); l != "" {
+		if n, err := strconv.Atoi(l); err == nil && n > 0 && n <= 100 {
+			limit = n
+		}
+	}
+	if o := r.URL.Query().Get("offset"); o != "" {
+		if n, err := strconv.Atoi(o); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+	return
+}
+
+// ─── Invoices ─────────────────────────────────────────────────────────────────
 
 // POST /v1/invoices
 func (h *HTTPHandler) CreateInvoice(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.Header.Get("X-Tenant-ID")
-
 	var req struct {
 		BrandID       string    `json:"brand_id"`
 		BillCycleID   string    `json:"bill_cycle_id"`
@@ -36,7 +63,6 @@ func (h *HTTPHandler) CreateInvoice(w http.ResponseWriter, r *http.Request) {
 		IssueDate     time.Time `json:"issue_date"`
 		DueDate       time.Time `json:"due_date"`
 	}
-
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
 		return
@@ -44,6 +70,10 @@ func (h *HTTPHandler) CreateInvoice(w http.ResponseWriter, r *http.Request) {
 
 	if req.InvoiceNumber == "" {
 		req.InvoiceNumber = "INV-" + time.Now().Format("20060102150405")
+	}
+	brand := req.BrandID
+	if brand == "" {
+		brand = brandID(r)
 	}
 
 	var issueDate, dueDate *time.Time
@@ -61,22 +91,19 @@ func (h *HTTPHandler) CreateInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inv, err := h.usecase.CreateDraftInvoice(
-		r.Context(), tenantID, req.BrandID, req.BillCycleID, req.AccountID, req.CustomerID,
+		r.Context(), tenantID(r), brand, req.BillCycleID, req.AccountID, req.CustomerID,
 		req.InvoiceNumber, req.CurrencyCode, "HALF_UP", issueDate, dueDate,
 	)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		writeMappedError(w, err)
 		return
 	}
-
 	writeJSON(w, http.StatusCreated, inv)
 }
 
 // POST /v1/invoices/{id}/line-items
 func (h *HTTPHandler) AddLineItem(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.Header.Get("X-Tenant-ID")
 	invoiceID := r.PathValue("id")
-
 	var req struct {
 		ProductID             string  `json:"product_id"`
 		CatalogVersionID      string  `json:"catalog_version_id"`
@@ -89,7 +116,6 @@ func (h *HTTPHandler) AddLineItem(w http.ResponseWriter, r *http.Request) {
 		TaxAmountMinorUnits   int64   `json:"tax_amount_minor_units"`
 		TotalAmountMinorUnits int64   `json:"total_amount_minor_units"`
 	}
-
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
 		return
@@ -109,59 +135,203 @@ func (h *HTTPHandler) AddLineItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	item, err := h.usecase.AddLineItem(
-		r.Context(), tenantID, invoiceID, req.ProductID, req.CatalogVersionID,
+		r.Context(), tenantID(r), invoiceID, req.ProductID, req.CatalogVersionID,
 		req.LineDescription, req.UsageType, req.QuantityUnit, req.Quantity,
 		req.UnitAmountMinorUnits, req.LineAmountMinorUnits, req.TaxAmountMinorUnits, req.TotalAmountMinorUnits,
 	)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		writeMappedError(w, err)
 		return
 	}
-
 	writeJSON(w, http.StatusCreated, item)
 }
 
 // POST /v1/invoices/{id}/issue
 func (h *HTTPHandler) IssueInvoice(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.Header.Get("X-Tenant-ID")
 	invoiceID := r.PathValue("id")
-
 	var req struct {
 		EvidenceID string `json:"evidence_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	// Dynamic auto-generation of evidence_id if missing (for rapid local developer verification path)
 	evidenceID := req.EvidenceID
 	if evidenceID == "" {
 		evidenceID = uuid.NewString()
 	}
 
-	inv, err := h.usecase.IssueInvoice(r.Context(), tenantID, invoiceID, evidenceID)
+	inv, err := h.usecase.IssueInvoice(r.Context(), tenantID(r), invoiceID, evidenceID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		writeMappedError(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, inv)
+}
 
+// POST /v1/invoices/{id}/cancel
+func (h *HTTPHandler) CancelInvoice(w http.ResponseWriter, r *http.Request) {
+	invoiceID := r.PathValue("id")
+	var req struct {
+		Reason     string `json:"reason"`
+		EvidenceID string `json:"evidence_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	inv, err := h.usecase.CancelInvoice(r.Context(), tenantID(r), invoiceID, req.Reason, req.EvidenceID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, inv)
 }
 
 // GET /v1/invoices/{id}
 func (h *HTTPHandler) GetInvoice(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.Header.Get("X-Tenant-ID")
 	invoiceID := r.PathValue("id")
-
-	inv, items, err := h.usecase.GetInvoice(r.Context(), tenantID, invoiceID)
+	inv, items, err := h.usecase.GetInvoice(r.Context(), tenantID(r), invoiceID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+		writeMappedError(w, err)
 		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"invoice":    inv,
-		"line_items": items,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"invoice": inv, "line_items": items})
 }
+
+// GET /v1/invoices
+func (h *HTTPHandler) ListInvoices(w http.ResponseWriter, r *http.Request) {
+	limit, offset := parsePagination(r)
+	invoices, err := h.usecase.ListInvoices(r.Context(), tenantID(r), r.URL.Query().Get("account_id"), limit, offset)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": invoices})
+}
+
+// ─── Bill cycles ──────────────────────────────────────────────────────────────
+
+// POST /v1/bill-cycles
+func (h *HTTPHandler) OpenBillCycle(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AccountID        string    `json:"account_id"`
+		CustomerID       string    `json:"customer_id"`
+		CycleType        string    `json:"cycle_type"`
+		JurisdictionCode string    `json:"jurisdiction_code"`
+		CycleStartAt     time.Time `json:"cycle_start_at"`
+		CycleEndAt       time.Time `json:"cycle_end_at"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
+		return
+	}
+	if req.CycleStartAt.IsZero() {
+		req.CycleStartAt = time.Now().UTC()
+	}
+	if req.CycleEndAt.IsZero() {
+		req.CycleEndAt = req.CycleStartAt.AddDate(0, 1, 0)
+	}
+
+	cycle, err := h.usecase.OpenBillCycle(r.Context(), tenantID(r), brandID(r), req.AccountID, req.CustomerID, req.CycleType, req.JurisdictionCode, req.CycleStartAt, req.CycleEndAt)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, cycle)
+}
+
+// GET /v1/bill-cycles/{id}
+func (h *HTTPHandler) GetBillCycle(w http.ResponseWriter, r *http.Request) {
+	cycle, err := h.usecase.GetBillCycle(r.Context(), tenantID(r), r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cycle)
+}
+
+// GET /v1/bill-cycles
+func (h *HTTPHandler) ListBillCycles(w http.ResponseWriter, r *http.Request) {
+	limit, offset := parsePagination(r)
+	cycles, err := h.usecase.ListBillCycles(r.Context(), tenantID(r), r.URL.Query().Get("account_id"), limit, offset)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": cycles})
+}
+
+// POST /v1/bill-cycles/{id}/close
+func (h *HTTPHandler) CloseBillCycle(w http.ResponseWriter, r *http.Request) {
+	cycle, err := h.usecase.CloseBillCycle(r.Context(), tenantID(r), r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cycle)
+}
+
+// ─── Credit / debit notes ─────────────────────────────────────────────────────
+
+type noteRequest struct {
+	NoteNumber        string `json:"note_number"`
+	ReasonCode        string `json:"reason_code"`
+	ReasonDescription string `json:"reason_description"`
+	AmountMinorUnits  int64  `json:"amount_minor_units"`
+	TaxMinorUnits     int64  `json:"tax_minor_units"`
+	EvidenceID        string `json:"evidence_id"`
+}
+
+// POST /v1/invoices/{id}/credit-notes
+func (h *HTTPHandler) CreateCreditNote(w http.ResponseWriter, r *http.Request) {
+	invoiceID := r.PathValue("id")
+	var req noteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
+		return
+	}
+	cn, err := h.usecase.CreateCreditNote(r.Context(), tenantID(r), invoiceID, req.NoteNumber, req.ReasonCode, req.ReasonDescription, req.AmountMinorUnits, req.TaxMinorUnits, req.EvidenceID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, cn)
+}
+
+// GET /v1/invoices/{id}/credit-notes
+func (h *HTTPHandler) ListCreditNotes(w http.ResponseWriter, r *http.Request) {
+	notes, err := h.usecase.ListCreditNotes(r.Context(), tenantID(r), r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": notes})
+}
+
+// POST /v1/invoices/{id}/debit-notes
+func (h *HTTPHandler) CreateDebitNote(w http.ResponseWriter, r *http.Request) {
+	invoiceID := r.PathValue("id")
+	var req noteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
+		return
+	}
+	dn, err := h.usecase.CreateDebitNote(r.Context(), tenantID(r), invoiceID, req.NoteNumber, req.ReasonCode, req.ReasonDescription, req.AmountMinorUnits, req.TaxMinorUnits, req.EvidenceID)
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, dn)
+}
+
+// GET /v1/invoices/{id}/debit-notes
+func (h *HTTPHandler) ListDebitNotes(w http.ResponseWriter, r *http.Request) {
+	notes, err := h.usecase.ListDebitNotes(r.Context(), tenantID(r), r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": notes})
+}
+
+// ─── helpers ──────────────────────────────────────────────────────────────────
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -175,6 +345,32 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"code":      code,
 		"message":   message,
-		"retryable": false,
+		"retryable": code == "INTERNAL_ERROR",
 	})
+}
+
+// writeMappedError translates domain/usecase errors into the right HTTP status.
+func writeMappedError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, billing.ErrInvalidTransition),
+		errors.Is(err, billing.ErrImmutableAfterIssuance),
+		errors.Is(err, billing.ErrInvoiceNotIssued),
+		errors.Is(err, billing.ErrInvalidCycleType),
+		errors.Is(err, billing.ErrInvalidCycleDates),
+		errors.Is(err, billing.ErrVersionConflict):
+		writeError(w, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
+	case errors.Is(err, billing.ErrMissingTenantID),
+		errors.Is(err, billing.ErrMissingAccountID),
+		errors.Is(err, billing.ErrMissingCustomerID),
+		errors.Is(err, billing.ErrMissingCurrencyCode),
+		errors.Is(err, billing.ErrMissingInvoiceNumber),
+		errors.Is(err, billing.ErrMissingReasonCode),
+		errors.Is(err, billing.ErrMissingNoteNumber),
+		errors.Is(err, billing.ErrMissingEvidenceID):
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case err.Error() == "invoice not found" || err.Error() == "bill cycle not found":
+		writeError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+	}
 }

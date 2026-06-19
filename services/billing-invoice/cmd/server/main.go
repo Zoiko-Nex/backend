@@ -46,8 +46,16 @@ func main() {
 	usecase := billing.NewBillingUsecase(repo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
+	verifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to build JWT verifier", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	if cfg.IdentityJWKSURL == "" {
+		logger.Warn("IDENTITY_JWKS_URL not set — using a local dev signing key; identity-tenancy tokens will NOT verify")
+	}
 	handler := delivery.NewHTTPHandler(logger, usecase)
-	server := delivery.NewHTTPServer(cfg, logger, handler)
+	server := delivery.NewHTTPServer(cfg, logger, handler, verifier)
 
 	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)
