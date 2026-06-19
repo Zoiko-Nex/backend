@@ -22,6 +22,9 @@ func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, logger 
 
 	mux.Handle("GET /health", standard(http.HandlerFunc(h.Health)))
 
+	// Development
+	mux.Handle("POST /dev/token", LoggingMiddleware(logger)(http.HandlerFunc(h.GenerateDevToken)))
+
 	// KYC Cases
 	mux.Handle("POST /v1/kyc/cases", tenant(http.HandlerFunc(h.CreateCase)))
 	mux.Handle("GET /v1/kyc/cases", tenant(http.HandlerFunc(h.ListCases)))

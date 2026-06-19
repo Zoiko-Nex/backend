@@ -33,10 +33,22 @@ func CorrelationIDMiddleware(next http.Handler) http.Handler {
 
 func TenantContextMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if tid := r.Header.Get("X-Tenant-ID"); tid != "" {
-			ctx := context.WithValue(r.Context(), tenantKey{}, tid)
-			if bid := r.Header.Get("X-Brand-ID"); bid != "" {
-				ctx = context.WithValue(ctx, brandKey{}, bid)
+		tenantID := r.Header.Get("X-Tenant-ID")
+		auth := r.Header.Get("Authorization")
+
+		// Fallback for dev-tokens: "Bearer dev-token-for-UUID"
+		if tenantID == "" && auth != "" {
+			if strings.HasPrefix(auth, "Bearer dev-token-for-") {
+				tenantID = strings.TrimPrefix(auth, "Bearer dev-token-for-")
+			}
+		}
+
+		slog.Info("tenant extraction", "header_tid", r.Header.Get("X-Tenant-ID"), "auth_header", auth, "extracted_tid", tenantID)
+
+		if tenantID != "" {
+			ctx := context.WithValue(r.Context(), tenantKey{}, tenantID)
+			if brandID := r.Header.Get("X-Brand-ID"); brandID != "" {
+				ctx = context.WithValue(ctx, brandKey{}, brandID)
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -48,7 +60,7 @@ func TenantContextMiddleware(next http.Handler) http.Handler {
 func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := r.Context().Value(tenantKey{}).(string); !ok {
-			respondError(w, http.StatusUnauthorized, "MISSING_TENANT", "X-Tenant-ID header is required")
+			respondError(w, http.StatusUnauthorized, "MISSING_TENANT", "X-Tenant-ID header or Bearer dev-token is required")
 			return
 		}
 		next.ServeHTTP(w, r)
