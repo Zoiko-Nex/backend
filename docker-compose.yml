@@ -640,6 +640,53 @@ services:
     labels:
       <<: *common-labels
 
+  # ── Customer Lifecycle & KYC Migrations ───────────────────────────────────────
+  kyc-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-kyc-migrate
+    restart: "no"
+    volumes:
+      - ./services/custmr-lfc-kyc/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=kyc_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Customer Lifecycle & KYC Service ──────────────────────────────────────────
+  custmr-lfc-kyc:
+    build:
+      context: ./services/custmr-lfc-kyc
+      dockerfile: Dockerfile
+    image: zoikonex/custmr-lfc-kyc:local
+    container_name: zoikonex-custmr-lfc-kyc
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:         :8091
+      GRPC_ADDR:         :50059
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+    ports:
+      - "8091:8091"   # HTTP REST Gateway
+      - "50059:50059" # gRPC
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kyc-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8091/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
   # ── Confluent Zookeeper ───────────────────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
