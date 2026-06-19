@@ -143,7 +143,7 @@ jobs:
               echo "NAMING VIOLATION: $file — expected format: 000001_description.(up|down).sql"
               FAILED=$((FAILED+1))
             fi
-          done < <(find services -name "*.sql" -print0)
+          done < <(find services -name "*.sql" -not -path "*/seed/*" -print0)
 
           if [ "$FAILED" -gt 0 ]; then
             echo "FAILED: $FAILED migration(s) with incorrect naming."
