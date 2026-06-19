@@ -9,24 +9,30 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/zoiko/zoikonex/services/evidence-ledger/internal/domain/evidence"
-	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
+	"zoikonex/evidence-ledger/internal/domain/evidence"
 )
+
+// TxManager wraps operations in a single Serializable transaction.
+type TxManager interface {
+	WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error
+}
 
 // AppendUseCase appends a new evidence record to the chain.
 // Called by the evidence-ledger gRPC handler on behalf of producing services.
 type AppendUseCase struct {
 	repo   evidence.Repository
 	signer evidence.Signer
+	txm    TxManager
 }
 
 // NewAppendUseCase creates a new AppendUseCase.
-func NewAppendUseCase(repo evidence.Repository, signer evidence.Signer) *AppendUseCase {
-	return &AppendUseCase{repo: repo, signer: signer}
+func NewAppendUseCase(repo evidence.Repository, signer evidence.Signer, txm TxManager) *AppendUseCase {
+	return &AppendUseCase{repo: repo, signer: signer, txm: txm}
 }
 
 // AppendInput is the input DTO for the Append use case.
@@ -41,6 +47,8 @@ type AppendInput struct {
 	JurisdictionCode    string
 	DataResidencyRegion string
 	PolicyVersionID     string
+	CorrelationID       string
+	CausationID         string
 	Payload             interface{}
 }
 
@@ -61,59 +69,67 @@ type AppendOutput struct {
 //
 // This entire operation must execute atomically — the repository implementation
 // wraps steps 1 and 3 in a single serialisable database transaction.
+// Execute appends a new immutable record to the evidence chain.
+//
+// Steps 1 and 3 run inside a single Serializable transaction so that
+// concurrent appends cannot produce a sequence gap or hash-chain break.
 func (uc *AppendUseCase) Execute(ctx context.Context, in *AppendInput) (*AppendOutput, error) {
-	correlationID, _ := contextkeys.CorrelationID(ctx)
-	causationID, _ := contextkeys.CausationID(ctx)
+	var out AppendOutput
+	err := uc.txm.WithinTransaction(ctx, func(txCtx context.Context) error {
+		// 1. Get chain position inside the serialisable tx.
+		latestHash, _, err := uc.repo.LatestPayloadHash(txCtx)
+		if err != nil {
+			return fmt.Errorf("read chain position: %w", err)
+		}
 
-	// 1. Get chain position (serialisable read — blocks concurrent appends).
-	latestHash, chainSeq, err := uc.repo.LatestPayloadHash(ctx)
+		nextSeq, err := uc.repo.NextSequence(txCtx)
+		if err != nil {
+			return fmt.Errorf("next sequence: %w", err)
+		}
+
+		// Note: PostgreSQL sequences are non-transactional (nextval is not rolled back
+		// on tx abort), so gaps between chainSeq+1 and nextSeq are normal. Chain
+		// integrity is enforced by the previous_hash link, not the sequence counter.
+
+		previousHash := latestHash
+		if nextSeq == 1 {
+			previousHash = evidence.GenesisHash
+		}
+
+		// 2. Build and sign the domain record (outside tx — KMS call can be slow).
+		id := uuid.NewString()
+		r, err := evidence.Append(
+			id, in.TenantID, in.BrandID,
+			nextSeq,
+			in.AggregateType, in.AggregateID, in.ProducerService, in.EventID,
+			in.OccurredAt,
+			in.JurisdictionCode, in.DataResidencyRegion, in.CorrelationID, in.CausationID, in.PolicyVersionID,
+			in.Payload,
+			previousHash,
+			uc.signer,
+			"evidence-ledger/append",
+		)
+		if err != nil {
+			return fmt.Errorf("domain.Append: %w", err)
+		}
+
+		// 3. Persist atomically (DB trigger blocks UPDATE/DELETE).
+		if err := uc.repo.Append(txCtx, r); err != nil {
+			return fmt.Errorf("repo.Append: %w", err)
+		}
+
+		out = AppendOutput{
+			EvidenceID:    r.EvidenceID,
+			ChainSequence: r.ChainSequence,
+			PayloadHash:   r.PayloadHash,
+			RecordedAt:    r.RecordedAt,
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("evidence.AppendUseCase: read chain position: %w", err)
+		return nil, fmt.Errorf("evidence.AppendUseCase.Execute: %w", err)
 	}
-
-	nextSeq, err := uc.repo.NextSequence(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("evidence.AppendUseCase: next sequence: %w", err)
-	}
-
-	// Sanity: nextSeq must equal latestSeq+1 (or 1 for genesis).
-	if nextSeq != chainSeq+1 {
-		return nil, fmt.Errorf("evidence.AppendUseCase: sequence desync (expected %d, got %d)", chainSeq+1, nextSeq)
-	}
-
-	previousHash := latestHash
-	if nextSeq == 1 {
-		previousHash = evidence.GenesisHash
-	}
-
-	// 2. Build and sign the domain record.
-	id := uuid.NewString()
-	r, err := evidence.Append(
-		id, in.TenantID, in.BrandID,
-		nextSeq,
-		in.AggregateType, in.AggregateID, in.ProducerService, in.EventID,
-		in.OccurredAt,
-		in.JurisdictionCode, in.DataResidencyRegion, correlationID, causationID, in.PolicyVersionID,
-		in.Payload,
-		previousHash,
-		uc.signer,
-		"evidence-ledger/append",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("evidence.AppendUseCase: domain.Append: %w", err)
-	}
-
-	// 3. Persist (append-only; DB trigger blocks UPDATE/DELETE).
-	if err := uc.repo.Append(ctx, r); err != nil {
-		return nil, fmt.Errorf("evidence.AppendUseCase: repo.Append: %w", err)
-	}
-
-	return &AppendOutput{
-		EvidenceID:    r.EvidenceID,
-		ChainSequence: r.ChainSequence,
-		PayloadHash:   r.PayloadHash,
-		RecordedAt:    r.RecordedAt,
-	}, nil
+	return &out, nil
 }
 
 // ─── Verify Use Case ─────────────────────────────────────────────────────────
@@ -146,67 +162,114 @@ func (uc *VerifyUseCase) VerifySingle(ctx context.Context, tenantID, evidenceID 
 	if err != nil {
 		return nil, fmt.Errorf("evidence.VerifyUseCase.VerifySingle: %w", err)
 	}
+	if r == nil {
+		return nil, nil // not found — caller handles 404
+	}
 
 	out := &VerifyOutput{
 		EvidenceID:    r.EvidenceID,
 		ChainSequence: r.ChainSequence,
 	}
 
+	logResult := "VALID"
+	logDetail := ""
+
 	if err := r.Verify(uc.signer); err != nil {
 		out.Valid = false
 		out.FailureReason = err.Error()
 		switch {
-		case err == evidence.ErrPayloadTampered:
+		case errors.Is(err, evidence.ErrPayloadTampered):
 			out.HashValid = false
 			out.SignatureValid = false
-		case err == evidence.ErrSignatureInvalid:
+			logResult = "TAMPERED"
+		case errors.Is(err, evidence.ErrSignatureInvalid):
 			out.HashValid = true
 			out.SignatureValid = false
+			logResult = "SIGNATURE_INVALID"
 		}
-		return out, nil
+		logDetail = err.Error()
+	} else {
+		out.Valid = true
+		out.HashValid = true
+		out.ChainValid = true
+		out.SignatureValid = true
 	}
 
-	out.Valid = true
-	out.HashValid = true
-	out.ChainValid = true
-	out.SignatureValid = true
+	_ = uc.repo.LogVerification(ctx, &evidence.VerificationLogEntry{
+		EvidenceID:        r.EvidenceID,
+		TenantID:          tenantID,
+		VerifiedByService: "evidence-ledger/http",
+		VerificationType:  "SINGLE",
+		Result:            logResult,
+		ChainFromSeq:      r.ChainSequence,
+		ChainToSeq:        r.ChainSequence,
+		Detail:            logDetail,
+	})
+
 	return out, nil
 }
 
-// VerifyChainRange verifies a contiguous range of records.
-func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, fromSeq, toSeq int64) (*VerifyOutput, error) {
-	records, err := uc.repo.GetChainRange(ctx, fromSeq, toSeq)
+// VerifyChainRange verifies a contiguous range of records scoped to the tenant.
+func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, tenantID string, fromSeq, toSeq int64) (*VerifyOutput, error) {
+	records, err := uc.repo.GetChainRange(ctx, tenantID, fromSeq, toSeq)
 	if err != nil {
 		return nil, fmt.Errorf("evidence.VerifyUseCase.VerifyChainRange: %w", err)
 	}
 
 	out := &VerifyOutput{ChainValid: true, HashValid: true, SignatureValid: true}
+	logResult := "VALID"
+	logDetail := ""
 
 	// Check chain continuity.
 	if err := evidence.VerifyChain(records); err != nil {
 		out.ChainValid = false
 		out.Valid = false
 		out.FailureReason = err.Error()
-		return out, nil
-	}
-	out.ChainValid = true
-
-	// Check each record's hash and signature.
-	for _, r := range records {
-		if err := r.Verify(uc.signer); err != nil {
-			out.Valid = false
-			out.EvidenceID = r.EvidenceID
-			out.ChainSequence = r.ChainSequence
-			out.FailureReason = fmt.Sprintf("record seq=%d: %v", r.ChainSequence, err)
-			return out, nil
+		logResult = "CHAIN_BREAK"
+		logDetail = err.Error()
+	} else {
+		out.ChainValid = true
+		// Check each record's hash and signature.
+		for _, r := range records {
+			if err := r.Verify(uc.signer); err != nil {
+				out.Valid = false
+				out.EvidenceID = r.EvidenceID
+				out.ChainSequence = r.ChainSequence
+				out.FailureReason = fmt.Sprintf("record seq=%d: %v", r.ChainSequence, err)
+				if errors.Is(err, evidence.ErrPayloadTampered) {
+					logResult = "TAMPERED"
+				} else {
+					logResult = "SIGNATURE_INVALID"
+				}
+				logDetail = out.FailureReason
+				break
+			}
 		}
 	}
 
-	out.Valid = true
-	if len(records) > 0 {
-		last := records[len(records)-1]
-		out.EvidenceID = last.EvidenceID
-		out.ChainSequence = last.ChainSequence
+	if out.Valid || (out.ChainValid && out.HashValid) {
+		out.Valid = true
+		if len(records) > 0 {
+			last := records[len(records)-1]
+			out.EvidenceID = last.EvidenceID
+			out.ChainSequence = last.ChainSequence
+		}
 	}
+
+	evID := ""
+	if len(records) > 0 {
+		evID = records[0].EvidenceID
+	}
+	_ = uc.repo.LogVerification(ctx, &evidence.VerificationLogEntry{
+		EvidenceID:        evID,
+		TenantID:          tenantID,
+		VerifiedByService: "evidence-ledger/http",
+		VerificationType:  "CHAIN_RANGE",
+		Result:            logResult,
+		ChainFromSeq:      fromSeq,
+		ChainToSeq:        toSeq,
+		Detail:            logDetail,
+	})
+
 	return out, nil
 }

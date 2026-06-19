@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,15 +11,25 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
 )
+
+//go:embed openapi.yaml
+var openapiYAML []byte
+
+//go:embed swagger.html
+var swaggerHTML []byte
 
 type HTTPServer struct {
 	server *http.Server
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler) *HTTPServer {
+// NewHTTPServer builds the REST gateway. All /v1 routes are protected: the JWT is
+// verified against identity-tenancy's JWKS and the tenant is taken from its claims
+// (architecture rule — never from the X-Tenant-ID header or request body).
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
 	mux := http.NewServeMux()
 
 	recovery := RecoveryMiddleware(logger)
@@ -28,22 +39,50 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler)
 		return CorrelationIDMiddleware(recovery(logging(h)))
 	}
 
-	tenantChain := func(h http.Handler) http.Handler {
-		return standardChain(RequireTenantID(h))
+	// authed = standard + JWT auth + scope gate + tenant assertion. Tenant context
+	// is populated by AuthMiddleware from the verified JWT claims.
+	authed := func(h http.Handler) http.Handler {
+		auth := AuthMiddleware(verifier)
+		scope := RequireScope("billing")
+		return standardChain(auth(scope(RequireTenantID(h))))
 	}
 
-	// ─── Health ───────────────────────────────────────────────────────────────
+	// ─── Docs (public) ──────────────────────────────────────────────────────────
+	mux.Handle("GET /swagger/openapi.yaml", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-yaml")
+		_, _ = w.Write(openapiYAML)
+	})))
+	mux.Handle("GET /swagger", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(swaggerHTML)
+	})))
+
+	// ─── Health (public) ──────────────────────────────────────────────────────
 	mux.Handle("GET /health", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"healthy","service":"billing-invoice"}`))
 	})))
 
-	// ─── API Routes ───────────────────────────────────────────────────────────
-	mux.Handle("POST /v1/invoices", tenantChain(http.HandlerFunc(handler.CreateInvoice)))
-	mux.Handle("POST /v1/invoices/{id}/line-items", tenantChain(http.HandlerFunc(handler.AddLineItem)))
-	mux.Handle("POST /v1/invoices/{id}/issue", tenantChain(http.HandlerFunc(handler.IssueInvoice)))
-	mux.Handle("GET /v1/invoices/{id}", tenantChain(http.HandlerFunc(handler.GetInvoice)))
+	// ─── Invoices ───────────────────────────────────────────────────────────────
+	mux.Handle("POST /v1/invoices", authed(http.HandlerFunc(handler.CreateInvoice)))
+	mux.Handle("GET /v1/invoices", authed(http.HandlerFunc(handler.ListInvoices)))
+	mux.Handle("GET /v1/invoices/{id}", authed(http.HandlerFunc(handler.GetInvoice)))
+	mux.Handle("POST /v1/invoices/{id}/line-items", authed(http.HandlerFunc(handler.AddLineItem)))
+	mux.Handle("POST /v1/invoices/{id}/issue", authed(http.HandlerFunc(handler.IssueInvoice)))
+	mux.Handle("POST /v1/invoices/{id}/cancel", authed(http.HandlerFunc(handler.CancelInvoice)))
+
+	// ─── Credit / debit notes ─────────────────────────────────────────────────
+	mux.Handle("POST /v1/invoices/{id}/credit-notes", authed(http.HandlerFunc(handler.CreateCreditNote)))
+	mux.Handle("GET /v1/invoices/{id}/credit-notes", authed(http.HandlerFunc(handler.ListCreditNotes)))
+	mux.Handle("POST /v1/invoices/{id}/debit-notes", authed(http.HandlerFunc(handler.CreateDebitNote)))
+	mux.Handle("GET /v1/invoices/{id}/debit-notes", authed(http.HandlerFunc(handler.ListDebitNotes)))
+
+	// ─── Bill cycles ────────────────────────────────────────────────────────────
+	mux.Handle("POST /v1/bill-cycles", authed(http.HandlerFunc(handler.OpenBillCycle)))
+	mux.Handle("GET /v1/bill-cycles", authed(http.HandlerFunc(handler.ListBillCycles)))
+	mux.Handle("GET /v1/bill-cycles/{id}", authed(http.HandlerFunc(handler.GetBillCycle)))
+	mux.Handle("POST /v1/bill-cycles/{id}/close", authed(http.HandlerFunc(handler.CloseBillCycle)))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
@@ -52,7 +91,6 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler)
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  30 * time.Second,
 	}
-
 	return &HTTPServer{server: srv, logger: logger}
 }
 
@@ -80,24 +118,20 @@ func CorrelationIDMiddleware(next http.Handler) http.Handler {
 		if corrID == "" {
 			corrID = uuid.NewString()
 		}
-		ctx := context.WithValue(r.Context(), "correlation_id", corrID)
+		ctx := contextkeys.WithCorrelationID(r.Context(), corrID)
 		w.Header().Set("X-Correlation-ID", corrID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
+// RequireTenantID asserts AuthMiddleware populated a tenant from the JWT claims.
 func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if tenantID == "" {
-			tenantID = r.Header.Get("x-tenant-id")
-		}
-		if tenantID == "" {
-			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Missing mandatory X-Tenant-ID header.")
+		if _, ok := contextkeys.TenantID(r.Context()); !ok {
+			writeError(w, http.StatusUnauthorized, "MISSING_TENANT", "tenant could not be derived from the token")
 			return
 		}
-		ctx := context.WithValue(r.Context(), "tenant_id", tenantID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -145,8 +179,8 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 			}
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Tenant-ID, X-Correlation-ID")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Tenant-ID, X-Brand-ID, X-Correlation-ID")
 
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

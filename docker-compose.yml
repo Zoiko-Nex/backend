@@ -282,7 +282,7 @@ services:
       - ./services/billing-invoice/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=billing_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -299,9 +299,10 @@ services:
     container_name: zoikonex-billing-invoice
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:       :8092
-      GRPC_ADDR:       :50058
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:         :8092
+      GRPC_ADDR:         :50058
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
       - "8092:8092"
       - "50058:50058"
@@ -532,8 +533,10 @@ services:
     environment:
       DATABASE_URL: "postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable"
       HTTP_ADDR:    :8094
+      GRPC_ADDR:    :50064
     ports:
-      - "8094:8094"
+      - "8094:8094"   # HTTP REST Gateway
+      - "50064:50064" # gRPC
     depends_on:
       postgres:
         condition: service_healthy
@@ -574,9 +577,10 @@ services:
     container_name: zoikonex-integration-ecosystem
     restart: unless-stopped
     environment:
-      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:    :8097
-      GRPC_ADDR:    :50067
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:         :8097
+      GRPC_ADDR:         :50067
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
       - "8097:8097"   # HTTP REST Gateway
       - "50067:50067" # gRPC
@@ -633,6 +637,100 @@ services:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8098/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
+  # ── Customer Lifecycle & KYC Migrations ───────────────────────────────────────
+  kyc-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-kyc-migrate
+    restart: "no"
+    volumes:
+      - ./services/custmr-lfc-kyc/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=kyc_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Customer Lifecycle & KYC Service ──────────────────────────────────────────
+  custmr-lfc-kyc:
+    build:
+      context: ./services/custmr-lfc-kyc
+      dockerfile: Dockerfile
+    image: zoikonex/custmr-lfc-kyc:local
+    container_name: zoikonex-custmr-lfc-kyc
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:         :8091
+      GRPC_ADDR:         :50059
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+    ports:
+      - "8091:8091"   # HTTP REST Gateway
+      - "50059:50059" # gRPC
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kyc-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8091/health || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    labels:
+      <<: *common-labels
+
+  # ── Evidence Ledger Migrations ───────────────────────────────────────────────
+  evidence-migrate:
+    image: migrate/migrate:v4.18.1
+    container_name: zoikonex-evidence-migrate
+    restart: "no"
+    volumes:
+      - ./services/evidence-ledger/migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=evidence_schema_migrations"
+      - "up"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    labels:
+      <<: *common-labels
+
+  # ── Evidence Ledger Service ───────────────────────────────────────────────────
+  evidence-ledger:
+    build:
+      context: .
+      dockerfile: services/evidence-ledger/Dockerfile
+    image: zoikonex/evidence-ledger:local
+    container_name: zoikonex-evidence-ledger
+    restart: unless-stopped
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:       :8093
+      GRPC_ADDR:       :50056
+      SIGNING_HMAC_KEY: ${SIGNING_HMAC_KEY:-dev-evidence-key-change-me-to-something-long}
+    ports:
+      - "8093:8093"   # HTTP REST Gateway
+      - "50056:50056" # gRPC
+    depends_on:
+      postgres:
+        condition: service_healthy
+      evidence-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8093/health || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 3

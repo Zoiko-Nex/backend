@@ -2,7 +2,8 @@ package http
 
 import (
 	"context"
-
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,46 +11,96 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
-	"github.com/zoiko/zoikonex/services/evidence-ledger/internal/config"
+	"zoikonex/evidence-ledger/internal/config"
 )
+
+type contextKey string
+
+const (
+	correlationIDKey contextKey = "correlation_id"
+	causationIDKey   contextKey = "causation_id"
+	tenantIDKey      contextKey = "tenant_id"
+	brandIDKey       contextKey = "brand_id"
+)
+
+func getCorrelationID(ctx context.Context) string {
+	v, _ := ctx.Value(correlationIDKey).(string)
+	return v
+}
+
+func getCausationID(ctx context.Context) string {
+	v, _ := ctx.Value(causationIDKey).(string)
+	return v
+}
+
+func getTenantID(ctx context.Context) string {
+	v, _ := ctx.Value(tenantIDKey).(string)
+	return v
+}
+
+func getBrandID(ctx context.Context) string {
+	v, _ := ctx.Value(brandIDKey).(string)
+	return v
+}
+
+func newUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
 
 type HTTPServer struct {
 	server *http.Server
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
 	mux := http.NewServeMux()
 
-	recovery := RecoveryMiddleware(logger)
-	logging := LoggingMiddleware(logger)
+	// ── Health & dev/token (no auth required) ──────────────────────────────────
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "evidence-ledger"})
+	})
+	mux.HandleFunc("GET /v1/dev/token", func(w http.ResponseWriter, r *http.Request) {
+		t, err := verifier.SignToken(JWTClaims{
+			TenantID: "10000000-0000-0000-0000-000000000001",
+			BrandID:  "20000000-0000-0000-0000-000000000001",
+			Sub:      "dev-smoke-test",
+			Email:    "dev@zoikonex.local",
+			Roles:    []string{"role_tenant_admin"},
+			Exp:      time.Now().Add(time.Hour).Unix(),
+		})
+		if err != nil {
+			writeErrorFull(w, r, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error(), false)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"token": t, "expires_in": 3600})
+	})
 
-	standard := func(h http.Handler) http.Handler {
-		return CorrelationIDMiddleware(recovery(logging(h)))
-	}
+	// ── Authenticated routes ────────────────────────────────────────────────────
+	authed := authMiddleware(verifier)
+	mux.Handle("POST /v1/evidence", authed(http.HandlerFunc(handler.Append)))
+	mux.Handle("GET /v1/evidence/{id}", authed(http.HandlerFunc(handler.GetByID)))
+	mux.Handle("GET /v1/evidence/{id}/verify", authed(http.HandlerFunc(handler.VerifySingle)))
+	mux.Handle("GET /v1/evidence/verify-range", authed(http.HandlerFunc(handler.VerifyChainRange)))
+	mux.Handle("GET /v1/evidence", authed(http.HandlerFunc(handler.GetByAggregate)))
 
-	// ─── Health ───────────────────────────────────────────────────────────────
-	mux.Handle("GET /health", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"healthy","service":"evidence-ledger"}`))
-	})))
-
-	// ─── Evidence APIs ────────────────────────────────────────────────────────
-	mux.Handle("POST /v1/evidence", standard(http.HandlerFunc(handler.Append)))
-	mux.Handle("GET /v1/evidence/{id}/verify", standard(http.HandlerFunc(handler.VerifySingle)))
-	mux.Handle("GET /v1/evidence/verify-range", standard(http.HandlerFunc(handler.VerifyChainRange)))
+	// ── Middleware stack ────────────────────────────────────────────────────────
+	var root http.Handler = mux
+	root = corsMiddleware(cfg.AllowedOrigins)(root)
+	root = loggingMiddleware(logger)(root)
+	root = recoveryMiddleware(logger)(root)
+	root = correlationIDMiddleware(root)
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
-		Handler:      CORSMiddleware(cfg.AllowedOrigins)(mux),
+		Handler:      root,
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  30 * time.Second,
 	}
-
 	return &HTTPServer{server: srv, logger: logger}
 }
 
@@ -66,25 +117,44 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	return s.server.Shutdown(ctx)
 }
 
-// ─── Middleware Implementation ──────────────────────────────────────────────
+// ── Middleware ────────────────────────────────────────────────────────────────
 
-func CorrelationIDMiddleware(next http.Handler) http.Handler {
+func correlationIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		corrID := r.Header.Get("X-Correlation-ID")
 		if corrID == "" {
-			corrID = r.Header.Get("x-correlation-id")
+			corrID = newUUID()
 		}
-		if corrID == "" {
-			corrID = uuid.NewString()
-		}
-		ctx := contextkeys.WithCorrelationID(r.Context(), corrID)
-		ctx = contextkeys.WithCausationID(ctx, corrID) // Fallback as causation
+		ctx := context.WithValue(r.Context(), correlationIDKey, corrID)
+		ctx = context.WithValue(ctx, causationIDKey, corrID)
 		w.Header().Set("X-Correlation-ID", corrID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func RecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+// authMiddleware validates Bearer JWT and injects tenant/brand into context.
+// Architecture rule: tenant always comes from the JWT token, never a header.
+func authMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authHeader := r.Header.Get("Authorization")
+			if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
+				writeErrorFull(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid Bearer token", false)
+				return
+			}
+			claims, err := verifier.VerifyToken(strings.TrimPrefix(authHeader, "Bearer "))
+			if err != nil {
+				writeErrorFull(w, r, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("token validation failed: %s", err.Error()), false)
+				return
+			}
+			ctx := context.WithValue(r.Context(), tenantIDKey, claims.TenantID)
+			ctx = context.WithValue(ctx, brandIDKey, claims.BrandID)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+func recoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
@@ -93,7 +163,7 @@ func RecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 						slog.String("error", fmt.Sprintf("%v", err)),
 						slog.String("stack", string(debug.Stack())),
 					)
-					writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred.")
+					writeErrorFull(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred.", true)
 				}
 			}()
 			next.ServeHTTP(w, r)
@@ -101,26 +171,26 @@ func RecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-func LoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+func loggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			next.ServeHTTP(w, r)
-			logger.Info("request processed",
+			logger.Info("HTTP request",
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
 				slog.Duration("duration", time.Since(start)),
+				slog.String("correlation_id", getCorrelationID(r.Context())),
 			)
 		})
 	}
 }
 
-func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
+func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 	originMap := make(map[string]bool)
 	for _, o := range allowedOrigins {
 		originMap[strings.TrimSpace(o)] = true
 	}
-
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")
@@ -129,8 +199,8 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Tenant-ID, X-Correlation-ID")
-
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Correlation-ID")
+			w.Header().Set("Access-Control-Max-Age", "86400")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -138,4 +208,26 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// ── JSON helpers ──────────────────────────────────────────────────────────────
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeErrorFull(w http.ResponseWriter, r *http.Request, status int, code, message string, retryable bool) {
+	corrID := ""
+	if r != nil {
+		corrID = getCorrelationID(r.Context())
+	}
+	writeJSON(w, status, map[string]any{
+		"code":           code,
+		"message":        message,
+		"details":        map[string]any{},
+		"correlation_id": corrID,
+		"retryable":      retryable,
+	})
 }

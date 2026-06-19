@@ -51,9 +51,17 @@ func main() {
 	// Usecases
 	kycUC := uckyc.NewKYCUsecase(kycRepo, docRepo, lcRepo, outboxRepo, txMgr)
 
-	// HTTP
+	// HTTP — RS256 JWT verifier federates against identity-tenancy's JWKS.
+	verifier, err := delivhttp.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to build JWT verifier", "error", err)
+		os.Exit(1)
+	}
+	if cfg.IdentityJWKSURL == "" {
+		logger.Warn("IDENTITY_JWKS_URL not set — using a local dev signing key; identity-tenancy tokens will NOT verify")
+	}
 	httpHandler := delivhttp.NewHTTPHandler(kycUC)
-	httpServer := delivhttp.NewHTTPServer(cfg.HTTPAddr, cfg.AllowedOrigins, httpHandler, logger)
+	httpServer := delivhttp.NewHTTPServer(cfg.HTTPAddr, cfg.AllowedOrigins, httpHandler, verifier, logger)
 
 	// gRPC
 	interceptor := delivgrpc.ChainUnaryInterceptors(

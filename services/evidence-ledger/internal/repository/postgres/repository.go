@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/zoiko/zoikonex/services/evidence-ledger/internal/domain/evidence"
+	"zoikonex/evidence-ledger/internal/domain/evidence"
 )
 
 type evidenceRepository struct {
@@ -110,7 +110,7 @@ func (r *evidenceRepository) GetByAggregate(ctx context.Context, tenantID, aggre
 	return records, nil
 }
 
-func (r *evidenceRepository) GetChainRange(ctx context.Context, fromSeq, toSeq int64) ([]*evidence.Record, error) {
+func (r *evidenceRepository) GetChainRange(ctx context.Context, tenantID string, fromSeq, toSeq int64) ([]*evidence.Record, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT
 			evidence_id, tenant_id, brand_id, chain_sequence,
@@ -120,9 +120,9 @@ func (r *evidenceRepository) GetChainRange(ctx context.Context, fromSeq, toSeq i
 			payload_hash, previous_hash, merkle_root, signing_key_id,
 			signing_algorithm, signature, source_system, created_by
 		FROM evidence.records
-		WHERE chain_sequence BETWEEN $1 AND $2
+		WHERE tenant_id = $1 AND chain_sequence BETWEEN $2 AND $3
 		ORDER BY chain_sequence ASC
-	`, fromSeq, toSeq)
+	`, tenantID, fromSeq, toSeq)
 	if err != nil {
 		return nil, fmt.Errorf("postgres.GetChainRange: %w", err)
 	}
@@ -167,6 +167,24 @@ func (r *evidenceRepository) LatestPayloadHash(ctx context.Context) (string, int
 		return "", 0, fmt.Errorf("postgres.LatestPayloadHash: %w", err)
 	}
 	return hash, seq, nil
+}
+
+func (r *evidenceRepository) LogVerification(ctx context.Context, entry *evidence.VerificationLogEntry) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO evidence.verification_log (
+			evidence_id, tenant_id, verified_by_service, verification_type,
+			result, chain_from_seq, chain_to_seq, detail, correlation_id, verified_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+	`,
+		nullUUID(entry.EvidenceID), entry.TenantID, entry.VerifiedByService,
+		entry.VerificationType, entry.Result,
+		nullInt64(entry.ChainFromSeq), nullInt64(entry.ChainToSeq),
+		nullString(entry.Detail), nullUUID(entry.CorrelationID),
+	)
+	if err != nil {
+		return fmt.Errorf("postgres.LogVerification: %w", err)
+	}
+	return nil
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -215,4 +233,11 @@ func nullString(s string) any {
 		return nil
 	}
 	return s
+}
+
+func nullInt64(n int64) any {
+	if n == 0 {
+		return nil
+	}
+	return n
 }

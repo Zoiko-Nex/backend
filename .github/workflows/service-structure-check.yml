@@ -1,0 +1,278 @@
+name: ZoikoNex Service PR Gate
+
+# Runs on every pull request targeting main.
+# Detects which services changed, then validates:
+#   1. Service structure (required files and directories)
+#   2. API.INTEGRATION.md content (required sections)
+#   3. Go build, vet, and test for changed services
+#   4. Posts a summary comment on the PR
+#
+# These jobs are REQUIRED STATUS CHECKS. A PR cannot be merged if any fails.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "services/**"
+      - "packages/**"
+      - "go.work"
+      - "go.work.sum"
+
+# Cancel in-progress runs for the same PR
+concurrency:
+  group: service-pr-gate-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  # ─── Job 1: Detect Changed Services ──────────────────────────────────────────
+  detect-changes:
+    name: "Detect Changed Services"
+    runs-on: ubuntu-latest
+    outputs:
+      changed_services: ${{ steps.changes.outputs.services }}
+      has_changes: ${{ steps.changes.outputs.has_changes }}
+      packages_changed: ${{ steps.changes.outputs.packages_changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed service directories
+        id: changes
+        run: |
+          set -e
+
+          # Get the list of changed files between the PR base and head
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+
+          echo "Comparing $BASE_SHA...$HEAD_SHA"
+
+          CHANGED_FILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" || true)
+          echo "Changed files:"
+          echo "$CHANGED_FILES"
+          echo ""
+
+          # Extract unique service directories that were modified
+          CHANGED_SERVICES=$(echo "$CHANGED_FILES" \
+            | grep '^services/' \
+            | cut -d'/' -f2 \
+            | sort -u \
+            | tr '\n' ' ' \
+            | xargs)
+
+          # Check if packages/ changed
+          PACKAGES_CHANGED="false"
+          if echo "$CHANGED_FILES" | grep -q '^packages/'; then
+            PACKAGES_CHANGED="true"
+          fi
+
+          if [ -z "$CHANGED_SERVICES" ] && [ "$PACKAGES_CHANGED" = "false" ]; then
+            echo "No service or package changes detected."
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "services=" >> "$GITHUB_OUTPUT"
+            echo "packages_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Changed services: $CHANGED_SERVICES"
+            echo "Packages changed: $PACKAGES_CHANGED"
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            echo "services=$CHANGED_SERVICES" >> "$GITHUB_OUTPUT"
+            echo "packages_changed=$PACKAGES_CHANGED" >> "$GITHUB_OUTPUT"
+          fi
+
+  # ─── Job 2: Service Structure Validation ─────────────────────────────────────
+  structure-check:
+    name: "Service Structure Check"
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_changes == 'true' && needs.detect-changes.outputs.changed_services != ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make scripts executable
+        run: chmod +x scripts/ci/*.sh
+
+      - name: Validate service structure
+        run: |
+          bash scripts/ci/check-service-structure.sh ${{ needs.detect-changes.outputs.changed_services }}
+
+  # ─── Job 3: API.INTEGRATION.md Content Check ────────────────────────────────
+  api-doc-check:
+    name: "API.INTEGRATION.md Content Check"
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_changes == 'true' && needs.detect-changes.outputs.changed_services != ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make scripts executable
+        run: chmod +x scripts/ci/*.sh
+
+      - name: Validate API integration documentation
+        run: |
+          bash scripts/ci/check-api-integration-doc.sh ${{ needs.detect-changes.outputs.changed_services }}
+
+  # ─── Job 4: Go Build, Vet & Test ────────────────────────────────────────────
+  go-build-test:
+    name: "Go Build, Vet & Test"
+    runs-on: ubuntu-latest
+    needs: [detect-changes, structure-check, api-doc-check]
+    if: needs.detect-changes.outputs.has_changes == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.0"
+          cache: true
+
+      - name: Build changed services
+        id: build
+        run: |
+          set -e
+          SERVICES="${{ needs.detect-changes.outputs.changed_services }}"
+          FAILED=""
+
+          # If packages changed, build packages first
+          if [ "${{ needs.detect-changes.outputs.packages_changed }}" = "true" ]; then
+            echo "📦 Building platform packages..."
+            for pkg in packages/*/; do
+              if [ -f "$pkg/go.mod" ]; then
+                echo "  Building $pkg..."
+                (cd "$pkg" && go build ./...) || FAILED="$FAILED packages"
+              fi
+            done
+          fi
+
+          # Build each changed service
+          for svc in $SERVICES; do
+            svc_dir="services/$svc"
+            if [ -f "$svc_dir/go.mod" ]; then
+              echo ""
+              echo "🔨 Building $svc..."
+              (cd "$svc_dir" && go build ./...) || FAILED="$FAILED $svc"
+            fi
+          done
+
+          if [ -n "$FAILED" ]; then
+            echo "build_failed=$FAILED" >> "$GITHUB_OUTPUT"
+            echo "❌ Build failed for:$FAILED"
+            exit 1
+          fi
+          echo "build_failed=" >> "$GITHUB_OUTPUT"
+          echo "✅ All builds passed."
+
+      - name: Vet changed services
+        id: vet
+        if: success()
+        run: |
+          set -e
+          SERVICES="${{ needs.detect-changes.outputs.changed_services }}"
+          FAILED=""
+
+          for svc in $SERVICES; do
+            svc_dir="services/$svc"
+            if [ -f "$svc_dir/go.mod" ]; then
+              echo "🔍 Vetting $svc..."
+              (cd "$svc_dir" && go vet ./...) || FAILED="$FAILED $svc"
+            fi
+          done
+
+          if [ -n "$FAILED" ]; then
+            echo "vet_failed=$FAILED" >> "$GITHUB_OUTPUT"
+            echo "❌ Vet failed for:$FAILED"
+            exit 1
+          fi
+          echo "vet_failed=" >> "$GITHUB_OUTPUT"
+          echo "✅ All vet checks passed."
+
+      - name: Test changed services
+        id: test
+        if: success()
+        run: |
+          set -e
+          SERVICES="${{ needs.detect-changes.outputs.changed_services }}"
+          FAILED=""
+
+          for svc in $SERVICES; do
+            svc_dir="services/$svc"
+            if [ -f "$svc_dir/go.mod" ]; then
+              echo "🧪 Testing $svc..."
+              (cd "$svc_dir" && go test ./... -count=1 -timeout 120s) || FAILED="$FAILED $svc"
+            fi
+          done
+
+          if [ -n "$FAILED" ]; then
+            echo "test_failed=$FAILED" >> "$GITHUB_OUTPUT"
+            echo "❌ Tests failed for:$FAILED"
+            exit 1
+          fi
+          echo "test_failed=" >> "$GITHUB_OUTPUT"
+          echo "✅ All tests passed."
+
+  # ─── Job 5: PR Summary Comment ──────────────────────────────────────────────
+  pr-summary:
+    name: "PR Summary"
+    runs-on: ubuntu-latest
+    needs: [detect-changes, structure-check, api-doc-check, go-build-test]
+    if: always() && needs.detect-changes.outputs.has_changes == 'true'
+    steps:
+      - name: Build summary comment
+        id: summary
+        run: |
+          SERVICES="${{ needs.detect-changes.outputs.changed_services }}"
+
+          # Determine job statuses
+          STRUCTURE="${{ needs.structure-check.result }}"
+          API_DOC="${{ needs.api-doc-check.result }}"
+          BUILD="${{ needs.go-build-test.result }}"
+
+          status_icon() {
+            case "$1" in
+              success) echo "✅" ;;
+              failure) echo "❌" ;;
+              skipped) echo "⏭️" ;;
+              *) echo "⚠️" ;;
+            esac
+          }
+
+          # Build the comment body
+          BODY="## 🏗️ ZoikoNex Service PR Gate\n\n"
+          BODY+="### Changed Services\n"
+          for svc in $SERVICES; do
+            BODY+="- \`$svc\`\n"
+          done
+
+          BODY+="\n### Check Results\n\n"
+          BODY+="| Check | Status |\n"
+          BODY+="|---|---|\n"
+          BODY+="| Service Structure | $(status_icon $STRUCTURE) $STRUCTURE |\n"
+          BODY+="| API.INTEGRATION.md | $(status_icon $API_DOC) $API_DOC |\n"
+          BODY+="| Go Build / Vet / Test | $(status_icon $BUILD) $BUILD |\n"
+
+          if [ "$STRUCTURE" = "failure" ] || [ "$API_DOC" = "failure" ] || [ "$BUILD" = "failure" ]; then
+            BODY+="\n### ❌ PR Gate Failed\n"
+            BODY+="Please fix the failing checks before merging. "
+            BODY+="See individual job logs for details.\n\n"
+            BODY+="**Reference:** [CLAUDE.md § Service Structure Requirements](../blob/main/CLAUDE.md#12-service-structure-requirements)\n"
+          else
+            BODY+="\n### ✅ All Checks Passed\n"
+            BODY+="This PR is ready for review.\n"
+          fi
+
+          BODY+="\n---\n"
+          BODY+="*Automated by ZoikoNex CI — Service PR Gate*"
+
+          # Write to file for the comment action
+          echo -e "$BODY" > pr_comment.md
+
+      - name: Post PR comment
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: zoikonex-pr-gate
+          path: pr_comment.md

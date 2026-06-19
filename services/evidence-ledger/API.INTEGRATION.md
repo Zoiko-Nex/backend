@@ -1,0 +1,209 @@
+# evidence-ledger — Frontend & Service Integration Guide
+
+Everything integration teams need to call the Evidence Ledger service.
+For seeded test data and copy-paste curl examples, see [`seed/SEED.md`](seed/SEED.md).
+
+The Evidence Ledger is a **WORM append-only cryptographic chain ledger** (Domain 14,
+ZN-ADR-012). Every producing service (billing-invoice, payments, kyc, …) appends an
+evidence record **before** writing its outbox event and stores the returned
+`evidence_id` on its aggregate for tamper-proof audit.
+
+Invariants callers must respect:
+
+- **Immutability.** Records are write-once. No update or delete endpoints exist; the
+  immutability trigger on the DB enforces this at the storage layer.
+- **Exact money (ZN-ADR-011).** Any monetary values inside `payload` must be integer
+  minor units — never floats.
+- **Tenant from the token.** `tenant_id`/`brand_id` are extracted from the JWT
+  (`Authorization: Bearer <token>`) — never passed in the request body or a header.
+- **Ownership boundary.** This service stores evidence; it does not produce business
+  events, drive workflows, or own retry/outbox logic.
+
+---
+
+## 1. Connection
+
+| | Value |
+|---|---|
+| REST base URL (dev) | `http://localhost:8093` |
+| Token issuer (identity-tenancy) | `http://localhost:8080` |
+| Protocol (REST) | JSON over HTTP/1.1 |
+| gRPC addr | `:50056` — **Internal service-to-service only. Do NOT call from browsers.** |
+| gRPC codec | `application/grpc+json` (JSON-encoded, no proto compiler needed) |
+
+---
+
+## 2. Headers & Auth — RS256 JWT, tenant always from the token
+
+evidence-ledger **verifies** RS256 JWTs issued by identity-tenancy against its
+JWKS endpoint (`IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks`).
+
+In **dev mode** (no `IDENTITY_JWKS_URL` set), the service auto-generates an
+RSA-2048 keypair and exposes a convenience endpoint:
+
+```bash
+# Dev: mint a token locally (no identity-tenancy required)
+curl -s http://localhost:8093/v1/dev/token | jq .
+```
+
+In **prod**, obtain a token from identity-tenancy:
+
+```bash
+curl -s -X POST http://localhost:8080/oauth/v1/token \
+  -H 'Content-Type: application/json' \
+  -d '{"grant_type":"authorization_code","code":"code_pkce_zoikonex_test_value_12345"}' \
+  | jq .access_token
+```
+
+| Header | When | Format |
+|---|---|---|
+| `Authorization: Bearer <token>` | Every route except `GET /health` and `GET /v1/dev/token` | RS256 JWT from identity-tenancy |
+| `X-Correlation-ID: <uuid>` | Optional — echoed back in error responses | UUID v4 |
+
+Missing / invalid token → `401`. The `tenant_id` and `brand_id` fields are read
+exclusively from the JWT claims — passing them in request bodies is ignored for
+authenticated routes.
+
+---
+
+## 3. Cryptographic chain (ZN-ADR-012)
+
+Each evidence record is linked to the previous one via a SHA-256 hash chain:
+
+```
+payload_hash     = SHA-256(payload_json_text)
+signing_input    = payload_hash | previous_hash | chain_sequence
+chain_signature  = HMAC-SHA256(signing_key, signing_input)
+```
+
+- **Genesis hash** — the very first record uses 64 hex zeros as `previous_hash`.
+- **Chain sequence** — monotonically increasing integer (gaps are allowed; PostgreSQL
+  sequences are non-transactional).
+- **Verify endpoint** — returns `hash_valid`, `chain_valid`, `signature_valid` and a
+  top-level `valid` boolean. A `false` result means the record was tampered with.
+
+---
+
+## 4. Endpoints
+
+All `/v1/evidence*` routes require `Authorization: Bearer <token>`.
+
+### Health
+| Method & Path | Auth | Body | Success |
+|---|---|---|---|
+| `GET /health` | None | — | `200 {"service":"evidence-ledger","status":"healthy"}` |
+
+### Dev token (dev mode only)
+| Method & Path | Auth | Body | Success |
+|---|---|---|---|
+| `GET /v1/dev/token` | None | — | `200 {"token":"<jwt>","expires_in":3600}` |
+
+### Evidence records
+| Method & Path | Auth | Body / Query | Success |
+|---|---|---|---|
+| `POST /v1/evidence` | Bearer | See append body below | `201` AppendResponse |
+| `GET /v1/evidence/{id}` | Bearer | — | `200` Record · `404` |
+| `GET /v1/evidence?aggregate_type=X&aggregate_id=Y` | Bearer | Both params required | `200 {items:[]}` |
+| `GET /v1/evidence/{id}/verify` | Bearer | — | `200` VerifyResult |
+| `GET /v1/evidence/verify-range?from=N&to=M` | Bearer | Sequence numbers | `200 {valid,items:[]}` |
+
+#### Append request body
+
+```json
+{
+  "aggregate_type":        "Invoice",
+  "aggregate_id":          "30000000-0000-0000-0000-000000000001",
+  "producer_service":      "billing-invoice",
+  "event_id":              "evt-optional-idempotency-key",
+  "occurred_at":           "2026-06-19T00:00:00Z",
+  "jurisdiction_code":     "US-CA",
+  "data_residency_region": "us-east-1",
+  "policy_version_id":     "v1.0",
+  "correlation_id":        "uuid-from-upstream",
+  "causation_id":          "uuid-of-triggering-event",
+  "payload": {
+    "action":   "INVOICE_ISSUED",
+    "amount":   55000,
+    "currency": "USD"
+  }
+}
+```
+
+> `tenant_id` and `brand_id` are **not** in the body — they come from the JWT.
+
+#### Append response (201)
+
+```json
+{
+  "evidence_id":    "58802f94-2217-4081-8b74-7b99f1fd43c2",
+  "chain_sequence": 7,
+  "payload_hash":   "794ab37cedad31ea...",
+  "recorded_at":    "2026-06-19T07:38:00Z"
+}
+```
+
+Store `evidence_id` on your aggregate before writing the outbox event.
+
+#### Verify single record response (200)
+
+```json
+{
+  "evidence_id":    "58802f94-2217-4081-8b74-7b99f1fd43c2",
+  "chain_sequence": 7,
+  "valid":          true,
+  "hash_valid":     true,
+  "chain_valid":    true,
+  "signature_valid":true,
+  "failure_reason": ""
+}
+```
+
+---
+
+## 5. gRPC (service-to-service only)
+
+Port `:50056`, service `zoikonex.evidence.v1.EvidenceService`, JSON codec
+(`content-type: application/grpc+json`). Two unary RPCs:
+
+| RPC | Request fields | Response fields |
+|---|---|---|
+| `Append` | Same fields as HTTP body + `tenant_id`, `brand_id` | `evidence_id`, `chain_sequence`, `payload_hash`, `recorded_at` |
+| `Verify` | `tenant_id`, `evidence_id` | `valid`, `hash_valid`, `chain_valid`, `signature_valid`, `failure_reason` |
+
+For HTTP callers, gRPC is irrelevant — use the REST endpoints above.
+
+---
+
+## 6. Error handling
+
+```json
+{
+  "code":           "INVALID_INPUT",
+  "message":        "aggregate_type is required",
+  "details":        {},
+  "correlation_id": "1083f17f-6b91-49a2-b5f2-0849568382bc",
+  "retryable":      false
+}
+```
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| `400` | `INVALID_INPUT` | Missing required field or invalid query params. |
+| `401` | `UNAUTHORIZED` | Missing, expired, or invalid Bearer token. |
+| `404` | `NOT_FOUND` | No evidence record found for this tenant + ID. |
+| `500` | `INTERNAL_ERROR` | Unexpected fault (`retryable: true`). |
+
+---
+
+## 7. Quick verification
+
+```bash
+# Start the service (dev mode — no identity-tenancy needed)
+POSTGRES_DSN="postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable" \
+  go run ./cmd/server
+
+# Run the full smoke test (18 checks)
+bash ./scripts/smoke_test.sh
+```
+
+See [`seed/SEED.md`](seed/SEED.md) for seeded test IDs and additional curl examples.

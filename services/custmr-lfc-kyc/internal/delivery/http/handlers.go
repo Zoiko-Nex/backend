@@ -23,6 +23,13 @@ func tenantFromCtx(r *http.Request) string {
 	return ""
 }
 
+func brandFromCtx(r *http.Request) string {
+	if v, ok := r.Context().Value(brandKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 // ── Health ───────────────────────────────────────────────────────────────────
 
 func (h *HTTPHandler) Health(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +53,12 @@ func (h *HTTPHandler) CreateCase(w http.ResponseWriter, r *http.Request) {
 	if req.VerificationLevel == "" {
 		req.VerificationLevel = "BASIC"
 	}
-	c, err := h.uc.OpenCase(r.Context(), req.CustomerID, tenantID, req.BrandID, req.VerificationLevel, req.CorrelationID, req.TraceID)
+	// Brand context comes from the JWT; the body value is only a fallback.
+	brandID := req.BrandID
+	if brandID == "" {
+		brandID = brandFromCtx(r)
+	}
+	c, err := h.uc.OpenCase(r.Context(), req.CustomerID, tenantID, brandID, req.VerificationLevel, req.CorrelationID, req.TraceID)
 	if err != nil {
 		respondError(w, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
 		return

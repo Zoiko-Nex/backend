@@ -1,0 +1,211 @@
+package http
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	ErrTokenExpired  = errors.New("token is expired")
+	ErrTokenInvalid  = errors.New("token is invalid")
+	ErrNoKey         = errors.New("no key found for kid")
+)
+
+// JWTClaims are the standard ZoikoNex JWT claims.
+type JWTClaims struct {
+	Sub      string   `json:"sub"`
+	Exp      int64    `json:"exp"`
+	Iat      int64    `json:"iat"`
+	TenantID string   `json:"tenant_id"`
+	BrandID  string   `json:"brand_id"`
+	Email    string   `json:"email"`
+	Roles    []string `json:"roles"`
+}
+
+// JWTVerifier verifies RS256 JWTs. In dev mode (no JWKS URL) it generates its own RSA key.
+type JWTVerifier struct {
+	mu         sync.RWMutex
+	privateKey *rsa.PrivateKey
+	publicKey  *rsa.PublicKey
+	kid        string
+	jwksURL    string
+	cachedKeys map[string]*rsa.PublicKey
+	cacheAt    time.Time
+}
+
+const jwksCacheTTL = 5 * time.Minute
+const devKID = "zoikonex-evidence-dev-key"
+
+// NewJWTVerifier creates a verifier. If jwksURL is empty it runs in dev mode
+// with an auto-generated RSA key (SignToken is then available for smoke tests).
+func NewJWTVerifier(jwksURL string) (*JWTVerifier, error) {
+	v := &JWTVerifier{jwksURL: jwksURL, cachedKeys: make(map[string]*rsa.PublicKey)}
+	if jwksURL == "" {
+		priv, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return nil, fmt.Errorf("generate dev RSA key: %w", err)
+		}
+		v.privateKey = priv
+		v.publicKey = &priv.PublicKey
+		v.kid = devKID
+	}
+	return v, nil
+}
+
+// VerifyToken parses and validates a raw JWT string.
+func (v *JWTVerifier) VerifyToken(tokenStr string) (*JWTClaims, error) {
+	parts := strings.Split(tokenStr, ".")
+	if len(parts) != 3 {
+		return nil, ErrTokenInvalid
+	}
+
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, ErrTokenInvalid
+	}
+	var header struct {
+		Kid string `json:"kid"`
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return nil, ErrTokenInvalid
+	}
+
+	claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, ErrTokenInvalid
+	}
+	var claims JWTClaims
+	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+		return nil, ErrTokenInvalid
+	}
+	if time.Now().Unix() > claims.Exp {
+		return nil, ErrTokenExpired
+	}
+
+	pub, err := v.resolveKey(header.Kid)
+	if err != nil {
+		return nil, err
+	}
+
+	sigInput := parts[0] + "." + parts[1]
+	hashed := sha256.Sum256([]byte(sigInput))
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return nil, ErrTokenInvalid
+	}
+	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, hashed[:], sigBytes); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrTokenInvalid, err)
+	}
+	return &claims, nil
+}
+
+func (v *JWTVerifier) resolveKey(kid string) (*rsa.PublicKey, error) {
+	// Dev mode — use local key
+	if v.jwksURL == "" {
+		v.mu.RLock()
+		pub := v.publicKey
+		v.mu.RUnlock()
+		return pub, nil
+	}
+
+	// JWKS federation — fetch and cache
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if time.Since(v.cacheAt) < jwksCacheTTL {
+		if k, ok := v.cachedKeys[kid]; ok {
+			return k, nil
+		}
+	}
+	if err := v.fetchJWKS(); err != nil {
+		return nil, err
+	}
+	k, ok := v.cachedKeys[kid]
+	if !ok {
+		return nil, ErrNoKey
+	}
+	return k, nil
+}
+
+func (v *JWTVerifier) fetchJWKS() error {
+	resp, err := http.Get(v.jwksURL) //nolint:gosec
+	if err != nil {
+		return fmt.Errorf("fetch JWKS: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var set struct {
+		Keys []struct {
+			Kid string `json:"kid"`
+			N   string `json:"n"`
+			E   string `json:"e"`
+		} `json:"keys"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&set); err != nil {
+		return fmt.Errorf("decode JWKS: %w", err)
+	}
+
+	newKeys := make(map[string]*rsa.PublicKey)
+	for _, k := range set.Keys {
+		nBytes, err := base64.RawURLEncoding.DecodeString(k.N)
+		if err != nil {
+			continue
+		}
+		eBytes, err := base64.RawURLEncoding.DecodeString(k.E)
+		if err != nil {
+			continue
+		}
+		e := int(new(big.Int).SetBytes(eBytes).Int64())
+		newKeys[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: e}
+	}
+	v.cachedKeys = newKeys
+	v.cacheAt = time.Now()
+	return nil
+}
+
+// SignToken signs a claims set — dev mode only (no JWKS URL configured).
+func (v *JWTVerifier) SignToken(claims JWTClaims) (string, error) {
+	v.mu.RLock()
+	priv := v.privateKey
+	kid := v.kid
+	v.mu.RUnlock()
+	if priv == nil {
+		return "", errors.New("SignToken unavailable: verifier is in JWKS federation mode")
+	}
+	header, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": kid})
+	h64 := base64.RawURLEncoding.EncodeToString(header)
+	claimsB, _ := json.Marshal(claims)
+	c64 := base64.RawURLEncoding.EncodeToString(claimsB)
+	sigInput := h64 + "." + c64
+	hashed := sha256.Sum256([]byte(sigInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, hashed[:])
+	if err != nil {
+		return "", err
+	}
+	return sigInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+}
+
+// PublicKeyPEM returns the dev public key in PEM format (for JWKS endpoint or debug).
+func (v *JWTVerifier) PublicKeyPEM() string {
+	v.mu.RLock()
+	pub := v.publicKey
+	v.mu.RUnlock()
+	if pub == nil {
+		return ""
+	}
+	b, _ := x509.MarshalPKIXPublicKey(pub)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: b}))
+}
