@@ -10,7 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	"zoikonex/evidence-ledger/internal/config"
-	delivery "zoikonex/evidence-ledger/internal/delivery/http"
+	grpcdelivery "zoikonex/evidence-ledger/internal/delivery/grpc"
+	httpdelivery "zoikonex/evidence-ledger/internal/delivery/http"
 	"zoikonex/evidence-ledger/internal/domain/evidence"
 	pgrepo "zoikonex/evidence-ledger/internal/repository/postgres"
 	"zoikonex/evidence-ledger/internal/usecase"
@@ -23,7 +24,10 @@ func main() {
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
-	logger.Info("starting evidence-ledger service", slog.String("http_addr", cfg.HTTPAddr))
+	logger.Info("starting evidence-ledger service",
+		slog.String("http_addr", cfg.HTTPAddr),
+		slog.String("grpc_addr", cfg.GRPCAddr),
+	)
 
 	// ─── PostgreSQL ──────────────────────────────────────────────────────────────
 	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
@@ -48,7 +52,7 @@ func main() {
 	verifyUC := usecase.NewVerifyUseCase(repo, signer)
 
 	// ─── JWT Verifier (dev mode if no IDENTITY_JWKS_URL) ─────────────────────────
-	jwtVerifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	jwtVerifier, err := httpdelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
 	if err != nil {
 		logger.Error("JWT verifier init failed", slog.String("error", err.Error()))
 		os.Exit(1)
@@ -58,15 +62,24 @@ func main() {
 	}
 
 	// ─── HTTP REST Gateway ────────────────────────────────────────────────────────
-	handler := delivery.NewHTTPHandler(logger, appendUC, verifyUC, repo)
-	server := delivery.NewHTTPServer(cfg, logger, handler, jwtVerifier)
+	httpHandler := httpdelivery.NewHTTPHandler(logger, appendUC, verifyUC, repo)
+	httpServer := httpdelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
+
+	// ─── gRPC Server ─────────────────────────────────────────────────────────────
+	grpcServer := grpcdelivery.NewGRPCServer(cfg.GRPCAddr, logger, appendUC, verifyUC)
 
 	// ─── Start + Graceful Shutdown ────────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		if err := server.Start(); err != nil {
+		if err := grpcServer.Start(); err != nil {
+			logger.Error("gRPC server error", slog.String("error", err.Error()))
+		}
+	}()
+
+	go func() {
+		if err := httpServer.Start(); err != nil {
 			logger.Error("HTTP server error", slog.String("error", err.Error()))
 		}
 	}()
@@ -77,7 +90,8 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
 	defer cancel()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	grpcServer.Shutdown()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		logger.Error("HTTP server shutdown error", slog.String("error", err.Error()))
 	}
 	logger.Info("evidence-ledger stopped gracefully")

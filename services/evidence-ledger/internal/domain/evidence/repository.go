@@ -27,8 +27,8 @@ type Repository interface {
 	GetByAggregate(ctx context.Context, tenantID, aggregateType, aggregateID string) ([]*Record, error)
 
 	// GetChainRange returns records with chain_sequence BETWEEN fromSeq AND toSeq,
-	// ordered ascending. Used by VerifyChain and the Merkle anchor job.
-	GetChainRange(ctx context.Context, fromSeq, toSeq int64) ([]*Record, error)
+	// ordered ascending, scoped to the given tenantID. Used by VerifyChain.
+	GetChainRange(ctx context.Context, tenantID string, fromSeq, toSeq int64) ([]*Record, error)
 
 	// NextSequence returns the next value from evidence.chain_sequence_seq.
 	// Must be called within the same transaction as Append.
@@ -37,4 +37,20 @@ type Repository interface {
 	// LatestPayloadHash returns the PayloadHash of the most recent record in the chain.
 	// Returns GenesisHash if no records exist yet.
 	LatestPayloadHash(ctx context.Context) (payloadHash string, chainSeq int64, err error)
+
+	// LogVerification records a verification result in evidence.verification_log.
+	LogVerification(ctx context.Context, entry *VerificationLogEntry) error
+}
+
+// VerificationLogEntry is the data written to evidence.verification_log after each verification.
+type VerificationLogEntry struct {
+	EvidenceID          string // the primary record being verified (first or single)
+	TenantID            string
+	VerifiedByService   string // "evidence-ledger/http" or the calling gRPC service
+	VerificationType    string // "SINGLE" or "CHAIN_RANGE"
+	Result              string // "VALID", "TAMPERED", "CHAIN_BREAK", "SIGNATURE_INVALID"
+	ChainFromSeq        int64
+	ChainToSeq          int64
+	Detail              string
+	CorrelationID       string
 }

@@ -30,7 +30,7 @@ CHECKED=0
 # Each entry: "PATTERN|LABEL"
 REQUIRED_SECTIONS=(
     "connection|Connection (base URL, protocol, ports)"
-    "header\|auth|Headers / Auth (required headers, authentication)"
+    "header|auth|Headers / Auth (required headers, authentication)"
     "error|Error Handling (error envelope, error codes)"
     "endpoint|Endpoint Matrix (routes, methods, responses)"
 )
@@ -69,7 +69,7 @@ for svc in $SERVICES_TO_CHECK; do
     echo "────────────────────────────────────────────────────"
 
     for entry in "${REQUIRED_SECTIONS[@]}"; do
-        PATTERN="${entry%%|*}"
+        PATTERN="${entry%|*}"
         LABEL="${entry##*|}"
 
         # Search for headings (lines starting with #) containing the pattern

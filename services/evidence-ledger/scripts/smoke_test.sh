@@ -153,6 +153,22 @@ fi
 RANGE_ERR=$(req GET "/v1/evidence/verify-range?from=abc&to=5" "" "${AUTH[@]}")
 check "GET /v1/evidence/verify-range (invalid from)" "400" "${RANGE_ERR##*$'\n'}" "validation"
 
+# ── 6b. Verify non-existent record returns 404 (not 500) ─────────────────────
+VERIFY_404=$(req GET "/v1/evidence/00000000-0000-0000-0000-000000000000/verify" "" "${AUTH[@]}")
+check "GET /v1/evidence/:id/verify (missing)" "404" "${VERIFY_404##*$'\n'}" "verify not-found → 404"
+
+# ── 6c. GetByAggregate response contains 'items' key ─────────────────────────
+AGG_ITEMS=$(req GET "/v1/evidence?aggregate_type=Invoice&aggregate_id=20000000-0000-0000-0001-000000000099" "" "${AUTH[@]}")
+AGG_BODY="${AGG_ITEMS%$'\n'*}"
+ITEMS_KEY=$(echo "$AGG_BODY" | grep -o '"items"')
+if [ -n "$ITEMS_KEY" ]; then
+  PASS=$((PASS+1))
+  RESULTS+=("${GREEN}PASS${RST}|GetByAggregate response has 'items' key|true|expected true|API contract")
+else
+  FAIL=$((FAIL+1))
+  RESULTS+=("${RED}FAIL${RST}|GetByAggregate response has 'items' key|false|expected true|response: $AGG_BODY")
+fi
+
 # ── 7. Auth checks ────────────────────────────────────────────────────────────
 echo ""
 echo "${YEL}▶ auth enforcement${RST}"

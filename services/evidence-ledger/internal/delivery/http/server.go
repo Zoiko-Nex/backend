@@ -76,7 +76,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 			writeErrorFull(w, r, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error(), false)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"token": t})
+		writeJSON(w, http.StatusOK, map[string]any{"token": t, "expires_in": 3600})
 	})
 
 	// ── Authenticated routes ────────────────────────────────────────────────────
