@@ -68,6 +68,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/customers/{id}", authed(http.HandlerFunc(handler.GetCustomer)))
 	mux.Handle("PATCH /v1/customers/{id}", authed(http.HandlerFunc(handler.UpdateCustomer)))
 	mux.Handle("GET /v1/customers/{id}/accounts", authed(http.HandlerFunc(handler.ListCustomerAccounts)))
+	mux.Handle("POST /v1/customers/{id}/erase", authed(http.HandlerFunc(handler.EraseCustomer)))
 
 	// ─── Account APIs ─────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/accounts", authed(http.HandlerFunc(handler.CreateAccount)))

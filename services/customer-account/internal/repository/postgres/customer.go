@@ -26,7 +26,8 @@ const customerColumns = `
 	risk_level, lifecycle_status, kyc_status,
 	data_residency_region, COALESCE(jurisdiction_code,''), version, COALESCE(source_system,''),
 	COALESCE(causation_id,''), COALESCE(created_by,''), COALESCE(updated_by,''), deleted_at, COALESCE(deleted_by,''),
-	COALESCE(trace_id,''), COALESCE(correlation_id,''), COALESCE(evidence_id,''), created_at, updated_at`
+	COALESCE(trace_id,''), COALESCE(correlation_id,''), COALESCE(evidence_id,''), created_at, updated_at,
+	COALESCE(pii_erasure_key_id,''), erased_at, COALESCE(erased_by,'')`
 
 func (r *customerRepository) Create(ctx context.Context, c *customer.Customer) error {
 	db := GetQueryer(ctx, r.pool)
@@ -89,12 +90,14 @@ func (r *customerRepository) Update(ctx context.Context, c *customer.Customer) e
 	query := `
 		UPDATE customer.customers
 		SET lifecycle_status=$1, kyc_status=$2, segment=$3, risk_level=$4,
-		    version=$5, causation_id=$6, updated_by=$7, evidence_id=$8, updated_at=$9
-		WHERE customer_id=$10::uuid AND tenant_id=$11::uuid AND version=$12
+		    version=$5, causation_id=$6, updated_by=$7, evidence_id=$8, updated_at=$9,
+		    pii_erasure_key_id=$10, erased_at=$11, erased_by=$12
+		WHERE customer_id=$13::uuid AND tenant_id=$14::uuid AND version=$15
 	`
 	cmd, err := db.Exec(ctx, query,
 		c.LifecycleStatus, c.KYCStatus, nullStr(c.Segment), c.RiskLevel,
 		c.Version, nullStr(c.CausationID), nullStr(c.UpdatedBy), nullStr(c.EvidenceID), c.UpdatedAt,
+		nullStr(c.PIIErasureKeyID), c.ErasedAt, nullStr(c.ErasedBy),
 		c.CustomerID, c.TenantID, c.Version-1,
 	)
 	if err != nil {
@@ -114,6 +117,7 @@ func scanCustomer(row pgx.Row) (*customer.Customer, error) {
 		&c.DataResidencyRegion, &c.JurisdictionCode, &c.Version, &c.SourceSystem,
 		&c.CausationID, &c.CreatedBy, &c.UpdatedBy, &c.DeletedAt, &c.DeletedBy,
 		&c.TraceID, &c.CorrelationID, &c.EvidenceID, &c.CreatedAt, &c.UpdatedAt,
+		&c.PIIErasureKeyID, &c.ErasedAt, &c.ErasedBy,
 	)
 	if err != nil {
 		return nil, err
