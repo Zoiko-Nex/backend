@@ -16,7 +16,19 @@ type BillingUsecase interface {
 	CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error)
 	AddLineItem(ctx context.Context, tenantID, invoiceID, productID, catalogVersionID, description, usageType, quantityUnit string, quantity float64, unitAmount, lineAmount, taxAmount, totalAmount int64) (*postgres.InvoiceLineItem, error)
 	IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error)
+	CancelInvoice(ctx context.Context, tenantID, invoiceID, reason, evidenceID string) (*billing.Invoice, error)
 	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, []*postgres.InvoiceLineItem, error)
+	ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error)
+
+	OpenBillCycle(ctx context.Context, tenantID, brandID, accountID, customerID, cycleType, jurisdictionCode string, cycleStartAt, cycleEndAt time.Time) (*billing.BillCycle, error)
+	CloseBillCycle(ctx context.Context, tenantID, billCycleID string) (*billing.BillCycle, error)
+	GetBillCycle(ctx context.Context, tenantID, billCycleID string) (*billing.BillCycle, error)
+	ListBillCycles(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.BillCycle, error)
+
+	CreateCreditNote(ctx context.Context, tenantID, invoiceID, noteNumber, reasonCode, reasonDescription string, amountMinorUnits, taxCreditMinorUnits int64, evidenceID string) (*billing.CreditNote, error)
+	ListCreditNotes(ctx context.Context, tenantID, invoiceID string) ([]*billing.CreditNote, error)
+	CreateDebitNote(ctx context.Context, tenantID, invoiceID, noteNumber, reasonCode, reasonDescription string, amountMinorUnits, taxDebitMinorUnits int64, evidenceID string) (*billing.DebitNote, error)
+	ListDebitNotes(ctx context.Context, tenantID, invoiceID string) ([]*billing.DebitNote, error)
 }
 
 type billingUsecase struct {
