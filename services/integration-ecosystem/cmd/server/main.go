@@ -23,15 +23,32 @@ import (
 
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
-)
+
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"time")
 
 func main() {
 	_ = godotenv.Load()
 
+	// Initialize OpenTelemetry (ZN-ADR-012)
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer otelCancel()
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "integration-ecosystem")
+	if err != nil {
+		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := shutdownTelemetry(shutdownCtx); err != nil {
+				slog.Error("failed to shutdown OpenTelemetry", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+
 	// ─── Logger ───────────────────────────────────────────────────────────────
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	}))
+	logger := telemetry.SetupLogger("integration-ecosystem")
 	slog.SetDefault(logger)
 
 	// ─── Config ───────────────────────────────────────────────────────────────
