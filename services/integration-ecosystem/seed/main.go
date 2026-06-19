@@ -1,13 +1,20 @@
-// Integration-Ecosystem seed — inserts deterministic dev fixtures.
-// Run: go run ./seed
-// Env: POSTGRES_DSN or DATABASE_URL (same as main service)
+// Command seed applies seed/seed.sql to the database named by POSTGRES_DSN.
+//
+// It exists so the seed can be applied without a local `psql` install — it
+// reuses the pgx driver the service already depends on. The \echo / verification
+// block at the end of seed.sql is psql-only, so this runner executes just the
+// transactional DDL/DML above it and then prints its own row-count summary.
+//
+//	go run ./seed            # from services/integration-ecosystem, with .env present
+//	POSTGRES_DSN=... go run ./seed
 package main
 
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -16,158 +23,58 @@ import (
 func main() {
 	_ = godotenv.Load()
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-
 	dsn := os.Getenv("POSTGRES_DSN")
 	if dsn == "" {
 		dsn = os.Getenv("DATABASE_URL")
 	}
 	if dsn == "" {
-		dsn = "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"
+		fmt.Fprintln(os.Stderr, "POSTGRES_DSN is not set (put it in .env or the environment)")
+		os.Exit(1)
 	}
 
-	ctx := context.Background()
+	sqlBytes, err := os.ReadFile("seed/seed.sql")
+	if err != nil {
+		sqlBytes, err = os.ReadFile("seed.sql")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "could not read seed.sql: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	// Strip the psql-only verification block (everything from the first \echo on).
+	sql := string(sqlBytes)
+	if i := strings.Index(sql, "\\echo"); i >= 0 {
+		sql = sql[:i]
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		logger.Error("connect failed", slog.String("error", err.Error()))
+		fmt.Fprintf(os.Stderr, "failed to connect: %v\n", err)
 		os.Exit(1)
 	}
 	defer pool.Close()
 
-	if err := pool.Ping(ctx); err != nil {
-		logger.Error("ping failed", slog.String("error", err.Error()))
+	if _, err := pool.Exec(ctx, sql); err != nil {
+		fmt.Fprintf(os.Stderr, "seed failed: %v\n", err)
 		os.Exit(1)
 	}
 
-	// Deterministic tenant / brand for dev fixtures
-	const (
-		tenantID = "10000000-0000-0000-0000-000000000001"
-		brandID  = "20000000-0000-0000-0000-000000000001"
-		region   = "EMEA"
-	)
+	fmt.Println("✔ Seed applied successfully. Verifying row counts...")
 
-	// ─── Connectors ──────────────────────────────────────────────────────────
-	connectors := []struct {
-		id            string
-		name          string
-		connType      string
-		provider      string
-		authType      string
-		vaultPath     string
-		status        string
-	}{
-		{
-			id:        "c0000000-0000-0000-0000-000000000001",
-			name:      "Stripe Payment Gateway",
-			connType:  "PAYMENT_GATEWAY",
-			provider:  "stripe.com",
-			authType:  "API_KEY",
-			vaultPath: "secret/integration/stripe/api-key",
-			status:    "ACTIVE",
-		},
-		{
-			id:        "c0000000-0000-0000-0000-000000000002",
-			name:      "M-Pesa Mobile Money",
-			connType:  "MOBILE_MONEY",
-			provider:  "safaricom.co.ke",
-			authType:  "OAUTH2_CLIENT_CREDENTIALS",
-			vaultPath: "secret/integration/mpesa/oauth",
-			status:    "ACTIVE",
-		},
-		{
-			id:        "c0000000-0000-0000-0000-000000000003",
-			name:      "Onfido KYC",
-			connType:  "KYC_VENDOR",
-			provider:  "onfido.com",
-			authType:  "API_KEY",
-			vaultPath: "secret/integration/onfido/api-key",
-			status:    "DRAFT",
-		},
-		{
-			id:        "c0000000-0000-0000-0000-000000000004",
-			name:      "Partner ILD Carrier (Tier-1)",
-			connType:  "ILD_CARRIER",
-			provider:  "partner-ild.example.com",
-			authType:  "MTLS",
-			vaultPath: "secret/integration/ild-carrier/mtls-cert",
-			status:    "SUSPENDED",
-		},
+	const tenant = "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"
+	checks := []struct{ label, query string }{
+		{"connectors", `SELECT count(*) FROM integration.connectors WHERE tenant_id = '` + tenant + `'`},
+		{"dlq_records", `SELECT count(*) FROM integration.dlq_records WHERE tenant_id = '` + tenant + `'`},
 	}
-
-	for _, c := range connectors {
-		_, err := pool.Exec(ctx, `
-			INSERT INTO integration.connectors
-				(id, tenant_id, brand_id, region, name, connector_type, provider,
-				 auth_type, vault_credential_path, status, version, created_at, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,1,NOW(),NOW())
-			ON CONFLICT (id) DO NOTHING`,
-			c.id, tenantID, brandID, region, c.name, c.connType,
-			c.provider, c.authType, c.vaultPath, c.status,
-		)
-		if err != nil {
-			logger.Error("connector insert failed",
-				slog.String("id", c.id),
-				slog.String("error", err.Error()),
-			)
-			os.Exit(1)
+	for _, c := range checks {
+		var n int
+		if err := pool.QueryRow(ctx, c.query).Scan(&n); err != nil {
+			fmt.Printf("  %-14s ERROR: %v\n", c.label, err)
+			continue
 		}
-		logger.Info("connector seeded", slog.String("id", c.id), slog.String("name", c.name))
+		fmt.Printf("  %-14s %d\n", c.label, n)
 	}
-
-	// ─── DLQ Records ─────────────────────────────────────────────────────────
-	dlqRecords := []struct {
-		id          string
-		connectorID string
-		eventType   string
-		payload     string
-		reason      string
-		status      string
-	}{
-		{
-			id:          "d0000000-0000-0000-0000-000000000001",
-			connectorID: "c0000000-0000-0000-0000-000000000001",
-			eventType:   "PaymentWebhookReceived",
-			payload:     `{"payment_id":"pay_test_001","amount":5000,"currency":"USD","status":"failed"}`,
-			reason:      "downstream timeout after 3 retries",
-			status:      "PENDING",
-		},
-		{
-			id:          "d0000000-0000-0000-0000-000000000002",
-			connectorID: "c0000000-0000-0000-0000-000000000002",
-			eventType:   "MobileMoneyCallbackReceived",
-			payload:     `{"transaction_id":"mpesa_txn_002","amount":1500,"currency":"KES","result_code":"0"}`,
-			reason:      "idempotency key collision on initial delivery",
-			status:      "PENDING",
-		},
-		{
-			id:          "d0000000-0000-0000-0000-000000000003",
-			connectorID: "c0000000-0000-0000-0000-000000000001",
-			eventType:   "RefundWebhookReceived",
-			payload:     `{"refund_id":"re_test_003","amount":1000,"currency":"USD"}`,
-			reason:      "signature validation failed — rotated webhook secret",
-			status:      "WRITTEN_OFF",
-		},
-	}
-
-	for _, d := range dlqRecords {
-		_, err := pool.Exec(ctx, `
-			INSERT INTO integration.dlq_records
-				(id, connector_id, tenant_id, region, event_type, payload, failure_reason,
-				 status, attempt_count, created_at, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,NOW(),NOW())
-			ON CONFLICT (id) DO NOTHING`,
-			d.id, d.connectorID, tenantID, region,
-			d.eventType, d.payload, d.reason, d.status,
-		)
-		if err != nil {
-			logger.Error("dlq insert failed",
-				slog.String("id", d.id),
-				slog.String("error", err.Error()),
-			)
-			os.Exit(1)
-		}
-		logger.Info("dlq record seeded", slog.String("id", d.id), slog.String("event_type", d.eventType))
-	}
-
-	fmt.Println("integration-ecosystem seed complete")
 }
