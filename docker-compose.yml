@@ -577,9 +577,10 @@ services:
     container_name: zoikonex-integration-ecosystem
     restart: unless-stopped
     environment:
-      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
-      HTTP_ADDR:    :8097
-      GRPC_ADDR:    :50067
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      HTTP_ADDR:         :8097
+      GRPC_ADDR:         :50067
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
       - "8097:8097"   # HTTP REST Gateway
       - "50067:50067" # gRPC

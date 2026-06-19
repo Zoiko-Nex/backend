@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,12 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/config"
 )
+
+//go:embed openapi.yaml
+var openapiYAML []byte
+
+//go:embed swagger.html
+var swaggerHTML []byte
 
 // HTTPServer wraps the standard library HTTP server.
 type HTTPServer struct {
@@ -44,8 +51,18 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	authed = AuthMiddleware(verifier)(authed)
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" {
+		// Public routes — no auth. Everything else falls through to the JWT chain.
+		switch r.URL.Path {
+		case "/health":
 			writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "integration-ecosystem"})
+			return
+		case "/swagger":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write(swaggerHTML)
+			return
+		case "/swagger/openapi.yaml":
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = w.Write(openapiYAML)
 			return
 		}
 		authed.ServeHTTP(w, r)
