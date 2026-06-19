@@ -48,24 +48,15 @@ func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, verifie
 	// ─── Health (public) ──────────────────────────────────────────────────────
 	mux.Handle("GET /health", standard(http.HandlerFunc(h.Health)))
 
-<<<<<<< HEAD
 	// Development
 	mux.Handle("POST /dev/token", LoggingMiddleware(logger)(http.HandlerFunc(h.GenerateDevToken)))
 
-	// KYC Cases
-	mux.Handle("POST /v1/kyc/cases", tenant(http.HandlerFunc(h.CreateCase)))
-	mux.Handle("GET /v1/kyc/cases", tenant(http.HandlerFunc(h.ListCases)))
-	mux.Handle("GET /v1/kyc/cases/{id}", tenant(http.HandlerFunc(h.GetCase)))
-	mux.Handle("PATCH /v1/kyc/cases/{id}", tenant(http.HandlerFunc(h.UpdateCase)))
-	mux.Handle("GET /v1/kyc/customers/{customer_id}/case", tenant(http.HandlerFunc(h.GetCaseByCustomer)))
-=======
 	// ─── KYC Cases ────────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/kyc/cases", authed(http.HandlerFunc(h.CreateCase)))
 	mux.Handle("GET /v1/kyc/cases", authed(http.HandlerFunc(h.ListCases)))
 	mux.Handle("GET /v1/kyc/cases/{id}", authed(http.HandlerFunc(h.GetCase)))
 	mux.Handle("PATCH /v1/kyc/cases/{id}", authed(http.HandlerFunc(h.UpdateCase)))
 	mux.Handle("GET /v1/kyc/customers/{customer_id}/case", authed(http.HandlerFunc(h.GetCaseByCustomer)))
->>>>>>> origin/main
 
 	// ─── Documents ────────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/kyc/documents", authed(http.HandlerFunc(h.UploadDocument)))
