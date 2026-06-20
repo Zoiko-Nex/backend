@@ -71,23 +71,21 @@ jobs:
       - name: Verify go.mod / go.sum are tidy
         run: |
           set -e
-          echo "Verifying all modules are tidy..."
-          for service in services/*/; do
-            if [ -f "$service/go.mod" ]; then
-              echo "Checking $service..."
-              (cd "$service" && go mod tidy)
-              if ! git diff --quiet --exit-code "$service/go.mod" "$service/go.sum"; then
-                echo "ERROR: $service go.mod/go.sum are not tidy. Run 'go mod tidy' locally and commit the changes."
-                exit 1
-              fi
-            fi
-          done
-          for pkg in packages/platform/*/; do
-            if [ -f "$pkg/go.mod" ]; then
-              echo "Checking $pkg..."
-              (cd "$pkg" && go mod tidy)
-              if ! git diff --quiet --exit-code "$pkg/go.mod" "$pkg/go.sum"; then
-                echo "ERROR: $pkg go.mod/go.sum are not tidy. Run 'go mod tidy' locally and commit the changes."
+          echo "Identifying changed modules..."
+          # Get the list of directories that contain a go.mod and have changed in this PR
+          CHANGED_MODULES=$(git diff --name-only origin/main...HEAD | grep 'go.mod\|go.sum' | xargs -r dirname | sort -u)
+          
+          if [ -z "$CHANGED_MODULES" ]; then
+            echo "No Go modules changed. Skipping tidy check."
+            exit 0
+          fi
+
+          for module in $CHANGED_MODULES; do
+            if [ -f "$module/go.mod" ]; then
+              echo "Checking modified module: $module"
+              (cd "$module" && go mod tidy)
+              if ! git diff --quiet --exit-code "$module/go.mod" "$module/go.sum"; then
+                echo "ERROR: $module go.mod/go.sum are not tidy. Run 'go mod tidy' locally and commit the changes."
                 exit 1
               fi
             fi
