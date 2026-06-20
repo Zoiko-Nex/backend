@@ -68,6 +68,31 @@ jobs:
           go-version: "1.25.0"
           cache: true
 
+      - name: Verify go.mod / go.sum are tidy
+        run: |
+          set -e
+          echo "Verifying all modules are tidy..."
+          for service in services/*/; do
+            if [ -f "$service/go.mod" ]; then
+              echo "Checking $service..."
+              (cd "$service" && go mod tidy)
+              if ! git diff --quiet --exit-code "$service/go.mod" "$service/go.sum"; then
+                echo "ERROR: $service go.mod/go.sum are not tidy. Run 'go mod tidy' locally and commit the changes."
+                exit 1
+              fi
+            fi
+          done
+          for pkg in packages/platform/*/; do
+            if [ -f "$pkg/go.mod" ]; then
+              echo "Checking $pkg..."
+              (cd "$pkg" && go mod tidy)
+              if ! git diff --quiet --exit-code "$pkg/go.mod" "$pkg/go.sum"; then
+                echo "ERROR: $pkg go.mod/go.sum are not tidy. Run 'go mod tidy' locally and commit the changes."
+                exit 1
+              fi
+            fi
+          done
+
       - name: Build all services
         run: |
           set -e
