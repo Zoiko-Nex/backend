@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"zoikonex/customer-account/internal/domain/customer"
 	"zoikonex/customer-account/internal/domain/outbox"
@@ -36,6 +37,7 @@ type CustomerUsecase interface {
 	ActivateCustomer(ctx context.Context, tenantID, customerID, evidenceID, causationID, updatedBy string) error
 	SuspendCustomer(ctx context.Context, tenantID, customerID, reason, causationID, updatedBy string) error
 	TerminateCustomer(ctx context.Context, tenantID, customerID, reason, evidenceID, causationID, updatedBy string) error
+	EraseCustomer(ctx context.Context, tenantID, customerID, erasureKeyID, evidenceID, causationID, updatedBy string) error
 }
 
 type customerUsecase struct {
@@ -104,6 +106,55 @@ func (u *customerUsecase) SuspendCustomer(ctx context.Context, tenantID, custome
 func (u *customerUsecase) TerminateCustomer(ctx context.Context, tenantID, customerID, reason, evidenceID, causationID, updatedBy string) error {
 	return u.mutate(ctx, tenantID, customerID, func(c *customer.Customer) (*customer.CustomerEvent, error) {
 		return c.Terminate(reason, causationID, evidenceID, updatedBy)
+	})
+}
+
+func (u *customerUsecase) EraseCustomer(ctx context.Context, tenantID, customerID, erasureKeyID, evidenceID, causationID, updatedBy string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		c, err := u.repo.GetByID(ctx, tenantID, customerID)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return errors.New("customer not found")
+		}
+
+		if c.LifecycleStatus != customer.StatusTerminated {
+			event, err := c.Terminate("PII Erasure Request", causationID, evidenceID, updatedBy)
+			if err != nil {
+				return err
+			}
+			if err := u.publish(ctx, c.CustomerID, event); err != nil {
+				return err
+			}
+		}
+
+		c.PIIErasureKeyID = erasureKeyID
+		now := time.Now().UTC()
+		c.ErasedAt = &now
+		c.ErasedBy = updatedBy
+		c.CausationID = causationID
+		c.EvidenceID = evidenceID
+
+		if err := u.repo.Update(ctx, c); err != nil {
+			return err
+		}
+
+		erasedEvent := &customer.CustomerEvent{
+			CustomerID:          c.CustomerID,
+			PartyID:             c.PartyID,
+			TenantID:            c.TenantID,
+			BrandID:             c.BrandID,
+			EventType:           "customer.customer.erased.v1",
+			LifecycleStatus:     c.LifecycleStatus,
+			DataResidencyRegion: c.DataResidencyRegion,
+			JurisdictionCode:    c.JurisdictionCode,
+			CausationID:         causationID,
+			Reason:              "Crypto-shredded PII",
+			Timestamp:           now,
+		}
+
+		return u.publish(ctx, c.CustomerID, erasedEvent)
 	})
 }
 

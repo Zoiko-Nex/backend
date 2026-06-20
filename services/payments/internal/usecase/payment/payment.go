@@ -17,6 +17,8 @@ import (
 	domain "zoikonex/payments/internal/domain/payment"
 	"zoikonex/payments/internal/domain/provider"
 	pgstore "zoikonex/payments/internal/repository/postgres"
+
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 )
 
 // CreateInput is everything Billing supplies to open a payment intent.
@@ -57,10 +59,11 @@ type paymentUsecase struct {
 	outbox    outbox.Repository
 	gateway   provider.Gateway
 	txManager pgstore.TxManager
+	evidence  evidenceclient.Client
 }
 
-func NewPaymentUsecase(repo domain.Repository, outboxRepo outbox.Repository, gateway provider.Gateway, txManager pgstore.TxManager) PaymentUsecase {
-	return &paymentUsecase{repo: repo, outbox: outboxRepo, gateway: gateway, txManager: txManager}
+func NewPaymentUsecase(repo domain.Repository, outboxRepo outbox.Repository, gateway provider.Gateway, txManager pgstore.TxManager, evidence evidenceclient.Client) PaymentUsecase {
+	return &paymentUsecase{repo: repo, outbox: outboxRepo, gateway: gateway, txManager: txManager, evidence: evidence}
 }
 
 // CreateIntent opens a payment intent in CREATED. Idempotent on
@@ -215,10 +218,22 @@ func (uc *paymentUsecase) Capture(ctx context.Context, tenantID, intentID string
 	if err := pi.Capture(res.ProviderPaymentID, time.Now().UTC()); err != nil {
 		return nil, err
 	}
-	// Evidence requirement: no charge is complete without an evidence_id. This
-	// is a placeholder reference until the Evidence Ledger client is wired
-	// (registry ZN-RISK-003). It is clearly marked as un-anchored.
-	pi.EvidenceID = generateEvidenceRef()
+	// Evidence requirement: no charge is complete without an evidence_id (ZN-ADR-012).
+	evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
+		TenantID:            pi.TenantID,
+		BrandID:             pi.BrandID,
+		AggregateType:       "PaymentIntent",
+		AggregateID:         pi.ID,
+		ProducerService:     "payments",
+		OccurredAt:          time.Now().UTC(),
+		JurisdictionCode:    pi.JurisdictionCode,
+		DataResidencyRegion: pi.DataResidencyRegion,
+		Payload:             pi,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("payments: append evidence failed: %w", err)
+	}
+	pi.EvidenceID = evResp.EvidenceID
 
 	if err := uc.persistWithEmit(ctx, pi, domain.EventCapture, from, pi.AmountMinorUnits, pi.EvidenceID, domain.EventCaptureSucceeded); err != nil {
 		return nil, err

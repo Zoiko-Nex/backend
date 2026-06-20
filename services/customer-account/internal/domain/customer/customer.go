@@ -83,6 +83,11 @@ type Customer struct {
 	CorrelationID string
 	EvidenceID    string
 
+	// PII erasure tracking (ZN-ADR-013)
+	PIIErasureKeyID string
+	ErasedAt        *time.Time
+	ErasedBy        string
+
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

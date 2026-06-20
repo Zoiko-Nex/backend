@@ -14,6 +14,8 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	googlegrpc "google.golang.org/grpc"
 
+	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
+
 	"zoikonex/identity-tenancy/internal/config"
 	grpcDelivery "zoikonex/identity-tenancy/internal/delivery/grpc"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
@@ -24,16 +26,33 @@ import (
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
-)
+
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"time")
 
 func main() {
 	// Load .env file
 	_ = godotenv.Load()
 
+	// Initialize OpenTelemetry (ZN-ADR-012)
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer otelCancel()
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "identity-tenancy")
+	if err != nil {
+		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := shutdownTelemetry(shutdownCtx); err != nil {
+				slog.Error("failed to shutdown OpenTelemetry", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+
 	// ─── Logger ──────────────────────────────────────────────────────────────
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	}))
+	logger := telemetry.SetupLogger("identity-tenancy")
 	slog.SetDefault(logger)
 
 	// ─── Config ──────────────────────────────────────────────────────────────
@@ -139,8 +158,15 @@ func main() {
 		grpcDelivery.TenantInterceptor(),
 	)
 
+	creds, err := tlsconf.EnvServerConfig()
+	if err != nil {
+		logger.Error("failed to load gRPC server TLS credentials", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
 	grpcServer := googlegrpc.NewServer(
 		googlegrpc.UnaryInterceptor(interceptorChain),
+		googlegrpc.Creds(creds),
 	)
 
 	// ─── Service Registration ─────────────────────────────────────────────────
@@ -148,7 +174,7 @@ func main() {
 	pb.RegisterUserServiceServer(grpcServer, grpcDelivery.NewUserServer(userUsecase, credUsecase))
 	pb.RegisterCredentialServiceServer(grpcServer, grpcDelivery.NewCredentialServer(credUsecase))
 	pb.RegisterMachineIdentityServiceServer(grpcServer, grpcDelivery.NewMachineIdentityServer(saUsecase))
-	pb.RegisterAuthorizationAdminServiceServer(grpcServer, grpcDelivery.NewAuthorizationServer(authzUsecase))
+	pb.RegisterAuthorizationAdminServiceServer(grpcServer, grpcDelivery.NewAuthorizationServer(authzUsecase, []byte(cfg.PolicyHMACKey)))
 	pb.RegisterAccessEvaluatorServiceServer(grpcServer, grpcDelivery.NewAccessEvaluatorServer(policyRepo))
 	pb.RegisterAuditTrailServiceServer(grpcServer, grpcDelivery.NewAuditServer(auditUsecase))
 

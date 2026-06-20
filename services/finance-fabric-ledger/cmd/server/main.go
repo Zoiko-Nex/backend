@@ -14,12 +14,31 @@ import (
 	httpDelivery "zoikonex/finance-fabric-ledger/internal/delivery/http"
 	pgstore "zoikonex/finance-fabric-ledger/internal/repository/postgres"
 	journalUC "zoikonex/finance-fabric-ledger/internal/usecase/journal"
-)
+
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"time")
 
 func main() {
 	_ = godotenv.Load()
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Initialize OpenTelemetry (ZN-ADR-012)
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer otelCancel()
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "finance-fabric-ledger")
+	if err != nil {
+		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := shutdownTelemetry(shutdownCtx); err != nil {
+				slog.Error("failed to shutdown OpenTelemetry", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+
+	logger := telemetry.SetupLogger("finance-fabric-ledger")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()

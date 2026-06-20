@@ -25,12 +25,31 @@ import (
 	caseUC "zoikonex/fraud-risk/internal/usecase/fraudcase"
 	ruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
 	signalUC "zoikonex/fraud-risk/internal/usecase/risksignal"
-)
+
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"time")
 
 func main() {
 	_ = godotenv.Load()
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Initialize OpenTelemetry (ZN-ADR-012)
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer otelCancel()
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "fraud-risk")
+	if err != nil {
+		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := shutdownTelemetry(shutdownCtx); err != nil {
+				slog.Error("failed to shutdown OpenTelemetry", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+
+	logger := telemetry.SetupLogger("fraud-risk")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()

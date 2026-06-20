@@ -22,6 +22,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
+
 	"zoikonex/evidence-ledger/internal/delivery/grpc/pb"
 	"zoikonex/evidence-ledger/internal/usecase"
 )
@@ -47,11 +49,18 @@ type GRPCServer struct {
 
 // NewGRPCServer builds the gRPC server, registers the Evidence service, and wires interceptors.
 func NewGRPCServer(addr string, logger *slog.Logger, appendUC *usecase.AppendUseCase, verifyUC *usecase.VerifyUseCase) *GRPCServer {
+	creds, err := tlsconf.EnvServerConfig()
+	if err != nil {
+		panic(fmt.Sprintf("failed to load gRPC server TLS config: %v", err))
+	}
 	chain := chainInterceptors(
 		recoveryInterceptor(logger),
 		loggingInterceptor(logger),
 	)
-	srv := grpc.NewServer(grpc.UnaryInterceptor(chain))
+	srv := grpc.NewServer(
+		grpc.UnaryInterceptor(chain),
+		grpc.Creds(creds),
+	)
 	pb.RegisterEvidenceServiceServer(srv, &evidenceServer{
 		logger:   logger,
 		appendUC: appendUC,

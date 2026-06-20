@@ -12,13 +12,33 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
 	delivery "github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http"
 	pgrepo "github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
-)
+
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"time")
 
 func main() {
 	_ = godotenv.Load()
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Initialize OpenTelemetry (ZN-ADR-012)
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer otelCancel()
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "billing-invoice")
+	if err != nil {
+		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := shutdownTelemetry(shutdownCtx); err != nil {
+				slog.Error("failed to shutdown OpenTelemetry", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+
+	logger := telemetry.SetupLogger("billing-invoice")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
@@ -42,8 +62,18 @@ func main() {
 	repo := pgrepo.NewInvoiceRepository(pool)
 	txManager := pgrepo.NewTxManager(pool)
 
+	// ─── Tax Jurisdiction REST Client ─────────────────────────────────────────
+	var taxClient tax.Client
+	if cfg.TaxJurisdictionURL != "" {
+		taxClient = tax.NewHTTPClient(cfg.TaxJurisdictionURL)
+		logger.Info("tax jurisdiction HTTP client initialized", slog.String("url", cfg.TaxJurisdictionURL))
+	} else {
+		taxClient = tax.NewNoOpClient()
+		logger.Warn("TAX_JURISDICTION_URL not set — using NoOpClient (dev fallback)")
+	}
+
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	usecase := billing.NewBillingUsecase(repo, txManager)
+	usecase := billing.NewBillingUsecase(repo, txManager, taxClient)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	verifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)

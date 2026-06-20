@@ -17,10 +17,30 @@ import (
 	dcUC "zoikonex/dunning-collections-disputes/internal/usecase/dunningcase"
 	dispUC "zoikonex/dunning-collections-disputes/internal/usecase/dispute"
 	evUC "zoikonex/dunning-collections-disputes/internal/usecase/evidence"
-)
+
+	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
+	"zoikonex/dunning-collections-disputes/internal/domain/outbox"
+
+	"github.com/zoiko/zoikonex/packages/platform/telemetry")
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	// Initialize OpenTelemetry (ZN-ADR-012)
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer otelCancel()
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "dunning-collections-disputes")
+	if err != nil {
+		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := shutdownTelemetry(shutdownCtx); err != nil {
+				slog.Error("failed to shutdown OpenTelemetry", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+	logger := telemetry.SetupLogger("dunning-collections-disputes")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -65,45 +85,15 @@ func main() {
 
 	// ─── Outbox Relay ──────────────────────────────────────────────────────────
 	// Drains committed PENDING events written in the same DB transaction as each
-	// state change (transactional outbox, P0-4). Publishing to Kafka is the next
-	// step; until then the relay marks events PROCESSED so the table does not grow
-	// unbounded and the path is exercised end to end.
+	// state change (transactional outbox, P0-4) using the shared platform outbox relay.
+	relayAdapter := &outboxRelayAdapter{repo: outboxRepo}
+	relay := outboxrelay.New(relayAdapter, cfg.KafkaBrokers, nil, logger)
+	relay.SetPollInterval(cfg.OutboxPollInterval)
+	relay.SetBatchSize(cfg.OutboxBatchSize)
+
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
-	go func() {
-		const pollInterval = 5 * time.Second
-		const batchSize = 100
-		logger.Info("outbox relay started", slog.Duration("poll_interval", pollInterval))
-		ticker := time.NewTicker(pollInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-outboxCtx.Done():
-				logger.Info("outbox relay stopped")
-				return
-			case <-ticker.C:
-				pending, err := outboxRepo.GetPending(outboxCtx, batchSize)
-				if err != nil {
-					logger.Error("outbox relay: get pending failed", slog.String("error", err.Error()))
-					continue
-				}
-				for _, msg := range pending {
-					logger.Info("outbox relay: publishing event",
-						slog.String("id", msg.ID),
-						slog.String("event_type", msg.EventType),
-						slog.String("aggregate_type", msg.AggregateType),
-					)
-					// TODO: publish to Kafka when the producer is wired (P0-4).
-					if err := outboxRepo.MarkProcessed(outboxCtx, msg.ID); err != nil {
-						logger.Error("outbox relay: mark processed failed",
-							slog.String("id", msg.ID),
-							slog.String("error", err.Error()),
-						)
-					}
-				}
-			}
-		}
-	}()
+	go relay.Start(outboxCtx)
 
 	go func() {
 		logger.Info("dunning-collections-disputes starting", slog.String("addr", cfg.HTTPAddr))
@@ -124,4 +114,35 @@ func main() {
 		logger.Error("graceful shutdown failed", slog.String("error", err.Error()))
 	}
 	logger.Info("server stopped")
+}
+
+// outboxRelayAdapter adapts the service's outbox repository interface to the platform outbox relay.
+type outboxRelayAdapter struct {
+	repo outbox.Repository
+}
+
+func (a *outboxRelayAdapter) GetPending(ctx context.Context, limit int) ([]outboxrelay.OutboxMessage, error) {
+	msgs, err := a.repo.GetPending(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]outboxrelay.OutboxMessage, len(msgs))
+	for i, m := range msgs {
+		res[i] = outboxrelay.OutboxMessage{
+			ID:            m.ID,
+			AggregateType: m.AggregateType,
+			AggregateID:   m.AggregateID,
+			EventType:     m.EventType,
+			PayloadJSON:   []byte(m.PayloadJSON),
+		}
+	}
+	return res, nil
+}
+
+func (a *outboxRelayAdapter) MarkProcessed(ctx context.Context, id string) error {
+	return a.repo.MarkProcessed(ctx, id)
+}
+
+func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason string) error {
+	return a.repo.MarkFailed(ctx, id, reason)
 }

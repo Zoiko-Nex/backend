@@ -474,3 +474,43 @@ func (h *HTTPHandler) ListCustomerAccounts(w http.ResponseWriter, r *http.Reques
 
 	h.respondJSON(w, http.StatusOK, map[string]any{"accounts": result})
 }
+
+func (h *HTTPHandler) EraseCustomer(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	customerID := r.PathValue("id")
+	if customerID == "" {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "customer ID path parameter is required.")
+		return
+	}
+
+	var req struct {
+		ErasureKeyID string `json:"erasure_key_id"`
+		EvidenceID   string `json:"evidence_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
+		return
+	}
+	if req.ErasureKeyID == "" {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "erasure_key_id is required.")
+		return
+	}
+
+	causationID := GetCorrelationID(r.Context())
+	evidenceID := req.EvidenceID
+	if evidenceID == "" {
+		evidenceID = newUUID()
+	}
+
+	err := h.customerUC.EraseCustomer(r.Context(), tenantID, customerID, req.ErasureKeyID, evidenceID, causationID, httpActor)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"customer_id": customerID,
+		"status":      "ERASED",
+		"updated_at":  time.Now().UTC().Format(time.RFC3339),
+	})
+}

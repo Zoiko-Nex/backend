@@ -15,6 +15,7 @@ type Config struct {
 	PostgresDSN     string
 	IdentityJWKSURL string
 
+	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
 	GracefulShutdownTimeout time.Duration
@@ -26,6 +27,12 @@ func Load() Config {
 	// existing docker-compose configuration which uses DATABASE_URL.
 	dsn := envOrDefault("POSTGRES_DSN", envOrDefault("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"))
 
+	brokersVal := os.Getenv("KAFKA_BROKERS")
+	var brokers []string
+	if brokersVal != "" {
+		brokers = strings.Split(brokersVal, ",")
+	}
+
 	return Config{
 		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50064"),
 		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8094"),
@@ -34,6 +41,7 @@ func Load() Config {
 		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
 		// service can verify the RS256 JWTs it issues. Empty = dev fallback.
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
+		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,
 		GracefulShutdownTimeout: 15 * time.Second,

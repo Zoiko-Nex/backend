@@ -15,6 +15,8 @@ import (
 	"zoikonex/payments/internal/domain/provider"
 	domain "zoikonex/payments/internal/domain/refund"
 	pgstore "zoikonex/payments/internal/repository/postgres"
+
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 )
 
 type CreateInput struct {
@@ -39,15 +41,17 @@ type refundUsecase struct {
 	outbox      outbox.Repository
 	gateway     provider.Gateway
 	txManager   pgstore.TxManager
+	evidence    evidenceclient.Client
 }
 
-func NewRefundUsecase(refundRepo domain.Repository, paymentRepo paymentDomain.Repository, outboxRepo outbox.Repository, gateway provider.Gateway, txManager pgstore.TxManager) RefundUsecase {
+func NewRefundUsecase(refundRepo domain.Repository, paymentRepo paymentDomain.Repository, outboxRepo outbox.Repository, gateway provider.Gateway, txManager pgstore.TxManager, evidence evidenceclient.Client) RefundUsecase {
 	return &refundUsecase{
 		refundRepo:  refundRepo,
 		paymentRepo: paymentRepo,
 		outbox:      outboxRepo,
 		gateway:     gateway,
 		txManager:   txManager,
+		evidence:    evidence,
 	}
 }
 
@@ -126,7 +130,19 @@ func (uc *refundUsecase) CreateRefund(ctx context.Context, tenantID string, in C
 		_ = rf.MarkProcessing(res.ProviderRefundID)
 	case res.Accepted:
 		_ = rf.MarkCompleted(res.ProviderRefundID, now)
-		rf.EvidenceID = generateEvidenceRef()
+		evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
+			TenantID:            rf.TenantID,
+			AggregateType:       "Refund",
+			AggregateID:         rf.ID,
+			ProducerService:     "payments",
+			OccurredAt:          time.Now().UTC(),
+			DataResidencyRegion: rf.DataResidencyRegion,
+			Payload:             rf,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("payments: refund append evidence failed: %w", err)
+		}
+		rf.EvidenceID = evResp.EvidenceID
 		fullyRefunded = already+rf.RefundAmountMinor == pi.AmountMinorUnits
 	default:
 		_ = rf.MarkFailed(res.FailureReason)

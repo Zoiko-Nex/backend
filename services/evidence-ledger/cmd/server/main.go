@@ -15,12 +15,31 @@ import (
 	"zoikonex/evidence-ledger/internal/domain/evidence"
 	pgrepo "zoikonex/evidence-ledger/internal/repository/postgres"
 	"zoikonex/evidence-ledger/internal/usecase"
-)
+
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"time")
 
 func main() {
 	_ = godotenv.Load()
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Initialize OpenTelemetry (ZN-ADR-012)
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer otelCancel()
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "evidence-ledger")
+	if err != nil {
+		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := shutdownTelemetry(shutdownCtx); err != nil {
+				slog.Error("failed to shutdown OpenTelemetry", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+
+	logger := telemetry.SetupLogger("evidence-ledger")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
@@ -45,7 +64,14 @@ func main() {
 	// ─── Repositories & Signer ───────────────────────────────────────────────────
 	repo := pgrepo.NewEvidenceRepository(pool)
 	txm := pgrepo.NewTxManager(pool)
-	signer := evidence.NewHMACSigner(cfg.SigningHMACKey)
+
+	// RSA-PSS signer: loads from PEM key file in production;
+	// falls back to ephemeral key in dev (logged as warning).
+	signer, err := evidence.NewRSASigner(cfg.EvidenceSigningKeyPath)
+	if err != nil {
+		logger.Error("evidence RSA signer init failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 
 	// ─── Use Cases ────────────────────────────────────────────────────────────────
 	appendUC := usecase.NewAppendUseCase(repo, signer, txm)

@@ -23,12 +23,34 @@ import (
 	refundUC "zoikonex/payments/internal/usecase/refund"
 	settlementUC "zoikonex/payments/internal/usecase/settlement"
 	webhookUC "zoikonex/payments/internal/usecase/webhook"
-)
+
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
+	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
+
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"time")
 
 func main() {
 	_ = godotenv.Load()
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Initialize OpenTelemetry (ZN-ADR-012)
+	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer otelCancel()
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "payments")
+	if err != nil {
+		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
+	} else {
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := shutdownTelemetry(shutdownCtx); err != nil {
+				slog.Error("failed to shutdown OpenTelemetry", slog.String("error", err.Error()))
+			}
+		}()
+	}
+
+
+	logger := telemetry.SetupLogger("payments")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
@@ -64,10 +86,30 @@ func main() {
 	gateway := provideradapter.NewSimulatedGateway()
 	logger.Info("payment provider gateway: SIMULATED (dev) — replace with integration-ecosystem adapter in prod")
 
+	// ─── Evidence Ledger gRPC Client (Stream 5 & Stream 6) ─────────────────────
+	var evClient evidenceclient.Client
+	if cfg.EvidenceLedgerGRPCAddr != "" {
+		creds, err := tlsconf.EnvClientConfig()
+		if err != nil {
+			logger.Error("failed to load gRPC client TLS credentials", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		conn, err := googlegrpc.NewClient(cfg.EvidenceLedgerGRPCAddr, googlegrpc.WithTransportCredentials(creds))
+		if err != nil {
+			logger.Error("failed to connect to evidence ledger gRPC server", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		evClient = evidenceclient.NewGRPCClient(conn)
+		logger.Info("evidence ledger gRPC client initialized", slog.String("addr", cfg.EvidenceLedgerGRPCAddr))
+	} else {
+		evClient = &evidenceclient.NoOpClient{}
+		logger.Warn("EVIDENCE_LEDGER_GRPC_ADDR not set — using NoOpClient (dev only)")
+	}
+
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	paymentUsecase := paymentUC.NewPaymentUsecase(paymentRepo, outboxRepo, gateway, txManager)
-	refundUsecase := refundUC.NewRefundUsecase(refundRepo, paymentRepo, outboxRepo, gateway, txManager)
-	settlementUsecase := settlementUC.NewSettlementUsecase(settlementRepo, paymentRepo, outboxRepo, txManager)
+	paymentUsecase := paymentUC.NewPaymentUsecase(paymentRepo, outboxRepo, gateway, txManager, evClient)
+	refundUsecase := refundUC.NewRefundUsecase(refundRepo, paymentRepo, outboxRepo, gateway, txManager, evClient)
+	settlementUsecase := settlementUC.NewSettlementUsecase(settlementRepo, paymentRepo, outboxRepo, txManager, evClient)
 	webhookUsecase := webhookUC.NewWebhookUsecase(paymentRepo, outboxRepo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────

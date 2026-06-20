@@ -11,7 +11,9 @@ type Config struct {
 	HTTPAddr                string
 	AllowedOrigins          []string
 	PostgresDSN             string
-	SigningHMACKey          string
+	// EvidenceSigningKeyPath is the path to the RSA private key PEM file.
+	// Leave empty in dev to use an ephemeral key (logged as dev-only).
+	EvidenceSigningKeyPath  string
 	IdentityJWKSURL         string
 	GracefulShutdownTimeout time.Duration
 }
@@ -22,7 +24,7 @@ func Load() Config {
 		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8093"),
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable"),
-		SigningHMACKey:          envOrDefault("SIGNING_HMAC_KEY", "dev-evidence-key-change-me-to-something-long"),
+		EvidenceSigningKeyPath:  os.Getenv("EVIDENCE_SIGNING_KEY_PATH"),
 		IdentityJWKSURL:         os.Getenv("IDENTITY_JWKS_URL"),
 		GracefulShutdownTimeout: 15 * time.Second,
 	}
