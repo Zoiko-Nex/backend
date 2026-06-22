@@ -13,6 +13,42 @@ import (
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 )
 
+// Tier-1 Optimized Response Models (ZN-ADR-007 / Appendix A)
+type baseResponse struct {
+	ID            string     `json:"id"`
+	TenantID      string     `json:"tenant_id"`
+	BrandID       string     `json:"brand_id,omitempty"`
+	Status        string     `json:"status"`
+	Version       int        `json:"version,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at,omitempty"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+	CorrelationID string     `json:"correlation_id,omitempty"`
+	CausationID   string     `json:"causation_id,omitempty"`
+	TraceID       string     `json:"trace_id,omitempty"`
+	EvidenceID    string     `json:"evidence_id,omitempty"`
+}
+
+type customerResponse struct {
+	baseResponse
+	PartyID      string `json:"party_id"`
+	CustomerType string `json:"customer_type"`
+	Segment      string `json:"segment,omitempty"`
+	RiskLevel    string `json:"risk_level,omitempty"`
+	KYCStatus    string `json:"kyc_status,omitempty"`
+}
+
+type accountResponse struct {
+	baseResponse
+	CustomerID              string `json:"customer_id"`
+	AccountNumber           string `json:"account_number"`
+	AccountType             string `json:"account_type"`
+	CurrencyCode            string `json:"currency_code"`
+	CreditLimitMinorUnits   int64  `json:"credit_limit_minor_units,omitempty"`
+	CreditLimitCurrencyCode string `json:"credit_limit_currency_code,omitempty"`
+	ParentAccountID         string `json:"parent_account_id,omitempty"`
+}
+
 // defaultResidencyRegion mirrors the migration default. ZN-ADR-007: production
 // must resolve residency from the tenant's configuration, not default it here.
 const defaultResidencyRegion = "us-east-1"
@@ -248,18 +284,26 @@ func (h *HTTPHandler) GetCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"customer_id":      c.CustomerID,
-		"party_id":         c.PartyID,
-		"tenant_id":        c.TenantID,
-		"brand_id":         c.BrandID,
-		"customer_type":    c.CustomerType,
-		"segment":          c.Segment,
-		"risk_level":       c.RiskLevel,
-		"lifecycle_status": c.LifecycleStatus,
-		"kyc_status":       c.KYCStatus,
-		"created_at":       c.CreatedAt.Format(time.RFC3339),
-		"updated_at":       c.UpdatedAt.Format(time.RFC3339),
+	h.respondJSON(w, http.StatusOK, customerResponse{
+		baseResponse: baseResponse{
+			ID:            c.CustomerID,
+			TenantID:      c.TenantID,
+			BrandID:       c.BrandID,
+			Status:        c.LifecycleStatus,
+			Version:       c.Version,
+			CreatedAt:     c.CreatedAt,
+			UpdatedAt:     c.UpdatedAt,
+			DeletedAt:     c.DeletedAt,
+			CorrelationID: c.CorrelationID,
+			CausationID:   c.CausationID,
+			TraceID:       c.TraceID,
+			EvidenceID:    c.EvidenceID,
+		},
+		PartyID:      c.PartyID,
+		CustomerType: c.CustomerType,
+		Segment:      c.Segment,
+		RiskLevel:    c.RiskLevel,
+		KYCStatus:    c.KYCStatus,
 	})
 }
 
@@ -389,20 +433,27 @@ func (h *HTTPHandler) GetAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"account_id":       a.AccountID,
-		"customer_id":      a.CustomerID,
-		"tenant_id":        a.TenantID,
-		"brand_id":         a.BrandID,
-		"account_number":   a.AccountNumber,
-		"account_type":     a.AccountType,
-		"currency_code":    a.CurrencyCode,
-		"account_status":             a.AccountStatus,
-		"credit_limit_minor_units":   a.CreditLimitMinorUnits,
-		"credit_limit_currency_code": a.CreditLimitCurrencyCode,
-		"parent_account_id":          a.ParentAccountID,
-		"created_at":                 a.CreatedAt.Format(time.RFC3339),
-		"updated_at":                 a.UpdatedAt.Format(time.RFC3339),
+	h.respondJSON(w, http.StatusOK, accountResponse{
+		baseResponse: baseResponse{
+			ID:            a.AccountID,
+			TenantID:      a.TenantID,
+			BrandID:       a.BrandID,
+			Status:        a.AccountStatus,
+			Version:       a.Version,
+			CreatedAt:     a.CreatedAt,
+			UpdatedAt:     a.UpdatedAt,
+			CorrelationID: a.CorrelationID,
+			CausationID:   a.CausationID,
+			TraceID:       a.TraceID,
+			EvidenceID:    a.EvidenceID,
+		},
+		CustomerID:              a.CustomerID,
+		AccountNumber:           a.AccountNumber,
+		AccountType:             a.AccountType,
+		CurrencyCode:            a.CurrencyCode,
+		CreditLimitMinorUnits:   a.CreditLimitMinorUnits,
+		CreditLimitCurrencyCode: a.CreditLimitCurrencyCode,
+		ParentAccountID:          a.ParentAccountID,
 	})
 }
 
@@ -461,14 +512,21 @@ func (h *HTTPHandler) ListCustomerAccounts(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	result := make([]map[string]any, 0, len(accounts))
+	result := make([]accountResponse, 0, len(accounts))
 	for _, a := range accounts {
-		result = append(result, map[string]any{
-			"account_id":     a.AccountID,
-			"account_number": a.AccountNumber,
-			"account_type":   a.AccountType,
-			"currency_code":  a.CurrencyCode,
-			"account_status": a.AccountStatus,
+		result = append(result, accountResponse{
+			baseResponse: baseResponse{
+				ID:        a.AccountID,
+				TenantID:  a.TenantID,
+				BrandID:   a.BrandID,
+				Status:    a.AccountStatus,
+				CreatedAt: a.CreatedAt,
+				UpdatedAt: a.UpdatedAt,
+			},
+			CustomerID:    a.CustomerID,
+			AccountNumber: a.AccountNumber,
+			AccountType:   a.AccountType,
+			CurrencyCode:  a.CurrencyCode,
 		})
 	}
 
