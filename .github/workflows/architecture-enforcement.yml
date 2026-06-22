@@ -74,7 +74,7 @@ jobs:
           for service in services/*/; do
             if [ -f "$service/go.mod" ]; then
               echo "Building $service..."
-              (cd "$service" && go build ./...)
+              (cd "$service" && go mod download && go build ./...)
             fi
           done
 
