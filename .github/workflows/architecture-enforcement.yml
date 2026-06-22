@@ -68,6 +68,10 @@ jobs:
           go-version: "1.25.0"
           cache: true
 
+      - name: Debug module graph
+        run: |
+          find . -name "go.mod" -exec echo "=== {} ===" \; -exec cat {} \;
+
       - name: Build all services
         run: |
           set -e
