@@ -129,6 +129,15 @@ check "PATCH /v1/price-rules/{id} (update amount)" "200|422" \
 # ── 7. Negative: malformed JSON => 400 ───────────────────────────────────────────
 check "POST /v1/products (bad json => 400)" "400" "$(status "$(req POST '/v1/products' '{not-json' "${AUTH[@]}")")"
 
+# ── 8. Compression Verification ──────────────────────────────────────────────────
+# Verify that GZIP is enabled and working for list endpoints
+GZIP_CHECK=$(curl -s -I -H "Accept-Encoding: gzip" "${AUTH[@]}" "$BASE_URL/v1/products" | grep -i "Content-Encoding: gzip" || true)
+if [ -n "$GZIP_CHECK" ]; then
+  check "GZIP Compression (GET /v1/products)" "found" "found" "payload acceleration active"
+else
+  check "GZIP Compression (GET /v1/products)" "found" "MISSING" "compression layer failure"
+fi
+
 # ── Report ───────────────────────────────────────────────────────────────────────
 echo
 printf '%-6s %-46s %-8s %-16s %s\n' "RESULT" "ENDPOINT" "STATUS" "EXPECTED" "NOTE"
