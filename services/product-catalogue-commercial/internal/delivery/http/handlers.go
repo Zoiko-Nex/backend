@@ -16,53 +16,53 @@ import (
 // ─── API DTO Models (Optimized) ───────────────────────────────────────────────
 
 type baseResponse struct {
-	ID            string    `json:"id,omitempty"`
-	TenantID      string    `json:"tenant_id,omitempty"`
-	BrandID       string    `json:"brand_id,omitempty"`
-	Status        string    `json:"status,omitempty"`
-	Version       string    `json:"version,omitempty"`
-	CreatedAt     time.Time `json:"created_at,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at,omitempty"`
-	CorrelationID string    `json:"correlation_id,omitempty"`
-	CausationID   string    `json:"causation_id,omitempty"`
-	TraceID       string    `json:"trace_id,omitempty"`
-	EvidenceID    string    `json:"evidence_id,omitempty"`
+	ID            string     `json:"id,omitempty"`
+	TenantID      string     `json:"tenant_id,omitempty"`
+	BrandID       string     `json:"brand_id,omitempty"`
+	Status        string     `json:"status,omitempty"`
+	Version       string     `json:"version,omitempty"`
+	CreatedAt     *time.Time `json:"created_at,omitempty"`
+	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	CorrelationID string     `json:"correlation_id,omitempty"`
+	CausationID   string     `json:"causation_id,omitempty"`
+	TraceID       string     `json:"trace_id,omitempty"`
+	EvidenceID    string     `json:"evidence_id,omitempty"`
 }
 
 type productResponse struct {
 	baseResponse
-	ProductName      string    `json:"product_name,omitempty"`
-	ProductType      string    `json:"product_type,omitempty"`
-	ChargingModel    string    `json:"charging_model,omitempty"`
-	ChargeStructure  string    `json:"charge_structure,omitempty"`
-	CurrencyCode     string    `json:"currency_code,omitempty"`
-	TaxCategory      string    `json:"tax_category,omitempty"`
-	CatalogVersionID string    `json:"catalog_version_id,omitempty"`
-	EffectiveFrom    time.Time `json:"effective_from,omitempty"`
+	ProductName      string     `json:"product_name,omitempty"`
+	ProductType      string     `json:"product_type,omitempty"`
+	ChargingModel    string     `json:"charging_model,omitempty"`
+	ChargeStructure  string     `json:"charge_structure,omitempty"`
+	CurrencyCode     string     `json:"currency_code,omitempty"`
+	TaxCategory      string     `json:"tax_category,omitempty"`
+	CatalogVersionID string     `json:"catalog_version_id,omitempty"`
+	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
 }
 
 type offerResponse struct {
 	baseResponse
-	ProductID        string    `json:"product_id,omitempty"`
-	OfferName        string    `json:"offer_name,omitempty"`
-	Description      string    `json:"description,omitempty"`
-	EligibilityRules string    `json:"eligibility_rules,omitempty"`
-	DiscountRules    string    `json:"discount_rules,omitempty"`
-	ContractRules    string    `json:"contract_rules,omitempty"`
-	ValidityDays     int       `json:"validity_days,omitempty"`
-	EffectiveFrom    time.Time `json:"effective_from,omitempty"`
+	ProductID        string     `json:"product_id,omitempty"`
+	OfferName        string     `json:"offer_name,omitempty"`
+	Description      string     `json:"description,omitempty"`
+	EligibilityRules string     `json:"eligibility_rules,omitempty"`
+	DiscountRules    string     `json:"discount_rules,omitempty"`
+	ContractRules    string     `json:"contract_rules,omitempty"`
+	ValidityDays     int        `json:"validity_days,omitempty"`
+	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
 }
 
 type priceRuleResponse struct {
 	baseResponse
-	ProductID        string `json:"product_id,omitempty"`
-	OfferID          string `json:"offer_id,omitempty"`
-	AmountMinorUnits int64  `json:"amount_minor_units,omitempty"`
-	CurrencyCode     string `json:"currency_code,omitempty"`
-	RoundingPolicyID string `json:"rounding_policy_id,omitempty"`
-	ChargeStructure  string `json:"charge_structure,omitempty"`
-	BillingPeriod    string `json:"billing_period,omitempty"`
-	EffectiveFrom    time.Time `json:"effective_from,omitempty"`
+	ProductID        string     `json:"product_id,omitempty"`
+	OfferID          string     `json:"offer_id,omitempty"`
+	AmountMinorUnits int64      `json:"amount_minor_units,omitempty"`
+	CurrencyCode     string     `json:"currency_code,omitempty"`
+	RoundingPolicyID string     `json:"rounding_policy_id,omitempty"`
+	ChargeStructure  string     `json:"charge_structure,omitempty"`
+	BillingPeriod    string     `json:"billing_period,omitempty"`
+	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
 }
 
 type HTTPHandler struct {
@@ -164,7 +164,7 @@ func (h *HTTPHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		baseResponse: baseResponse{
 			ID:        p.ProductID,
 			Status:    p.Status,
-			CreatedAt: p.CreatedAt,
+			CreatedAt: &p.CreatedAt,
 		},
 		ProductName:     p.ProductName,
 		ProductType:     p.ProductType,
@@ -194,8 +194,8 @@ func (h *HTTPHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
 			TenantID:  p.TenantID,
 			BrandID:   p.BrandID,
 			Status:    p.Status,
-			CreatedAt: p.CreatedAt,
-			UpdatedAt: p.UpdatedAt,
+			CreatedAt: &p.CreatedAt,
+			UpdatedAt: &p.UpdatedAt,
 		},
 		ProductName:      p.ProductName,
 		ProductType:      p.ProductType,
@@ -204,7 +204,7 @@ func (h *HTTPHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
 		CurrencyCode:     p.CurrencyCode,
 		TaxCategory:      p.TaxCategory,
 		CatalogVersionID: p.CatalogVersionID,
-		EffectiveFrom:    p.EffectiveFrom,
+		EffectiveFrom:    &p.EffectiveFrom,
 	})
 }
 
@@ -227,7 +227,7 @@ func (h *HTTPHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
 			baseResponse: baseResponse{
 				ID:        p.ProductID,
 				Status:    p.Status,
-				CreatedAt: p.CreatedAt,
+				CreatedAt: &p.CreatedAt,
 			},
 			ProductName:   p.ProductName,
 			ProductType:   p.ProductType,
@@ -353,8 +353,8 @@ func (h *HTTPHandler) GetOffer(w http.ResponseWriter, r *http.Request) {
 			TenantID:  o.TenantID,
 			BrandID:   o.BrandID,
 			Status:    o.Status,
-			CreatedAt: o.CreatedAt,
-			UpdatedAt: o.UpdatedAt,
+			CreatedAt: &o.CreatedAt,
+			UpdatedAt: &o.UpdatedAt,
 		},
 		ProductID:        o.ProductID,
 		OfferName:        o.OfferName,
@@ -363,7 +363,7 @@ func (h *HTTPHandler) GetOffer(w http.ResponseWriter, r *http.Request) {
 		DiscountRules:    o.DiscountRules,
 		ContractRules:    o.ContractRules,
 		ValidityDays:     o.ValidityDays,
-		EffectiveFrom:    o.EffectiveFrom,
+		EffectiveFrom:    &o.EffectiveFrom,
 	})
 }
 
@@ -385,7 +385,7 @@ func (h *HTTPHandler) ListOffersByProduct(w http.ResponseWriter, r *http.Request
 			baseResponse: baseResponse{
 				ID:        o.OfferID,
 				Status:    o.Status,
-				CreatedAt: o.CreatedAt,
+				CreatedAt: &o.CreatedAt,
 			},
 			OfferName:    o.OfferName,
 			ValidityDays: o.ValidityDays,
@@ -509,8 +509,8 @@ func (h *HTTPHandler) GetPriceRule(w http.ResponseWriter, r *http.Request) {
 			ID:        pr.PriceRuleID,
 			TenantID:  pr.TenantID,
 			Status:    "ACTIVE", // DB model missing status, using default
-			CreatedAt: pr.CreatedAt,
-			UpdatedAt: pr.UpdatedAt,
+			CreatedAt: &pr.CreatedAt,
+			UpdatedAt: &pr.UpdatedAt,
 		},
 		ProductID:        pr.ProductID,
 		OfferID:          pr.OfferID,
@@ -519,7 +519,7 @@ func (h *HTTPHandler) GetPriceRule(w http.ResponseWriter, r *http.Request) {
 		RoundingPolicyID: pr.RoundingPolicyID,
 		ChargeStructure:  pr.ChargeStructure,
 		BillingPeriod:    pr.BillingPeriod,
-		EffectiveFrom:    pr.EffectiveFrom,
+		EffectiveFrom:    &pr.EffectiveFrom,
 	})
 }
 
