@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +17,10 @@ type Config struct {
 	RedisAddr       string
 	RedisPassword   string
 	RedisDB         int
+
+	KafkaBrokers       []string
+	OutboxPollInterval time.Duration
+	OutboxBatchSize    int
 
 	GracefulShutdownTimeout time.Duration
 }
@@ -33,6 +38,9 @@ func Load() Config {
 		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
 		RedisDB:                 0,
+		KafkaBrokers:            strings.Split(envOrDefault("KAFKA_BROKERS", ""), ","),
+		OutboxPollInterval:      envDurationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
+		OutboxBatchSize:         envIntOrDefault("OUTBOX_BATCH_SIZE", 100),
 		GracefulShutdownTimeout: 15 * time.Second,
 	}
 }
@@ -40,6 +48,24 @@ func Load() Config {
 func envOrDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return def
+}
+
+func envIntOrDefault(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func envDurationOrDefault(key string, def time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
 	}
 	return def
 }
