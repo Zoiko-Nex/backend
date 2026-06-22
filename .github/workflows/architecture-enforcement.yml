@@ -68,17 +68,15 @@ jobs:
           go-version: "1.25.0"
           cache: true
 
-      - name: Debug module graph
-        run: |
-          find . -name "go.mod" -exec echo "=== {} ===" \; -exec cat {} \;
-
       - name: Build all services
         run: |
           set -e
+          # Resolve all dependencies at once via workspace
+          go mod download
           for service in services/*/; do
             if [ -f "$service/go.mod" ]; then
               echo "Building $service..."
-              (cd "$service" && go mod download && go build ./...)
+              (cd "$service" && go build ./...)
             fi
           done
 
