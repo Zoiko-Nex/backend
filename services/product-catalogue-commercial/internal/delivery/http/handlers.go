@@ -13,6 +13,58 @@ import (
 	productUC "zoikonex/product-catalogue-commercial/internal/usecase/product"
 )
 
+// ─── API DTO Models (Optimized) ───────────────────────────────────────────────
+
+type baseResponse struct {
+	ID            string    `json:"id,omitempty"`
+	TenantID      string    `json:"tenant_id,omitempty"`
+	BrandID       string    `json:"brand_id,omitempty"`
+	Status        string    `json:"status,omitempty"`
+	Version       string    `json:"version,omitempty"`
+	CreatedAt     time.Time `json:"created_at,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at,omitempty"`
+	CorrelationID string    `json:"correlation_id,omitempty"`
+	CausationID   string    `json:"causation_id,omitempty"`
+	TraceID       string    `json:"trace_id,omitempty"`
+	EvidenceID    string    `json:"evidence_id,omitempty"`
+}
+
+type productResponse struct {
+	baseResponse
+	ProductName      string    `json:"product_name,omitempty"`
+	ProductType      string    `json:"product_type,omitempty"`
+	ChargingModel    string    `json:"charging_model,omitempty"`
+	ChargeStructure  string    `json:"charge_structure,omitempty"`
+	CurrencyCode     string    `json:"currency_code,omitempty"`
+	TaxCategory      string    `json:"tax_category,omitempty"`
+	CatalogVersionID string    `json:"catalog_version_id,omitempty"`
+	EffectiveFrom    time.Time `json:"effective_from,omitempty"`
+}
+
+type offerResponse struct {
+	baseResponse
+	ProductID        string    `json:"product_id,omitempty"`
+	OfferName        string    `json:"offer_name,omitempty"`
+	Description      string    `json:"description,omitempty"`
+	EligibilityRules string    `json:"eligibility_rules,omitempty"`
+	DiscountRules    string    `json:"discount_rules,omitempty"`
+	ContractRules    string    `json:"contract_rules,omitempty"`
+	ValidityDays     int       `json:"validity_days,omitempty"`
+	EffectiveFrom    time.Time `json:"effective_from,omitempty"`
+}
+
+type priceRuleResponse struct {
+	baseResponse
+	ProductID        string `json:"product_id,omitempty"`
+	OfferID          string `json:"offer_id,omitempty"`
+	AmountMinorUnits int64  `json:"amount_minor_units,omitempty"`
+	CurrencyCode     string `json:"currency_code,omitempty"`
+	RoundingPolicyID string `json:"rounding_policy_id,omitempty"`
+	ChargeStructure  string `json:"charge_structure,omitempty"`
+	BillingPeriod    string `json:"billing_period,omitempty"`
+	EffectiveFrom    time.Time `json:"effective_from,omitempty"`
+}
+
 type HTTPHandler struct {
 	logger        *slog.Logger
 	productUC     productUC.ProductUsecase
@@ -108,15 +160,17 @@ func (h *HTTPHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, map[string]any{
-		"product_id":       p.ProductID,
-		"product_name":     p.ProductName,
-		"product_type":     p.ProductType,
-		"charging_model":   p.ChargingModel,
-		"charge_structure": p.ChargeStructure,
-		"currency_code":    p.CurrencyCode,
-		"status":           p.Status,
-		"created_at":       p.CreatedAt.Format(time.RFC3339),
+	h.respondJSON(w, http.StatusCreated, productResponse{
+		baseResponse: baseResponse{
+			ID:        p.ProductID,
+			Status:    p.Status,
+			CreatedAt: p.CreatedAt,
+		},
+		ProductName:     p.ProductName,
+		ProductType:     p.ProductType,
+		ChargingModel:   p.ChargingModel,
+		ChargeStructure: p.ChargeStructure,
+		CurrencyCode:    p.CurrencyCode,
 	})
 }
 
@@ -134,21 +188,23 @@ func (h *HTTPHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"product_id":         p.ProductID,
-		"tenant_id":          p.TenantID,
-		"brand_id":           p.BrandID,
-		"product_name":       p.ProductName,
-		"product_type":       p.ProductType,
-		"charging_model":     p.ChargingModel,
-		"charge_structure":   p.ChargeStructure,
-		"currency_code":      p.CurrencyCode,
-		"tax_category":       p.TaxCategory,
-		"status":             p.Status,
-		"catalog_version_id": p.CatalogVersionID,
-		"effective_from":     p.EffectiveFrom.Format(time.RFC3339),
-		"created_at":         p.CreatedAt.Format(time.RFC3339),
-		"updated_at":         p.UpdatedAt.Format(time.RFC3339),
+	h.respondJSON(w, http.StatusOK, productResponse{
+		baseResponse: baseResponse{
+			ID:        p.ProductID,
+			TenantID:  p.TenantID,
+			BrandID:   p.BrandID,
+			Status:    p.Status,
+			CreatedAt: p.CreatedAt,
+			UpdatedAt: p.UpdatedAt,
+		},
+		ProductName:      p.ProductName,
+		ProductType:      p.ProductType,
+		ChargingModel:    p.ChargingModel,
+		ChargeStructure:  p.ChargeStructure,
+		CurrencyCode:     p.CurrencyCode,
+		TaxCategory:      p.TaxCategory,
+		CatalogVersionID: p.CatalogVersionID,
+		EffectiveFrom:    p.EffectiveFrom,
 	})
 }
 
@@ -165,16 +221,18 @@ func (h *HTTPHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := make([]map[string]any, 0, len(products))
+	items := make([]productResponse, 0, len(products))
 	for _, p := range products {
-		items = append(items, map[string]any{
-			"product_id":      p.ProductID,
-			"product_name":    p.ProductName,
-			"product_type":    p.ProductType,
-			"charging_model":  p.ChargingModel,
-			"currency_code":   p.CurrencyCode,
-			"status":          p.Status,
-			"created_at":      p.CreatedAt.Format(time.RFC3339),
+		items = append(items, productResponse{
+			baseResponse: baseResponse{
+				ID:        p.ProductID,
+				Status:    p.Status,
+				CreatedAt: p.CreatedAt,
+			},
+			ProductName:   p.ProductName,
+			ProductType:   p.ProductType,
+			ChargingModel: p.ChargingModel,
+			CurrencyCode:  p.CurrencyCode,
 		})
 	}
 	h.respondJSON(w, http.StatusOK, map[string]any{"products": items, "count": len(items)})
@@ -289,20 +347,23 @@ func (h *HTTPHandler) GetOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"offer_id":          o.OfferID,
-		"product_id":        o.ProductID,
-		"tenant_id":         o.TenantID,
-		"offer_name":        o.OfferName,
-		"description":       o.Description,
-		"eligibility_rules": o.EligibilityRules,
-		"discount_rules":    o.DiscountRules,
-		"contract_rules":    o.ContractRules,
-		"validity_days":     o.ValidityDays,
-		"status":            o.Status,
-		"effective_from":    o.EffectiveFrom.Format(time.RFC3339),
-		"created_at":        o.CreatedAt.Format(time.RFC3339),
-		"updated_at":        o.UpdatedAt.Format(time.RFC3339),
+	h.respondJSON(w, http.StatusOK, offerResponse{
+		baseResponse: baseResponse{
+			ID:        o.OfferID,
+			TenantID:  o.TenantID,
+			BrandID:   o.BrandID,
+			Status:    o.Status,
+			CreatedAt: o.CreatedAt,
+			UpdatedAt: o.UpdatedAt,
+		},
+		ProductID:        o.ProductID,
+		OfferName:        o.OfferName,
+		Description:      o.Description,
+		EligibilityRules: o.EligibilityRules,
+		DiscountRules:    o.DiscountRules,
+		ContractRules:    o.ContractRules,
+		ValidityDays:     o.ValidityDays,
+		EffectiveFrom:    o.EffectiveFrom,
 	})
 }
 
@@ -318,14 +379,16 @@ func (h *HTTPHandler) ListOffersByProduct(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	items := make([]map[string]any, 0, len(offers))
+	items := make([]offerResponse, 0, len(offers))
 	for _, o := range offers {
-		items = append(items, map[string]any{
-			"offer_id":     o.OfferID,
-			"offer_name":   o.OfferName,
-			"validity_days": o.ValidityDays,
-			"status":       o.Status,
-			"created_at":   o.CreatedAt.Format(time.RFC3339),
+		items = append(items, offerResponse{
+			baseResponse: baseResponse{
+				ID:        o.OfferID,
+				Status:    o.Status,
+				CreatedAt: o.CreatedAt,
+			},
+			OfferName:    o.OfferName,
+			ValidityDays: o.ValidityDays,
 		})
 	}
 	h.respondJSON(w, http.StatusOK, map[string]any{"offers": items, "count": len(items)})
@@ -441,19 +504,22 @@ func (h *HTTPHandler) GetPriceRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"price_rule_id":      pr.PriceRuleID,
-		"product_id":         pr.ProductID,
-		"offer_id":           pr.OfferID,
-		"tenant_id":          pr.TenantID,
-		"amount_minor_units": pr.AmountMinorUnits,
-		"currency_code":      pr.CurrencyCode,
-		"rounding_policy_id": pr.RoundingPolicyID,
-		"charge_structure":   pr.ChargeStructure,
-		"billing_period":     pr.BillingPeriod,
-		"effective_from":     pr.EffectiveFrom.Format(time.RFC3339),
-		"created_at":         pr.CreatedAt.Format(time.RFC3339),
-		"updated_at":         pr.UpdatedAt.Format(time.RFC3339),
+	h.respondJSON(w, http.StatusOK, priceRuleResponse{
+		baseResponse: baseResponse{
+			ID:        pr.PriceRuleID,
+			TenantID:  pr.TenantID,
+			Status:    "ACTIVE", // DB model missing status, using default
+			CreatedAt: pr.CreatedAt,
+			UpdatedAt: pr.UpdatedAt,
+		},
+		ProductID:        pr.ProductID,
+		OfferID:          pr.OfferID,
+		AmountMinorUnits: pr.AmountMinorUnits,
+		CurrencyCode:     pr.CurrencyCode,
+		RoundingPolicyID: pr.RoundingPolicyID,
+		ChargeStructure:  pr.ChargeStructure,
+		BillingPeriod:    pr.BillingPeriod,
+		EffectiveFrom:    pr.EffectiveFrom,
 	})
 }
 
