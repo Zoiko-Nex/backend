@@ -55,6 +55,17 @@ type InvoiceRepository interface {
 	ListDebitNotesByInvoice(ctx context.Context, tenantID, invoiceID string) ([]*billing.DebitNote, error)
 
 	CreateOutbox(ctx context.Context, aggregateType, aggregateID, eventType, payloadJSON, tenantID, brandID string) error
+	GetPending(ctx context.Context, limit int) ([]OutboxMessage, error)
+	MarkProcessed(ctx context.Context, id string) error
+}
+
+// OutboxMessage is a pending billing.outbox row to be relayed to Kafka.
+type OutboxMessage struct {
+	ID            string
+	AggregateType string
+	AggregateID   string
+	EventType     string
+	PayloadJSON   []byte
 }
 
 type invoiceRepository struct {
@@ -299,6 +310,41 @@ func (r *invoiceRepository) CreateOutbox(ctx context.Context, aggregateType, agg
 	)
 	if err != nil {
 		return fmt.Errorf("postgres.CreateOutbox: %w", err)
+	}
+	return nil
+}
+
+func (r *invoiceRepository) GetPending(ctx context.Context, limit int) ([]OutboxMessage, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, aggregate_type, aggregate_id, event_type, payload_json
+		FROM billing.outbox
+		WHERE status = 'PENDING'
+		ORDER BY created_at ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("postgres.GetPending: %w", err)
+	}
+	defer rows.Close()
+
+	var msgs []OutboxMessage
+	for rows.Next() {
+		var m OutboxMessage
+		if err := rows.Scan(&m.ID, &m.AggregateType, &m.AggregateID, &m.EventType, &m.PayloadJSON); err != nil {
+			return nil, fmt.Errorf("postgres.GetPending scan: %w", err)
+		}
+		msgs = append(msgs, m)
+	}
+	return msgs, rows.Err()
+}
+
+func (r *invoiceRepository) MarkProcessed(ctx context.Context, id string) error {
+	_, err := r.pool.Exec(ctx,
+		`UPDATE billing.outbox SET status = 'PROCESSED', processed_at = NOW() WHERE id = $1::uuid AND status = 'PENDING'`,
+		id,
+	)
+	if err != nil {
+		return fmt.Errorf("postgres.MarkProcessed: %w", err)
 	}
 	return nil
 }

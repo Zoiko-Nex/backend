@@ -19,11 +19,13 @@ import (
 	"zoikonex/tax-jurisdiction/internal/config"
 	grpcDelivery "zoikonex/tax-jurisdiction/internal/delivery/grpc"
 	httpDelivery "zoikonex/tax-jurisdiction/internal/delivery/http"
+	"zoikonex/tax-jurisdiction/internal/domain/outbox"
 	pgstore "zoikonex/tax-jurisdiction/internal/repository/postgres"
 	exemptionUC "zoikonex/tax-jurisdiction/internal/usecase/exemption"
 	jurisdictionUC "zoikonex/tax-jurisdiction/internal/usecase/jurisdiction"
 	taxdecisionUC "zoikonex/tax-jurisdiction/internal/usecase/taxdecision"
 
+	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time")
 
@@ -109,6 +111,16 @@ func main() {
 	grpc_health_v1.RegisterHealthServer(grpcServer, healthSrv)
 	reflection.Register(grpcServer)
 
+	// ─── Outbox Relay ─────────────────────────────────────────────────────────
+	relayAdapter := &outboxRelayAdapter{repo: outboxRepo, pool: pool}
+	relay := outboxrelay.New(relayAdapter, cfg.KafkaBrokers, nil, logger)
+	relay.SetPollInterval(cfg.OutboxPollInterval)
+	relay.SetBatchSize(cfg.OutboxBatchSize)
+
+	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
+	defer cancelOutbox()
+	go relay.Start(outboxCtx)
+
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
 		logger.Error("failed to open TCP listener for gRPC", slog.String("addr", cfg.GRPCAddr), slog.String("error", err.Error()))
@@ -142,4 +154,37 @@ func main() {
 	}
 	grpcServer.GracefulStop()
 	logger.Info("tax-jurisdiction service stopped gracefully")
+}
+
+// outboxRelayAdapter adapts the service's outbox repository to the platform outbox relay.
+type outboxRelayAdapter struct {
+	repo outbox.Repository
+	pool *pgxpool.Pool
+}
+
+func (a *outboxRelayAdapter) GetPending(ctx context.Context, limit int) ([]outboxrelay.OutboxMessage, error) {
+	msgs, err := a.repo.GetPending(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]outboxrelay.OutboxMessage, len(msgs))
+	for i, m := range msgs {
+		res[i] = outboxrelay.OutboxMessage{
+			ID:            m.ID,
+			AggregateType: m.AggregateType,
+			AggregateID:   m.AggregateID,
+			EventType:     m.EventType,
+			PayloadJSON:   []byte(m.PayloadJSON),
+		}
+	}
+	return res, nil
+}
+
+func (a *outboxRelayAdapter) MarkProcessed(ctx context.Context, id string) error {
+	return a.repo.MarkProcessed(ctx, id)
+}
+
+func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason string) error {
+	_, err := a.pool.Exec(ctx, `UPDATE tax.outbox SET status = 'FAILED' WHERE id = $1::uuid`, id)
+	return err
 }

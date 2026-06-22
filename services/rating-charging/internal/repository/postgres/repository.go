@@ -50,6 +50,16 @@ type RatingRepository interface {
 	UpdateAccumulation(ctx context.Context, acc *Accumulation) error
 
 	CreateOutbox(ctx context.Context, aggregateType, aggregateID, eventType, payloadJSON, tenantID, brandID string) error
+	GetPending(ctx context.Context, limit int) ([]OutboxMessage, error)
+	MarkProcessed(ctx context.Context, id string) error
+}
+
+type OutboxMessage struct {
+	ID            string
+	AggregateType string
+	AggregateID   string
+	EventType     string
+	PayloadJSON   []byte
 }
 
 type ratingRepository struct {
@@ -360,6 +370,47 @@ func (r *ratingRepository) CreateOutbox(ctx context.Context, aggregateType, aggr
 	)
 	if err != nil {
 		return fmt.Errorf("postgres.CreateOutbox: %w", err)
+	}
+	return nil
+}
+
+func (r *ratingRepository) GetPending(ctx context.Context, limit int) ([]OutboxMessage, error) {
+	queryer := GetQueryer(ctx, r.pool)
+	rows, err := queryer.Query(ctx, `
+		SELECT id::text, aggregate_type, aggregate_id::text, event_type, payload_json
+		FROM rating.outbox
+		WHERE status = 'PENDING'
+		ORDER BY created_at ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("postgres.GetPending: %w", err)
+	}
+	defer rows.Close()
+
+	var msgs []OutboxMessage
+	for rows.Next() {
+		var m OutboxMessage
+		if err := rows.Scan(&m.ID, &m.AggregateType, &m.AggregateID, &m.EventType, &m.PayloadJSON); err != nil {
+			return nil, fmt.Errorf("postgres.GetPending scan: %w", err)
+		}
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres.GetPending rows: %w", err)
+	}
+	return msgs, nil
+}
+
+func (r *ratingRepository) MarkProcessed(ctx context.Context, id string) error {
+	queryer := GetQueryer(ctx, r.pool)
+	_, err := queryer.Exec(ctx, `
+		UPDATE rating.outbox
+		SET status = 'PROCESSED', processed_at = NOW()
+		WHERE id = $1::uuid
+	`, id)
+	if err != nil {
+		return fmt.Errorf("postgres.MarkProcessed: %w", err)
 	}
 	return nil
 }

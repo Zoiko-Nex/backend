@@ -13,6 +13,10 @@ import (
 	"go.temporal.io/sdk/workflow"
 )
 
+// OrderTaskQueue is the Temporal task queue on which the Order Saga workflow
+// and its activities are registered and scheduled.
+const OrderTaskQueue = "ORDER_TASK_QUEUE"
+
 // OrderFulfilmentInput is the input payload to start the Order Saga.
 type OrderFulfilmentInput struct {
 	OrderID             string

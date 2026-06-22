@@ -2,7 +2,6 @@ FROM golang:1.25-alpine AS builder
 
 WORKDIR /build
 
-COPY go.work ./
 COPY packages/platform/ packages/platform/
 COPY services/billing-invoice/ services/billing-invoice/
 

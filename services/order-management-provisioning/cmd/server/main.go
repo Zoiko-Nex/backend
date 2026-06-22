@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/worker"
 	googlegrpc "google.golang.org/grpc"
 
 	"zoikonex/order-management-provisioning/internal/config"
@@ -20,6 +22,7 @@ import (
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
+	"zoikonex/order-management-provisioning/internal/workflow"
 
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time")
@@ -104,6 +107,32 @@ func main() {
 	pb.RegisterOrderServiceServer(grpcServer, grpcDelivery.NewOrderGRPCServer(orderUsecase, logger))
 	pb.RegisterProvisioningServiceServer(grpcServer, grpcDelivery.NewProvisioningGRPCServer(provUsecase, logger))
 	pb.RegisterSIMServiceServer(grpcServer, grpcDelivery.NewSIMGRPCServer(provUsecase, logger))
+
+	// ─── Temporal Worker (Order Saga) ────────────────────────────────────────
+	// Temporal is optional in dev: if the server is unreachable we log a warning
+	// and continue serving HTTP/gRPC without the saga worker.
+	if temporalClient, err := client.Dial(client.Options{HostPort: cfg.TemporalHostPort}); err != nil {
+		logger.Warn("temporal unavailable, order saga worker disabled",
+			slog.String("hostport", cfg.TemporalHostPort),
+			slog.String("error", err.Error()),
+		)
+	} else {
+		defer temporalClient.Close()
+
+		saga := worker.New(temporalClient, cfg.TemporalTaskQueue, worker.Options{})
+		saga.RegisterWorkflow(workflow.OrderFulfilmentSaga)
+		saga.RegisterActivity(&workflow.Activities{})
+
+		if err := saga.Start(); err != nil {
+			logger.Error("failed to start temporal worker", slog.String("error", err.Error()))
+		} else {
+			logger.Info("temporal worker started",
+				slog.String("hostport", cfg.TemporalHostPort),
+				slog.String("task_queue", cfg.TemporalTaskQueue),
+			)
+			defer saga.Stop()
+		}
+	}
 
 	// ─── Net Listener ────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
