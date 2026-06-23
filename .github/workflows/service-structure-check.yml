@@ -275,9 +275,9 @@ jobs:
           # Write to file for the comment action
           echo -e "$BODY" > pr_comment.md
 
-      - name: Post PR comment
-        uses: marocchino/sticky-pull-request-comment@v3
+      - name: Upload PR Summary Artifact
+        uses: actions/upload-artifact@v4
         with:
-          header: zoikonex-pr-gate
+          name: pr-gate-comment
           path: pr_comment.md
-          GITHUB_TOKEN: ${{ github.token }}
+          retention-days: 1
