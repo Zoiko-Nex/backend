@@ -2,7 +2,7 @@ package http
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -12,11 +12,13 @@ import (
 )
 
 type HTTPHandler struct {
+	logger  *slog.Logger
 	usecase ratingUC.RatingUsecase
 }
 
-func NewHTTPHandler(usecase ratingUC.RatingUsecase) *HTTPHandler {
+func NewHTTPHandler(logger *slog.Logger, usecase ratingUC.RatingUsecase) *HTTPHandler {
 	return &HTTPHandler{
+		logger:  logger,
 		usecase: usecase,
 	}
 }
@@ -166,7 +168,7 @@ func (h *HTTPHandler) respondJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(data); err != nil {
-		log.Printf("ERROR: Failed to encode JSON: %v", err)
+		h.logger.Error("Failed to encode JSON", slog.String("error", err.Error()))
 	}
 }
 
