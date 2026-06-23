@@ -280,3 +280,4 @@ jobs:
         with:
           header: zoikonex-pr-gate
           path: pr_comment.md
+          GITHUB_TOKEN: ${{ github.token }}
