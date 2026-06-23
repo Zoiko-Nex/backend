@@ -7,6 +7,61 @@ servers:
   - url: https://identity.zoikonex.com
     description: Public Ingress API Gateway
 paths:
+  /health:
+    get:
+      summary: Health check
+      description: >
+        Public readiness probe. Probes PostgreSQL (hard dependency) and Redis
+        (soft dependency). Returns 200 when healthy or degraded (Redis down,
+        sessions/cache degraded but service usable) and 503 when unhealthy
+        (Postgres unreachable). No authentication or tenant context required.
+      operationId: healthCheck
+      responses:
+        "200":
+          description: Service is healthy or degraded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [healthy, degraded]
+                    example: healthy
+                  service:
+                    type: string
+                    example: identity-tenancy
+                  checks:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        status:
+                          type: string
+                          enum: [up, down, disabled]
+                        error:
+                          type: string
+                    example:
+                      postgres: { status: up }
+                      redis: { status: up }
+        "503":
+          description: Service is unhealthy (a hard dependency is unreachable)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: unhealthy
+                  service:
+                    type: string
+                    example: identity-tenancy
+                  checks:
+                    type: object
+                    example:
+                      postgres: { status: down, error: "connection refused" }
+                      redis: { status: up }
   /api/v1/auth/login:
     post:
       summary: User Interactive Login

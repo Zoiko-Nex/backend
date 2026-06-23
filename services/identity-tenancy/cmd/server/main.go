@@ -149,7 +149,8 @@ func main() {
 		sessionRepo,
 	)
 
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtManager)
+	healthHandler := httpDelivery.NewHealthHandler(pool, redisClient)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtManager, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
