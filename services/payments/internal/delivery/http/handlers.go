@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"zoikonex/payments/internal/delivery/http/mapper"
 	paymentDomain "zoikonex/payments/internal/domain/payment"
 	"zoikonex/payments/internal/domain/provider"
 	refundDomain "zoikonex/payments/internal/domain/refund"
@@ -96,7 +97,9 @@ func (h *HTTPHandler) CreateIntent(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, pi)
+
+	policy := h.getPrivacyPolicy(r)
+	writeJSON(w, http.StatusCreated, mapper.MapToPaymentResponse(pi, policy))
 }
 
 // GET /v1/payment-intents — list (filter by account_id and/or status).
@@ -121,7 +124,12 @@ func (h *HTTPHandler) ListIntents(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": intents, "next_cursor": nextCursor})
+
+	policy := h.getPrivacyPolicy(r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data":        mapper.MapToPaymentListResponse(intents, policy),
+		"next_cursor": nextCursor,
+	})
 }
 
 // GET /v1/payment-intents/dashboard
@@ -132,7 +140,7 @@ func (h *HTTPHandler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, dash)
+	writeJSON(w, http.StatusOK, mapper.MapToDashboardResponse(dash))
 }
 
 // GET /v1/payment-intents/{id}
@@ -143,7 +151,9 @@ func (h *HTTPHandler) GetIntent(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, pi)
+	
+	policy := h.getPrivacyPolicy(r)
+	writeJSON(w, http.StatusOK, mapper.MapToPaymentResponse(pi, policy))
 }
 
 // POST /v1/payment-intents/{id}/authorise
@@ -154,7 +164,9 @@ func (h *HTTPHandler) AuthoriseIntent(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, pi)
+	
+	policy := h.getPrivacyPolicy(r)
+	writeJSON(w, http.StatusOK, mapper.MapToPaymentResponse(pi, policy))
 }
 
 // POST /v1/payment-intents/{id}/capture
@@ -165,7 +177,9 @@ func (h *HTTPHandler) CaptureIntent(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, pi)
+	
+	policy := h.getPrivacyPolicy(r)
+	writeJSON(w, http.StatusOK, mapper.MapToPaymentResponse(pi, policy))
 }
 
 // POST /v1/payment-intents/{id}/void
@@ -180,7 +194,9 @@ func (h *HTTPHandler) VoidIntent(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, pi)
+	
+	policy := h.getPrivacyPolicy(r)
+	writeJSON(w, http.StatusOK, mapper.MapToPaymentResponse(pi, policy))
 }
 
 // GET /v1/payment-intents/{id}/events
@@ -347,6 +363,24 @@ func (h *HTTPHandler) GetSettlement(w http.ResponseWriter, r *http.Request) {
 // ═══════════════════════════════════════════════════════════════════════════
 // SHARED RESPONSE HELPERS
 // ═══════════════════════════════════════════════════════════════════════════
+
+// getPrivacyPolicy resolves jurisdictional rules for conditional field visibility.
+// In a real implementation, this would look up the tenant's 'jurisdiction_code' 
+// configuration or check the requester's token scopes.
+func (h *HTTPHandler) getPrivacyPolicy(r *http.Request) mapper.PrivacyPolicy {
+	// For demo: exclude sensitive references in 'EU' jurisdiction
+	jurisdiction := r.Header.Get("X-Jurisdiction-Code")
+	if jurisdiction == "EU" {
+		return mapper.PrivacyPolicy{
+			AllowPaymentToken:      false,
+			AllowProviderReference: false,
+		}
+	}
+	return mapper.PrivacyPolicy{
+		AllowPaymentToken:      true,
+		AllowProviderReference: true,
+	}
+}
 
 // idempotencyKey prefers the Idempotency-Key header (platform-interface-control
 // §2.4) and falls back to a body field for convenience.

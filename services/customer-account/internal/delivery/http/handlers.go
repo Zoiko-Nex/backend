@@ -23,10 +23,10 @@ type baseResponse struct {
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at,omitempty"`
 	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
-	CorrelationID string     `json:"correlation_id,omitempty"`
-	CausationID   string     `json:"causation_id,omitempty"`
-	TraceID       string     `json:"trace_id,omitempty"`
-	EvidenceID    string     `json:"evidence_id,omitempty"`
+	CorrelationID string     `json:"-"`
+	CausationID   string     `json:"-"`
+	TraceID       string     `json:"-"`
+	EvidenceID    string     `json:"-"`
 }
 
 type customerResponse struct {

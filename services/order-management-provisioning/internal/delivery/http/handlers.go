@@ -30,10 +30,10 @@ type baseResponse struct {
 	Version       string     `json:"version,omitempty"`
 	CreatedAt     *time.Time `json:"created_at,omitempty"`
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
-	CorrelationID string     `json:"correlation_id,omitempty"`
-	CausationID   string     `json:"causation_id,omitempty"`
-	TraceID       string     `json:"trace_id,omitempty"`
-	EvidenceID    string     `json:"evidence_id,omitempty"`
+	CorrelationID string     `json:"-"`
+	CausationID   string     `json:"-"`
+	TraceID       string     `json:"-"`
+	EvidenceID    string     `json:"-"`
 }
 
 type orderResponse struct {
