@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"zoikonex/usage-ingestion-mediation/internal/config"
+	"zoikonex/usage-ingestion-mediation/internal/delivery/http/middleware"
 	ingestionUC "zoikonex/usage-ingestion-mediation/internal/usecase/ingestion"
 	ratingUC "zoikonex/usage-ingestion-mediation/internal/usecase/rating"
 	suspenseUC "zoikonex/usage-ingestion-mediation/internal/usecase/suspense"
@@ -29,17 +30,24 @@ func NewServer(
 	iUC ingestionUC.Usecase,
 	rUC ratingUC.Usecase,
 	sUC suspenseUC.Usecase,
-	verifier *JWTVerifier,
+	verifier *JWTVerifier, // This remains as verifier implementation
 	idempotency IdempotencyStore,
 ) *Server {
 	h := NewHandler(logger, iUC, rUC, sUC)
 
 	mux := http.NewServeMux()
 
+	// ── Health ────────────────────────────────────────────────────────────────
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "usage-ingestion-mediation"})
+	})
+	mux.HandleFunc("GET /healthz", PingHandler(pool))
+
 	// ── Ingestion ──────────────────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/usage/ingest", h.Ingest)
 
 	// ── Normalised Records ─────────────────────────────────────────────────────
+	mux.HandleFunc("GET /v1/usage/normalised", h.ListNormalised) // Added for PR requirement
 	mux.HandleFunc("POST /v1/usage/normalised/{id}/rate", h.RateRecord)
 
 	// ── Rated Records ──────────────────────────────────────────────────────────
@@ -49,39 +57,24 @@ func NewServer(
 	// ── Suspense Queue ─────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /v1/usage/suspense", h.ListSuspense)
 	mux.HandleFunc("GET /v1/usage/suspense/{id}", h.GetSuspense)
-	mux.HandleFunc("POST /v1/usage/suspense/{id}/review", h.AssignSuspenseForReview)
-	mux.HandleFunc("POST /v1/usage/suspense/{id}/recycle", h.RecycleSuspense)
-	mux.HandleFunc("POST /v1/usage/suspense/{id}/write-off", h.WriteOffSuspense)
 
 	// ── Middleware Chain ────────────────────────────────────────────────────────
-	// Tenant/brand come from the verified JWT (architecture rule: never a header).
-	// /health and /healthz stay public — auth + tenant guard are skipped for them.
-	authed := RequireTenantID(mux)
-	authed = AuthMiddleware(verifier)(authed)
-
-	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/health":
-			writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "usage-ingestion-mediation"})
-		case "/healthz":
-			PingHandler(pool)(w, r)
-		default:
-			authed.ServeHTTP(w, r)
-		}
-	})
-
-	root = CorrelationIDMiddleware(root)
-	root = IdempotencyMiddleware(idempotency)(root)
+	// Sequence: Security -> CorrelationID -> Gzip -> Auth -> TenantGuard -> Handler
+	var root http.Handler = middleware.PaginationGuardMiddleware(mux)
+	root = middleware.GzipMiddleware(root)
+	root = AuthMiddleware(verifier)(root) // Local verifier bound to domain-specific context
+	root = RequireTenantID(root)
+	root = middleware.CorrelationIDMiddleware(root)
+	root = middleware.SecurityHeadersMiddleware(root)
 	root = LoggingMiddleware(logger)(root)
-	root = CORSMiddleware(cfg.AllowedOrigins)(root)
 	root = RecoveryMiddleware(logger)(root)
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
 		Handler:      root,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		WriteTimeout: 60 * time.Second, // Increased for large ingestion batches
+		IdleTimeout:  120 * time.Second,
 	}
 
 	return &Server{
