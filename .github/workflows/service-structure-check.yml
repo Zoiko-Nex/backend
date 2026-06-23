@@ -220,6 +220,7 @@ jobs:
     name: "PR Summary"
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: write
     needs: [detect-changes, structure-check, api-doc-check, go-build-test]
     if: always() && needs.detect-changes.outputs.has_changes == 'true'
