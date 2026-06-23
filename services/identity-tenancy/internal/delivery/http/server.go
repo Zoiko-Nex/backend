@@ -21,8 +21,13 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, jwtManager *JWTManager) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, jwtManager *JWTManager, health *HealthHandler) *HTTPServer {
 	mux := http.NewServeMux()
+
+	// ─── Health (public, unauthenticated) ─────────────────────────────────────
+	// Probes Postgres (hard) and Redis (soft); see HealthHandler. Registered raw
+	// — no logging middleware — so frequent container/k8s probes don't flood logs.
+	mux.Handle("GET /health", health)
 
 	// ─── Middleware Chains helpers ────────────────────────────────────────────
 	recovery := RecoveryMiddleware(logger)
