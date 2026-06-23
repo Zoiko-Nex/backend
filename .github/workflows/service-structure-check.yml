@@ -219,6 +219,8 @@ jobs:
   pr-summary:
     name: "PR Summary"
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
     needs: [detect-changes, structure-check, api-doc-check, go-build-test]
     if: always() && needs.detect-changes.outputs.has_changes == 'true'
     steps:
@@ -272,7 +274,7 @@ jobs:
           echo -e "$BODY" > pr_comment.md
 
       - name: Post PR comment
-        uses: marocchino/sticky-pull-request-comment@v2
+        uses: marocchino/sticky-pull-request-comment@v3
         with:
           header: zoikonex-pr-gate
           path: pr_comment.md
