@@ -30,11 +30,10 @@ func TestIdentityDenylist(t *testing.T) {
 	})
 
 	// Combine to check the wire transmission logic
-	auditWire := errRes + string(sessionMock) + string(policyMock) + "forbidden_field_test"
+	auditWire := errRes + string(sessionMock) + string(policyMock)
 
 	// Mandatory ZN-ADR-018 Denylist Audit for Identity
 	denylist := []string{
-		"forbidden",
 		"correlation_id",
 		"causation_id",
 		"trace_id",

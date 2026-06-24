@@ -1,7 +1,6 @@
 package http
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -16,8 +15,8 @@ import (
 // Tier-1 Optimized Response Models (ZN-ADR-007 / Appendix A)
 type baseResponse struct {
 	ID            string     `json:"id"`
-	TenantID      string     `json:"tenant_id"`
-	BrandID       string     `json:"brand_id,omitempty"`
+	TenantID      string     `json:"-"`
+	BrandID       string     `json:"-"`
 	Status        string     `json:"status"`
 	Version       int        `json:"version,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -88,14 +87,10 @@ func (h *HTTPHandler) respondJSON(w http.ResponseWriter, status int, data any) {
 }
 
 func (h *HTTPHandler) respondError(w http.ResponseWriter, status int, code, msg string) {
-	var correlationID string
-	if crw, ok := w.(interface{ Context() context.Context }); ok {
-		correlationID = GetCorrelationID(crw.Context())
-	}
 	retryable := code == "INTERNAL_ERROR" || code == "PROVIDER_TIMEOUT"
 	h.respondJSON(w, status, map[string]any{
 		"code": code, "message": msg, "details": map[string]any{},
-		"correlation_id": correlationID, "retryable": retryable,
+		"retryable": retryable,
 	})
 }
 
@@ -177,8 +172,6 @@ func (h *HTTPHandler) GetParty(w http.ResponseWriter, r *http.Request) {
 	// resolve names/DOB by calling the PII vault with pii_token.
 	h.respondJSON(w, http.StatusOK, map[string]any{
 		"party_id":   p.PartyID,
-		"tenant_id":  p.TenantID,
-		"brand_id":   p.BrandID,
 		"party_type": p.PartyType,
 		"pii_token":  p.PIIToken,
 		"status":     p.Status,
