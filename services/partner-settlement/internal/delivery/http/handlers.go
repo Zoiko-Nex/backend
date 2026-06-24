@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"zoikonex/partner-settlement/internal/delivery/http/mapper"
 	costlineUC "zoikonex/partner-settlement/internal/usecase/costline"
 	disputeUC "zoikonex/partner-settlement/internal/usecase/dispute"
 	settlementrunUC "zoikonex/partner-settlement/internal/usecase/settlementrun"
@@ -86,7 +87,7 @@ func (h *HTTPHandler) RecordCostLine(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, cl)
+	writeJSON(w, http.StatusCreated, mapper.MapToCostLineResponse(cl))
 }
 
 func (h *HTTPHandler) GetCostLine(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +99,7 @@ func (h *HTTPHandler) GetCostLine(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, cl)
+	writeJSON(w, http.StatusOK, mapper.MapToCostLineResponse(cl))
 }
 
 func (h *HTTPHandler) ListCostLines(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +115,7 @@ func (h *HTTPHandler) ListCostLines(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": lines, "next_cursor": nextCursor})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToCostLineList(lines), "next_cursor": nextCursor})
 }
 
 func (h *HTTPHandler) ReverseCostLine(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +136,7 @@ func (h *HTTPHandler) ReverseCostLine(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, reversal)
+	writeJSON(w, http.StatusCreated, mapper.MapToCostLineResponse(reversal))
 }
 
 func (h *HTTPHandler) SumByPartner(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +201,7 @@ func (h *HTTPHandler) CreateRun(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, run)
+	writeJSON(w, http.StatusCreated, mapper.MapToSettlementRunResponse(run))
 }
 
 func (h *HTTPHandler) GetRun(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +213,7 @@ func (h *HTTPHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, run)
+	writeJSON(w, http.StatusOK, mapper.MapToSettlementRunResponse(run))
 }
 
 func (h *HTTPHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
@@ -227,7 +228,7 @@ func (h *HTTPHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": runs, "next_cursor": nextCursor})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToSettlementRunList(runs), "next_cursor": nextCursor})
 }
 
 func (h *HTTPHandler) GetRunDashboard(w http.ResponseWriter, r *http.Request) {
@@ -386,7 +387,7 @@ func (h *HTTPHandler) ListRunDisputes(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": disputes})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToDisputeList(disputes)})
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -413,7 +414,7 @@ func (h *HTTPHandler) OpenDispute(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, d)
+	writeJSON(w, http.StatusCreated, mapper.MapToDisputeResponse(d))
 }
 
 func (h *HTTPHandler) GetDispute(w http.ResponseWriter, r *http.Request) {
@@ -425,7 +426,7 @@ func (h *HTTPHandler) GetDispute(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, d)
+	writeJSON(w, http.StatusOK, mapper.MapToDisputeResponse(d))
 }
 
 func (h *HTTPHandler) ListDisputes(w http.ResponseWriter, r *http.Request) {
@@ -439,7 +440,7 @@ func (h *HTTPHandler) ListDisputes(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": disputes, "next_cursor": nextCursor})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToDisputeList(disputes), "next_cursor": nextCursor})
 }
 
 func (h *HTTPHandler) GetDisputeDashboard(w http.ResponseWriter, r *http.Request) {
