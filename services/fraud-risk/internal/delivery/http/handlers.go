@@ -9,6 +9,9 @@ import (
 	fraudcaseUC "zoikonex/fraud-risk/internal/usecase/fraudcase"
 	fraudruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
 	risksignalUC "zoikonex/fraud-risk/internal/usecase/risksignal"
+
+	"zoikonex/fraud-risk/internal/delivery/http/dto"
+	"zoikonex/fraud-risk/internal/delivery/http/mapper"
 )
 
 // HTTPHandler aggregates all fraud-risk REST endpoint handlers.
@@ -62,7 +65,7 @@ func (h *HTTPHandler) OpenCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, fc)
+	writeJSON(w, http.StatusCreated, mapper.MapToFraudCaseResponse(fc))
 }
 
 // GET /v1/fraud-cases/{id}
@@ -81,7 +84,7 @@ func (h *HTTPHandler) GetCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, fc)
+	writeJSON(w, http.StatusOK, mapper.MapToFraudCaseResponse(fc))
 }
 
 // GET /v1/fraud-cases
@@ -101,7 +104,7 @@ func (h *HTTPHandler) ListCases(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data":        cases,
+		"data":        mapper.MapToFraudCaseList(cases),
 		"next_cursor": nextCursor,
 	})
 }
@@ -116,8 +119,8 @@ func (h *HTTPHandler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status_counts": counts,
+	writeJSON(w, http.StatusOK, dto.FraudDashboardResponse{
+		StatusCounts: counts,
 	})
 }
 
@@ -287,7 +290,7 @@ func (h *HTTPHandler) IngestSignal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, signal)
+	writeJSON(w, http.StatusCreated, mapper.MapToRiskSignalResponse(signal))
 }
 
 // GET /v1/risk-signals
@@ -303,7 +306,7 @@ func (h *HTTPHandler) ListSignals(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data":        signals,
+		"data":        mapper.MapToRiskSignalList(signals),
 		"next_cursor": nextCursor,
 	})
 }
@@ -320,7 +323,7 @@ func (h *HTTPHandler) ListSignalsByCase(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data": signals,
+		"data": mapper.MapToRiskSignalList(signals),
 	})
 }
 
@@ -357,7 +360,7 @@ func (h *HTTPHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, rule)
+	writeJSON(w, http.StatusCreated, mapper.MapToFraudRuleResponse(rule))
 }
 
 // GET /v1/fraud-rules/{id}
@@ -371,7 +374,7 @@ func (h *HTTPHandler) GetRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, rule)
+	writeJSON(w, http.StatusOK, mapper.MapToFraudRuleResponse(rule))
 }
 
 // GET /v1/fraud-rules
@@ -387,7 +390,7 @@ func (h *HTTPHandler) ListRules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data":        rules,
+		"data":        mapper.MapToFraudRuleList(rules),
 		"next_cursor": nextCursor,
 	})
 }
@@ -403,7 +406,7 @@ func (h *HTTPHandler) ListActiveRules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data": rules,
+		"data": mapper.MapToFraudRuleList(rules),
 	})
 }
 

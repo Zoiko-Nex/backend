@@ -7,25 +7,27 @@ This registry serves as the central directory and single source of truth for the
 ## 1. Core Architecture Blueprint
 
 ### Platform Technology Stack
-* **Language:** Go
-* **Communication APIs:** gRPC (internal service-to-service), REST (external/gateway ingress)
-* **Message Broker:** Apache Kafka (event-driven asynchronous communication)
-* **Workflow Engine:** Temporal (distributed stateful workflow orchestration)
-* **Databases:** PostgreSQL (Database-per-Domain pattern enforced)
-* **Caching Layer:** Redis (distributed cache and session store)
-* **Object Storage:** S3 Compatible Storage (minio/AWS S3)
-* **Observability:** OpenTelemetry, Prometheus, Grafana, Jaeger (distributed tracing, metrics, logs)
-* **Infrastructure:** Docker, Kubernetes, HashiCorp Vault (secrets & encryption management), KMS
+
+*   **Language:** Go
+*   **Communication APIs:** gRPC (internal service-to-service), REST (external/gateway ingress)
+*   **Message Broker:** Apache Kafka (event-driven asynchronous communication)
+*   **Workflow Engine:** Temporal (distributed stateful workflow orchestration)
+*   **Databases:** PostgreSQL (Database-per-Domain pattern enforced)
+*   **Caching Layer:** Redis (distributed cache and session store)
+*   **Object Storage:** S3 Compatible Storage (minio/AWS S3)
+*   **Observability:** OpenTelemetry, Prometheus, Grafana, Jaeger (distributed tracing, metrics, logs)
+*   **Infrastructure:** Docker, Kubernetes, HashiCorp Vault (secrets & encryption management), KMS
 
 ### Architectural Core Principles
-* **Domain-Driven Design (DDD):** Strict bounded contexts, aggregates, and value objects.
-* **Event-Driven Architecture (EDA):** Asynchronous, decoupled, pub-sub messaging.
-* **Database-per-Domain:** Domain databases are isolated; no cross-domain SQL joins are permitted.
-* **Transactional Outbox:** Guaranteed at-least-once event delivery via transactional outbox table in Postgres.
-* **Idempotent Consumers:** Deduplication at consumer ingress to ensure safely retried events.
-* **Replay-Safe Events:** Strictly ordered, immutable, and event-store-backed messages.
-* **Multi-Dimensional Isolation:** Architectural native support for Multi-Tenant, Multi-Brand, Multi-Region, Multi-Country routing.
-* **Financial Correctness:** Zero-loss double-entry bookkeeping, immutability, exact precision math, and rigorous audit trails.
+
+*   **Domain-Driven Design (DDD):** Strict bounded contexts, aggregates, and value objects.
+*   **Event-Driven Architecture (EDA):** Asynchronous, decoupled, pub-sub messaging.
+*   **Database-per-Domain:** Domain databases are isolated; no cross-domain SQL joins are permitted.
+*   **Transactional Outbox:** Guaranteed at-least-once event delivery via transactional outbox table in Postgres.
+*   **Idempotent Consumers:** Deduplication at consumer ingress to ensure safely retried events.
+*   **Replay-Safe Events:** Strictly ordered, immutable, and event-store-backed messages.
+*   **Multi-Dimensional Isolation:** Architectural native support for Multi-Tenant, Multi-Brand, Multi-Region, Multi-Country routing.
+*   **Financial Correctness:** Zero-loss double-entry bookkeeping, immutability, exact precision math, and rigorous audit trails.
 
 ---
 
@@ -100,6 +102,7 @@ Registry of architectural decisions that affect the entire platform or multiple 
 | **ZN-ADR-011** | **[P0]** Money and Currency Standard | Global | 2026-06-12 | **Accepted** | [ZN-ADR-011](file:///d:/Internships/Zoiko/ZoikoNex/architecture/adr/ZN-ADR-011-money-currency-standard.md) |
 | **ZN-ADR-012** | **[P0]** Evidence Ledger Cryptography | Evidence Ledger | 2026-06-12 | **Accepted** | [ZN-ADR-012](file:///d:/Internships/Zoiko/ZoikoNex/architecture/adr/ZN-ADR-012-evidence-ledger-cryptography.md) |
 | **ZN-ADR-013** | **[P0]** Privacy vs. Immutability: PII Vault and Crypto-Shredding | Identity & Tenancy / Global | 2026-06-12 | **Accepted** | [ZN-ADR-013](file:///d:/Internships/Zoiko/ZoikoNex/architecture/adr/ZN-ADR-013-privacy-vs-immutability-pii-vault.md) |
+| **ZN-ADR-018** | **[P0]** Standards for High-Density & Secure API Delivery | Global | 2026-06-23 | **Accepted** | [ZN-ADR-018](file:///d:/Internships/Zoiko/ZoikoNex/architecture/adr/ZN-ADR-018-lean-api-delivery-standards.md) |
 
 ---
 

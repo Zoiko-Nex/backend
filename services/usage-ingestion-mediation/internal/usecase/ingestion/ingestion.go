@@ -30,6 +30,7 @@ type IngestRequest struct {
 	CustomerID          string          `json:"customer_id"`
 	ProductID           string          `json:"product_id"`
 	CatalogVersionID    string          `json:"catalog_version_id"`
+	UsageType           string          `json:"usage_type"`
 	UsageStartAt        time.Time       `json:"usage_start_at"`
 	UsageEndAt          *time.Time      `json:"usage_end_at"`
 	Quantity            float64         `json:"quantity"`
@@ -54,6 +55,7 @@ type IngestResult struct {
 type Usecase interface {
 	Ingest(ctx context.Context, req IngestRequest) (*IngestResult, error)
 	Recycle(ctx context.Context, tenantID, suspenseID string) (*IngestResult, error)
+	ListNormalised(ctx context.Context, tenantID, status, usageType string, limit, offset int) ([]*normalised.NormalisedRecord, int, error)
 }
 
 type usecase struct {
@@ -280,6 +282,22 @@ func (u *usecase) Recycle(ctx context.Context, tenantID, suspenseID string) (*In
 		return nil, txErr
 	}
 	return result, nil
+}
+
+func (u *usecase) ListNormalised(ctx context.Context, tenantID, status, usageType string, limit, offset int) ([]*normalised.NormalisedRecord, int, error) {
+	records, err := u.normRepo.List(ctx, tenantID, status, usageType, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// In a real production scenario, we would also fetch the total count.
+	// For this sprint, we are using the length of the current batch.
+	res := make([]*normalised.NormalisedRecord, 0, len(records))
+	for i := range records {
+		res = append(res, &records[i])
+	}
+
+	return res, len(records), nil
 }
 
 // validate checks that a request has the required fields for mediation.

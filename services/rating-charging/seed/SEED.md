@@ -1,68 +1,32 @@
 # rating-charging — Seed Data Guide
 
-Seeds one prepaid balance account (Acme Telecom subscriber) and one postpaid
-rated charge so the frontend and integration tests have real data to work with.
+This directory contains the baseline data required to verify the rating engine in a local or staging environment.
 
----
-
-## 1. How to apply the seed
-
+## 1. How to apply
+The seed data is idempotent and can be applied directly to the Postgres instance:
 ```bash
-# 1. Run migrations
-migrate -path migrations \
-  -database "${POSTGRES_DSN}&x-migrations-table=rating_schema_migrations" up
-
-# 2. Start the service
-POSTGRES_DSN="postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable" \
-  go run ./cmd/server &
-
-# 3. Run seed
-go run ./seed
+psql $POSTGRES_DSN -f seed/seed.sql
 ```
 
----
+## 2. Seeded Entities
 
-## 2. Fixed IDs
+### Prepaid Balance Accounts
+We have seeded two accounts for testing OCS flows:
 
-| Resource | ID |
-|---|---|
-| Tenant | `10000000-0000-0000-0000-000000000001` |
-| Brand | `20000000-0000-0000-0000-000000000001` |
-| Subscriber | `30000000-0000-0000-0000-000000000001` |
-| Account | `40000000-0000-0000-0000-000000000001` |
-| Customer | `50000000-0000-0000-0000-000000000001` |
+| ID | Subscriber ID | Currency | Balance | Note |
+|---|---|---|---|---|
+| `ba000...001` | `777...001` | USD | 500,000 | Moderate balance for voice testing |
+| `ba000...002` | `888...001` | USD | 1,000,000 | Large balance for data testing |
 
----
+### Default Configuration
+- **Currency**: USD (minor units: 100 = $1.00)
+- **Status**: All accounts are `ACTIVE` by default.
 
-## 3. Seeded data
-
-- **Balance account** — `10 000` USD minor units (= $100.00), status `ACTIVE`
-- **Postpaid rated charge** — `2 500` USD minor units for 10 MB data usage
-
----
-
-## 4. Sample requests
+## 3. Usage in Testing
+Use the **Subscriber IDs** listed above when calling the `/v1/prepaid/reserve` endpoint. The service will automatically map these to the correct balance accounts.
 
 ```bash
-TENANT=10000000-0000-0000-0000-000000000001
-
-# Create balance account
-curl -s -X POST http://localhost:8085/v1/balance-accounts \
-  -H 'Content-Type: application/json' \
-  -H "X-Tenant-ID: $TENANT" \
-  -d '{"brand_id":"20000000-0000-0000-0000-000000000001","subscriber_id":"30000000-0000-0000-0000-000000000001","account_id":"40000000-0000-0000-0000-000000000001","customer_id":"50000000-0000-0000-0000-000000000001","currency_code":"USD","initial_balance":10000}' | jq .
-
-# Reserve prepaid balance
-curl -s -X POST http://localhost:8085/v1/prepaid/reserve \
-  -H 'Content-Type: application/json' \
-  -H "X-Tenant-ID: $TENANT" \
-  -d '{"subscriber_id":"30000000-0000-0000-0000-000000000001","idempotency_key":"smoke-reserve-001","currency_code":"USD","amount_minor_units":500}' | jq .
-```
-
----
-
-## 5. Smoke test
-
-```bash
-bash ./scripts/smoke_test.sh
+# Example reservation against seeded subscriber
+curl -X POST http://localhost:8085/v1/prepaid/reserve \
+  -d '{"subscriber_id": "77700000-0000-0000-0000-000000000001", "amount": 5000}'
 ```

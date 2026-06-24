@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"strconv"
 
+	"time"
+
+	"zoikonex/order-management-provisioning/internal/delivery/http/mapper"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 )
@@ -16,6 +19,73 @@ type HTTPHandler struct {
 
 func NewHTTPHandler(orderUC ucorder.OrderUsecase, provUC ucprov.ProvisioningUsecase) *HTTPHandler {
 	return &HTTPHandler{orderUC: orderUC, provUC: provUC}
+}
+
+// ─── API DTO Models (Optimized) ───────────────────────────────────────────────
+
+type baseResponse struct {
+	ID            string     `json:"id,omitempty"`
+	TenantID      string     `json:"-"`
+	BrandID       string     `json:"-"`
+	Status        string     `json:"status,omitempty"`
+	Version       string     `json:"version,omitempty"`
+	CreatedAt     *time.Time `json:"created_at,omitempty"`
+	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	CorrelationID string     `json:"-"`
+	CausationID   string     `json:"-"`
+	TraceID       string     `json:"-"`
+	EvidenceID    string     `json:"-"`
+}
+
+type orderResponse struct {
+	baseResponse
+	CustomerID       string     `json:"customer_id,omitempty"`
+	AccountID        string     `json:"account_id,omitempty"`
+	SubscriberID     string     `json:"subscriber_id,omitempty"`
+	OrderType        string     `json:"order_type,omitempty"`
+	CatalogVersionID string     `json:"catalog_version_id,omitempty"`
+	PolicyVersionID  string     `json:"policy_version_id,omitempty"`
+	JurisdictionCode string     `json:"jurisdiction_code,omitempty"`
+	CountryCode      string     `json:"country_code,omitempty"`
+	CurrencyCode     string     `json:"currency_code,omitempty"`
+}
+
+type orderItemResponse struct {
+	baseResponse
+	OrderID          string `json:"order_id,omitempty"`
+	ProductID        string `json:"product_id,omitempty"`
+	OfferID          string `json:"offer_id,omitempty"`
+	CatalogVersionID string `json:"catalog_version_id,omitempty"`
+	Quantity         int    `json:"quantity,omitempty"`
+	AmountMinorUnits int64  `json:"amount_minor_units,omitempty"`
+	CurrencyCode     string `json:"currency_code,omitempty"`
+}
+
+type provisioningResponse struct {
+	baseResponse
+	OrderID          string `json:"order_id,omitempty"`
+	CustomerID       string `json:"customer_id,omitempty"`
+	AccountID        string `json:"account_id,omitempty"`
+	SubscriberID     string `json:"subscriber_id,omitempty"`
+	ProductID        string `json:"product_id,omitempty"`
+	NetworkIdentity  string `json:"network_identity,omitempty"`
+	ServiceType      string `json:"service_type,omitempty"`
+	JurisdictionCode string `json:"jurisdiction_code,omitempty"`
+	ProviderRef      string `json:"provider_ref,omitempty"`
+}
+
+type simResponse struct {
+	baseResponse
+	ICCID            string `json:"iccid,omitempty"`
+	EID              string `json:"eid,omitempty"`
+	IMSI             string `json:"imsi,omitempty"`
+	MSISDN           string `json:"msisdn,omitempty"`
+	SIMType          string `json:"sim_type,omitempty"`
+	JurisdictionCode string `json:"jurisdiction_code,omitempty"`
+	CustomerID       string `json:"customer_id,omitempty"`
+	AccountID        string `json:"account_id,omitempty"`
+	SubscriberID     string `json:"subscriber_id,omitempty"`
+	OrderID          string `json:"order_id,omitempty"`
 }
 
 // ─── Orders ───────────────────────────────────────────────────────────────────
@@ -49,7 +119,27 @@ func (h *HTTPHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusCreated, o)
+
+	respondJSON(w, http.StatusCreated, orderResponse{
+		baseResponse: baseResponse{
+			ID:            o.OrderID,
+			TenantID:      o.TenantID,
+			BrandID:       o.BrandID,
+			Status:        o.Status,
+			CreatedAt:     &o.CreatedAt,
+			CorrelationID: o.CorrelationID,
+			TraceID:       o.TraceID,
+		},
+		CustomerID:       o.CustomerID,
+		AccountID:        o.AccountID,
+		SubscriberID:     o.SubscriberID,
+		OrderType:        o.OrderType,
+		CatalogVersionID: o.CatalogVersionID,
+		PolicyVersionID:  o.PolicyVersionID,
+		JurisdictionCode: o.JurisdictionCode,
+		CountryCode:      o.CountryCode,
+		CurrencyCode:     o.CurrencyCode,
+	})
 }
 
 func (h *HTTPHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +154,28 @@ func (h *HTTPHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Order not found.")
 		return
 	}
-	respondJSON(w, http.StatusOK, o)
+
+	respondJSON(w, http.StatusOK, orderResponse{
+		baseResponse: baseResponse{
+			ID:            o.OrderID,
+			TenantID:      o.TenantID,
+			BrandID:       o.BrandID,
+			Status:        o.Status,
+			CreatedAt:     &o.CreatedAt,
+			UpdatedAt:     &o.UpdatedAt,
+			CorrelationID: o.CorrelationID,
+			TraceID:       o.TraceID,
+		},
+		CustomerID:       o.CustomerID,
+		AccountID:        o.AccountID,
+		SubscriberID:     o.SubscriberID,
+		OrderType:        o.OrderType,
+		CatalogVersionID: o.CatalogVersionID,
+		PolicyVersionID:  o.PolicyVersionID,
+		JurisdictionCode: o.JurisdictionCode,
+		CountryCode:      o.CountryCode,
+		CurrencyCode:     o.CurrencyCode,
+	})
 }
 
 func (h *HTTPHandler) ListOrdersByAccount(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +187,7 @@ func (h *HTTPHandler) ListOrdersByAccount(w http.ResponseWriter, r *http.Request
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": orders})
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderList(orders)})
 }
 
 func (h *HTTPHandler) ListOrdersByCustomer(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +199,7 @@ func (h *HTTPHandler) ListOrdersByCustomer(w http.ResponseWriter, r *http.Reques
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": orders})
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderList(orders)})
 }
 
 func (h *HTTPHandler) UpdateOrder(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +241,14 @@ func (h *HTTPHandler) UpdateOrder(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, o)
+
+	respondJSON(w, http.StatusOK, orderResponse{
+		baseResponse: baseResponse{
+			ID:        o.OrderID,
+			Status:    o.Status,
+			UpdatedAt: &o.UpdatedAt,
+		},
+	})
 }
 
 func (h *HTTPHandler) AddOrderItem(w http.ResponseWriter, r *http.Request) {
@@ -157,7 +275,21 @@ func (h *HTTPHandler) AddOrderItem(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusCreated, item)
+
+	respondJSON(w, http.StatusCreated, orderItemResponse{
+		baseResponse: baseResponse{
+			ID:        item.OrderItemID,
+			CreatedAt: &item.CreatedAt,
+			TraceID:   item.TraceID,
+		},
+		OrderID:          item.OrderID,
+		ProductID:        item.ProductID,
+		OfferID:          item.OfferID,
+		CatalogVersionID: item.CatalogVersionID,
+		Quantity:         item.Quantity,
+		AmountMinorUnits: item.AmountMinorUnits,
+		CurrencyCode:     item.CurrencyCode,
+	})
 }
 
 func (h *HTTPHandler) ListOrderItems(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +299,7 @@ func (h *HTTPHandler) ListOrderItems(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": items})
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderItemList(items)})
 }
 
 // ─── Provisioning ─────────────────────────────────────────────────────────────
@@ -199,7 +331,26 @@ func (h *HTTPHandler) CreateProvisioning(w http.ResponseWriter, r *http.Request)
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusCreated, p)
+
+	respondJSON(w, http.StatusCreated, provisioningResponse{
+		baseResponse: baseResponse{
+			ID:            p.ProvisioningID,
+			TenantID:      p.TenantID,
+			BrandID:       p.BrandID,
+			Status:        p.Status,
+			CreatedAt:     &p.CreatedAt,
+			CorrelationID: p.CorrelationID,
+			TraceID:       p.TraceID,
+		},
+		OrderID:          p.OrderID,
+		CustomerID:       p.CustomerID,
+		AccountID:        p.AccountID,
+		SubscriberID:     p.SubscriberID,
+		ProductID:        p.ProductID,
+		NetworkIdentity:  p.NetworkIdentity,
+		ServiceType:      p.ServiceType,
+		JurisdictionCode: p.JurisdictionCode,
+	})
 }
 
 func (h *HTTPHandler) GetProvisioning(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +365,28 @@ func (h *HTTPHandler) GetProvisioning(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Provisioning record not found.")
 		return
 	}
-	respondJSON(w, http.StatusOK, p)
+
+	respondJSON(w, http.StatusOK, provisioningResponse{
+		baseResponse: baseResponse{
+			ID:            p.ProvisioningID,
+			TenantID:      p.TenantID,
+			BrandID:       p.BrandID,
+			Status:        p.Status,
+			CreatedAt:     &p.CreatedAt,
+			UpdatedAt:     &p.UpdatedAt,
+			CorrelationID: p.CorrelationID,
+			TraceID:       p.TraceID,
+		},
+		OrderID:          p.OrderID,
+		CustomerID:       p.CustomerID,
+		AccountID:        p.AccountID,
+		SubscriberID:     p.SubscriberID,
+		ProductID:        p.ProductID,
+		NetworkIdentity:  p.NetworkIdentity,
+		ServiceType:      p.ServiceType,
+		JurisdictionCode: p.JurisdictionCode,
+		ProviderRef:      p.ProviderRef,
+	})
 }
 
 func (h *HTTPHandler) UpdateProvisioning(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +428,16 @@ func (h *HTTPHandler) UpdateProvisioning(w http.ResponseWriter, r *http.Request)
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, p)
+
+	respondJSON(w, http.StatusOK, provisioningResponse{
+		baseResponse: baseResponse{
+			ID:        p.ProvisioningID,
+			Status:    p.Status,
+			UpdatedAt: &p.UpdatedAt,
+		},
+		NetworkIdentity: p.NetworkIdentity,
+		ProviderRef:     p.ProviderRef,
+	})
 }
 
 // ─── SIMs ─────────────────────────────────────────────────────────────────────
@@ -285,7 +466,24 @@ func (h *HTTPHandler) AddSIM(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusCreated, s)
+
+	respondJSON(w, http.StatusCreated, simResponse{
+		baseResponse: baseResponse{
+			ID:            s.SIMID,
+			TenantID:      s.TenantID,
+			BrandID:       s.BrandID,
+			Status:        s.Status,
+			CreatedAt:     &s.CreatedAt,
+			CorrelationID: s.CorrelationID,
+			TraceID:       s.TraceID,
+		},
+		ICCID:            s.ICCID,
+		EID:              s.EID,
+		IMSI:             s.IMSI,
+		MSISDN:           s.MSISDN,
+		SIMType:          s.SIMType,
+		JurisdictionCode: s.JurisdictionCode,
+	})
 }
 
 func (h *HTTPHandler) GetSIM(w http.ResponseWriter, r *http.Request) {
@@ -300,7 +498,29 @@ func (h *HTTPHandler) GetSIM(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "SIM not found.")
 		return
 	}
-	respondJSON(w, http.StatusOK, s)
+
+	respondJSON(w, http.StatusOK, simResponse{
+		baseResponse: baseResponse{
+			ID:            s.SIMID,
+			TenantID:      s.TenantID,
+			BrandID:       s.BrandID,
+			Status:        s.Status,
+			CreatedAt:     &s.CreatedAt,
+			UpdatedAt:     &s.UpdatedAt,
+			CorrelationID: s.CorrelationID,
+			TraceID:       s.TraceID,
+		},
+		ICCID:            s.ICCID,
+		EID:              s.EID,
+		IMSI:             s.IMSI,
+		MSISDN:           s.MSISDN,
+		SIMType:          s.SIMType,
+		JurisdictionCode: s.JurisdictionCode,
+		CustomerID:       s.AssignedCustomerID,
+		AccountID:        s.AssignedAccountID,
+		SubscriberID:     s.AssignedSubscriberID,
+		OrderID:          s.OrderID,
+	})
 }
 
 func (h *HTTPHandler) UpdateSIM(w http.ResponseWriter, r *http.Request) {
@@ -345,7 +565,15 @@ func (h *HTTPHandler) UpdateSIM(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, s)
+
+	respondJSON(w, http.StatusOK, simResponse{
+		baseResponse: baseResponse{
+			ID:        s.SIMID,
+			Status:    s.Status,
+			UpdatedAt: &s.UpdatedAt,
+		},
+		MSISDN: s.MSISDN,
+	})
 }
 
 func (h *HTTPHandler) ListSIMsByCustomer(w http.ResponseWriter, r *http.Request) {
@@ -354,10 +582,11 @@ func (h *HTTPHandler) ListSIMsByCustomer(w http.ResponseWriter, r *http.Request)
 	limit, offset := parsePagination(r)
 	sims, err := h.provUC.ListSIMsByCustomer(r.Context(), tenantID, customerID, limit, offset)
 	if err != nil {
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list SIMs.")
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": sims})
+	// Note: SIM mapper not yet implemented in mapper.go, adding it now.
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToSIMList(sims)})
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -369,7 +598,10 @@ func respondJSON(w http.ResponseWriter, code int, body any) {
 }
 
 func respondError(w http.ResponseWriter, _ *http.Request, code int, errorCode, message string) {
-	respondJSON(w, code, map[string]string{"error": errorCode, "message": message})
+	respondJSON(w, code, map[string]any{
+		"error":   errorCode,
+		"message": message,
+	})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {

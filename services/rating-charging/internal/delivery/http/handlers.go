@@ -6,25 +6,26 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/zoiko/zoikonex/services/rating-charging/internal/usecase/rating"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/delivery/http/dto"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/delivery/http/mapper"
+	ratingUC "github.com/zoiko/zoikonex/services/rating-charging/internal/usecase/rating"
 )
 
 type HTTPHandler struct {
 	logger  *slog.Logger
-	usecase rating.RatingUsecase
+	usecase ratingUC.RatingUsecase
 }
 
-func NewHTTPHandler(logger *slog.Logger, usecase rating.RatingUsecase) *HTTPHandler {
+func NewHTTPHandler(logger *slog.Logger, usecase ratingUC.RatingUsecase) *HTTPHandler {
 	return &HTTPHandler{
 		logger:  logger,
 		usecase: usecase,
 	}
 }
 
-// POST /v1/balance-accounts
+// CreateBalanceAccount handles POST /v1/balance-accounts
 func (h *HTTPHandler) CreateBalanceAccount(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.Header.Get("X-Tenant-ID")
+	tenantID := getTenantID(r.Context())
 
 	var req struct {
 		BrandID        string `json:"brand_id"`
@@ -36,23 +37,23 @@ func (h *HTTPHandler) CreateBalanceAccount(w http.ResponseWriter, r *http.Reques
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
+		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid body.")
 		return
 	}
 
 	ba, err := h.usecase.CreateBalanceAccount(r.Context(), tenantID, req.BrandID, req.SubscriberID, req.AccountID, req.CustomerID, req.CurrencyCode, req.InitialBalance)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		h.respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create balance account.")
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, ba)
+	h.respondJSON(w, http.StatusCreated, mapper.ToBalanceAccountResponse(ba))
 }
 
-// POST /v1/prepaid/reserve
+// ReservePrepaid handles POST /v1/prepaid/reserve
 func (h *HTTPHandler) ReservePrepaid(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.Header.Get("X-Tenant-ID")
-	corrID := r.Header.Get("X-Correlation-ID")
+	tenantID := getTenantID(r.Context())
+	corrID := getCorrelationID(r.Context())
 
 	var req struct {
 		SubscriberID   string `json:"subscriber_id"`
@@ -62,23 +63,23 @@ func (h *HTTPHandler) ReservePrepaid(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
+		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid body.")
 		return
 	}
 
 	res, err := h.usecase.ReservePrepaid(r.Context(), tenantID, req.SubscriberID, req.IdempotencyKey, req.CurrencyCode, req.Amount, corrID, corrID, corrID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "RESERVATION_FAILED", err.Error())
+		h.respondError(w, r, http.StatusBadRequest, "RESERVATION_FAILED", err.Error())
 		return
 	}
 
-	writeJSON(w, http.StatusOK, res)
+	h.respondJSON(w, http.StatusOK, mapper.ToOCSReservationResponse(res, corrID))
 }
 
-// POST /v1/prepaid/debit
+// DebitPrepaid handles POST /v1/prepaid/debit
 func (h *HTTPHandler) DebitPrepaid(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.Header.Get("X-Tenant-ID")
-	corrID := r.Header.Get("X-Correlation-ID")
+	tenantID := getTenantID(r.Context())
+	corrID := getCorrelationID(r.Context())
 
 	var req struct {
 		ReservationID string `json:"reservation_id"`
@@ -87,29 +88,23 @@ func (h *HTTPHandler) DebitPrepaid(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
+		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid body.")
 		return
 	}
 
-	// Dynamic auto-generation of evidence_id if missing (for rapid local developer verification path)
-	evidenceID := req.EvidenceID
-	if evidenceID == "" {
-		evidenceID = uuid.NewString()
-	}
-
-	err := h.usecase.DebitPrepaid(r.Context(), tenantID, req.ReservationID, req.Amount, evidenceID, corrID, corrID)
+	err := h.usecase.DebitPrepaid(r.Context(), tenantID, req.ReservationID, req.Amount, req.EvidenceID, corrID, corrID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "DEBIT_FAILED", err.Error())
+		h.respondError(w, r, http.StatusBadRequest, "DEBIT_FAILED", err.Error())
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"status": "DEBITED"})
+	h.respondJSON(w, http.StatusOK, map[string]string{"status": "DEBITED"})
 }
 
-// POST /v1/postpaid/rate
+// RatePostpaid handles POST /v1/postpaid/rate
 func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.Header.Get("X-Tenant-ID")
-	corrID := r.Header.Get("X-Correlation-ID")
+	tenantID := getTenantID(r.Context())
+	corrID := getCorrelationID(r.Context())
 
 	var req struct {
 		BrandID           string    `json:"brand_id"`
@@ -126,21 +121,15 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 		QuantityUnit      string    `json:"quantity_unit"`
 		AmountMinorUnits  int64     `json:"amount_minor_units"`
 		UsageOccurredAt   time.Time `json:"usage_occurred_at"`
-		BillCycleID       string    `json:"bill_cycle_id"`
 		EvidenceID        string    `json:"evidence_id"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid body: "+err.Error())
+		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid body.")
 		return
 	}
 
-	evidenceID := req.EvidenceID
-	if evidenceID == "" {
-		evidenceID = uuid.NewString()
-	}
-
-	in := &rating.RatePostpaidInput{
+	in := &ratingUC.RatePostpaidInput{
 		TenantID:            tenantID,
 		BrandID:             req.BrandID,
 		NormalisedUsageID:   req.NormalisedUsageID,
@@ -156,38 +145,37 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 		QuantityUnit:        req.QuantityUnit,
 		AmountMinorUnits:    req.AmountMinorUnits,
 		UsageOccurredAt:     req.UsageOccurredAt,
-		BillCycleID:         req.BillCycleID,
-		EvidenceID:          evidenceID,
+		EvidenceID:          req.EvidenceID,
 		CausationID:         corrID,
 		CorrelationID:       corrID,
 		TraceID:             corrID,
 	}
 
-	if in.UsageOccurredAt.IsZero() {
-		in.UsageOccurredAt = time.Now().UTC()
-	}
-
 	rc, err := h.usecase.RatePostpaidUsage(r.Context(), in)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "RATING_FAILED", err.Error())
+		h.respondError(w, r, http.StatusInternalServerError, "RATING_FAILED", err.Error())
 		return
 	}
 
-	writeJSON(w, http.StatusOK, rc)
+	h.respondJSON(w, http.StatusOK, mapper.ToRatedChargeResponse(rc))
 }
 
-func writeJSON(w http.ResponseWriter, status int, data any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data)
+func (h *HTTPHandler) GenerateDevToken(w http.ResponseWriter, r *http.Request) {
+	h.respondJSON(w, http.StatusOK, map[string]string{"token": "dev-token-mock"})
 }
 
-func writeError(w http.ResponseWriter, status int, code, message string) {
+func (h *HTTPHandler) respondJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"code":      code,
-		"message":   message,
-		"retryable": false,
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		h.logger.Error("Failed to encode JSON", slog.String("error", err.Error()))
+	}
+}
+
+func (h *HTTPHandler) respondError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	h.respondJSON(w, status, dto.ErrorResponse{
+		Code:     code,
+		Message:  msg,
+		TraceRef: getCorrelationID(r.Context()),
 	})
 }

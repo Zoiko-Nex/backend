@@ -36,8 +36,6 @@ require (
 	google.golang.org/genproto/googleapis/api v0.0.0-20260401024825-9d38bb4040a9 // indirect
 )
 
-replace github.com/zoiko/zoikonex/packages/platform => ../../packages/platform
-
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20221227161230-091c0ba34f0a // indirect
@@ -51,3 +49,5 @@ require (
 	google.golang.org/grpc v1.81.1
 	google.golang.org/protobuf v1.36.11 // indirect
 )
+
+replace github.com/zoiko/zoikonex/packages/platform => ../../packages/platform

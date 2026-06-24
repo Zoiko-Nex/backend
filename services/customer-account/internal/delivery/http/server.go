@@ -28,7 +28,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	logging := LoggingMiddleware(logger)
 
 	standard := func(h http.Handler) http.Handler {
-		return CorrelationIDMiddleware(recovery(logging(h)))
+		return GzipMiddleware(CorrelationIDMiddleware(recovery(logging(h))))
 	}
 
 	// Tenant + JWT auth chain — tenant is extracted from JWT claims by

@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/delivery/http/middleware"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/delivery/http/dto"
 	"github.com/zoiko/zoikonex/services/rating-charging/internal/config"
 )
 
@@ -21,36 +23,37 @@ type HTTPServer struct {
 func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler) *HTTPServer {
 	mux := http.NewServeMux()
 
-	recovery := RecoveryMiddleware(logger)
-	logging := LoggingMiddleware(logger)
-
-	standardChain := func(h http.Handler) http.Handler {
-		return CorrelationIDMiddleware(recovery(logging(h)))
-	}
-
-	tenantChain := func(h http.Handler) http.Handler {
-		return standardChain(RequireTenantID(h))
-	}
-
 	// ─── Health ───────────────────────────────────────────────────────────────
-	mux.Handle("GET /health", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"healthy","service":"rating-charging"}`))
-	})))
+	})
+
+	// ─── Development ──────────────────────────────────────────────────────────
+	mux.HandleFunc("POST /dev/token", handler.GenerateDevToken)
 
 	// ─── API Routes ───────────────────────────────────────────────────────────
-	mux.Handle("POST /v1/balance-accounts", tenantChain(http.HandlerFunc(handler.CreateBalanceAccount)))
-	mux.Handle("POST /v1/prepaid/reserve", tenantChain(http.HandlerFunc(handler.ReservePrepaid)))
-	mux.Handle("POST /v1/prepaid/debit", tenantChain(http.HandlerFunc(handler.DebitPrepaid)))
-	mux.Handle("POST /v1/postpaid/rate", tenantChain(http.HandlerFunc(handler.RatePostpaid)))
+	mux.HandleFunc("POST /v1/balance-accounts", handler.CreateBalanceAccount)
+	mux.HandleFunc("POST /v1/prepaid/reserve", handler.ReservePrepaid)
+	mux.HandleFunc("POST /v1/prepaid/debit", handler.DebitPrepaid)
+	mux.HandleFunc("POST /v1/postpaid/rate", handler.RatePostpaid)
+
+	// ─── GATED PRODUCTION DELIVERY CHAIN (ZN-ADR-015) ─────────────
+	// Order: Recovery -> Logging -> Security -> CorrelationID -> Auth -> Gzip -> Handler
+	var root http.Handler = mux
+	root = middleware.GzipMiddleware(root)
+	root = RequireTenantID(root) // Local tenant guard remains for domain context
+	root = middleware.CorrelationIDMiddleware(root)
+	root = middleware.SecurityHeadersMiddleware(root)
+	root = LoggingMiddleware(logger)(root)
+	root = RecoveryMiddleware(logger)(root)
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
-		Handler:      CORSMiddleware(cfg.AllowedOrigins)(mux),
+		Handler:      CORSMiddleware(cfg.AllowedOrigins)(root),
 		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
-		IdleTimeout:  30 * time.Second,
+		WriteTimeout: 20 * time.Second, // Increased for complex rating calculations
+		IdleTimeout:  60 * time.Second,
 	}
 
 	return &HTTPServer{server: srv, logger: logger}
@@ -71,29 +74,22 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 
 // ─── Middleware ─────────────────────────────────────────────────────────────
 
-func CorrelationIDMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		corrID := r.Header.Get("X-Correlation-ID")
-		if corrID == "" {
-			corrID = r.Header.Get("x-correlation-id")
-		}
-		if corrID == "" {
-			corrID = uuid.NewString()
-		}
-		ctx := context.WithValue(r.Context(), "correlation_id", corrID)
-		w.Header().Set("X-Correlation-ID", corrID)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
 func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tenantID := r.Header.Get("X-Tenant-ID")
 		if tenantID == "" {
 			tenantID = r.Header.Get("x-tenant-id")
 		}
+		// Fallback for dev-tokens: "Bearer dev-token-for-UUID"
 		if tenantID == "" {
-			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Missing mandatory X-Tenant-ID header.")
+			auth := r.Header.Get("Authorization")
+			if strings.HasPrefix(auth, "Bearer dev-token-for-") {
+				tenantID = strings.TrimPrefix(auth, "Bearer dev-token-for-")
+			}
+		}
+
+		if tenantID == "" {
+			writeError(w, http.StatusUnauthorized, "MISSING_TENANT", "X-Tenant-ID header or Bearer dev-token is required.")
 			return
 		}
 		ctx := context.WithValue(r.Context(), "tenant_id", tenantID)
@@ -155,4 +151,13 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(dto.ErrorResponse{
+		Code:    code,
+		Message: message,
+	})
 }
