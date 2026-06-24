@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"zoikonex/tax-jurisdiction/internal/delivery/http/mapper"
 	exemptionDomain "zoikonex/tax-jurisdiction/internal/domain/exemption"
 	jurisdictionDomain "zoikonex/tax-jurisdiction/internal/domain/jurisdiction"
 	taxdecisionDomain "zoikonex/tax-jurisdiction/internal/domain/taxdecision"
@@ -66,7 +67,7 @@ func (h *HTTPHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, policy)
+	writeJSON(w, http.StatusCreated, mapper.MapToPolicyResponse(policy))
 }
 
 // GET /v1/jurisdiction-policies
@@ -82,7 +83,7 @@ func (h *HTTPHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": policies, "next_cursor": nextCursor})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToPolicyList(policies), "next_cursor": nextCursor})
 }
 
 // GET /v1/jurisdiction-policies/active?jurisdiction_code=US-CA
@@ -99,7 +100,7 @@ func (h *HTTPHandler) GetActivePolicy(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, policy)
+	writeJSON(w, http.StatusOK, mapper.MapToPolicyResponse(policy))
 }
 
 // GET /v1/jurisdiction-policies/{id}
@@ -110,7 +111,7 @@ func (h *HTTPHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, policy)
+	writeJSON(w, http.StatusOK, mapper.MapToPolicyResponse(policy))
 }
 
 // PUT /v1/jurisdiction-policies/{id}
@@ -133,7 +134,7 @@ func (h *HTTPHandler) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, policy)
+	writeJSON(w, http.StatusOK, mapper.MapToPolicyResponse(policy))
 }
 
 // POST /v1/jurisdiction-policies/{id}/activate
@@ -144,7 +145,7 @@ func (h *HTTPHandler) ActivatePolicy(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, policy)
+	writeJSON(w, http.StatusOK, mapper.MapToPolicyResponse(policy))
 }
 
 // POST /v1/jurisdiction-policies/{id}/supersede
@@ -202,7 +203,7 @@ func (h *HTTPHandler) DetermineTax(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, decision)
+	writeJSON(w, http.StatusCreated, mapper.MapToTaxDecisionResponse(decision))
 }
 
 // GET /v1/tax-decisions — list (filter by jurisdiction_code, or aggregate).
@@ -217,7 +218,7 @@ func (h *HTTPHandler) ListDecisions(w http.ResponseWriter, r *http.Request) {
 			h.handleDomainError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": decisions})
+		writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToTaxDecisionList(decisions)})
 		return
 	}
 
@@ -230,7 +231,7 @@ func (h *HTTPHandler) ListDecisions(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": decisions, "next_cursor": nextCursor})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToTaxDecisionList(decisions), "next_cursor": nextCursor})
 }
 
 // GET /v1/tax-decisions/dashboard
@@ -252,7 +253,7 @@ func (h *HTTPHandler) GetDecision(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, decision)
+	writeJSON(w, http.StatusOK, mapper.MapToTaxDecisionResponse(decision))
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -293,7 +294,7 @@ func (h *HTTPHandler) CreateExemption(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, exemption)
+	writeJSON(w, http.StatusCreated, mapper.MapToExemptionResponse(exemption))
 }
 
 // GET /v1/tax-exemptions
@@ -309,7 +310,7 @@ func (h *HTTPHandler) ListExemptions(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": exemptions})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToExemptionList(exemptions)})
 }
 
 // GET /v1/tax-exemptions/{id}
@@ -320,7 +321,7 @@ func (h *HTTPHandler) GetExemption(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, exemption)
+	writeJSON(w, http.StatusOK, mapper.MapToExemptionResponse(exemption))
 }
 
 // POST /v1/tax-exemptions/{id}/revoke
