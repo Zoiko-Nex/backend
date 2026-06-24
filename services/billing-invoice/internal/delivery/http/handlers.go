@@ -10,7 +10,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/dto"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/mapper"
 	billing "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	usecase "github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 )
 
@@ -98,7 +101,7 @@ func (h *HTTPHandler) CreateInvoice(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, inv)
+	h.writeInvoiceJSON(w, http.StatusCreated, inv, nil)
 }
 
 // POST /v1/invoices/{id}/line-items
@@ -143,7 +146,7 @@ func (h *HTTPHandler) AddLineItem(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, item)
+	writeJSON(w, http.StatusCreated, mapper.ToInvoiceLineItemsResponse([]*postgres.InvoiceLineItem{item})[0])
 }
 
 // POST /v1/invoices/{id}/issue
@@ -192,7 +195,7 @@ func (h *HTTPHandler) GetInvoice(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"invoice": inv, "line_items": items})
+	h.writeInvoiceJSON(w, http.StatusOK, inv, items)
 }
 
 // GET /v1/invoices
@@ -203,7 +206,12 @@ func (h *HTTPHandler) ListInvoices(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": invoices})
+	
+	items := make([]dto.InvoiceResponse, 0, len(invoices))
+	for _, inv := range invoices {
+		items = append(items, mapper.ToInvoiceResponse(inv))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // ─── Bill cycles ──────────────────────────────────────────────────────────────
@@ -234,7 +242,7 @@ func (h *HTTPHandler) OpenBillCycle(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, cycle)
+	writeJSON(w, http.StatusCreated, mapper.ToBillCycleResponse(cycle))
 }
 
 // GET /v1/bill-cycles/{id}
@@ -255,7 +263,11 @@ func (h *HTTPHandler) ListBillCycles(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": cycles})
+	items := make([]dto.BillCycleResponse, 0, len(cycles))
+	for _, c := range cycles {
+		items = append(items, mapper.ToBillCycleResponse(c))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 // POST /v1/bill-cycles/{id}/close
@@ -292,7 +304,7 @@ func (h *HTTPHandler) CreateCreditNote(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, cn)
+	writeJSON(w, http.StatusCreated, mapper.ToCreditNoteResponse(cn))
 }
 
 // GET /v1/invoices/{id}/credit-notes
@@ -318,7 +330,7 @@ func (h *HTTPHandler) CreateDebitNote(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, dn)
+	writeJSON(w, http.StatusCreated, mapper.ToDebitNoteResponse(dn))
 }
 
 // GET /v1/invoices/{id}/debit-notes
@@ -335,8 +347,33 @@ func (h *HTTPHandler) ListDebitNotes(w http.ResponseWriter, r *http.Request) {
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
+}
+
+func (h *HTTPHandler) writeInvoiceJSON(w http.ResponseWriter, status int, inv *billing.Invoice, items []*postgres.InvoiceLineItem) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("X-Invoice-Version", strconv.Itoa(inv.Version))
+	if inv.IssuedAt != nil {
+		w.Header().Set("X-Invoice-Generated-At", inv.IssuedAt.UTC().Format(time.RFC3339))
+	}
+
+	w.WriteHeader(status)
+
+	var resp any
+	if items == nil {
+		resp = mapper.ToInvoiceResponse(inv)
+	} else {
+		resp = map[string]any{
+			"invoice":    mapper.ToInvoiceResponse(inv),
+			"line_items": mapper.ToInvoiceLineItemsResponse(items),
+		}
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {

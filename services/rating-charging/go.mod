@@ -9,8 +9,6 @@ require (
 	github.com/zoiko/zoikonex/packages/platform v0.0.0-00010101000000-000000000000
 )
 
-replace github.com/zoiko/zoikonex/packages/platform => ../../packages/platform
-
 require (
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect

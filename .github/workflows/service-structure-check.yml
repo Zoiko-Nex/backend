@@ -219,6 +219,10 @@ jobs:
   pr-summary:
     name: "PR Summary"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
     needs: [detect-changes, structure-check, api-doc-check, go-build-test]
     if: always() && needs.detect-changes.outputs.has_changes == 'true'
     steps:
@@ -271,8 +275,9 @@ jobs:
           # Write to file for the comment action
           echo -e "$BODY" > pr_comment.md
 
-      - name: Post PR comment
-        uses: marocchino/sticky-pull-request-comment@v2
+      - name: Upload PR Summary Artifact
+        uses: actions/upload-artifact@v4
         with:
-          header: zoikonex-pr-gate
+          name: pr-gate-comment
           path: pr_comment.md
+          retention-days: 1

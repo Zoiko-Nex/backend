@@ -11,8 +11,6 @@ require (
 	google.golang.org/protobuf v1.36.11
 )
 
-replace github.com/zoiko/zoikonex/packages/platform => ../../packages/platform
-
 require (
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
@@ -60,3 +58,5 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260401024825-9d38bb4040a9 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+replace github.com/zoiko/zoikonex/packages/platform => ../../packages/platform

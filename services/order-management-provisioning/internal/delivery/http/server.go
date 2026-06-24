@@ -18,7 +18,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux := http.NewServeMux()
 
 	standard := func(h http.Handler) http.Handler {
-		return CorrelationIDMiddleware(RecoveryMiddleware(logger)(LoggingMiddleware(logger)(h)))
+		return GzipMiddleware(CorrelationIDMiddleware(RecoveryMiddleware(logger)(LoggingMiddleware(logger)(h))))
 	}
 
 	// Authenticated, tenant-scoped chain — tenant/brand come from the verified JWT,

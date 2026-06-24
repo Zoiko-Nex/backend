@@ -71,6 +71,8 @@ jobs:
       - name: Build all services
         run: |
           set -e
+          # Resolve all dependencies at once via workspace
+          go mod download
           for service in services/*/; do
             if [ -f "$service/go.mod" ]; then
               echo "Building $service..."

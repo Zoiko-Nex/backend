@@ -36,7 +36,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	logging := LoggingMiddleware(logger)
 
 	standardChain := func(h http.Handler) http.Handler {
-		return CorrelationIDMiddleware(recovery(logging(h)))
+		return CorrelationIDMiddleware(recovery(logging(GzipMiddleware(h))))
 	}
 
 	// authed = standard + JWT auth + scope gate + tenant assertion. Tenant context

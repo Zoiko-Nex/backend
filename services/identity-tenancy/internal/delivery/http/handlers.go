@@ -1,7 +1,6 @@
 package http
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -84,22 +83,16 @@ func (h *HTTPHandler) respondJSON(w http.ResponseWriter, status int, data any) {
 }
 
 func (h *HTTPHandler) respondError(w http.ResponseWriter, status int, code, msg string) {
-	var correlationID string
-	if crw, ok := w.(interface{ Context() context.Context }); ok {
-		correlationID = GetCorrelationID(crw.Context())
-	}
-
 	retryable := false
 	if code == "INTERNAL_ERROR" || code == "PROVIDER_TIMEOUT" {
 		retryable = true
 	}
 
 	h.respondJSON(w, status, map[string]any{
-		"code":           code,
-		"message":        msg,
-		"details":        map[string]any{},
-		"correlation_id": correlationID,
-		"retryable":      retryable,
+		"code":      code,
+		"message":   msg,
+		"details":   map[string]any{},
+		"retryable": retryable,
 	})
 }
 

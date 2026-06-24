@@ -1,0 +1,23 @@
+go 1.26.4
+
+use (
+	./packages/platform
+	./services/billing-invoice
+	./services/custmr-lfc-kyc
+	./services/customer-account
+	./services/dunning-collections-disputes
+	./services/evidence-ledger
+	./services/finance-fabric-ledger
+	./services/fraud-risk
+	./services/identity-tenancy
+	./services/integration-ecosystem
+	./services/order-management-provisioning
+	./services/partner-settlement
+	./services/payments
+	./services/product-catalogue-commercial
+	./services/rating-charging
+	./services/reporting-regulatory
+	./services/revenue-assurance
+	./services/tax-jurisdiction
+	./services/usage-ingestion-mediation
+)

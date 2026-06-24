@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"zoikonex/custmr-lfc-kyc/internal/delivery/http/mapper"
 	uckyc "zoikonex/custmr-lfc-kyc/internal/usecase/kyc"
 )
 
@@ -63,7 +64,7 @@ func (h *HTTPHandler) CreateCase(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusCreated, c)
+	respondJSON(w, http.StatusCreated, mapper.MapToKYCCaseResponse(c))
 }
 
 func (h *HTTPHandler) GetCase(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +79,7 @@ func (h *HTTPHandler) GetCase(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "KYC case not found")
 		return
 	}
-	respondJSON(w, http.StatusOK, c)
+	respondJSON(w, http.StatusOK, mapper.MapToKYCCaseResponse(c))
 }
 
 func (h *HTTPHandler) GetCaseByCustomer(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +94,7 @@ func (h *HTTPHandler) GetCaseByCustomer(w http.ResponseWriter, r *http.Request) 
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "KYC case not found")
 		return
 	}
-	respondJSON(w, http.StatusOK, c)
+	respondJSON(w, http.StatusOK, mapper.MapToKYCCaseResponse(c))
 }
 
 func (h *HTTPHandler) ListCases(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +105,7 @@ func (h *HTTPHandler) ListCases(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]interface{}{"items": cases})
+	respondJSON(w, http.StatusOK, map[string]interface{}{"items": mapper.MapToKYCCaseList(cases)})
 }
 
 func (h *HTTPHandler) UpdateCase(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +148,7 @@ func (h *HTTPHandler) UpdateCase(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, c)
+	respondJSON(w, http.StatusOK, mapper.MapToKYCCaseResponse(c))
 }
 
 // ── Documents ────────────────────────────────────────────────────────────────
@@ -172,7 +173,7 @@ func (h *HTTPHandler) UploadDocument(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusUnprocessableEntity, "BUSINESS_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusCreated, d)
+	respondJSON(w, http.StatusCreated, mapper.MapToDocumentResponse(d))
 }
 
 func (h *HTTPHandler) GetDocument(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +188,7 @@ func (h *HTTPHandler) GetDocument(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "document not found")
 		return
 	}
-	respondJSON(w, http.StatusOK, d)
+	respondJSON(w, http.StatusOK, mapper.MapToDocumentResponse(d))
 }
 
 func (h *HTTPHandler) ListDocumentsByCase(w http.ResponseWriter, r *http.Request) {
@@ -198,7 +199,7 @@ func (h *HTTPHandler) ListDocumentsByCase(w http.ResponseWriter, r *http.Request
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]interface{}{"items": docs})
+	respondJSON(w, http.StatusOK, map[string]interface{}{"items": mapper.MapToDocumentList(docs)})
 }
 
 func (h *HTTPHandler) UpdateDocument(w http.ResponseWriter, r *http.Request) {
@@ -230,7 +231,7 @@ func (h *HTTPHandler) UpdateDocument(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, d)
+	respondJSON(w, http.StatusOK, mapper.MapToDocumentResponse(d))
 }
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
@@ -244,7 +245,7 @@ func (h *HTTPHandler) ListLifecycleEvents(w http.ResponseWriter, r *http.Request
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]interface{}{"items": events})
+	respondJSON(w, http.StatusOK, map[string]interface{}{"items": mapper.MapToLifecycleEventList(events)})
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
