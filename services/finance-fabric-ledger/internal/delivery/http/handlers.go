@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"time"
 
+	"zoikonex/finance-fabric-ledger/internal/delivery/http/mapper"
 	journalUC "zoikonex/finance-fabric-ledger/internal/usecase/journal"
 )
 
@@ -138,18 +138,7 @@ func (h *HTTPHandler) PostJournalEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, map[string]any{
-		"journal_entry_id":         created.JournalEntryID,
-		"tenant_id":                created.TenantID,
-		"entry_type":               created.EntryType,
-		"source_aggregate_type":    created.SourceAggregateType,
-		"source_aggregate_id":      created.SourceAggregateID,
-		"total_debit_minor_units":  created.TotalDebitMinorUnits,
-		"total_credit_minor_units": created.TotalCreditMinorUnits,
-		"currency_code":            created.CurrencyCode,
-		"ledger_period":            created.LedgerPeriod,
-		"posted_at":                created.PostedAt.Format(time.RFC3339),
-	})
+	h.respondJSON(w, http.StatusCreated, mapper.MapToJournalEntryResponse(created))
 }
 
 func (h *HTTPHandler) GetJournalEntry(w http.ResponseWriter, r *http.Request) {
@@ -166,41 +155,7 @@ func (h *HTTPHandler) GetJournalEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lines := make([]map[string]any, 0, len(entry.Lines))
-	for _, l := range entry.Lines {
-		lines = append(lines, map[string]any{
-			"ledger_line_id":     l.LedgerLineID,
-			"account_code":       l.AccountCode,
-			"account_name":       l.AccountName,
-			"debit_credit":       l.DebitCredit,
-			"amount_minor_units": l.AmountMinorUnits,
-			"currency_code":      l.CurrencyCode,
-			"tax_category":       l.TaxCategory,
-			"description":        l.Description,
-			"posted_at":          l.PostedAt.Format(time.RFC3339),
-		})
-	}
-
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"journal_entry_id":         entry.JournalEntryID,
-		"tenant_id":                entry.TenantID,
-		"brand_id":                 entry.BrandID,
-		"entry_type":               entry.EntryType,
-		"source_aggregate_type":    entry.SourceAggregateType,
-		"source_aggregate_id":      entry.SourceAggregateID,
-		"total_debit_minor_units":  entry.TotalDebitMinorUnits,
-		"total_credit_minor_units": entry.TotalCreditMinorUnits,
-		"currency_code":            entry.CurrencyCode,
-		"description":              entry.Description,
-		"reversal_of_entry_id":     entry.ReversalOfEntryID,
-		"policy_version_id":        entry.PolicyVersionID,
-		"ledger_period":            entry.LedgerPeriod,
-		"correlation_id":           entry.CorrelationID,
-		"posted_at":                entry.PostedAt.Format(time.RFC3339),
-		"version":                  entry.Version,
-		"created_by":               entry.CreatedBy,
-		"lines":                    lines,
-	})
+	h.respondJSON(w, http.StatusOK, mapper.MapToJournalEntryResponse(entry))
 }
 
 func (h *HTTPHandler) ListJournalEntries(w http.ResponseWriter, r *http.Request) {
@@ -215,21 +170,7 @@ func (h *HTTPHandler) ListJournalEntries(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	items := make([]map[string]any, 0, len(entries))
-	for _, e := range entries {
-		items = append(items, map[string]any{
-			"journal_entry_id":         e.JournalEntryID,
-			"entry_type":               e.EntryType,
-			"source_aggregate_type":    e.SourceAggregateType,
-			"source_aggregate_id":      e.SourceAggregateID,
-			"total_debit_minor_units":  e.TotalDebitMinorUnits,
-			"total_credit_minor_units": e.TotalCreditMinorUnits,
-			"currency_code":            e.CurrencyCode,
-			"ledger_period":            e.LedgerPeriod,
-			"posted_at":                e.PostedAt.Format(time.RFC3339),
-		})
-	}
-	h.respondJSON(w, http.StatusOK, map[string]any{"journal_entries": items, "count": len(items)})
+	h.respondJSON(w, http.StatusOK, map[string]any{"journal_entries": mapper.MapToJournalList(entries), "count": len(entries)})
 }
 
 type postReversalRequest struct {
@@ -260,14 +201,7 @@ func (h *HTTPHandler) PostReversal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, map[string]any{
-		"journal_entry_id":        rev.JournalEntryID,
-		"entry_type":              rev.EntryType,
-		"reversal_of_entry_id":    rev.ReversalOfEntryID,
-		"total_debit_minor_units": rev.TotalDebitMinorUnits,
-		"currency_code":           rev.CurrencyCode,
-		"posted_at":               rev.PostedAt.Format(time.RFC3339),
-	})
+	h.respondJSON(w, http.StatusCreated, mapper.MapToJournalEntryResponse(rev))
 }
 
 // ─── Ledger Lines Handler ─────────────────────────────────────────────────────
@@ -290,35 +224,5 @@ func (h *HTTPHandler) GetLedgerLines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var totalDebit, totalCredit int64
-	items := make([]map[string]any, 0, len(lines))
-	for _, l := range lines {
-		if l.DebitCredit == "D" {
-			totalDebit += l.AmountMinorUnits
-		} else {
-			totalCredit += l.AmountMinorUnits
-		}
-		items = append(items, map[string]any{
-			"ledger_line_id":     l.LedgerLineID,
-			"journal_entry_id":   l.JournalEntryID,
-			"account_code":       l.AccountCode,
-			"account_name":       l.AccountName,
-			"debit_credit":       l.DebitCredit,
-			"amount_minor_units": l.AmountMinorUnits,
-			"currency_code":      l.CurrencyCode,
-			"tax_category":       l.TaxCategory,
-			"description":        l.Description,
-			"posted_at":          l.PostedAt.Format(time.RFC3339),
-		})
-	}
-
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"account_code":             accountCode,
-		"ledger_period":            ledgerPeriod,
-		"total_debit_minor_units":  totalDebit,
-		"total_credit_minor_units": totalCredit,
-		"net_minor_units":          totalDebit - totalCredit,
-		"lines":                    items,
-		"count":                    len(items),
-	})
+	h.respondJSON(w, http.StatusOK, mapper.MapToLedgerSummary(accountCode, ledgerPeriod, lines))
 }
