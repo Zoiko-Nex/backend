@@ -34,6 +34,7 @@ func TestIdentityDenylist(t *testing.T) {
 
 	// Mandatory ZN-ADR-018 Denylist Audit for Identity
 	denylist := []string{
+		"forbidden",
 		"correlation_id",
 		"causation_id",
 		"trace_id",

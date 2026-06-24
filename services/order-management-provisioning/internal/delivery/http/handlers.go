@@ -7,6 +7,7 @@ import (
 
 	"time"
 
+	"zoikonex/order-management-provisioning/internal/delivery/http/mapper"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 )
@@ -24,8 +25,8 @@ func NewHTTPHandler(orderUC ucorder.OrderUsecase, provUC ucprov.ProvisioningUsec
 
 type baseResponse struct {
 	ID            string     `json:"id,omitempty"`
-	TenantID      string     `json:"tenant_id,omitempty"`
-	BrandID       string     `json:"brand_id,omitempty"`
+	TenantID      string     `json:"-"`
+	BrandID       string     `json:"-"`
 	Status        string     `json:"status,omitempty"`
 	Version       string     `json:"version,omitempty"`
 	CreatedAt     *time.Time `json:"created_at,omitempty"`
@@ -186,7 +187,7 @@ func (h *HTTPHandler) ListOrdersByAccount(w http.ResponseWriter, r *http.Request
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": orders})
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderList(orders)})
 }
 
 func (h *HTTPHandler) ListOrdersByCustomer(w http.ResponseWriter, r *http.Request) {
@@ -198,7 +199,7 @@ func (h *HTTPHandler) ListOrdersByCustomer(w http.ResponseWriter, r *http.Reques
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": orders})
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderList(orders)})
 }
 
 func (h *HTTPHandler) UpdateOrder(w http.ResponseWriter, r *http.Request) {
@@ -298,22 +299,7 @@ func (h *HTTPHandler) ListOrderItems(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-
-	resItems := make([]orderItemResponse, 0, len(items))
-	for _, item := range items {
-		resItems = append(resItems, orderItemResponse{
-			baseResponse: baseResponse{
-				ID:        item.OrderItemID,
-				CreatedAt: &item.CreatedAt,
-			},
-			ProductID:        item.ProductID,
-			OfferID:          item.OfferID,
-			Quantity:         item.Quantity,
-			AmountMinorUnits: item.AmountMinorUnits,
-			CurrencyCode:     item.CurrencyCode,
-		})
-	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": resItems})
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderItemList(items)})
 }
 
 // ─── Provisioning ─────────────────────────────────────────────────────────────
@@ -596,23 +582,11 @@ func (h *HTTPHandler) ListSIMsByCustomer(w http.ResponseWriter, r *http.Request)
 	limit, offset := parsePagination(r)
 	sims, err := h.provUC.ListSIMsByCustomer(r.Context(), tenantID, customerID, limit, offset)
 	if err != nil {
-		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list SIMs.")
 		return
 	}
-
-	resSims := make([]simResponse, 0, len(sims))
-	for _, s := range sims {
-		resSims = append(resSims, simResponse{
-			baseResponse: baseResponse{
-				ID:        s.SIMID,
-				Status:    s.Status,
-				CreatedAt: &s.CreatedAt,
-			},
-			ICCID:  s.ICCID,
-			MSISDN: s.MSISDN,
-		})
-	}
-	respondJSON(w, http.StatusOK, map[string]any{"items": resSims})
+	// Note: SIM mapper not yet implemented in mapper.go, adding it now.
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToSIMList(sims)})
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -624,7 +598,10 @@ func respondJSON(w http.ResponseWriter, code int, body any) {
 }
 
 func respondError(w http.ResponseWriter, _ *http.Request, code int, errorCode, message string) {
-	respondJSON(w, code, map[string]string{"error": errorCode, "message": message})
+	respondJSON(w, code, map[string]any{
+		"error":   errorCode,
+		"message": message,
+	})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
