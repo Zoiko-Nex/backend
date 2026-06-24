@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"zoikonex/revenue-assurance/internal/delivery/http/mapper"
 	reconciliationUC "zoikonex/revenue-assurance/internal/usecase/reconciliation"
 	leakageUC "zoikonex/revenue-assurance/internal/usecase/leakage"
 	ruleUC "zoikonex/revenue-assurance/internal/usecase/rule"
@@ -60,7 +61,7 @@ func (h *HTTPHandler) StartRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, run)
+	writeJSON(w, http.StatusCreated, mapper.MapToReconciliationResponse(run))
 }
 
 // GET /v1/reconciliation-runs/{id}
@@ -74,7 +75,7 @@ func (h *HTTPHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, run)
+	writeJSON(w, http.StatusOK, mapper.MapToReconciliationResponse(run))
 }
 
 // GET /v1/reconciliation-runs
@@ -92,7 +93,7 @@ func (h *HTTPHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data":        runs,
+		"data":        mapper.MapToReconciliationList(runs),
 		"next_cursor": nextCursor,
 	})
 }
@@ -218,7 +219,7 @@ func (h *HTTPHandler) OpenLeakageCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, lc)
+	writeJSON(w, http.StatusCreated, mapper.MapToLeakageResponse(lc))
 }
 
 // GET /v1/leakage-cases/{id}
@@ -232,7 +233,7 @@ func (h *HTTPHandler) GetLeakageCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, lc)
+	writeJSON(w, http.StatusOK, mapper.MapToLeakageResponse(lc))
 }
 
 // GET /v1/leakage-cases
@@ -251,7 +252,7 @@ func (h *HTTPHandler) ListLeakageCases(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data":        cases,
+		"data":        mapper.MapToLeakageList(cases),
 		"next_cursor": nextCursor,
 	})
 }
@@ -280,7 +281,7 @@ func (h *HTTPHandler) ListLeakageCasesByRun(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"data": cases})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToLeakageList(cases)})
 }
 
 // POST /v1/leakage-cases/{id}/investigate
@@ -399,7 +400,7 @@ func (h *HTTPHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, rule)
+	writeJSON(w, http.StatusCreated, mapper.MapToRuleResponse(rule))
 }
 
 // GET /v1/assurance-rules/{id}
@@ -413,7 +414,7 @@ func (h *HTTPHandler) GetRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, rule)
+	writeJSON(w, http.StatusOK, mapper.MapToRuleResponse(rule))
 }
 
 // GET /v1/assurance-rules
@@ -429,7 +430,7 @@ func (h *HTTPHandler) ListRules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data":        rules,
+		"data":        mapper.MapToRuleList(rules),
 		"next_cursor": nextCursor,
 	})
 }
@@ -444,7 +445,7 @@ func (h *HTTPHandler) ListActiveRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"data": rules})
+	writeJSON(w, http.StatusOK, map[string]any{"data": mapper.MapToRuleList(rules)})
 }
 
 // PUT /v1/assurance-rules/{id}
