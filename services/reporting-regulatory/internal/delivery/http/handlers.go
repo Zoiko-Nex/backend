@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"zoikonex/reporting-regulatory/internal/delivery/http/mapper"
 	exportUC "zoikonex/reporting-regulatory/internal/usecase/export"
 )
 
@@ -61,7 +62,7 @@ func (h *HTTPHandler) CreateExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "CREATE_FAILED", err.Error(), false)
 		return
 	}
-	writeJSON(w, http.StatusCreated, e)
+	writeJSON(w, http.StatusCreated, mapper.MapToExportResponse(e))
 }
 
 // GET /v1/exports
@@ -78,7 +79,7 @@ func (h *HTTPHandler) ListExports(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusInternalServerError, "LIST_FAILED", err.Error(), true)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"exports": exports})
+	writeJSON(w, http.StatusOK, map[string]any{"exports": mapper.MapToExportList(exports)})
 }
 
 // GET /v1/exports/{id}
@@ -93,7 +94,7 @@ func (h *HTTPHandler) GetExport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error(), false)
 		return
 	}
-	writeJSON(w, http.StatusOK, e)
+	writeJSON(w, http.StatusOK, mapper.MapToExportResponse(e))
 }
 
 // POST /v1/exports/{id}/ready
@@ -116,7 +117,7 @@ func (h *HTTPHandler) MarkReady(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusUnprocessableEntity, "TRANSITION_FAILED", err.Error(), false)
 		return
 	}
-	writeJSON(w, http.StatusOK, e)
+	writeJSON(w, http.StatusOK, mapper.MapToExportResponse(e))
 }
 
 // POST /v1/exports/{id}/submit
@@ -127,7 +128,7 @@ func (h *HTTPHandler) Submit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusUnprocessableEntity, "TRANSITION_FAILED", err.Error(), false)
 		return
 	}
-	writeJSON(w, http.StatusOK, e)
+	writeJSON(w, http.StatusOK, mapper.MapToExportResponse(e))
 }
 
 // POST /v1/exports/{id}/acknowledge
@@ -138,7 +139,7 @@ func (h *HTTPHandler) Acknowledge(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusUnprocessableEntity, "TRANSITION_FAILED", err.Error(), false)
 		return
 	}
-	writeJSON(w, http.StatusOK, e)
+	writeJSON(w, http.StatusOK, mapper.MapToExportResponse(e))
 }
 
 // POST /v1/exports/{id}/fail

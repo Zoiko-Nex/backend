@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+ 
+	"zoikonex/customer-account/internal/delivery/http/dto"
 )
 
 func TestCustomerAccountDenylist(t *testing.T) {
@@ -23,22 +25,12 @@ func TestCustomerAccountDenylist(t *testing.T) {
 		"party_type": "INDIVIDUAL",
 	})
 
-	// 4. Simulate poisoned baseResponse 
-	baseResp := baseResponse{
+	// 4. Simulate poisoned AccountResponse
+	accResp := dto.AccountResponse{
 		ID:            "acc_123",
-		TenantID:      "forbidden_tenant",
-		BrandID:       "forbidden_brand",
-		CorrelationID: "forbidden_correlation",
-		CausationID:   "forbidden_causation",
-		TraceID:       "forbidden_trace",
-		EvidenceID:    "forbidden_evidence",
+		CustomerID:   "cust_123",
 		Status:        "ACTIVE",
 		CreatedAt:     time.Now(),
-	}
-
-	accResp := accountResponse{
-		baseResponse: baseResp,
-		CustomerID:   "cust_123",
 	}
 	accWire, _ := json.Marshal(accResp)
 

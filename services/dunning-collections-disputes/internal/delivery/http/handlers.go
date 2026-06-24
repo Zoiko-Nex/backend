@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"zoikonex/dunning-collections-disputes/internal/delivery/http/mapper"
 	"zoikonex/dunning-collections-disputes/internal/domain/dunningcase"
 	"zoikonex/dunning-collections-disputes/internal/domain/dispute"
 	"zoikonex/dunning-collections-disputes/internal/domain/evidence"
@@ -82,7 +83,7 @@ func (h *Handler) OpenDunningCase(w http.ResponseWriter, r *http.Request) {
 		h.handleDunningError(w, r, err)
 		return
 	}
-	h.respondJSON(w, http.StatusCreated, dc)
+	h.respondJSON(w, http.StatusCreated, mapper.MapToDunningCaseResponse(dc))
 }
 
 func (h *Handler) GetDunningCase(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +96,7 @@ func (h *Handler) GetDunningCase(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Dunning case not found.")
 		return
 	}
-	h.respondJSON(w, http.StatusOK, dc)
+	h.respondJSON(w, http.StatusOK, mapper.MapToDunningCaseResponse(dc))
 }
 
 func (h *Handler) ListDunningCases(w http.ResponseWriter, r *http.Request) {
@@ -110,10 +111,7 @@ func (h *Handler) ListDunningCases(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	if cases == nil {
-		cases = []dunningcase.DunningCase{}
-	}
-	h.respondJSON(w, http.StatusOK, map[string]any{"dunning_cases": cases, "count": len(cases)})
+	h.respondJSON(w, http.StatusOK, map[string]any{"dunning_cases": mapper.MapToDunningCaseList(cases), "count": len(cases)})
 }
 
 func (h *Handler) dunningTransition(w http.ResponseWriter, r *http.Request, newStatus string, fn func(updatedBy string) error) {
@@ -253,7 +251,7 @@ func (h *Handler) OpenDispute(w http.ResponseWriter, r *http.Request) {
 		h.handleDisputeError(w, r, err)
 		return
 	}
-	h.respondJSON(w, http.StatusCreated, d)
+	h.respondJSON(w, http.StatusCreated, mapper.MapToDisputeResponse(d))
 }
 
 func (h *Handler) GetDispute(w http.ResponseWriter, r *http.Request) {
@@ -266,7 +264,7 @@ func (h *Handler) GetDispute(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Dispute not found.")
 		return
 	}
-	h.respondJSON(w, http.StatusOK, d)
+	h.respondJSON(w, http.StatusOK, mapper.MapToDisputeResponse(d))
 }
 
 func (h *Handler) ListDisputes(w http.ResponseWriter, r *http.Request) {
@@ -281,10 +279,7 @@ func (h *Handler) ListDisputes(w http.ResponseWriter, r *http.Request) {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
-	if disputes == nil {
-		disputes = []dispute.Dispute{}
-	}
-	h.respondJSON(w, http.StatusOK, map[string]any{"disputes": disputes, "count": len(disputes)})
+	h.respondJSON(w, http.StatusOK, map[string]any{"disputes": mapper.MapToDisputeList(disputes), "count": len(disputes)})
 }
 
 func (h *Handler) disputeTransition(w http.ResponseWriter, r *http.Request, newStatus string, fn func() error) {

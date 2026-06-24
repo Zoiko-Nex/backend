@@ -8,62 +8,12 @@ import (
 	"strconv"
 	"time"
 
+	"zoikonex/product-catalogue-commercial/internal/delivery/http/mapper"
 	offerUC "zoikonex/product-catalogue-commercial/internal/usecase/offer"
 	priceRuleUC "zoikonex/product-catalogue-commercial/internal/usecase/pricerule"
 	productUC "zoikonex/product-catalogue-commercial/internal/usecase/product"
 )
 
-// ─── API DTO Models (Optimized) ───────────────────────────────────────────────
-
-type baseResponse struct {
-	ID            string     `json:"id,omitempty"`
-	TenantID      string     `json:"tenant_id,omitempty"`
-	BrandID       string     `json:"brand_id,omitempty"`
-	Status        string     `json:"status,omitempty"`
-	Version       string     `json:"version,omitempty"`
-	CreatedAt     *time.Time `json:"created_at,omitempty"`
-	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
-	CorrelationID string     `json:"-"`
-	CausationID   string     `json:"-"`
-	TraceID       string     `json:"-"`
-	EvidenceID    string     `json:"-"`
-}
-
-type productResponse struct {
-	baseResponse
-	ProductName      string     `json:"product_name,omitempty"`
-	ProductType      string     `json:"product_type,omitempty"`
-	ChargingModel    string     `json:"charging_model,omitempty"`
-	ChargeStructure  string     `json:"charge_structure,omitempty"`
-	CurrencyCode     string     `json:"currency_code,omitempty"`
-	TaxCategory      string     `json:"tax_category,omitempty"`
-	CatalogVersionID string     `json:"catalog_version_id,omitempty"`
-	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
-}
-
-type offerResponse struct {
-	baseResponse
-	ProductID        string     `json:"product_id,omitempty"`
-	OfferName        string     `json:"offer_name,omitempty"`
-	Description      string     `json:"description,omitempty"`
-	EligibilityRules string     `json:"eligibility_rules,omitempty"`
-	DiscountRules    string     `json:"discount_rules,omitempty"`
-	ContractRules    string     `json:"contract_rules,omitempty"`
-	ValidityDays     int        `json:"validity_days,omitempty"`
-	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
-}
-
-type priceRuleResponse struct {
-	baseResponse
-	ProductID        string     `json:"product_id,omitempty"`
-	OfferID          string     `json:"offer_id,omitempty"`
-	AmountMinorUnits int64      `json:"amount_minor_units,omitempty"`
-	CurrencyCode     string     `json:"currency_code,omitempty"`
-	RoundingPolicyID string     `json:"rounding_policy_id,omitempty"`
-	ChargeStructure  string     `json:"charge_structure,omitempty"`
-	BillingPeriod    string     `json:"billing_period,omitempty"`
-	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
-}
 
 type HTTPHandler struct {
 	logger        *slog.Logger
@@ -160,18 +110,7 @@ func (h *HTTPHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, productResponse{
-		baseResponse: baseResponse{
-			ID:        p.ProductID,
-			Status:    p.Status,
-			CreatedAt: &p.CreatedAt,
-		},
-		ProductName:     p.ProductName,
-		ProductType:     p.ProductType,
-		ChargingModel:   p.ChargingModel,
-		ChargeStructure: p.ChargeStructure,
-		CurrencyCode:    p.CurrencyCode,
-	})
+	h.respondJSON(w, http.StatusCreated, mapper.MapToProductResponse(p))
 }
 
 func (h *HTTPHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
@@ -188,24 +127,7 @@ func (h *HTTPHandler) GetProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, productResponse{
-		baseResponse: baseResponse{
-			ID:        p.ProductID,
-			TenantID:  p.TenantID,
-			BrandID:   p.BrandID,
-			Status:    p.Status,
-			CreatedAt: &p.CreatedAt,
-			UpdatedAt: &p.UpdatedAt,
-		},
-		ProductName:      p.ProductName,
-		ProductType:      p.ProductType,
-		ChargingModel:    p.ChargingModel,
-		ChargeStructure:  p.ChargeStructure,
-		CurrencyCode:     p.CurrencyCode,
-		TaxCategory:      p.TaxCategory,
-		CatalogVersionID: p.CatalogVersionID,
-		EffectiveFrom:    &p.EffectiveFrom,
-	})
+	h.respondJSON(w, http.StatusOK, mapper.MapToProductResponse(p))
 }
 
 func (h *HTTPHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
@@ -221,21 +143,7 @@ func (h *HTTPHandler) ListProducts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items := make([]productResponse, 0, len(products))
-	for _, p := range products {
-		items = append(items, productResponse{
-			baseResponse: baseResponse{
-				ID:        p.ProductID,
-				Status:    p.Status,
-				CreatedAt: &p.CreatedAt,
-			},
-			ProductName:   p.ProductName,
-			ProductType:   p.ProductType,
-			ChargingModel: p.ChargingModel,
-			CurrencyCode:  p.CurrencyCode,
-		})
-	}
-	h.respondJSON(w, http.StatusOK, map[string]any{"products": items, "count": len(items)})
+	h.respondJSON(w, http.StatusOK, map[string]any{"products": mapper.MapToProductList(products), "count": len(products)})
 }
 
 type updateProductRequest struct {
@@ -323,14 +231,7 @@ func (h *HTTPHandler) CreateOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, map[string]any{
-		"offer_id":     o.OfferID,
-		"product_id":   o.ProductID,
-		"offer_name":   o.OfferName,
-		"validity_days": o.ValidityDays,
-		"status":       o.Status,
-		"created_at":   o.CreatedAt.Format(time.RFC3339),
-	})
+	h.respondJSON(w, http.StatusCreated, mapper.MapToOfferResponse(o))
 }
 
 func (h *HTTPHandler) GetOffer(w http.ResponseWriter, r *http.Request) {
@@ -347,24 +248,7 @@ func (h *HTTPHandler) GetOffer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, offerResponse{
-		baseResponse: baseResponse{
-			ID:        o.OfferID,
-			TenantID:  o.TenantID,
-			BrandID:   o.BrandID,
-			Status:    o.Status,
-			CreatedAt: &o.CreatedAt,
-			UpdatedAt: &o.UpdatedAt,
-		},
-		ProductID:        o.ProductID,
-		OfferName:        o.OfferName,
-		Description:      o.Description,
-		EligibilityRules: o.EligibilityRules,
-		DiscountRules:    o.DiscountRules,
-		ContractRules:    o.ContractRules,
-		ValidityDays:     o.ValidityDays,
-		EffectiveFrom:    &o.EffectiveFrom,
-	})
+	h.respondJSON(w, http.StatusOK, mapper.MapToOfferResponse(o))
 }
 
 func (h *HTTPHandler) ListOffersByProduct(w http.ResponseWriter, r *http.Request) {
@@ -379,19 +263,7 @@ func (h *HTTPHandler) ListOffersByProduct(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	items := make([]offerResponse, 0, len(offers))
-	for _, o := range offers {
-		items = append(items, offerResponse{
-			baseResponse: baseResponse{
-				ID:        o.OfferID,
-				Status:    o.Status,
-				CreatedAt: &o.CreatedAt,
-			},
-			OfferName:    o.OfferName,
-			ValidityDays: o.ValidityDays,
-		})
-	}
-	h.respondJSON(w, http.StatusOK, map[string]any{"offers": items, "count": len(items)})
+	h.respondJSON(w, http.StatusOK, map[string]any{"offers": mapper.MapToOfferList(offers), "count": len(offers)})
 }
 
 type updateOfferRequest struct {
@@ -479,15 +351,7 @@ func (h *HTTPHandler) CreatePriceRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, map[string]any{
-		"price_rule_id":     pr.PriceRuleID,
-		"product_id":        pr.ProductID,
-		"amount_minor_units": pr.AmountMinorUnits,
-		"currency_code":     pr.CurrencyCode,
-		"charge_structure":  pr.ChargeStructure,
-		"billing_period":    pr.BillingPeriod,
-		"created_at":        pr.CreatedAt.Format(time.RFC3339),
-	})
+	h.respondJSON(w, http.StatusCreated, mapper.MapToPriceRuleResponse(pr))
 }
 
 func (h *HTTPHandler) GetPriceRule(w http.ResponseWriter, r *http.Request) {
@@ -504,23 +368,7 @@ func (h *HTTPHandler) GetPriceRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, priceRuleResponse{
-		baseResponse: baseResponse{
-			ID:        pr.PriceRuleID,
-			TenantID:  pr.TenantID,
-			Status:    "ACTIVE", // DB model missing status, using default
-			CreatedAt: &pr.CreatedAt,
-			UpdatedAt: &pr.UpdatedAt,
-		},
-		ProductID:        pr.ProductID,
-		OfferID:          pr.OfferID,
-		AmountMinorUnits: pr.AmountMinorUnits,
-		CurrencyCode:     pr.CurrencyCode,
-		RoundingPolicyID: pr.RoundingPolicyID,
-		ChargeStructure:  pr.ChargeStructure,
-		BillingPeriod:    pr.BillingPeriod,
-		EffectiveFrom:    &pr.EffectiveFrom,
-	})
+	h.respondJSON(w, http.StatusOK, mapper.MapToPriceRuleResponse(pr))
 }
 
 func (h *HTTPHandler) ListPriceRulesByProduct(w http.ResponseWriter, r *http.Request) {
@@ -533,18 +381,7 @@ func (h *HTTPHandler) ListPriceRulesByProduct(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	items := make([]map[string]any, 0, len(rules))
-	for _, pr := range rules {
-		items = append(items, map[string]any{
-			"price_rule_id":      pr.PriceRuleID,
-			"amount_minor_units": pr.AmountMinorUnits,
-			"currency_code":      pr.CurrencyCode,
-			"charge_structure":   pr.ChargeStructure,
-			"billing_period":     pr.BillingPeriod,
-			"effective_from":     pr.EffectiveFrom.Format(time.RFC3339),
-		})
-	}
-	h.respondJSON(w, http.StatusOK, map[string]any{"price_rules": items, "count": len(items)})
+	h.respondJSON(w, http.StatusOK, map[string]any{"price_rules": mapper.MapToPriceRuleList(rules), "count": len(rules)})
 }
 
 type updatePriceRuleRequest struct {

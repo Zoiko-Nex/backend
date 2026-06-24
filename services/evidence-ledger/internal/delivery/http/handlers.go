@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"zoikonex/evidence-ledger/internal/delivery/http/mapper"
 	"zoikonex/evidence-ledger/internal/domain/evidence"
 	"zoikonex/evidence-ledger/internal/usecase"
 )
@@ -84,7 +85,7 @@ func (h *HTTPHandler) Append(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, out)
+	writeJSON(w, http.StatusCreated, mapper.MapFromAppendOutput(out))
 }
 
 // GET /v1/evidence/{id} — retrieve a single evidence record.
@@ -104,7 +105,7 @@ func (h *HTTPHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 		writeErrorFull(w, r, http.StatusNotFound, "NOT_FOUND", "evidence record not found", false)
 		return
 	}
-	writeJSON(w, http.StatusOK, rec)
+	writeJSON(w, http.StatusOK, mapper.MapToEvidenceResponse(rec))
 }
 
 // GET /v1/evidence?aggregate_type=X&aggregate_id=Y — list evidence for an aggregate.
@@ -121,7 +122,7 @@ func (h *HTTPHandler) GetByAggregate(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": records, "count": len(records)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToEvidenceList(records), "count": len(records)})
 }
 
 // GET /v1/evidence/{id}/verify — cryptographic verification of a single record.
@@ -141,7 +142,7 @@ func (h *HTTPHandler) VerifySingle(w http.ResponseWriter, r *http.Request) {
 		writeErrorFull(w, r, http.StatusNotFound, "NOT_FOUND", "evidence record not found", false)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, mapper.MapFromVerifyOutput(out))
 }
 
 // GET /v1/evidence/verify-range?from=1&to=100 — verify a contiguous chain range.
@@ -164,7 +165,7 @@ func (h *HTTPHandler) VerifyChainRange(w http.ResponseWriter, r *http.Request) {
 		h.handleDomainError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, mapper.MapFromVerifyOutput(out))
 }
 
 func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, r *http.Request, err error) {

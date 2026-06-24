@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 )
@@ -107,11 +108,7 @@ func (h *HTTPHandler) ListConnectors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if connectors == nil {
-		respond(w, http.StatusOK, map[string]any{"connectors": []any{}})
-		return
-	}
-	respond(w, http.StatusOK, map[string]any{"connectors": connectors})
+	respond(w, http.StatusOK, map[string]any{"connectors": mapper.MapToConnectorList(connectors)})
 }
 
 // GetConnector godoc
@@ -134,7 +131,7 @@ func (h *HTTPHandler) GetConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respond(w, http.StatusOK, c)
+	respond(w, http.StatusOK, mapper.MapToConnectorResponse(c))
 }
 
 // ActivateConnector godoc
@@ -250,11 +247,7 @@ func (h *HTTPHandler) ListDLQ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if records == nil {
-		respond(w, http.StatusOK, map[string]any{"records": []any{}})
-		return
-	}
-	respond(w, http.StatusOK, map[string]any{"records": records})
+	respond(w, http.StatusOK, map[string]any{"records": mapper.MapToDLQRecordList(records)})
 }
 
 // GetDLQRecord godoc
@@ -277,7 +270,7 @@ func (h *HTTPHandler) GetDLQRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respond(w, http.StatusOK, rec)
+	respond(w, http.StatusOK, mapper.MapToDLQRecordResponse(rec))
 }
 
 // ReprocessDLQ godoc

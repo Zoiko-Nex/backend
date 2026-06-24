@@ -7,46 +7,13 @@ import (
 	"net/http"
 	"time"
 
+	"zoikonex/customer-account/internal/delivery/http/mapper"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 )
 
-// Tier-1 Optimized Response Models (ZN-ADR-007 / Appendix A)
-type baseResponse struct {
-	ID            string     `json:"id"`
-	TenantID      string     `json:"-"`
-	BrandID       string     `json:"-"`
-	Status        string     `json:"status"`
-	Version       int        `json:"version,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at,omitempty"`
-	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
-	CorrelationID string     `json:"-"`
-	CausationID   string     `json:"-"`
-	TraceID       string     `json:"-"`
-	EvidenceID    string     `json:"-"`
-}
-
-type customerResponse struct {
-	baseResponse
-	PartyID      string `json:"party_id"`
-	CustomerType string `json:"customer_type"`
-	Segment      string `json:"segment,omitempty"`
-	RiskLevel    string `json:"risk_level,omitempty"`
-	KYCStatus    string `json:"kyc_status,omitempty"`
-}
-
-type accountResponse struct {
-	baseResponse
-	CustomerID              string `json:"customer_id"`
-	AccountNumber           string `json:"account_number"`
-	AccountType             string `json:"account_type"`
-	CurrencyCode            string `json:"currency_code"`
-	CreditLimitMinorUnits   int64  `json:"credit_limit_minor_units,omitempty"`
-	CreditLimitCurrencyCode string `json:"credit_limit_currency_code,omitempty"`
-	ParentAccountID         string `json:"parent_account_id,omitempty"`
-}
+// HTTPHandler identifies the REST gateway...
 
 // defaultResidencyRegion mirrors the migration default. ZN-ADR-007: production
 // must resolve residency from the tenant's configuration, not default it here.
@@ -146,12 +113,7 @@ func (h *HTTPHandler) CreateParty(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, map[string]any{
-		"party_id":   p.PartyID,
-		"party_type": p.PartyType,
-		"status":     p.Status,
-		"created_at": p.CreatedAt.Format(time.RFC3339),
-	})
+	h.respondJSON(w, http.StatusCreated, mapper.MapToPartyResponse(p))
 }
 
 func (h *HTTPHandler) GetParty(w http.ResponseWriter, r *http.Request) {
@@ -170,14 +132,7 @@ func (h *HTTPHandler) GetParty(w http.ResponseWriter, r *http.Request) {
 
 	// ZN-ADR-013: respond with the vault reference only — never raw PII. Clients
 	// resolve names/DOB by calling the PII vault with pii_token.
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"party_id":   p.PartyID,
-		"party_type": p.PartyType,
-		"pii_token":  p.PIIToken,
-		"status":     p.Status,
-		"created_at": p.CreatedAt.Format(time.RFC3339),
-		"updated_at": p.UpdatedAt.Format(time.RFC3339),
-	})
+	h.respondJSON(w, http.StatusOK, mapper.MapToPartyResponse(p))
 }
 
 // updatePartyRequest rotates the PII vault token (re-key or subject PII update).
@@ -253,14 +208,7 @@ func (h *HTTPHandler) CreateCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, map[string]any{
-		"customer_id":      c.CustomerID,
-		"party_id":         c.PartyID,
-		"customer_type":    c.CustomerType,
-		"lifecycle_status": c.LifecycleStatus,
-		"kyc_status":       c.KYCStatus,
-		"created_at":       c.CreatedAt.Format(time.RFC3339),
-	})
+	h.respondJSON(w, http.StatusCreated, mapper.MapToCustomerResponse(c))
 }
 
 func (h *HTTPHandler) GetCustomer(w http.ResponseWriter, r *http.Request) {
@@ -277,27 +225,7 @@ func (h *HTTPHandler) GetCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, customerResponse{
-		baseResponse: baseResponse{
-			ID:            c.CustomerID,
-			TenantID:      c.TenantID,
-			BrandID:       c.BrandID,
-			Status:        c.LifecycleStatus,
-			Version:       c.Version,
-			CreatedAt:     c.CreatedAt,
-			UpdatedAt:     c.UpdatedAt,
-			DeletedAt:     c.DeletedAt,
-			CorrelationID: c.CorrelationID,
-			CausationID:   c.CausationID,
-			TraceID:       c.TraceID,
-			EvidenceID:    c.EvidenceID,
-		},
-		PartyID:      c.PartyID,
-		CustomerType: c.CustomerType,
-		Segment:      c.Segment,
-		RiskLevel:    c.RiskLevel,
-		KYCStatus:    c.KYCStatus,
-	})
+	h.respondJSON(w, http.StatusOK, mapper.MapToCustomerResponse(c))
 }
 
 type updateCustomerRequest struct {
@@ -401,15 +329,7 @@ func (h *HTTPHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusCreated, map[string]any{
-		"account_id":     a.AccountID,
-		"customer_id":    a.CustomerID,
-		"account_number": a.AccountNumber,
-		"account_type":   a.AccountType,
-		"currency_code":  a.CurrencyCode,
-		"account_status": a.AccountStatus,
-		"created_at":     a.CreatedAt.Format(time.RFC3339),
-	})
+	h.respondJSON(w, http.StatusCreated, mapper.MapToAccountResponse(a))
 }
 
 func (h *HTTPHandler) GetAccount(w http.ResponseWriter, r *http.Request) {
@@ -426,28 +346,7 @@ func (h *HTTPHandler) GetAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.respondJSON(w, http.StatusOK, accountResponse{
-		baseResponse: baseResponse{
-			ID:            a.AccountID,
-			TenantID:      a.TenantID,
-			BrandID:       a.BrandID,
-			Status:        a.AccountStatus,
-			Version:       a.Version,
-			CreatedAt:     a.CreatedAt,
-			UpdatedAt:     a.UpdatedAt,
-			CorrelationID: a.CorrelationID,
-			CausationID:   a.CausationID,
-			TraceID:       a.TraceID,
-			EvidenceID:    a.EvidenceID,
-		},
-		CustomerID:              a.CustomerID,
-		AccountNumber:           a.AccountNumber,
-		AccountType:             a.AccountType,
-		CurrencyCode:            a.CurrencyCode,
-		CreditLimitMinorUnits:   a.CreditLimitMinorUnits,
-		CreditLimitCurrencyCode: a.CreditLimitCurrencyCode,
-		ParentAccountID:          a.ParentAccountID,
-	})
+	h.respondJSON(w, http.StatusOK, mapper.MapToAccountResponse(a))
 }
 
 type updateAccountRequest struct {
@@ -505,25 +404,7 @@ func (h *HTTPHandler) ListCustomerAccounts(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	result := make([]accountResponse, 0, len(accounts))
-	for _, a := range accounts {
-		result = append(result, accountResponse{
-			baseResponse: baseResponse{
-				ID:        a.AccountID,
-				TenantID:  a.TenantID,
-				BrandID:   a.BrandID,
-				Status:    a.AccountStatus,
-				CreatedAt: a.CreatedAt,
-				UpdatedAt: a.UpdatedAt,
-			},
-			CustomerID:    a.CustomerID,
-			AccountNumber: a.AccountNumber,
-			AccountType:   a.AccountType,
-			CurrencyCode:  a.CurrencyCode,
-		})
-	}
-
-	h.respondJSON(w, http.StatusOK, map[string]any{"accounts": result})
+	h.respondJSON(w, http.StatusOK, map[string]any{"accounts": mapper.MapToAccountList(accounts)})
 }
 
 func (h *HTTPHandler) EraseCustomer(w http.ResponseWriter, r *http.Request) {
