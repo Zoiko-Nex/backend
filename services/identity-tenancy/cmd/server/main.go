@@ -28,7 +28,8 @@ import (
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"time"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
 
 func main() {
 	// Load .env file
@@ -149,7 +150,34 @@ func main() {
 		sessionRepo,
 	)
 
-	healthHandler := httpDelivery.NewHealthHandler(pool, redisClient)
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("identity-tenancy").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if redisClient != nil {
+		healthHandler.AddCheck("redis", healthcheck.Soft, func(ctx context.Context) error {
+			return redisClient.Ping(ctx).Err()
+		})
+	}
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
 	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtManager, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────

@@ -25,7 +25,8 @@ import (
 	"zoikonex/usage-ingestion-mediation/internal/domain/outbox"
 
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"time"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
 
 func main() {
 	// Initialize OpenTelemetry (ZN-ADR-012)
@@ -93,7 +94,31 @@ func main() {
 	}
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
-	httpServer := httpDelivery.NewServer(cfg, logger, pool, ingestUsecase, rateUsecase, suspUsecase, jwtVerifier, idempotencyRepo)
+	
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("usage-ingestion-mediation").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	httpServer := httpDelivery.NewServer(cfg, logger, pool, ingestUsecase, rateUsecase, suspUsecase, jwtVerifier, idempotencyRepo, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(

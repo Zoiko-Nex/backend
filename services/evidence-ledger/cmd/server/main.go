@@ -17,7 +17,10 @@ import (
 	"zoikonex/evidence-ledger/internal/usecase"
 
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"time"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"net"
+	"fmt")
 
 func main() {
 	_ = godotenv.Load()
@@ -89,7 +92,31 @@ func main() {
 
 	// ─── HTTP REST Gateway ────────────────────────────────────────────────────────
 	httpHandler := httpdelivery.NewHTTPHandler(logger, appendUC, verifyUC, repo)
-	httpServer := httpdelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
+	
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("evidence-ledger").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	httpServer := httpdelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────────
 	grpcServer := grpcdelivery.NewGRPCServer(cfg.GRPCAddr, logger, appendUC, verifyUC)

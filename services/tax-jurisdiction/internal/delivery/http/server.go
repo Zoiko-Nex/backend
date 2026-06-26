@@ -19,13 +19,11 @@ type HTTPServer struct {
 }
 
 // NewHTTPServer wires all tax-jurisdiction REST routes behind JWT auth.
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health (public) ──────────────────────────────────────────────────────
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "tax-jurisdiction"})
-	})
+	mux.Handle("GET /health", health)
 
 	// ─── Jurisdiction Policies ──────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/jurisdiction-policies", handler.CreatePolicy)

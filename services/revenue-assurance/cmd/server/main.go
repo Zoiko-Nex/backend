@@ -18,7 +18,10 @@ import (
 	ruleUC "zoikonex/revenue-assurance/internal/usecase/rule"
 
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"time"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"net"
+	"fmt")
 
 func main() {
 	_ = godotenv.Load()
@@ -83,7 +86,31 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, reconUsecase, leakageUsecase, ruleUsecase)
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
+	
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("revenue-assurance").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, healthHandler)
 
 	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)

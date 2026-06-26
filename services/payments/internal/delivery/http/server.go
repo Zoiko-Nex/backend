@@ -29,13 +29,11 @@ type HTTPServer struct {
 // NewHTTPServer wires all payments REST routes. Most are behind JWT auth;
 // /health and the provider webhook ingress are public (the webhook is
 // authenticated by HMAC signature instead — platform-interface-control §7).
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health (public) ──────────────────────────────────────────────────────
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "payments"})
-	})
+	mux.Handle("GET /health", health)
 
 	// ─── Swagger UI / OpenAPI (public) ──────────────────────────────────────────
 	mux.HandleFunc("GET /swagger/openapi.yaml", func(w http.ResponseWriter, r *http.Request) {

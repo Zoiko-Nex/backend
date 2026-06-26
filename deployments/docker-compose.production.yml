@@ -1,0 +1,171 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# ZoikoNex · Production Docker Compose Template
+#
+# Guidelines:
+#   1. Internal databases, caches, and queues are NOT exposed to the host.
+#   2. All application services use non-root execution and security limits.
+#   3. Secrets and configurations are loaded via environment/secrets manager.
+#   4. Restarts are configured to "always" for high availability.
+# ──────────────────────────────────────────────────────────────────────────────
+
+name: zoikonex-prod
+
+x-labels: &prod-labels
+  com.zoikonex.project: "zoikonex"
+  com.zoikonex.environment: "production"
+
+services:
+
+  # ── PostgreSQL 16 (Production Instance) ──────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: zoikonex-prod-postgres
+    restart: always
+    environment:
+      POSTGRES_DB:       ${POSTGRES_DB}
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      <<: *prod-labels
+
+  # ── Redis 7 (Production Cache) ───────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: zoikonex-prod-redis
+    restart: always
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_prod_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    labels:
+      <<: *prod-labels
+
+  # ── Confluent Kafka ───────────────────────────────────────────────────────────
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zoikonex-prod-zookeeper
+    restart: always
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    labels:
+      <<: *prod-labels
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: zoikonex-prod-kafka
+    restart: always
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    labels:
+      <<: *prod-labels
+
+  # ── Identity & Tenancy Service ────────────────────────────────────────────────
+  identity-tenancy:
+    image: zoikonex/identity-tenancy:latest
+    container_name: zoikonex-prod-identity-tenancy
+    restart: always
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN}
+      REDIS_ADDR:      redis:6379
+      REDIS_PASSWORD:  ${REDIS_PASSWORD}
+      HTTP_ADDR:       :8080
+      GRPC_ADDR:       :50051
+      POLICY_HMAC_KEY: ${POLICY_HMAC_KEY}
+      KAFKA_BROKERS:   kafka:29092
+    ports:
+      - "8080:8080" # Exposed gateway port
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    labels:
+      <<: *prod-labels
+
+  # ── Customer & Account Service ────────────────────────────────────────────────
+  customer-account:
+    image: zoikonex/customer-account:latest
+    container_name: zoikonex-prod-customer-account
+    restart: always
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN}
+      HTTP_ADDR:         :8081
+      GRPC_ADDR:         :50052
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    labels:
+      <<: *prod-labels
+
+  # ── Product Catalogue Service ─────────────────────────────────────────────────
+  product-catalogue-commercial:
+    image: zoikonex/product-catalogue-commercial:latest
+    container_name: zoikonex-prod-product-catalogue
+    restart: always
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN}
+      HTTP_ADDR:         :8082
+      GRPC_ADDR:         :50053
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
+    ports:
+      - "8082:8082"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8082/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    labels:
+      <<: *prod-labels
+
+volumes:
+  postgres_prod_data:
+    driver: local
+  redis_prod_data:
+    driver: local

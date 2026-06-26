@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"strings"
 )
 
@@ -129,41 +130,93 @@ func (m Money) Sub(other Money, allowNegative bool) (Money, error) {
 // Scale multiplies m by (numerator/denominator) using integer arithmetic with the given policy.
 // Use for applying percentage rates, tax rates, and discount factors.
 // Example: Scale(15, 100, RoundHalfUp) = 15% of m.
+//
+// All arithmetic uses math/big to avoid float64 precision loss on large values
+// (ZN-ADR-011 compliance).
 func (m Money) Scale(numerator, denominator int64, policy RoundingPolicy) (Money, error) {
 	if denominator == 0 {
 		return Money{}, errors.New("money: denominator must not be zero")
 	}
-	exact := float64(m.MinorUnits) * float64(numerator) / float64(denominator)
+
+	// product = minorUnits * numerator
+	product := new(big.Int).Mul(big.NewInt(m.MinorUnits), big.NewInt(numerator))
+	denom := big.NewInt(denominator)
+
+	// quotient and remainder of product / denominator
+	quo, rem := new(big.Int).DivMod(product, denom, new(big.Int))
+
+	// Determine if we need to round up based on the remainder.
+	// absRem and absDenom for comparison.
+	absRem := new(big.Int).Abs(rem)
+	absDenom := new(big.Int).Abs(denom)
+
+	// double the remainder for half-comparison: 2*|rem| vs |denom|
+	doubled := new(big.Int).Mul(absRem, big.NewInt(2))
+	cmp := doubled.Cmp(absDenom)
+
+	// sign of the result
+	negative := product.Sign() < 0
+
 	var rounded int64
 	switch policy {
 	case RoundHalfUp:
-		if exact >= 0 {
-			rounded = int64(math.Floor(exact + 0.5))
-		} else {
-			rounded = int64(math.Ceil(exact - 0.5))
-		}
-	case RoundHalfDown:
-		if exact >= 0 {
-			rounded = int64(math.Ceil(exact - 0.5))
-		} else {
-			rounded = int64(math.Floor(exact + 0.5))
-		}
-	case RoundHalfEven:
-		floor := math.Floor(exact)
-		frac := exact - floor
-		if frac == 0.5 {
-			if int64(floor)%2 == 0 {
-				rounded = int64(floor)
+		// Round half away from zero
+		if cmp >= 0 { // |rem| >= denom/2
+			if negative {
+				rounded = new(big.Int).Sub(quo, big.NewInt(1)).Int64()
 			} else {
-				rounded = int64(floor) + 1
+				rounded = new(big.Int).Add(quo, big.NewInt(1)).Int64()
 			}
 		} else {
-			rounded = int64(math.Round(exact))
+			rounded = quo.Int64()
+		}
+	case RoundHalfDown:
+		// Round half toward zero
+		if cmp > 0 { // |rem| > denom/2 (strict)
+			if negative {
+				rounded = new(big.Int).Sub(quo, big.NewInt(1)).Int64()
+			} else {
+				rounded = new(big.Int).Add(quo, big.NewInt(1)).Int64()
+			}
+		} else {
+			rounded = quo.Int64()
+		}
+	case RoundHalfEven:
+		// Banker's rounding: round half to even
+		if cmp == 0 {
+			// Exactly half — round to even
+			if new(big.Int).And(quo, big.NewInt(1)).Sign() != 0 {
+				// quo is odd — round away from zero
+				if negative {
+					rounded = new(big.Int).Sub(quo, big.NewInt(1)).Int64()
+				} else {
+					rounded = new(big.Int).Add(quo, big.NewInt(1)).Int64()
+				}
+			} else {
+				rounded = quo.Int64()
+			}
+		} else if cmp > 0 {
+			if negative {
+				rounded = new(big.Int).Sub(quo, big.NewInt(1)).Int64()
+			} else {
+				rounded = new(big.Int).Add(quo, big.NewInt(1)).Int64()
+			}
+		} else {
+			rounded = quo.Int64()
 		}
 	case RoundTruncate:
-		rounded = int64(exact)
+		rounded = quo.Int64()
 	default:
-		rounded = int64(math.Round(exact))
+		// Default: half away from zero (same as RoundHalfUp)
+		if cmp >= 0 {
+			if negative {
+				rounded = new(big.Int).Sub(quo, big.NewInt(1)).Int64()
+			} else {
+				rounded = new(big.Int).Add(quo, big.NewInt(1)).Int64()
+			}
+		} else {
+			rounded = quo.Int64()
+		}
 	}
 	return Money{MinorUnits: rounded, CurrencyCode: m.CurrencyCode}, nil
 }

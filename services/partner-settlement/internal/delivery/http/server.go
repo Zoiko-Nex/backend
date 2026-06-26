@@ -17,16 +17,11 @@ type HTTPServer struct {
 	cfg     config.Config
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health ──────────────────────────────────────────────────────────────
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{
-			"status":  "healthy",
-			"service": "partner-settlement",
-		})
-	})
+	mux.Handle("GET /health", health)
 
 	// ─── Partner Cost Lines ──────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/partner-cost-lines", handler.RecordCostLine)

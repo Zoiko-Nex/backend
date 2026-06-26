@@ -24,7 +24,7 @@ type HTTPServer struct {
 	cfg    config.Config
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idempotency IdempotencyStore) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idempotency IdempotencyStore, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Routes ───────────────────────────────────────────────────────────────
@@ -53,8 +53,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Public routes — no auth. Everything else falls through to the JWT chain.
 		switch r.URL.Path {
-		case "/health":
-			writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "integration-ecosystem"})
+		case "/health", "/healthz":
+			health.ServeHTTP(w, r)
 			return
 		case "/swagger":
 			w.Header().Set("Content-Type", "text/html")

@@ -1,16 +1,27 @@
 FROM golang:1.25-alpine AS builder
 
-WORKDIR /app
-COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o /customer-account ./cmd/server
+WORKDIR /build
+
+COPY packages/platform/ packages/platform/
+COPY services/customer-account/ services/customer-account/
+
+WORKDIR /build/services/customer-account
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-w -s" -o /out/server ./cmd/server
 
 FROM alpine:3.20
-RUN apk --no-cache add ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata wget && \
+    addgroup -S appgroup && adduser -S appuser -G appgroup
+
 WORKDIR /app
-COPY --from=builder /customer-account .
-COPY migrations/ ./migrations/
-COPY .env .
+COPY --from=builder /out/server ./server
+COPY services/customer-account/migrations/ ./migrations/
+
+RUN chown -R appuser:appgroup /app
+USER appuser
+
 EXPOSE 8081 50052
-CMD ["./customer-account"]
+
+HEALTHCHECK --interval=20s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider http://localhost:8081/health || exit 1
+
+ENTRYPOINT ["./server"]

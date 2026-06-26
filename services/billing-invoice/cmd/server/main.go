@@ -17,7 +17,10 @@ import (
 
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"time"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"net"
+	"fmt")
 
 func main() {
 	_ = godotenv.Load()
@@ -86,7 +89,31 @@ func main() {
 		logger.Warn("IDENTITY_JWKS_URL not set — using a local dev signing key; identity-tenancy tokens will NOT verify")
 	}
 	handler := delivery.NewHTTPHandler(logger, usecase)
-	server := delivery.NewHTTPServer(cfg, logger, handler, verifier)
+	
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("billing-invoice").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	server := delivery.NewHTTPServer(cfg, logger, handler, verifier, healthHandler)
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
 	relayAdapter := &outboxRelayAdapter{repo: repo, pool: pool}

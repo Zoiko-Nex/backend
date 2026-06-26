@@ -32,16 +32,14 @@ func NewServer(
 	sUC suspenseUC.Usecase,
 	verifier *JWTVerifier, // This remains as verifier implementation
 	idempotency IdempotencyStore,
-) *Server {
+	health http.Handler,) *Server {
 	h := NewHandler(logger, iUC, rUC, sUC)
 
 	mux := http.NewServeMux()
 
 	// ── Health ────────────────────────────────────────────────────────────────
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "usage-ingestion-mediation"})
-	})
-	mux.HandleFunc("GET /healthz", PingHandler(pool))
+	mux.Handle("GET /health", health)
+	mux.Handle("GET /healthz", health)
 
 	// ── Ingestion ──────────────────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/usage/ingest", h.Ingest)

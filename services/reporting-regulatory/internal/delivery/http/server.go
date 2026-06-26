@@ -16,7 +16,7 @@ type HTTPServer struct {
 	cfg    config.Config
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idempotency IdempotencyStore) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idempotency IdempotencyStore, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ── Regulatory Export routes ───────────────────────────────────────────────
@@ -35,7 +35,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health", "/healthz":
-			writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "reporting-regulatory"})
+			health.ServeHTTP(w, r)
 			return
 		case "/v1/dev/token":
 			// Dev-only: mint a signed JWT for smoke testing (unavailable in JWKS federation mode).

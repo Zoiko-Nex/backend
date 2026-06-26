@@ -25,6 +25,11 @@ type Config struct {
 	RedisPassword string
 	RedisDB       int
 
+	// Kafka / outbox relay
+	KafkaBrokers       []string
+	OutboxPollInterval time.Duration
+	OutboxBatchSize    int
+
 	// Server behaviour
 	GracefulShutdownTimeout time.Duration
 
@@ -34,6 +39,12 @@ type Config struct {
 
 // Load reads Config from environment variables, applying defaults where needed.
 func Load() Config {
+	brokersVal := os.Getenv("KAFKA_BROKERS")
+	var brokers []string
+	if brokersVal != "" {
+		brokers = strings.Split(brokersVal, ",")
+	}
+
 	return Config{
 		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50051"),
 		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8080"),
@@ -42,6 +53,9 @@ func Load() Config {
 		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
 		RedisDB:                 0,
+		KafkaBrokers:            brokers,
+		OutboxPollInterval:      5 * time.Second,
+		OutboxBatchSize:         100,
 		GracefulShutdownTimeout: 15 * time.Second,
 		PolicyHMACKey:           envOrDefault("POLICY_HMAC_KEY", "change-me-in-production"),
 	}

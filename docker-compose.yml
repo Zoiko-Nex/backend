@@ -92,8 +92,8 @@ services:
   # ── Identity & Tenancy Service ────────────────────────────────────────────────
   identity-tenancy:
     build:
-      context: ./services/identity-tenancy
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/identity-tenancy/Dockerfile
       # Pass build-time Go cache for faster rebuilds
       cache_from:
         - type=local,src=/tmp/.buildx-cache
@@ -107,6 +107,7 @@ services:
       HTTP_ADDR:       ${HTTP_ADDR:-:8080}
       GRPC_ADDR:       ${GRPC_ADDR:-:50051}
       POLICY_HMAC_KEY: ${POLICY_HMAC_KEY:-change-me-use-a-long-random-secret-here}
+      KAFKA_BROKERS:   kafka:29092
     ports:
       - "8080:8080"   # HTTP REST Gateway
       - "50051:50051" # gRPC
@@ -117,6 +118,8 @@ services:
         condition: service_healthy
       identity-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
       interval: 20s
@@ -146,8 +149,8 @@ services:
 
   partner-settlement:
     build:
-      context: ./services/partner-settlement
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/partner-settlement/Dockerfile
       cache_from:
         - type=local,src=/tmp/.buildx-cache
     image: zoikonex/partner-settlement:local
@@ -198,8 +201,8 @@ services:
   # ── Fraud & Risk Service ──────────────────────────────────────────────────────
   fraud-risk:
     build:
-      context: ./services/fraud-risk
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/fraud-risk/Dockerfile
     image: zoikonex/fraud-risk:local
     container_name: zoikonex-fraud-risk
     restart: unless-stopped
@@ -210,6 +213,7 @@ services:
       HTTP_ADDR:           :8090
       GRPC_ADDR:           :50061
       IDENTITY_JWKS_URL:   http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:       kafka:29092
     ports:
       - "8090:8090"
       - "50061:50061"
@@ -218,6 +222,8 @@ services:
         condition: service_healthy
       fraud-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8090/health || exit 1"]
       interval: 20s
@@ -256,6 +262,7 @@ services:
       POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:       :8085
       GRPC_ADDR:       :50057
+      KAFKA_BROKERS:   kafka:29092
     ports:
       - "8085:8085"
       - "50057:50057"
@@ -264,6 +271,8 @@ services:
         condition: service_healthy
       rating-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8085/health || exit 1"]
       interval: 20s
@@ -303,6 +312,7 @@ services:
       HTTP_ADDR:         :8092
       GRPC_ADDR:         :50058
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
     ports:
       - "8092:8092"
       - "50058:50058"
@@ -311,6 +321,8 @@ services:
         condition: service_healthy
       billing-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8092/health || exit 1"]
       interval: 20s
@@ -340,8 +352,8 @@ services:
   # ── Finance Fabric & Ledger Service ──────────────────────────────────────────
   finance-fabric-ledger:
     build:
-      context: ./services/finance-fabric-ledger
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/finance-fabric-ledger/Dockerfile
     image: zoikonex/finance-fabric-ledger:local
     container_name: zoikonex-finance-fabric-ledger
     restart: unless-stopped
@@ -349,6 +361,7 @@ services:
       POSTGRES_DSN:  ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:     :8084
       GRPC_ADDR:     :50055
+      KAFKA_BROKERS: kafka:29092
     ports:
       - "8084:8084"
       - "50055:50055"
@@ -357,6 +370,8 @@ services:
         condition: service_healthy
       finance-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8084/health || exit 1"]
       interval: 20s
@@ -386,8 +401,8 @@ services:
   # ── Dunning Collections & Disputes Service ────────────────────────────────────
   dunning-collections-disputes:
     build:
-      context: ./services/dunning-collections-disputes
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/dunning-collections-disputes/Dockerfile
     image: zoikonex/dunning-collections-disputes:local
     container_name: zoikonex-dunning-collections-disputes
     restart: unless-stopped
@@ -434,8 +449,8 @@ services:
   # ── Tax & Jurisdiction Service ─────────────────────────────────────────────────
   tax-jurisdiction:
     build:
-      context: ./services/tax-jurisdiction
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/tax-jurisdiction/Dockerfile
     image: zoikonex/tax-jurisdiction:local
     container_name: zoikonex-tax-jurisdiction
     restart: unless-stopped
@@ -444,6 +459,7 @@ services:
       HTTP_ADDR:         :8089
       GRPC_ADDR:         :50065
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
     ports:
       - "8089:8089"
       - "50065:50065"
@@ -452,6 +468,8 @@ services:
         condition: service_healthy
       tax-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8089/health || exit 1"]
       interval: 20s
@@ -481,8 +499,8 @@ services:
   # ── Payments Service ───────────────────────────────────────────────────────────
   payments:
     build:
-      context: ./services/payments
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/payments/Dockerfile
     image: zoikonex/payments:local
     container_name: zoikonex-payments
     restart: unless-stopped
@@ -492,6 +510,7 @@ services:
       GRPC_ADDR:             :50066
       IDENTITY_JWKS_URL:     http://identity-tenancy:8080/oauth/v1/jwks
       WEBHOOK_SIGNING_SECRET: ${PAYMENTS_WEBHOOK_SIGNING_SECRET:-}
+      KAFKA_BROKERS:         kafka:29092
     ports:
       - "8096:8096"
       - "50066:50066"
@@ -500,6 +519,8 @@ services:
         condition: service_healthy
       payments-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8096/health || exit 1"]
       interval: 20s
@@ -529,8 +550,8 @@ services:
   # ── Usage Ingestion & Mediation Service ──────────────────────────────────────
   usage-ingestion-mediation:
     build:
-      context: ./services/usage-ingestion-mediation
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/usage-ingestion-mediation/Dockerfile
     image: zoikonex/usage-ingestion-mediation:local
     container_name: zoikonex-usage-ingestion-mediation
     restart: unless-stopped
@@ -578,8 +599,8 @@ services:
   # ── Integration Ecosystem Service ────────────────────────────────────────────
   integration-ecosystem:
     build:
-      context: ./services/integration-ecosystem
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/integration-ecosystem/Dockerfile
     image: zoikonex/integration-ecosystem:local
     container_name: zoikonex-integration-ecosystem
     restart: unless-stopped
@@ -628,8 +649,8 @@ services:
   # ── Reporting & Regulatory Service ──────────────────────────────────────────
   reporting-regulatory:
     build:
-      context: ./services/reporting-regulatory
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/reporting-regulatory/Dockerfile
     image: zoikonex/reporting-regulatory:local
     container_name: zoikonex-reporting-regulatory
     restart: unless-stopped
@@ -677,8 +698,8 @@ services:
   # ── Customer Lifecycle & KYC Service ──────────────────────────────────────────
   custmr-lfc-kyc:
     build:
-      context: ./services/custmr-lfc-kyc
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/custmr-lfc-kyc/Dockerfile
     image: zoikonex/custmr-lfc-kyc:local
     container_name: zoikonex-custmr-lfc-kyc
     restart: unless-stopped
@@ -687,6 +708,7 @@ services:
       HTTP_ADDR:         :8091
       GRPC_ADDR:         :50059
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
     ports:
       - "8091:8091"   # HTTP REST Gateway
       - "50059:50059" # gRPC
@@ -695,6 +717,8 @@ services:
         condition: service_healthy
       kyc-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8091/health || exit 1"]
       interval: 20s
@@ -771,8 +795,8 @@ services:
   # ── Customer & Account Service ───────────────────────────────────────────────
   customer-account:
     build:
-      context: ./services/customer-account
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/customer-account/Dockerfile
     image: zoikonex/customer-account:local
     container_name: zoikonex-customer-account
     restart: unless-stopped
@@ -781,6 +805,7 @@ services:
       HTTP_ADDR:         :8081
       GRPC_ADDR:         :50052
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
     ports:
       - "8081:8081"   # HTTP REST Gateway
       - "50052:50052" # gRPC
@@ -789,6 +814,8 @@ services:
         condition: service_healthy
       customer-account-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/health || exit 1"]
       interval: 20s
@@ -818,8 +845,8 @@ services:
   # ── Product Catalogue & Commercial Service ───────────────────────────────────
   product-catalogue-commercial:
     build:
-      context: ./services/product-catalogue-commercial
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/product-catalogue-commercial/Dockerfile
     image: zoikonex/product-catalogue-commercial:local
     container_name: zoikonex-product-catalogue-commercial
     restart: unless-stopped
@@ -828,6 +855,7 @@ services:
       HTTP_ADDR:         :8082
       GRPC_ADDR:         :50053
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
     ports:
       - "8082:8082"   # HTTP REST Gateway
       - "50053:50053" # gRPC
@@ -836,6 +864,8 @@ services:
         condition: service_healthy
       catalogue-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8082/health || exit 1"]
       interval: 20s
@@ -868,8 +898,8 @@ services:
   # service still serves HTTP/gRPC and logs a warning.
   order-management-provisioning:
     build:
-      context: ./services/order-management-provisioning
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/order-management-provisioning/Dockerfile
     image: zoikonex/order-management-provisioning:local
     container_name: zoikonex-order-management-provisioning
     restart: unless-stopped
@@ -880,6 +910,7 @@ services:
       IDENTITY_JWKS_URL:  http://identity-tenancy:8080/oauth/v1/jwks
       TEMPORAL_HOSTPORT:  temporal:7233
       TEMPORAL_TASK_QUEUE: ORDER_TASK_QUEUE
+      KAFKA_BROKERS:      kafka:29092
     ports:
       - "8083:8083"   # HTTP REST Gateway
       - "50054:50054" # gRPC
@@ -890,6 +921,8 @@ services:
         condition: service_completed_successfully
       temporal:
         condition: service_started
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8083/health || exit 1"]
       interval: 20s
@@ -919,8 +952,8 @@ services:
   # ── Revenue Assurance Service ────────────────────────────────────────────────
   revenue-assurance:
     build:
-      context: ./services/revenue-assurance
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/revenue-assurance/Dockerfile
     image: zoikonex/revenue-assurance:local
     container_name: zoikonex-revenue-assurance
     restart: unless-stopped
@@ -928,6 +961,7 @@ services:
       POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:    :8087
       GRPC_ADDR:    :50062
+      KAFKA_BROKERS: kafka:29092
     ports:
       - "8087:8087"   # HTTP REST Gateway
       - "50062:50062" # gRPC
@@ -936,6 +970,8 @@ services:
         condition: service_healthy
       assurance-migrate:
         condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8087/health || exit 1"]
       interval: 20s

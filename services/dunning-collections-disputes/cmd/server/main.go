@@ -21,7 +21,10 @@ import (
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/dunning-collections-disputes/internal/domain/outbox"
 
-	"github.com/zoiko/zoikonex/packages/platform/telemetry")
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"net"
+	"fmt")
 
 func main() {
 	// Initialize OpenTelemetry (ZN-ADR-012)
@@ -81,7 +84,31 @@ func main() {
 		logger.Warn("IDENTITY_JWKS_URL not set – running in dev JWT mode; identity-tenancy tokens will NOT verify")
 	}
 
-	srv := deliveryHTTP.NewServer(cfg.HTTPAddr, logger, verifier, cfg.AllowedOrigins, dunningUsecase, disputeUsecase, evidenceUsecase)
+	
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("dunning-collections-disputes").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	srv := deliveryHTTP.NewServer(cfg.HTTPAddr, logger, verifier, cfg.AllowedOrigins, dunningUsecase, disputeUsecase, evidenceUsecase, healthHandler)
 
 	// ─── Outbox Relay ──────────────────────────────────────────────────────────
 	// Drains committed PENDING events written in the same DB transaction as each
