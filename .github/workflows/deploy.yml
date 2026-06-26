@@ -1,0 +1,123 @@
+name: CD - Build, Push, Deploy
+
+# Chains off "ZoikoNex Architecture Enforcement", which already runs the real
+# CI gate (ADR checks, Go build/vet/test, migration lint) on every push to
+# main. This workflow only starts AFTER that one succeeds — it does not
+# re-run those checks itself, and it does NOT trigger independently on push,
+# so there's no risk of building/deploying code that hasn't passed the gate.
+on:
+  workflow_run:
+    workflows: ["ZoikoNex Architecture Enforcement"]
+    types: [completed]
+    branches: [main]
+
+env:
+  DOCKERHUB_NAMESPACE: zoikonex   # change if your Docker Hub org/user differs
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Build + push all 18 service images — only if the upstream CI gate passed
+  # ─────────────────────────────────────────────────────────────────────────
+  build-and-push:
+    name: Build & push images
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service:
+          - billing-invoice
+          - custmr-lfc-kyc
+          - customer-account
+          - dunning-collections-disputes
+          - evidence-ledger
+          - finance-fabric-ledger
+          - fraud-risk
+          - identity-tenancy
+          - integration-ecosystem
+          - order-management-provisioning
+          - partner-settlement
+          - payments
+          - product-catalogue-commercial
+          - rating-charging
+          - reporting-regulatory
+          - revenue-assurance
+          - tax-jurisdiction
+          - usage-ingestion-mediation
+      fail-fast: false   # one service failing to build shouldn't cancel the other 17
+
+    steps:
+      - name: Checkout the commit that was actually tested
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.service }}
+        uses: docker/build-push-action@v5
+        with:
+          # Build context is the REPO ROOT, not the service folder — this matches
+          # the fix already applied on the VM for the packages/platform shared
+          # module issue (15/18 services needed this; applying it to all 18 here
+          # is harmless and keeps every Dockerfile path consistent).
+          context: .
+          file: services/${{ matrix.service }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.service }}:latest
+            ${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.service }}:${{ github.event.workflow_run.head_sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Deploy: SSH into the VM, pull the new images, restart the stack
+  # ─────────────────────────────────────────────────────────────────────────
+  deploy:
+    name: Deploy to VM
+    needs: build-and-push
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH into VM and redeploy
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          script: |
+            set -e
+            cd ~/backend
+
+            # Pull the freshly-built images for all 18 services.
+            # .env.docker stays untouched here — it's managed manually on the VM,
+            # per the existing setup, and is NOT part of this pipeline.
+            docker compose --env-file .env.docker pull
+
+            # IMPORTANT: this deliberately restarts only the long-running app
+            # services, NOT the *-migrate one-shot containers. Auto-running
+            # migrations on every push is risky (already seen real conflicts
+            # this session — table-name mismatches, a constraint violation on
+            # seeded data, a missing schema). Migrations stay a manual,
+            # deliberate step: a person runs
+            #   docker compose --env-file .env.docker up <service>-migrate
+            # and checks the exit code before rolling out app changes that
+            # depend on it. List every app service explicitly so a brand new
+            # service added later doesn't get silently skipped here too —
+            # update this list when services/ changes.
+            docker compose --env-file .env.docker up -d --no-deps \
+              identity-tenancy partner-settlement fraud-risk rating-charging \
+              billing-invoice finance-fabric-ledger dunning-collections-disputes \
+              tax-jurisdiction payments usage-ingestion-mediation \
+              integration-ecosystem reporting-regulatory custmr-lfc-kyc \
+              evidence-ledger customer-account product-catalogue-commercial \
+              order-management-provisioning revenue-assurance
+
+            # Quick sanity check: show final container states in the deploy log.
+            docker compose --env-file .env.docker ps
