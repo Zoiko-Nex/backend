@@ -25,7 +25,7 @@ func Load() Config {
 	_ = godotenv.Load()
 	// Accept POSTGRES_DSN or DATABASE_URL for backward compatibility with
 	// existing docker-compose configuration which uses DATABASE_URL.
-	dsn := envOrDefault("POSTGRES_DSN", envOrDefault("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"))
+	dsn := envOrDefault("POSTGRES_DSN", envOrDefault("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=require"))
 
 	brokersVal := os.Getenv("KAFKA_BROKERS")
 	var brokers []string

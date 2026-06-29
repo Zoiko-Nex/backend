@@ -30,7 +30,7 @@ func Load() Config {
 		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50068"),
 		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8098"),
 		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:    envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
+		PostgresDSN:    envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=require"),
 		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint. Empty = dev fallback.
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
 		KafkaBrokers:            brokers,

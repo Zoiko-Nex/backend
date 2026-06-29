@@ -13,15 +13,18 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
 var (
-	ErrTokenExpired  = errors.New("token is expired")
-	ErrTokenInvalid  = errors.New("token is invalid")
-	ErrNoKey         = errors.New("no key found for kid")
+	ErrTokenExpired = errors.New("token is expired")
+	ErrTokenInvalid = errors.New("token is invalid")
+	ErrInvalidAlg   = errors.New("unsupported token algorithm (only RS256 allowed)")
+	ErrNoKey        = errors.New("no key found for kid")
+	ErrJWKSRequired = errors.New("IDENTITY_JWKS_URL is required (set ALLOW_DEV_JWT=true for local dev only)")
 )
 
 // JWTClaims are the standard ZoikoNex JWT claims.
@@ -54,6 +57,11 @@ const devKID = "zoikonex-evidence-dev-key"
 func NewJWTVerifier(jwksURL string) (*JWTVerifier, error) {
 	v := &JWTVerifier{jwksURL: jwksURL, cachedKeys: make(map[string]*rsa.PublicKey)}
 	if jwksURL == "" {
+		// Fail CLOSED: without a JWKS endpoint the verifier would self-mint and
+		// self-trust tokens (auth bypass). Require explicit opt-in for local dev.
+		if os.Getenv("ALLOW_DEV_JWT") != "true" {
+			return nil, ErrJWKSRequired
+		}
 		priv, err := rsa.GenerateKey(rand.Reader, 2048)
 		if err != nil {
 			return nil, fmt.Errorf("generate dev RSA key: %w", err)
@@ -82,6 +90,9 @@ func (v *JWTVerifier) VerifyToken(tokenStr string) (*JWTClaims, error) {
 	}
 	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return nil, ErrTokenInvalid
+	}
+	if header.Alg != "RS256" {
+		return nil, ErrInvalidAlg
 	}
 
 	claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])

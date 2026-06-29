@@ -49,7 +49,7 @@ func Load() Config {
 		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50051"),
 		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8080"),
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
+		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=require"),
 		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
 		RedisDB:                 0,

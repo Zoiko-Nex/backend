@@ -23,7 +23,7 @@ func Load() Config {
 		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50057"),
 		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8085"),
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable"),
+		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=require"),
 		GracefulShutdownTimeout: 15 * time.Second,
 		KafkaBrokers:            strings.Split(envOrDefault("KAFKA_BROKERS", ""), ","),
 		OutboxPollInterval:      durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),

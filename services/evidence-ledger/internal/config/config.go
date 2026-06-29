@@ -32,7 +32,7 @@ func Load() Config {
 		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50056"),
 		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8093"),
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable"),
+		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=require"),
 		EvidenceSigningKeyPath:  os.Getenv("EVIDENCE_SIGNING_KEY_PATH"),
 		IdentityJWKSURL:         os.Getenv("IDENTITY_JWKS_URL"),
 		KafkaBrokers:            brokers,

@@ -29,7 +29,7 @@ func Load() Config {
 		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50052"),
 		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8081"),
 		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:    envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
+		PostgresDSN:    envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=require"),
 		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
 		// service can verify the RS256 JWTs that identity-tenancy issues. Empty =
 		// dev fallback (self-generated key; identity tokens will not verify).
