@@ -69,14 +69,30 @@ type JWTManager struct {
 // replicas — otherwise every restart mints a new key under the same `kid`,
 // and downstream services that cached the JWKS by `kid` reject all freshly
 // minted tokens with "invalid signature" until they too restart (the JWKS
-// staleness failure mode). To guarantee stability the key is loaded from the
-// `JWT_SIGNING_KEY_PEM` env var (PEM-encoded PKCS#1 or PKCS#8 RSA private key).
+// staleness failure mode). To guarantee stability the key is loaded from, in
+// order of precedence:
+//   - JWT_SIGNING_KEY_FILE — path to a mounted PEM file (preferred: lets the
+//     key be delivered as a Docker/K8s secret, never committed or env-inlined);
+//   - JWT_SIGNING_KEY_PEM  — the PEM content inline in an env var.
+// Both accept PKCS#1 ("RSA PRIVATE KEY") or PKCS#8 ("PRIVATE KEY") blocks.
 //
-// If the env var is empty we fall back to generating an ephemeral key — fine
-// for a single-instance local/dev run, NOT for production. The key id is
-// derived deterministically from the public key so a given key always
-// publishes under the same `kid`.
+// If neither is set we fall back to generating an ephemeral key — fine for a
+// single-instance local/dev run, NOT for production. The key id is derived
+// deterministically from the public key so a given key always publishes under
+// the same `kid`.
 func NewJWTManager() (*JWTManager, error) {
+	if path := strings.TrimSpace(os.Getenv("JWT_SIGNING_KEY_FILE")); path != "" {
+		pemBytes, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read JWT_SIGNING_KEY_FILE %q: %w", path, err)
+		}
+		priv, err := parseRSAPrivateKeyPEM(string(pemBytes))
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse JWT_SIGNING_KEY_FILE %q: %w", path, err)
+		}
+		slog.Info("JWT signing key loaded from JWT_SIGNING_KEY_FILE (stable across restarts)", slog.String("path", path))
+		return &JWTManager{privateKey: priv, kid: kidForKey(&priv.PublicKey)}, nil
+	}
 	if pemStr := os.Getenv("JWT_SIGNING_KEY_PEM"); strings.TrimSpace(pemStr) != "" {
 		priv, err := parseRSAPrivateKeyPEM(pemStr)
 		if err != nil {
