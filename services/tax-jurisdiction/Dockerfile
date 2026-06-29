@@ -1,14 +1,16 @@
 # ─── Stage 1: Builder ────────────────────────────────────────────────────────
-FROM golang:1.24-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates
 
 WORKDIR /build
 
-COPY go.mod go.sum ./
+COPY packages/platform/ packages/platform/
+COPY services/tax-jurisdiction/go.mod services/tax-jurisdiction/go.sum services/tax-jurisdiction/
+WORKDIR /build/services/tax-jurisdiction
 RUN go mod download && go mod verify
 
-COPY . .
+COPY services/tax-jurisdiction/ .
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build \
@@ -25,7 +27,7 @@ RUN apk add --no-cache ca-certificates tzdata && \
 WORKDIR /app
 
 COPY --from=builder /out/server ./server
-COPY migrations/ ./migrations/
+COPY services/tax-jurisdiction/migrations/ ./migrations/
 
 RUN chown -R appuser:appgroup /app
 

@@ -81,7 +81,7 @@ services:
       - ./services/identity-tenancy/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=identity_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -92,8 +92,8 @@ services:
   # ── Identity & Tenancy Service ────────────────────────────────────────────────
   identity-tenancy:
     build:
-      context: ./services/identity-tenancy
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/identity-tenancy/Dockerfile
       # Pass build-time Go cache for faster rebuilds
       cache_from:
         - type=local,src=/tmp/.buildx-cache
@@ -101,10 +101,11 @@ services:
     container_name: zoikonex-identity-tenancy
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       REDIS_ADDR:      ${REDIS_ADDR:-redis:6379}
       REDIS_PASSWORD:  ${REDIS_PASSWORD:-}
       HTTP_ADDR:       ${HTTP_ADDR:-:8080}
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:       ${GRPC_ADDR:-:50051}
       POLICY_HMAC_KEY: ${POLICY_HMAC_KEY:-change-me-use-a-long-random-secret-here}
     ports:
@@ -136,7 +137,7 @@ services:
       - ./services/partner-settlement/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=${PARTNER_SETTLEMENT_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "-database=${PARTNER_SETTLEMENT_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}&x-migrations-table=settlement_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -146,8 +147,8 @@ services:
 
   partner-settlement:
     build:
-      context: ./services/partner-settlement
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/partner-settlement/Dockerfile
       cache_from:
         - type=local,src=/tmp/.buildx-cache
     image: zoikonex/partner-settlement:local
@@ -155,8 +156,9 @@ services:
     restart: unless-stopped
     profiles: ["full"]
     environment:
-      POSTGRES_DSN:            ${PARTNER_SETTLEMENT_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:            ${PARTNER_SETTLEMENT_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:               ${PARTNER_SETTLEMENT_HTTP_ADDR:-:8086}
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:               ${PARTNER_SETTLEMENT_GRPC_ADDR:-:50063}
       KAFKA_BROKERS:           ${KAFKA_BROKERS:-kafka:29092}
       EVIDENCE_LEDGER_URL:     ${EVIDENCE_LEDGER_URL:-http://evidence-ledger:8093}
@@ -187,7 +189,7 @@ services:
       - ./services/fraud-risk/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=fraud_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -198,16 +200,17 @@ services:
   # ── Fraud & Risk Service ──────────────────────────────────────────────────────
   fraud-risk:
     build:
-      context: ./services/fraud-risk
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/fraud-risk/Dockerfile
     image: zoikonex/fraud-risk:local
     container_name: zoikonex-fraud-risk
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:        ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:        ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       REDIS_ADDR:          redis:6379
       REDIS_PASSWORD:      ""
       HTTP_ADDR:           :8090
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:           :50061
       IDENTITY_JWKS_URL:   http://identity-tenancy:8080/oauth/v1/jwks
     ports:
@@ -236,7 +239,7 @@ services:
       - ./services/rating-charging/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}"
+      - "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=rating_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -253,8 +256,9 @@ services:
     container_name: zoikonex-rating-charging
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:       :8085
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:       :50057
     ports:
       - "8085:8085"
@@ -282,7 +286,7 @@ services:
       - ./services/billing-invoice/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=billing_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=billing_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -299,8 +303,9 @@ services:
     container_name: zoikonex-billing-invoice
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:         :8092
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:         :50058
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
@@ -329,7 +334,7 @@ services:
       - ./services/finance-fabric-ledger/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=finance_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=finance_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -340,14 +345,15 @@ services:
   # ── Finance Fabric & Ledger Service ──────────────────────────────────────────
   finance-fabric-ledger:
     build:
-      context: ./services/finance-fabric-ledger
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/finance-fabric-ledger/Dockerfile
     image: zoikonex/finance-fabric-ledger:local
     container_name: zoikonex-finance-fabric-ledger
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:  ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:  ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:     :8084
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:     :50055
     ports:
       - "8084:8084"
@@ -375,7 +381,7 @@ services:
       - ./services/dunning-collections-disputes/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=dunning_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=dunning_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -386,14 +392,15 @@ services:
   # ── Dunning Collections & Disputes Service ────────────────────────────────────
   dunning-collections-disputes:
     build:
-      context: ./services/dunning-collections-disputes
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/dunning-collections-disputes/Dockerfile
     image: zoikonex/dunning-collections-disputes:local
     container_name: zoikonex-dunning-collections-disputes
     restart: unless-stopped
     environment:
-      DATABASE_URL: "postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable"
+      DATABASE_URL: "postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable"
       HTTP_ADDR:    :8095
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       KAFKA_BROKERS: kafka:29092
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
@@ -423,7 +430,7 @@ services:
       - ./services/tax-jurisdiction/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=tax_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=tax_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -434,14 +441,15 @@ services:
   # ── Tax & Jurisdiction Service ─────────────────────────────────────────────────
   tax-jurisdiction:
     build:
-      context: ./services/tax-jurisdiction
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/tax-jurisdiction/Dockerfile
     image: zoikonex/tax-jurisdiction:local
     container_name: zoikonex-tax-jurisdiction
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:         :8089
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:         :50065
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
@@ -470,7 +478,7 @@ services:
       - ./services/payments/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=payments_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=payments_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -481,14 +489,15 @@ services:
   # ── Payments Service ───────────────────────────────────────────────────────────
   payments:
     build:
-      context: ./services/payments
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/payments/Dockerfile
     image: zoikonex/payments:local
     container_name: zoikonex-payments
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:          ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:          ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:             :8096
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:             :50066
       IDENTITY_JWKS_URL:     http://identity-tenancy:8080/oauth/v1/jwks
       WEBHOOK_SIGNING_SECRET: ${PAYMENTS_WEBHOOK_SIGNING_SECRET:-}
@@ -518,7 +527,7 @@ services:
       - ./services/usage-ingestion-mediation/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=usage_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=usage_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -529,14 +538,15 @@ services:
   # ── Usage Ingestion & Mediation Service ──────────────────────────────────────
   usage-ingestion-mediation:
     build:
-      context: ./services/usage-ingestion-mediation
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/usage-ingestion-mediation/Dockerfile
     image: zoikonex/usage-ingestion-mediation:local
     container_name: zoikonex-usage-ingestion-mediation
     restart: unless-stopped
     environment:
-      DATABASE_URL: "postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable"
+      DATABASE_URL: "postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable"
       HTTP_ADDR:    :8094
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:    :50064
       KAFKA_BROKERS: kafka:29092
     ports:
@@ -567,7 +577,7 @@ services:
       - ./services/integration-ecosystem/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=integration_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=integration_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -578,14 +588,15 @@ services:
   # ── Integration Ecosystem Service ────────────────────────────────────────────
   integration-ecosystem:
     build:
-      context: ./services/integration-ecosystem
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/integration-ecosystem/Dockerfile
     image: zoikonex/integration-ecosystem:local
     container_name: zoikonex-integration-ecosystem
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:         :8097
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:         :50067
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
@@ -617,7 +628,7 @@ services:
       - ./services/reporting-regulatory/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=reporting_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=reporting_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -628,14 +639,15 @@ services:
   # ── Reporting & Regulatory Service ──────────────────────────────────────────
   reporting-regulatory:
     build:
-      context: ./services/reporting-regulatory
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/reporting-regulatory/Dockerfile
     image: zoikonex/reporting-regulatory:local
     container_name: zoikonex-reporting-regulatory
     restart: unless-stopped
     environment:
-      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:    :8098
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:    :50068
       KAFKA_BROKERS: kafka:29092
     ports:
@@ -666,7 +678,7 @@ services:
       - ./services/custmr-lfc-kyc/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=kyc_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=kyc_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -677,14 +689,15 @@ services:
   # ── Customer Lifecycle & KYC Service ──────────────────────────────────────────
   custmr-lfc-kyc:
     build:
-      context: ./services/custmr-lfc-kyc
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/custmr-lfc-kyc/Dockerfile
     image: zoikonex/custmr-lfc-kyc:local
     container_name: zoikonex-custmr-lfc-kyc
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:         :8091
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:         :50059
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
@@ -713,7 +726,7 @@ services:
       - ./services/evidence-ledger/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=evidence_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=evidence_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -730,8 +743,9 @@ services:
     container_name: zoikonex-evidence-ledger
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:    ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:       :8093
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:       :50056
       SIGNING_HMAC_KEY: ${SIGNING_HMAC_KEY:-dev-evidence-key-change-me-to-something-long}
     ports:
@@ -760,7 +774,7 @@ services:
       - ./services/customer-account/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=customer_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=customer_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -771,14 +785,15 @@ services:
   # ── Customer & Account Service ───────────────────────────────────────────────
   customer-account:
     build:
-      context: ./services/customer-account
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/customer-account/Dockerfile
     image: zoikonex/customer-account:local
     container_name: zoikonex-customer-account
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:         :8081
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:         :50052
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
@@ -807,7 +822,7 @@ services:
       - ./services/product-catalogue-commercial/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=catalogue_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=catalogue_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -818,14 +833,15 @@ services:
   # ── Product Catalogue & Commercial Service ───────────────────────────────────
   product-catalogue-commercial:
     build:
-      context: ./services/product-catalogue-commercial
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/product-catalogue-commercial/Dockerfile
     image: zoikonex/product-catalogue-commercial:local
     container_name: zoikonex-product-catalogue-commercial
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:      ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:         :8082
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:         :50053
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
     ports:
@@ -854,7 +870,7 @@ services:
       - ./services/order-management-provisioning/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=ordering_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=ordering_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -868,14 +884,15 @@ services:
   # service still serves HTTP/gRPC and logs a warning.
   order-management-provisioning:
     build:
-      context: ./services/order-management-provisioning
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/order-management-provisioning/Dockerfile
     image: zoikonex/order-management-provisioning:local
     container_name: zoikonex-order-management-provisioning
     restart: unless-stopped
     environment:
-      POSTGRES_DSN:       ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN:       ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:          :8083
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:          :50054
       IDENTITY_JWKS_URL:  http://identity-tenancy:8080/oauth/v1/jwks
       TEMPORAL_HOSTPORT:  temporal:7233
@@ -908,7 +925,7 @@ services:
       - ./services/revenue-assurance/migrations:/migrations:ro
     command:
       - "-path=/migrations"
-      - "-database=postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=assurance_schema_migrations"
+      - "-database=postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable&x-migrations-table=assurance_schema_migrations"
       - "up"
     depends_on:
       postgres:
@@ -919,14 +936,15 @@ services:
   # ── Revenue Assurance Service ────────────────────────────────────────────────
   revenue-assurance:
     build:
-      context: ./services/revenue-assurance
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/revenue-assurance/Dockerfile
     image: zoikonex/revenue-assurance:local
     container_name: zoikonex-revenue-assurance
     restart: unless-stopped
     environment:
-      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:zoikonex_dev_secret@postgres:5432/zoikonex?sslmode=disable}
+      POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/zoikonex?sslmode=disable}
       HTTP_ADDR:    :8087
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
       GRPC_ADDR:    :50062
     ports:
       - "8087:8087"   # HTTP REST Gateway
@@ -1019,7 +1037,7 @@ services:
     ports:
       - "7233:7233"
     environment:
-      - DB=postgresql
+      - DB=postgres12
       - DB_PORT=5432
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PWD=${POSTGRES_PASSWORD:-zoikonex_dev_secret}

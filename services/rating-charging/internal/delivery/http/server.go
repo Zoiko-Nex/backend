@@ -76,6 +76,10 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 
 func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		tenantID := r.Header.Get("X-Tenant-ID")
 		if tenantID == "" {
 			tenantID = r.Header.Get("x-tenant-id")

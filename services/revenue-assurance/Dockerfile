@@ -1,7 +1,7 @@
 # ─── Stage 1: Builder ────────────────────────────────────────────────────────
 # NOTE: go.mod specifies go 1.25.0 — update the tag below once golang:1.25-alpine
 #       is available on Docker Hub. golang:1.24-alpine is the closest stable tag.
-FROM golang:1.24-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 # Install build essentials (git for VCS stamping, ca-certificates for TLS deps)
 RUN apk add --no-cache git ca-certificates
@@ -9,11 +9,13 @@ RUN apk add --no-cache git ca-certificates
 WORKDIR /build
 
 # Download dependencies first so this layer is cached unless go.mod/go.sum change
-COPY go.mod go.sum ./
+COPY packages/platform/ packages/platform/
+COPY services/revenue-assurance/go.mod services/revenue-assurance/go.sum services/revenue-assurance/
+WORKDIR /build/services/revenue-assurance
 RUN go mod download && go mod verify
 
 # Copy the rest of the source
-COPY . .
+COPY services/revenue-assurance/ .
 
 # Build a statically-linked, stripped binary
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
@@ -36,7 +38,7 @@ WORKDIR /app
 COPY --from=builder /out/server ./server
 
 # Copy SQL migrations so the service image is self-contained
-COPY migrations/ ./migrations/
+COPY services/revenue-assurance/migrations/ ./migrations/
 
 # Ensure the binary is owned by the non-root user
 RUN chown -R appuser:appgroup /app

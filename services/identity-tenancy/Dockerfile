@@ -7,11 +7,13 @@ RUN apk add --no-cache git ca-certificates
 WORKDIR /build
 
 # Download dependencies first so this layer is cached unless go.mod/go.sum change
-COPY go.mod go.sum ./
+COPY packages/platform/ packages/platform/
+COPY services/identity-tenancy/go.mod services/identity-tenancy/go.sum services/identity-tenancy/
+WORKDIR /build/services/identity-tenancy
 RUN go mod download && go mod verify
 
 # Copy the rest of the source
-COPY . .
+COPY services/identity-tenancy/ .
 
 # Build a statically-linked, stripped binary
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH \
@@ -34,7 +36,7 @@ WORKDIR /app
 COPY --from=builder /out/server ./server
 
 # Copy SQL migrations so the service image is self-contained
-COPY migrations/ ./migrations/
+COPY services/identity-tenancy/migrations/ ./migrations/
 
 # Ensure the binary is owned by the non-root user
 RUN chown -R appuser:appgroup /app

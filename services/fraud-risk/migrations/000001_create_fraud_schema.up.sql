@@ -180,4 +180,4 @@ COMMENT ON TABLE fraud.idempotency IS
     'owner:fraud-risk | class:B | purpose:request_deduplication_per_P1-4';
 
 CREATE INDEX IF NOT EXISTS idx_idempotency_tenant ON fraud.idempotency (tenant_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_idempotency_expiry ON fraud.idempotency (expires_at) WHERE expires_at < NOW();
+CREATE INDEX IF NOT EXISTS idx_idempotency_expiry ON fraud.idempotency (expires_at);

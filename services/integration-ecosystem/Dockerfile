@@ -5,10 +5,12 @@ RUN apk add --no-cache git ca-certificates
 
 WORKDIR /build
 
-COPY go.mod go.sum ./
+COPY packages/platform/ packages/platform/
+COPY services/integration-ecosystem/go.mod services/integration-ecosystem/go.sum services/integration-ecosystem/
+WORKDIR /build/services/integration-ecosystem
 RUN go mod download && go mod verify
 
-COPY . .
+COPY services/integration-ecosystem/ .
 
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH \
     go build \
@@ -25,7 +27,7 @@ RUN apk add --no-cache ca-certificates tzdata && \
 WORKDIR /app
 
 COPY --from=builder /out/server ./server
-COPY migrations/ ./migrations/
+COPY services/integration-ecosystem/migrations/ ./migrations/
 
 RUN chown -R appuser:appgroup /app
 
