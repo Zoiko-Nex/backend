@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -36,21 +37,33 @@ type Config struct {
 // Load reads Config from environment variables, applying defaults where needed.
 func Load() Config {
 	return Config{
-		GRPCAddr:               envOrDefault("GRPC_ADDR", ":50066"),
-		HTTPAddr:               envOrDefault("HTTP_ADDR", ":8096"),
-		AllowedOrigins:         strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:            envOrDefault("POSTGRES_DSN", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"),
-		IdentityJWKSURL:        envOrDefault("IDENTITY_JWKS_URL", ""),
-		RedisAddr:              envOrDefault("REDIS_ADDR", "localhost:6379"),
-		RedisPassword:          envOrDefault("REDIS_PASSWORD", ""),
-		RedisDB:                0,
-		EvidenceLedgerGRPCAddr: envOrDefault("EVIDENCE_LEDGER_GRPC_ADDR", "localhost:50056"),
-		WebhookSigningSecret:   envOrDefault("WEBHOOK_SIGNING_SECRET", ""),
-		KafkaBrokers:           splitAndTrim(envOrDefault("KAFKA_BROKERS", "")),
-		OutboxPollInterval:     durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
-		OutboxBatchSize:        intOrDefault("OUTBOX_BATCH_SIZE", 100),
+		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50066"),
+		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8096"),
+		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
+		// No insecure default: POSTGRES_DSN must be supplied explicitly so a
+		// missing value fails fast at boot instead of silently downgrading to a
+		// plaintext (sslmode=disable) localhost connection. Validate() enforces it.
+		PostgresDSN:             os.Getenv("POSTGRES_DSN"),
+		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
+		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
+		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
+		RedisDB:                 0,
+		EvidenceLedgerGRPCAddr:  envOrDefault("EVIDENCE_LEDGER_GRPC_ADDR", "localhost:50056"),
+		WebhookSigningSecret:    envOrDefault("WEBHOOK_SIGNING_SECRET", ""),
+		KafkaBrokers:            splitAndTrim(envOrDefault("KAFKA_BROKERS", "")),
+		OutboxPollInterval:      durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
+		OutboxBatchSize:         intOrDefault("OUTBOX_BATCH_SIZE", 100),
 		GracefulShutdownTimeout: 15 * time.Second,
 	}
+}
+
+// Validate enforces the fail-fast invariants that must hold before the service
+// accepts traffic. Returns the first violation found.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.PostgresDSN) == "" {
+		return errors.New("POSTGRES_DSN is required (no insecure default; set a DSN with sslmode=require/verify-full)")
+	}
+	return nil
 }
 
 // splitAndTrim comma-splits a value, trimming whitespace and dropping empties.

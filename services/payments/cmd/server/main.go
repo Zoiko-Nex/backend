@@ -30,9 +30,10 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -53,11 +54,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("payments")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("starting payments service",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -124,7 +128,7 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, paymentUsecase, refundUsecase, settlementUsecase, webhookUsecase, cfg.WebhookSigningSecret)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("payments").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
