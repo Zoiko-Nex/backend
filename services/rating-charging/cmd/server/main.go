@@ -98,7 +98,14 @@ func main() {
 		})
 	}
 
-	server := delivery.NewHTTPServer(cfg, logger, handler, healthHandler)
+	// ─── JWT verifier (tenant comes from the verified token, never a header) ──
+	verifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("failed to initialize JWT verifier (set IDENTITY_JWKS_URL, or ALLOW_DEV_JWT=true for local dev)", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+
+	server := delivery.NewHTTPServer(cfg, logger, handler, healthHandler, verifier)
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
 	relayAdapter := &outboxRelayAdapter{repo: repo, pool: pool}
