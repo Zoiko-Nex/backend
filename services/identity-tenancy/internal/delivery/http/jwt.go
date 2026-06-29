@@ -5,11 +5,15 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -59,17 +63,69 @@ type JWTManager struct {
 	kid        string
 }
 
+// NewJWTManager builds the RS256 signing manager.
+//
+// In production the signing key MUST be stable across restarts and across
+// replicas — otherwise every restart mints a new key under the same `kid`,
+// and downstream services that cached the JWKS by `kid` reject all freshly
+// minted tokens with "invalid signature" until they too restart (the JWKS
+// staleness failure mode). To guarantee stability the key is loaded from the
+// `JWT_SIGNING_KEY_PEM` env var (PEM-encoded PKCS#1 or PKCS#8 RSA private key).
+//
+// If the env var is empty we fall back to generating an ephemeral key — fine
+// for a single-instance local/dev run, NOT for production. The key id is
+// derived deterministically from the public key so a given key always
+// publishes under the same `kid`.
 func NewJWTManager() (*JWTManager, error) {
-	// Generate an RS256 signing key pair dynamically at startup
+	if pemStr := os.Getenv("JWT_SIGNING_KEY_PEM"); strings.TrimSpace(pemStr) != "" {
+		priv, err := parseRSAPrivateKeyPEM(pemStr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load JWT_SIGNING_KEY_PEM: %w", err)
+		}
+		slog.Info("JWT signing key loaded from JWT_SIGNING_KEY_PEM (stable across restarts)")
+		return &JWTManager{privateKey: priv, kid: kidForKey(&priv.PublicKey)}, nil
+	}
+
+	// Dev/local fallback — ephemeral key, regenerated each start.
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate RSA key: %w", err)
 	}
+	slog.Warn("JWT_SIGNING_KEY_PEM not set — using an EPHEMERAL signing key. " +
+		"Tokens break across restarts/replicas; set JWT_SIGNING_KEY_PEM in any shared/prod environment.")
+	return &JWTManager{privateKey: priv, kid: "zoikonex-default-key-id"}, nil
+}
 
-	return &JWTManager{
-		privateKey: priv,
-		kid:        "zoikonex-default-key-id",
-	}, nil
+// parseRSAPrivateKeyPEM accepts PKCS#1 ("RSA PRIVATE KEY") or PKCS#8
+// ("PRIVATE KEY") PEM blocks.
+func parseRSAPrivateKeyPEM(pemStr string) (*rsa.PrivateKey, error) {
+	block, _ := pem.Decode([]byte(pemStr))
+	if block == nil {
+		return nil, errors.New("no PEM block found")
+	}
+	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return key, nil
+	}
+	keyAny, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("not a valid PKCS#1 or PKCS#8 RSA key: %w", err)
+	}
+	rsaKey, ok := keyAny.(*rsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("PEM key is not RSA")
+	}
+	return rsaKey, nil
+}
+
+// kidForKey derives a stable, deterministic key id from the public key, so the
+// same signing key always publishes under the same `kid` in the JWKS.
+func kidForKey(pub *rsa.PublicKey) string {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return "zoikonex-default-key-id"
+	}
+	sum := sha256.Sum256(der)
+	return "zoikonex-" + base64.RawURLEncoding.EncodeToString(sum[:8])
 }
 
 // SignToken signs claims and returns standard RS256 token string.
