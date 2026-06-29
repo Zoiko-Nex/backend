@@ -60,8 +60,12 @@ func NewServer(
 	// Sequence: Security -> CorrelationID -> Gzip -> Auth -> TenantGuard -> Handler
 	var root http.Handler = middleware.PaginationGuardMiddleware(mux)
 	root = middleware.GzipMiddleware(root)
-	root = AuthMiddleware(verifier)(root) // Local verifier bound to domain-specific context
+	// Order matters: RequireTenantID reads the tenant that AuthMiddleware binds
+	// from the verified JWT, so Auth MUST run first. Middlewares execute
+	// outermost-first, and the last wrap is the outermost — so RequireTenantID
+	// is wrapped first (inner) and AuthMiddleware last (outer/runs first).
 	root = RequireTenantID(root)
+	root = AuthMiddleware(verifier)(root) // Local verifier bound to domain-specific context
 	root = middleware.CorrelationIDMiddleware(root)
 	root = middleware.SecurityHeadersMiddleware(root)
 	root = LoggingMiddleware(logger)(root)
