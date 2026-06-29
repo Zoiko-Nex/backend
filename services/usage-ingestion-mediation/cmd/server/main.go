@@ -24,8 +24,10 @@ import (
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/usage-ingestion-mediation/internal/domain/outbox"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"time"
+)
 
 func main() {
 	// Initialize OpenTelemetry (ZN-ADR-012)
@@ -50,6 +52,10 @@ func main() {
 
 	// ─── Config ──────────────────────────────────────────────────────────────
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -70,11 +76,11 @@ func main() {
 	logger.Info("postgres connected")
 
 	// ─── Repositories ────────────────────────────────────────────────────────
-	txMgr      := pgRepo.NewTxManager(pool)
+	txMgr := pgRepo.NewTxManager(pool)
 	outboxRepo := pgRepo.NewOutboxRepository(pool)
-	rawRepo    := pgRepo.NewRawRecordRepository(pool)
-	normRepo   := pgRepo.NewNormalisedRepository(pool)
-	suspRepo   := pgRepo.NewSuspenseRepository(pool)
+	rawRepo := pgRepo.NewRawRecordRepository(pool)
+	normRepo := pgRepo.NewNormalisedRepository(pool)
+	suspRepo := pgRepo.NewSuspenseRepository(pool)
 	ratingRepo := pgRepo.NewRatingRepository(pool)
 
 	// ─── Idempotency Store ───────────────────────────────────────────────────
@@ -82,8 +88,8 @@ func main() {
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	ingestUsecase := ingestionUC.New(rawRepo, normRepo, suspRepo, outboxRepo, txMgr)
-	rateUsecase   := ratingUC.New(normRepo, ratingRepo, outboxRepo, txMgr)
-	suspUsecase   := suspenseUC.New(suspRepo, txMgr)
+	rateUsecase := ratingUC.New(normRepo, ratingRepo, outboxRepo, txMgr)
+	suspUsecase := suspenseUC.New(suspRepo, txMgr)
 
 	// ─── JWT Verifier ─────────────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -93,7 +99,31 @@ func main() {
 	}
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
-	httpServer := httpDelivery.NewServer(cfg, logger, pool, ingestUsecase, rateUsecase, suspUsecase, jwtVerifier, idempotencyRepo)
+
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("usage-ingestion-mediation").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	httpServer := httpDelivery.NewServer(cfg, logger, pool, ingestUsecase, rateUsecase, suspUsecase, jwtVerifier, idempotencyRepo, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(

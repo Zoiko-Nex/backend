@@ -20,14 +20,11 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health ───────────────────────────────────────────────────────────────
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"healthy","service":"rating-charging"}`))
-	})
+	mux.Handle("GET /health", health)
 
 	// ─── Development ──────────────────────────────────────────────────────────
 	mux.HandleFunc("POST /dev/token", handler.GenerateDevToken)

@@ -14,7 +14,7 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	standard := func(h http.Handler) http.Handler {
@@ -27,11 +27,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return standard(auth(RequireScope("ledger")(RequireTenantID(h))))
 	}
 
-	mux.Handle("GET /health", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","service":"finance-fabric-ledger"}`))
-	})))
+	mux.Handle("GET /health", health)
 
 	// Journal Entries
 	mux.Handle("POST /v1/journal-entries", tenant(http.HandlerFunc(handler.PostJournalEntry)))

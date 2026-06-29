@@ -21,7 +21,7 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, jwtManager *JWTManager, health *HealthHandler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, jwtManager *JWTManager, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health (public, unauthenticated) ─────────────────────────────────────

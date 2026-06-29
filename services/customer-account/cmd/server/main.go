@@ -22,8 +22,10 @@ import (
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"time"
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -44,11 +46,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("customer-account")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -71,10 +76,10 @@ func main() {
 	// ─── Repositories ────────────────────────────────────────────────────────
 	txManager := pgstore.NewTxManager(pool)
 
-	partyRepo        := pgstore.NewPartyRepository(pool)
-	customerRepo     := pgstore.NewCustomerRepository(pool)
-	accountRepo      := pgstore.NewAccountRepository(pool)
-	outboxRepo       := pgstore.NewOutboxRepository(pool)
+	partyRepo := pgstore.NewPartyRepository(pool)
+	customerRepo := pgstore.NewCustomerRepository(pool)
+	accountRepo := pgstore.NewAccountRepository(pool)
+	outboxRepo := pgstore.NewOutboxRepository(pool)
 
 	// Secondary aggregate repos — wired for future usecase expansion
 	_ = pgstore.NewContactRepository(pool)
@@ -83,9 +88,9 @@ func main() {
 	_ = pgstore.NewPreferenceRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	partyUsecase    := partyUC.NewPartyUsecase(partyRepo, outboxRepo, txManager)
+	partyUsecase := partyUC.NewPartyUsecase(partyRepo, outboxRepo, txManager)
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager)
-	accountUsecase  := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager)
+	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -95,7 +100,31 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, partyUsecase, customerUsecase, accountUsecase)
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
+
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("customer-account").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(

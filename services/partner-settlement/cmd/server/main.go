@@ -27,8 +27,10 @@ import (
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/partner-settlement/internal/domain/settlementrun"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"time"
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -49,13 +51,16 @@ func main() {
 		}()
 	}
 
-
 	// ─── Logger ──────────────────────────────────────────────────────────────
 	logger := telemetry.SetupLogger("partner-settlement")
 	slog.SetDefault(logger)
 
 	// ─── Config ──────────────────────────────────────────────────────────────
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -107,7 +112,31 @@ func main() {
 		cfg.EvidenceLedgerURL,
 		cfg.JurisdictionPolicyURL,
 	)
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier)
+
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("partner-settlement").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(

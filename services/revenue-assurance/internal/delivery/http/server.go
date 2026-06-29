@@ -19,16 +19,11 @@ type HTTPServer struct {
 }
 
 // NewHTTPServer creates a new HTTP REST gateway server.
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health ──────────────────────────────────────────────────────────────
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{
-			"status":  "healthy",
-			"service": "revenue-assurance",
-		})
-	})
+	mux.Handle("GET /health", health)
 
 	// ─── Reconciliation Runs ─────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/reconciliation-runs", handler.StartRun)

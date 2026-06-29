@@ -53,6 +53,19 @@ func (m *pgxTxManager) WithinTransaction(ctx context.Context, fn func(ctx contex
 		}
 	}()
 
+	// Bind the tenant into the Postgres session so row-level security policies
+	// (which key on current_setting('app.current_tenant_id')) are enforced for
+	// every statement in this transaction. The `true` makes it transaction-local
+	// (reset on commit/rollback), which is required because the pool reuses
+	// connections. Inert until the app connects as a non-superuser role with
+	// FORCE ROW LEVEL SECURITY — see RLS remediation.
+	if tenantID := GetTenantID(ctx); tenantID != "" {
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.current_tenant_id', $1, true)", tenantID); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("failed to set tenant context for RLS: %w", err)
+		}
+	}
+
 	ctxWithTx := context.WithValue(ctx, txKey, tx)
 	if err := fn(ctxWithTx); err != nil {
 		if rbErr := tx.Rollback(ctx); rbErr != nil {

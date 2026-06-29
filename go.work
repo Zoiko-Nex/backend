@@ -1,4 +1,4 @@
-go 1.26.4
+go 1.25.0
 
 use (
 	./packages/platform
@@ -20,4 +20,5 @@ use (
 	./services/revenue-assurance
 	./services/tax-jurisdiction
 	./services/usage-ingestion-mediation
+	./tests/integration
 )

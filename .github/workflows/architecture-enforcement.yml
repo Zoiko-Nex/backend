@@ -152,3 +152,51 @@ jobs:
             exit 1
           fi
           echo "PASSED: All migrations follow naming convention."
+
+  # ─── Job 6: Dockerfile Lint (Standardization Check) ──────────────────────────
+  dockerfile-lint:
+    name: "Dockerfile Lint Check"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify all Dockerfiles conform to standard patterns
+        run: |
+          set -e
+          FAILED=0
+          for df in services/*/Dockerfile; do
+            if [ -f "$df" ]; then
+              echo "Linting $df..."
+              
+              # Rule 1: Must use Go 1.25 in builder stage
+              if ! grep -q "FROM golang:1.25" "$df"; then
+                echo "  [FAIL] $df: Must use golang:1.25 base image"
+                FAILED=$((FAILED+1))
+              fi
+              
+              # Rule 2: Must run as non-root user appuser
+              if ! grep -q "USER appuser" "$df"; then
+                echo "  [FAIL] $df: Must run as non-root user (USER appuser)"
+                FAILED=$((FAILED+1))
+              fi
+              
+              # Rule 3: Must define a HEALTHCHECK
+              if ! grep -q "HEALTHCHECK" "$df"; then
+                echo "  [FAIL] $df: Missing HEALTHCHECK instruction"
+                FAILED=$((FAILED+1))
+              fi
+              
+              # Rule 4: Must not COPY .env file
+              if grep -q "COPY .env" "$df"; then
+                echo "  [FAIL] $df: Found prohibited COPY .env line"
+                FAILED=$((FAILED+1))
+              fi
+            fi
+          done
+
+          if [ "$FAILED" -gt 0 ]; then
+            echo "FAILED: $FAILED Dockerfile lint violations found."
+            exit 1
+          fi
+          echo "PASSED: All Dockerfiles conform to specifications."
+

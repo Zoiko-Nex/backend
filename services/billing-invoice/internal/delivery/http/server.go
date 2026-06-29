@@ -29,7 +29,7 @@ type HTTPServer struct {
 // NewHTTPServer builds the REST gateway. All /v1 routes are protected: the JWT is
 // verified against identity-tenancy's JWKS and the tenant is taken from its claims
 // (architecture rule — never from the X-Tenant-ID header or request body).
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	recovery := RecoveryMiddleware(logger)
@@ -58,11 +58,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	})))
 
 	// ─── Health (public) ──────────────────────────────────────────────────────
-	mux.Handle("GET /health", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"healthy","service":"billing-invoice"}`))
-	})))
+	mux.Handle("GET /health", health)
 
 	// ─── Invoices ───────────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/invoices", authed(http.HandlerFunc(handler.CreateInvoice)))

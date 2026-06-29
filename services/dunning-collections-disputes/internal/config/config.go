@@ -33,6 +33,10 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("DATABASE_URL or POSTGRES_DSN is required")
 		}
 	}
+	// Fail closed on plaintext DB connections outside local dev.
+	if os.Getenv("ALLOW_INSECURE_DB") != "true" && strings.Contains(db, "sslmode=disable") {
+		return nil, fmt.Errorf("database DSN uses sslmode=disable (plaintext); set sslmode=require, or ALLOW_INSECURE_DB=true for local dev only")
+	}
 
 	addr := os.Getenv("HTTP_ADDR")
 	if addr == "" {

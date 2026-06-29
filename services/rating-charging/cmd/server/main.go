@@ -14,9 +14,13 @@ import (
 	pgrepo "github.com/zoiko/zoikonex/services/rating-charging/internal/repository/postgres"
 	"github.com/zoiko/zoikonex/services/rating-charging/internal/usecase/rating"
 
+	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"net"
+	"time"
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -37,11 +41,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("rating-charging")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("starting rating & charging service", slog.String("http_addr", cfg.HTTPAddr))
 
 	// ─── PostgreSQL ──────────────────────────────────────────────────────────
@@ -67,7 +74,31 @@ func main() {
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	handler := delivery.NewHTTPHandler(logger, usecase)
-	server := delivery.NewHTTPServer(cfg, logger, handler)
+
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("rating-charging").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	server := delivery.NewHTTPServer(cfg, logger, handler, healthHandler)
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
 	relayAdapter := &outboxRelayAdapter{repo: repo, pool: pool}

@@ -11,16 +11,22 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
 var (
-	ErrTokenExpired = errors.New("token is expired")
-	ErrInvalidSig   = errors.New("invalid signature")
-	ErrMalformed    = errors.New("malformed token")
-	ErrUnknownKey   = errors.New("token signed by an unknown key (kid not in JWKS)")
+	ErrTokenExpired  = errors.New("token is expired")
+	ErrTokenNotYet   = errors.New("token is not yet valid (nbf)")
+	ErrInvalidSig    = errors.New("invalid signature")
+	ErrInvalidAlg    = errors.New("unsupported token algorithm (only RS256 allowed)")
+	ErrInvalidIssuer = errors.New("invalid token issuer")
+	ErrInvalidAud    = errors.New("invalid token audience")
+	ErrMalformed     = errors.New("malformed token")
+	ErrUnknownKey    = errors.New("token signed by an unknown key (kid not in JWKS)")
+	ErrJWKSRequired  = errors.New("IDENTITY_JWKS_URL is required (set ALLOW_DEV_JWT=true for local dev only)")
 )
 
 // JWTClaims matches the identity-tenancy JWT contract exactly.
@@ -60,8 +66,10 @@ type jwtHeader struct {
 }
 
 // JWTVerifier verifies RS256 JWTs issued by identity-tenancy. Production: set
-// IDENTITY_JWKS_URL to the identity-tenancy JWKS endpoint (verify by kid). Dev
-// fallback: empty URL → self-generated local key (identity tokens won't verify).
+// IDENTITY_JWKS_URL to the identity-tenancy JWKS endpoint (verify by kid).
+// Without it the constructor fails closed unless ALLOW_DEV_JWT=true is set, in
+// which case a self-generated local key is used (local dev only — this trusts
+// self-minted tokens and must never be enabled in production).
 type JWTVerifier struct {
 	mu sync.RWMutex
 
@@ -73,17 +81,30 @@ type JWTVerifier struct {
 	cache      map[string]*rsa.PublicKey
 	cacheAt    time.Time
 	cacheTTL   time.Duration
+
+	// Optional claim validation (empty = skip that check). Sourced from
+	// JWT_EXPECTED_ISSUER / JWT_EXPECTED_AUDIENCE.
+	expectedIss string
+	expectedAud string
 }
 
 func NewJWTVerifier(jwksURL string) (*JWTVerifier, error) {
 	v := &JWTVerifier{
-		kid:        "zoikonex-payments-dev-key",
-		jwksURL:    strings.TrimSpace(jwksURL),
-		httpClient: &http.Client{Timeout: 5 * time.Second},
-		cache:      make(map[string]*rsa.PublicKey),
-		cacheTTL:   5 * time.Minute,
+		kid:         "zoikonex-payments-dev-key",
+		jwksURL:     strings.TrimSpace(jwksURL),
+		httpClient:  &http.Client{Timeout: 5 * time.Second},
+		cache:       make(map[string]*rsa.PublicKey),
+		cacheTTL:    5 * time.Minute,
+		expectedIss: os.Getenv("JWT_EXPECTED_ISSUER"),
+		expectedAud: os.Getenv("JWT_EXPECTED_AUDIENCE"),
 	}
 	if v.jwksURL == "" {
+		// Fail CLOSED: without a JWKS endpoint the verifier would self-mint and
+		// self-trust tokens, an auth bypass. Only allow the dev fallback when an
+		// operator has explicitly opted in for local development.
+		if os.Getenv("ALLOW_DEV_JWT") != "true" {
+			return nil, ErrJWKSRequired
+		}
 		priv, err := rsa.GenerateKey(rand.Reader, 2048)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate RSA key: %w", err)
@@ -106,6 +127,11 @@ func (v *JWTVerifier) VerifyToken(tokenStr string) (*JWTClaims, error) {
 	if err := json.Unmarshal(headerJSON, &hdr); err != nil {
 		return nil, ErrMalformed
 	}
+	// Algorithm allow-list: reject "none"/HS* confusion explicitly rather than
+	// relying on the downstream RSA verify to fail.
+	if hdr.Alg != "RS256" {
+		return nil, ErrInvalidAlg
+	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
 		return nil, ErrMalformed
@@ -126,8 +152,18 @@ func (v *JWTVerifier) VerifyToken(tokenStr string) (*JWTClaims, error) {
 	if err := json.Unmarshal(claimsJSON, &claims); err != nil {
 		return nil, ErrMalformed
 	}
-	if time.Now().Unix() > claims.Exp {
+	now := time.Now().Unix()
+	if now > claims.Exp {
 		return nil, ErrTokenExpired
+	}
+	if claims.Nbf != 0 && now < claims.Nbf {
+		return nil, ErrTokenNotYet
+	}
+	if v.expectedIss != "" && claims.Iss != v.expectedIss {
+		return nil, ErrInvalidIssuer
+	}
+	if v.expectedAud != "" && claims.Aud != v.expectedAud {
+		return nil, ErrInvalidAud
 	}
 	return &claims, nil
 }

@@ -3,7 +3,6 @@ package http
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -17,7 +16,7 @@ type Server struct {
 	srv *http.Server
 }
 
-func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedOrigins []string, dUC dcUC.Usecase, disUC dispUC.Usecase, evU evUC.Usecase) *Server {
+func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedOrigins []string, dUC dcUC.Usecase, disUC dispUC.Usecase, evU evUC.Usecase, health http.Handler) *Server {
 	h := NewHandler(logger, dUC, disUC, evU)
 
 	tenantMux := http.NewServeMux()
@@ -58,10 +57,7 @@ func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedO
 	tenantChain := auth(RequireScope("dunning")(RequireTenantID(tenantMux)))
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintln(w, `{"status":"ok","service":"dunning-collections-disputes"}`)
-	})
+	root.Handle("GET /health", health)
 	// JWKS endpoint: serves the local dev key when running standalone (dev mode),
 	// empty in federation mode where identity-tenancy is the authoritative issuer.
 	root.HandleFunc("GET /oauth/v1/jwks", func(w http.ResponseWriter, r *http.Request) {

@@ -21,7 +21,7 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	recovery := RecoveryMiddleware(logger)
@@ -53,10 +53,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	})))
 
 	// ─── Health ───────────────────────────────────────────────────────────────
-	mux.Handle("GET /health", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok","service":"customer-account"}`))
-	})))
+	mux.Handle("GET /health", health)
 
 	// ─── Party APIs ───────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/parties", authed(http.HandlerFunc(handler.CreateParty)))

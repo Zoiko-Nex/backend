@@ -56,13 +56,11 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ── Health & dev/token (no auth required) ──────────────────────────────────
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "evidence-ledger"})
-	})
+	mux.Handle("GET /health", health)
 	mux.HandleFunc("GET /v1/dev/token", func(w http.ResponseWriter, r *http.Request) {
 		t, err := verifier.SignToken(JWTClaims{
 			TenantID: "10000000-0000-0000-0000-000000000001",

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ func Load() Config {
 	_ = godotenv.Load()
 	// Accept POSTGRES_DSN or DATABASE_URL for backward compatibility with
 	// existing docker-compose configuration which uses DATABASE_URL.
-	dsn := envOrDefault("POSTGRES_DSN", envOrDefault("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=disable"))
+	dsn := envOrDefault("POSTGRES_DSN", envOrDefault("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/zoikonex?sslmode=require"))
 
 	brokersVal := os.Getenv("KAFKA_BROKERS")
 	var brokers []string
@@ -53,4 +54,16 @@ func envOrDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// Validate enforces fail-fast security invariants before the service accepts
+// traffic. ALLOW_INSECURE_DB=true permits sslmode=disable for local dev only.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.PostgresDSN) == "" {
+		return fmt.Errorf("POSTGRES_DSN is required (no insecure default; use sslmode=require or verify-full)")
+	}
+	if os.Getenv("ALLOW_INSECURE_DB") != "true" && strings.Contains(c.PostgresDSN, "sslmode=disable") {
+		return fmt.Errorf("POSTGRES_DSN uses sslmode=disable (plaintext); set sslmode=require, or ALLOW_INSECURE_DB=true for local dev only")
+	}
+	return nil
 }

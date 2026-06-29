@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 
 	pgstore "zoikonex/payments/internal/repository/postgres"
 	webhookUC "zoikonex/payments/internal/usecase/webhook"
@@ -34,9 +35,18 @@ func (h *HTTPHandler) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// HMAC verification. In dev (no secret configured) we log and continue.
+	// HMAC verification. Fail CLOSED: an unconfigured secret means we cannot
+	// authenticate the caller, so we must reject (not accept) the webhook. The
+	// dev escape hatch requires an explicit opt-in.
 	if h.webhookSecret == "" {
-		h.logger.Warn("webhook signature verification skipped: WEBHOOK_SIGNING_SECRET not set",
+		if os.Getenv("ALLOW_DEV_WEBHOOK") != "true" {
+			h.logger.Error("webhook rejected: WEBHOOK_SIGNING_SECRET not configured",
+				slog.String("provider", providerName))
+			writeError(w, http.StatusServiceUnavailable, "MISCONFIGURED",
+				"webhook signature verification is not configured", false)
+			return
+		}
+		h.logger.Warn("webhook signature verification skipped (ALLOW_DEV_WEBHOOK=true, dev only)",
 			slog.String("provider", providerName))
 	} else if !validHMAC(h.webhookSecret, body, r.Header.Get(SignatureHeader)) {
 		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid webhook signature", false)

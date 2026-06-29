@@ -15,9 +15,13 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 
+	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time")
+	"net"
+	"time"
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -38,11 +42,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("billing-invoice")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("starting billing & invoice service", slog.String("http_addr", cfg.HTTPAddr))
 
 	// ─── PostgreSQL ──────────────────────────────────────────────────────────
@@ -86,7 +93,31 @@ func main() {
 		logger.Warn("IDENTITY_JWKS_URL not set — using a local dev signing key; identity-tenancy tokens will NOT verify")
 	}
 	handler := delivery.NewHTTPHandler(logger, usecase)
-	server := delivery.NewHTTPServer(cfg, logger, handler, verifier)
+
+	// ─── Shared Health Check ──────────────────────────────────────────────────
+	healthHandler := healthcheck.New("billing-invoice").
+		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
+			return pool.Ping(ctx)
+		})
+
+	if len(cfg.KafkaBrokers) > 0 {
+		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {
+			var dialer net.Dialer
+			for _, b := range cfg.KafkaBrokers {
+				if b == "" {
+					continue
+				}
+				conn, err := dialer.DialContext(ctx, "tcp", b)
+				if err == nil {
+					conn.Close()
+					return nil
+				}
+			}
+			return fmt.Errorf("failed to connect to any kafka broker")
+		})
+	}
+
+	server := delivery.NewHTTPServer(cfg, logger, handler, verifier, healthHandler)
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
 	relayAdapter := &outboxRelayAdapter{repo: repo, pool: pool}

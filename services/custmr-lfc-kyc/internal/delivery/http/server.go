@@ -15,7 +15,7 @@ var swaggerHTML []byte
 // NewHTTPServer builds the REST gateway. All /v1 routes are protected: the JWT is
 // verified against identity-tenancy's JWKS and the tenant is taken from its claims
 // (architecture rule — never from the X-Tenant-ID header or request body).
-func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, verifier *JWTVerifier, logger *slog.Logger) *http.Server {
+func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, verifier *JWTVerifier, logger *slog.Logger, health http.Handler) *http.Server {
 	mux := http.NewServeMux()
 
 	standard := func(handler http.Handler) http.Handler {
@@ -46,7 +46,7 @@ func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, verifie
 	})))
 
 	// ─── Health (public) ──────────────────────────────────────────────────────
-	mux.Handle("GET /health", standard(http.HandlerFunc(h.Health)))
+	mux.Handle("GET /health", health)
 
 	// Development
 	mux.Handle("POST /dev/token", LoggingMiddleware(logger)(http.HandlerFunc(h.GenerateDevToken)))

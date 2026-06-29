@@ -19,13 +19,11 @@ type HTTPServer struct {
 }
 
 // NewHTTPServer creates a fully wired HTTP server with all fraud-risk REST routes.
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health Check (public — no auth) ──────────────────────────────────────
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "healthy", "service": "fraud-risk"})
-	})
+	mux.Handle("GET /health", health)
 
 	// ─── Fraud Case Routes ────────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/fraud-cases", handler.OpenCase)
