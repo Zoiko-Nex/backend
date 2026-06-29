@@ -24,9 +24,10 @@ import (
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -47,13 +48,16 @@ func main() {
 		}()
 	}
 
-
 	// ─── Logger ───────────────────────────────────────────────────────────────
 	logger := telemetry.SetupLogger("integration-ecosystem")
 	slog.SetDefault(logger)
 
 	// ─── Config ───────────────────────────────────────────────────────────────
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("http_addr", cfg.HTTPAddr),
 		slog.String("grpc_addr", cfg.GRPCAddr),
@@ -74,17 +78,17 @@ func main() {
 	logger.Info("postgres connected")
 
 	// ─── Repositories ─────────────────────────────────────────────────────────
-	txManager     := pgstore.NewTxManager(pool)
+	txManager := pgstore.NewTxManager(pool)
 	connectorRepo := pgstore.NewConnectorRepository(pool)
-	dlqRepo       := pgstore.NewDLQRepository(pool)
-	outboxRepo    := pgstore.NewOutboxRepository(pool)
+	dlqRepo := pgstore.NewDLQRepository(pool)
+	outboxRepo := pgstore.NewOutboxRepository(pool)
 
 	// ─── Idempotency Store ───────────────────────────────────────────────────
 	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
 
 	// ─── Use Cases ────────────────────────────────────────────────────────────
 	connectorUsecase := connectorUC.NewConnectorUsecase(connectorRepo, outboxRepo, txManager)
-	dlqUsecase       := dlqUC.NewDLQUsecase(dlqRepo, outboxRepo, txManager)
+	dlqUsecase := dlqUC.NewDLQUsecase(dlqRepo, outboxRepo, txManager)
 
 	// ─── JWT Verifier ─────────────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -95,7 +99,7 @@ func main() {
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	httpHandler := httpDelivery.NewHTTPHandler(logger, connectorUsecase, dlqUsecase)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("integration-ecosystem").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

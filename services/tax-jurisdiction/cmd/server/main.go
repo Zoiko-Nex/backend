@@ -25,10 +25,11 @@ import (
 	jurisdictionUC "zoikonex/tax-jurisdiction/internal/usecase/jurisdiction"
 	taxdecisionUC "zoikonex/tax-jurisdiction/internal/usecase/taxdecision"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -49,11 +50,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("tax-jurisdiction")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("starting tax-jurisdiction service",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -93,7 +97,7 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, jurisdictionUsecase, decisionUsecase, exemptionUsecase)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("tax-jurisdiction").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

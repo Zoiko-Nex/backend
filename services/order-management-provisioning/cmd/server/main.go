@@ -24,9 +24,10 @@ import (
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 	"zoikonex/order-management-provisioning/internal/workflow"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -47,11 +48,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("order-management-provisioning")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -92,7 +96,7 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("order-management-provisioning").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

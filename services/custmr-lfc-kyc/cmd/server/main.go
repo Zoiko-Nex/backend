@@ -20,10 +20,11 @@ import (
 	pgrepo "zoikonex/custmr-lfc-kyc/internal/repository/postgres"
 	uckyc "zoikonex/custmr-lfc-kyc/internal/usecase/kyc"
 
+	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
-	"fmt")
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -44,11 +45,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("custmr-lfc-kyc")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 
 	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
 	if err != nil {
@@ -82,7 +86,7 @@ func main() {
 		logger.Warn("IDENTITY_JWKS_URL not set — using a local dev signing key; identity-tenancy tokens will NOT verify")
 	}
 	httpHandler := delivhttp.NewHTTPHandler(kycUC)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("custmr-lfc-kyc").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

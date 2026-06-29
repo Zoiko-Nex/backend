@@ -23,9 +23,10 @@ import (
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/reporting-regulatory/internal/domain/outbox"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -46,13 +47,16 @@ func main() {
 		}()
 	}
 
-
 	// ─── Logger ───────────────────────────────────────────────────────────────
 	logger := telemetry.SetupLogger("reporting-regulatory")
 	slog.SetDefault(logger)
 
 	// ─── Config ───────────────────────────────────────────────────────────────
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("http_addr", cfg.HTTPAddr),
 		slog.String("grpc_addr", cfg.GRPCAddr),
@@ -73,10 +77,10 @@ func main() {
 	logger.Info("postgres connected")
 
 	// ─── Repositories ─────────────────────────────────────────────────────────
-	txManager       := pgstore.NewTxManager(pool)
+	txManager := pgstore.NewTxManager(pool)
 	exportRepository := pgstore.NewExportRepository(pool)
 	outboxRepository := pgstore.NewOutboxRepository(pool)
-	idempotencyRepo  := pgstore.NewIdempotencyRepository(pool)
+	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
 
 	// ─── Use Cases ────────────────────────────────────────────────────────────
 	exportUsecase := exportUC.NewExportUsecase(exportRepository, outboxRepository, txManager)
@@ -90,7 +94,7 @@ func main() {
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	httpHandler := httpDelivery.NewHTTPHandler(logger, exportUsecase)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("reporting-regulatory").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

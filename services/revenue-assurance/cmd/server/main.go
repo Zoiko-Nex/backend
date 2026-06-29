@@ -17,11 +17,12 @@ import (
 	reconciliationUC "zoikonex/revenue-assurance/internal/usecase/reconciliation"
 	ruleUC "zoikonex/revenue-assurance/internal/usecase/rule"
 
-	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time"
+	"fmt"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"net"
-	"fmt")
+	"time"
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -42,11 +43,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("revenue-assurance")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -86,7 +90,7 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, reconUsecase, leakageUsecase, ruleUsecase)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("revenue-assurance").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

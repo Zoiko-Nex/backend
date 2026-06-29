@@ -15,12 +15,13 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 
+	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
-	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"net"
-	"fmt")
+	"time"
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -41,11 +42,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("billing-invoice")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("starting billing & invoice service", slog.String("http_addr", cfg.HTTPAddr))
 
 	// ─── PostgreSQL ──────────────────────────────────────────────────────────
@@ -89,7 +93,7 @@ func main() {
 		logger.Warn("IDENTITY_JWKS_URL not set — using a local dev signing key; identity-tenancy tokens will NOT verify")
 	}
 	handler := delivery.NewHTTPHandler(logger, usecase)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("billing-invoice").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

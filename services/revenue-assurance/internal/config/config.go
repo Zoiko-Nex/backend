@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -8,17 +9,17 @@ import (
 
 // Config holds all runtime configuration for the revenue-assurance service.
 type Config struct {
-	GRPCAddr        string
-	HTTPAddr        string
-	AllowedOrigins  []string
-	PostgresDSN     string
-	IdentityJWKSURL string
-	RedisAddr       string
-	RedisPassword   string
-	RedisDB         int
-	KafkaBrokers            []string
-	OutboxPollInterval      time.Duration
-	OutboxBatchSize         int
+	GRPCAddr           string
+	HTTPAddr           string
+	AllowedOrigins     []string
+	PostgresDSN        string
+	IdentityJWKSURL    string
+	RedisAddr          string
+	RedisPassword      string
+	RedisDB            int
+	KafkaBrokers       []string
+	OutboxPollInterval time.Duration
+	OutboxBatchSize    int
 
 	GracefulShutdownTimeout time.Duration
 }
@@ -54,4 +55,16 @@ func envOrDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// Validate enforces fail-fast security invariants before the service accepts
+// traffic. ALLOW_INSECURE_DB=true permits sslmode=disable for local dev only.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.PostgresDSN) == "" {
+		return fmt.Errorf("POSTGRES_DSN is required (no insecure default; use sslmode=require or verify-full)")
+	}
+	if os.Getenv("ALLOW_INSECURE_DB") != "true" && strings.Contains(c.PostgresDSN, "sslmode=disable") {
+		return fmt.Errorf("POSTGRES_DSN uses sslmode=disable (plaintext); set sslmode=require, or ALLOW_INSECURE_DB=true for local dev only")
+	}
+	return nil
 }

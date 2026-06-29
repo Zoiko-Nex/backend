@@ -27,9 +27,10 @@ import (
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	// Load .env file
@@ -51,13 +52,16 @@ func main() {
 		}()
 	}
 
-
 	// ─── Logger ──────────────────────────────────────────────────────────────
 	logger := telemetry.SetupLogger("identity-tenancy")
 	slog.SetDefault(logger)
 
 	// ─── Config ──────────────────────────────────────────────────────────────
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("redis_addr", cfg.RedisAddr),
@@ -103,26 +107,26 @@ func main() {
 	// ─── Repositories ────────────────────────────────────────────────────────
 	txManager := pgstore.NewTxManager(pool)
 
-	tenantRepo  := pgstore.NewTenantRepository(pool)
-	userRepo    := pgstore.NewUserRepository(pool)
-	saRepo      := pgstore.NewServiceAccountRepository(pool)
-	credRepo    := pgstore.NewCredentialRepository(pool)
-	outboxRepo  := pgstore.NewOutboxRepository(pool)
-	auditRepo   := pgstore.NewAuditTrailRepository(pool)
+	tenantRepo := pgstore.NewTenantRepository(pool)
+	userRepo := pgstore.NewUserRepository(pool)
+	saRepo := pgstore.NewServiceAccountRepository(pool)
+	credRepo := pgstore.NewCredentialRepository(pool)
+	outboxRepo := pgstore.NewOutboxRepository(pool)
+	auditRepo := pgstore.NewAuditTrailRepository(pool)
 
-	roleRepo    := pgstore.NewRoleRepository(pool)
-	permRepo    := pgstore.NewPermissionRepository(pool)
-	policyPG   := pgstore.NewAccessPolicyRepository(pool)
+	roleRepo := pgstore.NewRoleRepository(pool)
+	permRepo := pgstore.NewPermissionRepository(pool)
+	policyPG := pgstore.NewAccessPolicyRepository(pool)
 	policyRepo := pgstore.NewAccessPolicyCacheDecorator(policyPG, redisClient) // L1+L2 cache
-	groupRepo   := pgstore.NewGroupRepository(pool)
+	groupRepo := pgstore.NewGroupRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	tenantUsecase := tenantUC.NewTenantUsecase(tenantRepo, outboxRepo, txManager)
-	userUsecase   := identityUC.NewUserUsecase(userRepo, outboxRepo, txManager)
-	credUsecase   := identityUC.NewCredentialUsecase(credRepo, outboxRepo, txManager)
-	saUsecase     := identityUC.NewServiceAccountUsecase(saRepo, outboxRepo, txManager)
-	authzUsecase  := authzUC.NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, outboxRepo, txManager)
-	auditUsecase  := auditUC.NewAuditUsecase(auditRepo, outboxRepo)
+	userUsecase := identityUC.NewUserUsecase(userRepo, outboxRepo, txManager)
+	credUsecase := identityUC.NewCredentialUsecase(credRepo, outboxRepo, txManager)
+	saUsecase := identityUC.NewServiceAccountUsecase(saRepo, outboxRepo, txManager)
+	authzUsecase := authzUC.NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, outboxRepo, txManager)
+	auditUsecase := auditUC.NewAuditUsecase(auditRepo, outboxRepo)
 
 	sessionRepo := redisRepo.NewSessionRepository(redisClient)
 	sessionUsecase := identityUC.NewSessionUsecase(sessionRepo, outboxRepo, txManager)

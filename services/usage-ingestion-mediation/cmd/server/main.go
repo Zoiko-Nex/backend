@@ -24,9 +24,10 @@ import (
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/usage-ingestion-mediation/internal/domain/outbox"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	// Initialize OpenTelemetry (ZN-ADR-012)
@@ -51,6 +52,10 @@ func main() {
 
 	// ─── Config ──────────────────────────────────────────────────────────────
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -71,11 +76,11 @@ func main() {
 	logger.Info("postgres connected")
 
 	// ─── Repositories ────────────────────────────────────────────────────────
-	txMgr      := pgRepo.NewTxManager(pool)
+	txMgr := pgRepo.NewTxManager(pool)
 	outboxRepo := pgRepo.NewOutboxRepository(pool)
-	rawRepo    := pgRepo.NewRawRecordRepository(pool)
-	normRepo   := pgRepo.NewNormalisedRepository(pool)
-	suspRepo   := pgRepo.NewSuspenseRepository(pool)
+	rawRepo := pgRepo.NewRawRecordRepository(pool)
+	normRepo := pgRepo.NewNormalisedRepository(pool)
+	suspRepo := pgRepo.NewSuspenseRepository(pool)
 	ratingRepo := pgRepo.NewRatingRepository(pool)
 
 	// ─── Idempotency Store ───────────────────────────────────────────────────
@@ -83,8 +88,8 @@ func main() {
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	ingestUsecase := ingestionUC.New(rawRepo, normRepo, suspRepo, outboxRepo, txMgr)
-	rateUsecase   := ratingUC.New(normRepo, ratingRepo, outboxRepo, txMgr)
-	suspUsecase   := suspenseUC.New(suspRepo, txMgr)
+	rateUsecase := ratingUC.New(normRepo, ratingRepo, outboxRepo, txMgr)
+	suspUsecase := suspenseUC.New(suspRepo, txMgr)
 
 	// ─── JWT Verifier ─────────────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -94,7 +99,7 @@ func main() {
 	}
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("usage-ingestion-mediation").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

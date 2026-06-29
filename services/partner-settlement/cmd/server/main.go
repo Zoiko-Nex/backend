@@ -27,9 +27,10 @@ import (
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/partner-settlement/internal/domain/settlementrun"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -50,13 +51,16 @@ func main() {
 		}()
 	}
 
-
 	// ─── Logger ──────────────────────────────────────────────────────────────
 	logger := telemetry.SetupLogger("partner-settlement")
 	slog.SetDefault(logger)
 
 	// ─── Config ──────────────────────────────────────────────────────────────
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("configuration loaded",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -108,7 +112,7 @@ func main() {
 		cfg.EvidenceLedgerURL,
 		cfg.JurisdictionPolicyURL,
 	)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("partner-settlement").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {

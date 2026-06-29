@@ -26,9 +26,10 @@ import (
 	ruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
 	signalUC "zoikonex/fraud-risk/internal/usecase/risksignal"
 
+	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
-	"github.com/zoiko/zoikonex/packages/platform/healthcheck")
+)
 
 func main() {
 	_ = godotenv.Load()
@@ -49,11 +50,14 @@ func main() {
 		}()
 	}
 
-
 	logger := telemetry.SetupLogger("fraud-risk")
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		logger.Error("invalid configuration", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("starting fraud-risk service",
 		slog.String("grpc_addr", cfg.GRPCAddr),
 		slog.String("http_addr", cfg.HTTPAddr),
@@ -118,7 +122,6 @@ func main() {
 		logger.Warn("Kafka brokers not configured: Consumer disabled (dev mode)")
 	}
 
-
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
 	if err != nil {
@@ -127,7 +130,7 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, caseUsecase, signalUsecase, ruleUsecase)
-	
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("fraud-risk").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
