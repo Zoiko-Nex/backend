@@ -12,7 +12,10 @@ on:
     branches: [main]
 
 env:
-  DOCKERHUB_NAMESPACE: zoikonex   # change if your Docker Hub org/user differs
+  GCP_PROJECT_ID: project-4b10b0ae-f69d-47e2-90d
+  GCP_REGION: us-central1
+  AR_REPO: zoikonex-images
+  AR_HOST: us-central1-docker.pkg.dev
 
 jobs:
   # ─────────────────────────────────────────────────────────────────────────
@@ -54,11 +57,13 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ env.AR_HOST }} --quiet
 
       - name: Build and push ${{ matrix.service }}
         uses: docker/build-push-action@v5
@@ -71,8 +76,8 @@ jobs:
           file: services/${{ matrix.service }}/Dockerfile
           push: true
           tags: |
-            ${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.service }}:latest
-            ${{ env.DOCKERHUB_NAMESPACE }}/${{ matrix.service }}:${{ github.event.workflow_run.head_sha }}
+            ${{ env.AR_HOST }}/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ matrix.service }}:latest
+            ${{ env.AR_HOST }}/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ matrix.service }}:${{ github.event.workflow_run.head_sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -84,6 +89,10 @@ jobs:
     needs: build-and-push
     if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    env:
+      AR_HOST: us-central1-docker.pkg.dev
+      GCP_PROJECT_ID: project-4b10b0ae-f69d-47e2-90d
+      AR_REPO: zoikonex-images
     steps:
       - name: SSH into VM and redeploy
         uses: appleboy/ssh-action@v1.0.3
@@ -91,14 +100,27 @@ jobs:
           host: ${{ secrets.VM_HOST }}
           username: ${{ secrets.VM_USER }}
           key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          envs: AR_HOST,GCP_PROJECT_ID,AR_REPO
           script: |
             set -e
             cd ~/backend
 
-            # Pull the freshly-built images for all 18 services.
-            # .env.docker stays untouched here — it's managed manually on the VM,
-            # per the existing setup, and is NOT part of this pipeline.
-            docker compose --env-file .env.docker pull
+            # docker-compose.yml's image: lines still say "zoikonex/<service>:local"
+            # (no registry host) — Docker treats that as local-only and pulling
+            # it does nothing. Rather than rewrite all 18 image: lines tonight,
+            # pull each freshly-built image from Artifact Registry by its exact
+            # tag, then retag it locally to the name docker-compose.yml expects.
+            # TODO: once this is stable, switch docker-compose.yml's image:
+            # lines to point directly at Artifact Registry and drop this step.
+            for svc in identity-tenancy partner-settlement fraud-risk rating-charging \
+                       billing-invoice finance-fabric-ledger dunning-collections-disputes \
+                       tax-jurisdiction payments usage-ingestion-mediation \
+                       integration-ecosystem reporting-regulatory custmr-lfc-kyc \
+                       evidence-ledger customer-account product-catalogue-commercial \
+                       order-management-provisioning revenue-assurance; do
+              docker pull "${AR_HOST}/${GCP_PROJECT_ID}/${AR_REPO}/${svc}:latest"
+              docker tag "${AR_HOST}/${GCP_PROJECT_ID}/${AR_REPO}/${svc}:latest" "zoikonex/${svc}:local"
+            done
 
             # IMPORTANT: this deliberately restarts only the long-running app
             # services, NOT the *-migrate one-shot containers. Auto-running
