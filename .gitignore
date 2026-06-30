@@ -80,3 +80,4 @@ secrets/
 *.pem
 .env.production
 deployments/.env.production
+.deployed_sha
