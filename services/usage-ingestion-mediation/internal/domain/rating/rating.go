@@ -2,6 +2,7 @@ package rating
 
 import (
 	"errors"
+	"math"
 	"time"
 )
 
@@ -112,8 +113,11 @@ func Rate(
 		ratedBy = "SYSTEM"
 	}
 
-	chargeAmount := int64(float64(ratePerUnit) * quantityRated)
-	taxAmount := int64(float64(chargeAmount) * float64(taxRateBps) / 10000)
+	// Money is minor units (int64). Round the charge to the nearest minor unit
+	// (quantityRated is a fractional quantity, not money), and derive tax with
+	// pure integer arithmetic — never float on a monetary value (ADR-011 / §16).
+	chargeAmount := int64(math.Round(float64(ratePerUnit) * quantityRated))
+	taxAmount := chargeAmount * int64(taxRateBps) / 10000
 
 	now := time.Now().UTC()
 	r := &RatedRecord{

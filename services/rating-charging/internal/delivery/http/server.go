@@ -20,14 +20,11 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, health http.Handler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, health http.Handler, verifier *JWTVerifier) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Health ───────────────────────────────────────────────────────────────
 	mux.Handle("GET /health", health)
-
-	// ─── Development ──────────────────────────────────────────────────────────
-	mux.HandleFunc("POST /dev/token", handler.GenerateDevToken)
 
 	// ─── API Routes ───────────────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/balance-accounts", handler.CreateBalanceAccount)
@@ -36,10 +33,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("POST /v1/postpaid/rate", handler.RatePostpaid)
 
 	// ─── GATED PRODUCTION DELIVERY CHAIN (ZN-ADR-015) ─────────────
-	// Order: Recovery -> Logging -> Security -> CorrelationID -> Auth -> Gzip -> Handler
+	// Order: Recovery -> Logging -> Security -> CorrelationID -> Auth -> TenantGuard -> Gzip -> Handler.
+	// AuthMiddleware MUST run before RequireTenantID (it binds the tenant from the
+	// verified JWT that the guard then asserts), so RequireTenantID is wrapped first
+	// (inner) and AuthMiddleware second (outer/runs first).
 	var root http.Handler = mux
 	root = middleware.GzipMiddleware(root)
-	root = RequireTenantID(root) // Local tenant guard remains for domain context
+	root = RequireTenantID(root)
+	root = AuthMiddleware(verifier)(root)
 	root = middleware.CorrelationIDMiddleware(root)
 	root = middleware.SecurityHeadersMiddleware(root)
 	root = LoggingMiddleware(logger)(root)
@@ -71,30 +72,19 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 
 // ─── Middleware ─────────────────────────────────────────────────────────────
 
+// RequireTenantID asserts that AuthMiddleware bound a tenant from the verified
+// JWT. Tenant is NEVER taken from a client header (architecture rule).
 func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" {
+		if r.URL.Path == "/health" || r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		tenantID := r.Header.Get("X-Tenant-ID")
-		if tenantID == "" {
-			tenantID = r.Header.Get("x-tenant-id")
-		}
-		// Fallback for dev-tokens: "Bearer dev-token-for-UUID"
-		if tenantID == "" {
-			auth := r.Header.Get("Authorization")
-			if strings.HasPrefix(auth, "Bearer dev-token-for-") {
-				tenantID = strings.TrimPrefix(auth, "Bearer dev-token-for-")
-			}
-		}
-
-		if tenantID == "" {
-			writeError(w, http.StatusUnauthorized, "MISSING_TENANT", "X-Tenant-ID header or Bearer dev-token is required.")
+		if getTenantID(r.Context()) == "" {
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated tenant context is required")
 			return
 		}
-		ctx := context.WithValue(r.Context(), "tenant_id", tenantID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		next.ServeHTTP(w, r)
 	})
 }
 

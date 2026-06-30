@@ -106,7 +106,13 @@ type Invoice struct {
 	DataResidencyRegion string
 	JurisdictionCode    string
 	Version             int
-	SourceSystem        string
+	// LoadedVersion is the version as read from the database at load time.
+	// In-memory state transitions (SubmitForApproval, Issue, SetAmounts, …)
+	// advance Version, so the repository must CAS against the originally
+	// loaded value — not the mutated one — to avoid a spurious version
+	// conflict on every update (ZN-ADR-004).
+	LoadedVersion int
+	SourceSystem  string
 	CausationID         string
 	CreatedBy           string
 	UpdatedBy           string

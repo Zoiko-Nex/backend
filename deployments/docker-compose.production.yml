@@ -1,11 +1,33 @@
 # ──────────────────────────────────────────────────────────────────────────────
-# ZoikoNex · Production Docker Compose Template
+# ZoikoNex · Production Docker Compose  (complete, 18 services)
 #
-# Guidelines:
-#   1. Internal databases, caches, and queues are NOT exposed to the host.
-#   2. All application services use non-root execution and security limits.
-#   3. Secrets and configurations are loaded via environment/secrets manager.
-#   4. Restarts are configured to "always" for high availability.
+# Hard rules baked in (differs from the dev docker-compose.yml at repo root):
+#   1. Internal datastores/brokers (postgres, redis, kafka, zookeeper, schema
+#      registry, temporal) are NEVER published to the host. Only the app gateway
+#      ports are exposed, and those should sit behind the edge proxy / LB.
+#   2. NO hardcoded credential fallbacks. Every secret comes from the environment
+#      (loaded from a secrets manager into .env.production) or a Docker secret
+#      file. If a required var is unset, compose fails loudly — by design.
+#   3. Images are pinned: image tag is ${IMAGE_TAG} (the CD pipeline sets this to
+#      the exact tested commit SHA; defaults to "latest" only for manual use).
+#   4. Migrations run as one-shot gated containers under the "migrate" profile.
+#      They are NOT part of the default `up` — CD runs them deliberately:
+#         docker compose -f docker-compose.production.yml --profile migrate \
+#             --env-file .env.production up --no-build <svc>-migrate
+#      App services wait on their migrate one-shot ONLY when the profile is active.
+#   5. restart: always for HA.
+#   6. RS256 JWT signing key delivered as a mounted Docker secret, never inline.
+#
+# Required env (.env.production — populate from your secrets manager, NOT git):
+#   IMAGE_REGISTRY        e.g. us-central1-docker.pkg.dev/<project>/zoikonex-images
+#   IMAGE_TAG             exact commit SHA being deployed
+#   POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD
+#   POSTGRES_DSN          full DSN, sslmode=require
+#   POSTGRES_MIGRATE_DSN  DSN used by migrate one-shots (sslmode=require)
+#   REDIS_PASSWORD
+#   POLICY_HMAC_KEY
+#   SIGNING_HMAC_KEY      evidence-ledger signing key (P0-6)
+#   PAYMENTS_WEBHOOK_SIGNING_SECRET
 # ──────────────────────────────────────────────────────────────────────────────
 
 name: zoikonex-prod
@@ -14,17 +36,43 @@ x-labels: &prod-labels
   com.zoikonex.project: "zoikonex"
   com.zoikonex.environment: "production"
 
+# Shared restart + logging policy for every long-running app service.
+x-svc-defaults: &svc-defaults
+  restart: always
+  logging:
+    driver: "json-file"
+    options:
+      max-size: "50m"
+      max-file: "5"
+  labels:
+    <<: *prod-labels
+
+# Shared shape for golang-migrate one-shot runners. Each service overrides the
+# volume mount and the x-migrations-table name. Only run under --profile migrate.
+x-migrate-defaults: &migrate-defaults
+  image: migrate/migrate:v4.18.1
+  restart: "no"
+  profiles: ["migrate"]
+  depends_on:
+    postgres:
+      condition: service_healthy
+  labels:
+    <<: *prod-labels
+
 services:
 
-  # ── PostgreSQL 16 (Production Instance) ──────────────────────────────────────
+  # ════════════════════════════════════════════════════════════════════════════
+  # Infrastructure  (NOT exposed to host)
+  # ════════════════════════════════════════════════════════════════════════════
+
   postgres:
     image: postgres:16-alpine
     container_name: zoikonex-prod-postgres
     restart: always
     environment:
-      POSTGRES_DB:       ${POSTGRES_DB}
-      POSTGRES_USER:     ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB:       ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER:     ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     volumes:
       - postgres_prod_data:/var/lib/postgresql/data
     healthcheck:
@@ -32,26 +80,28 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
     labels:
       <<: *prod-labels
 
-  # ── Redis 7 (Production Cache) ───────────────────────────────────────────────
   redis:
     image: redis:7-alpine
     container_name: zoikonex-prod-redis
     restart: always
-    command: redis-server --requirepass ${REDIS_PASSWORD}
+    command: redis-server --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required} --save 60 1 --loglevel warning
     volumes:
       - redis_prod_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 5s
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
     labels:
       <<: *prod-labels
 
-  # ── Confluent Kafka ───────────────────────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
     container_name: zoikonex-prod-zookeeper
@@ -59,6 +109,9 @@ services:
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
+    volumes:
+      - zookeeper_prod_data:/var/lib/zookeeper/data
+      - zookeeper_prod_log:/var/lib/zookeeper/log
     labels:
       <<: *prod-labels
 
@@ -71,101 +124,653 @@ services:
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      # Single internal listener only — no host-mapped PLAINTEXT_HOST in prod.
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    volumes:
+      - kafka_prod_data:/var/lib/kafka/data
     healthcheck:
-      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:29092"]
       interval: 15s
       timeout: 10s
       retries: 5
+      start_period: 20s
     labels:
       <<: *prod-labels
 
-  # ── Identity & Tenancy Service ────────────────────────────────────────────────
-  identity-tenancy:
-    image: zoikonex/identity-tenancy:latest
-    container_name: zoikonex-prod-identity-tenancy
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.5.0
+    container_name: zoikonex-prod-schema-registry
     restart: always
+    depends_on:
+      kafka:
+        condition: service_healthy
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN}
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: 'kafka:29092'
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      # ZN-ADR-010: backward-transitive compatibility enforced.
+      SCHEMA_REGISTRY_COMPATIBILITY_LEVEL: BACKWARD_TRANSITIVE
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    labels:
+      <<: *prod-labels
+
+  temporal:
+    image: temporalio/auto-setup:1.24.2
+    container_name: zoikonex-prod-temporal
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DB=postgres12
+      - DB_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PWD=${POSTGRES_PASSWORD}
+      - POSTGRES_SEEDS=postgres
+    labels:
+      <<: *prod-labels
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Migration one-shots  (profile: migrate — run deliberately, not on every up)
+  # ════════════════════════════════════════════════════════════════════════════
+
+  identity-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-identity-migrate
+    volumes:
+      - ../services/identity-tenancy/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN:?required}&x-migrations-table=identity_schema_migrations", "up"]
+
+  customer-account-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-customer-account-migrate
+    volumes:
+      - ../services/customer-account/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=customer_schema_migrations", "up"]
+
+  catalogue-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-catalogue-migrate
+    volumes:
+      - ../services/product-catalogue-commercial/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=catalogue_schema_migrations", "up"]
+
+  ordering-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-ordering-migrate
+    volumes:
+      - ../services/order-management-provisioning/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=ordering_schema_migrations", "up"]
+
+  kyc-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-kyc-migrate
+    volumes:
+      - ../services/custmr-lfc-kyc/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=kyc_schema_migrations", "up"]
+
+  usage-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-usage-migrate
+    volumes:
+      - ../services/usage-ingestion-mediation/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=usage_schema_migrations", "up"]
+
+  rating-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-rating-migrate
+    volumes:
+      - ../services/rating-charging/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=rating_schema_migrations", "up"]
+
+  billing-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-billing-migrate
+    volumes:
+      - ../services/billing-invoice/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=billing_schema_migrations", "up"]
+
+  payments-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-payments-migrate
+    volumes:
+      - ../services/payments/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=payments_schema_migrations", "up"]
+
+  tax-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-tax-migrate
+    volumes:
+      - ../services/tax-jurisdiction/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=tax_schema_migrations", "up"]
+
+  partner-settlement-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-partner-settlement-migrate
+    volumes:
+      - ../services/partner-settlement/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=settlement_schema_migrations", "up"]
+
+  finance-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-finance-migrate
+    volumes:
+      - ../services/finance-fabric-ledger/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=finance_schema_migrations", "up"]
+
+  evidence-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-evidence-migrate
+    volumes:
+      - ../services/evidence-ledger/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=evidence_schema_migrations", "up"]
+
+  assurance-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-assurance-migrate
+    volumes:
+      - ../services/revenue-assurance/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=assurance_schema_migrations", "up"]
+
+  dunning-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-dunning-migrate
+    volumes:
+      - ../services/dunning-collections-disputes/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=dunning_schema_migrations", "up"]
+
+  fraud-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-fraud-migrate
+    volumes:
+      - ../services/fraud-risk/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=fraud_schema_migrations", "up"]
+
+  reporting-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-reporting-migrate
+    volumes:
+      - ../services/reporting-regulatory/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=reporting_schema_migrations", "up"]
+
+  integration-migrate:
+    <<: *migrate-defaults
+    container_name: zoikonex-prod-integration-migrate
+    volumes:
+      - ../services/integration-ecosystem/migrations:/migrations:ro
+    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=integration_schema_migrations", "up"]
+
+  # ════════════════════════════════════════════════════════════════════════════
+  # Application services  (1–18)
+  # Images pinned to ${IMAGE_REGISTRY}/<svc>:${IMAGE_TAG}
+  # ════════════════════════════════════════════════════════════════════════════
+
+  # 1 ── Identity, Tenancy & Access ──────────────────────────────────────────────
+  identity-tenancy:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY:?required}/identity-tenancy:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-identity-tenancy
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN:?required}
       REDIS_ADDR:      redis:6379
       REDIS_PASSWORD:  ${REDIS_PASSWORD}
       HTTP_ADDR:       :8080
       GRPC_ADDR:       :50051
-      POLICY_HMAC_KEY: ${POLICY_HMAC_KEY}
+      ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
+      POLICY_HMAC_KEY: ${POLICY_HMAC_KEY:?required}
       KAFKA_BROKERS:   kafka:29092
+      JWT_SIGNING_KEY_FILE: /run/secrets/jwt_signing_key
+    secrets:
+      - jwt_signing_key
     ports:
-      - "8080:8080" # Exposed gateway port
+      - "8080:8080"
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
+      postgres:   { condition: service_healthy }
+      redis:      { condition: service_healthy }
+      kafka:      { condition: service_healthy }
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/health || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
-    labels:
-      <<: *prod-labels
+      start_period: 15s
 
-  # ── Customer & Account Service ────────────────────────────────────────────────
+  # 2 ── Customer & Account ──────────────────────────────────────────────────────
   customer-account:
-    image: zoikonex/customer-account:latest
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/customer-account:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-customer-account
-    restart: always
     environment:
       POSTGRES_DSN:      ${POSTGRES_DSN}
       HTTP_ADDR:         :8081
       GRPC_ADDR:         :50052
+      ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
     ports:
       - "8081:8081"
     depends_on:
-      postgres:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8081/health || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
-    labels:
-      <<: *prod-labels
+      start_period: 15s
 
-  # ── Product Catalogue Service ─────────────────────────────────────────────────
+  # 3 ── Product Catalogue & Commercial ──────────────────────────────────────────
   product-catalogue-commercial:
-    image: zoikonex/product-catalogue-commercial:latest
-    container_name: zoikonex-prod-product-catalogue
-    restart: always
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/product-catalogue-commercial:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-product-catalogue-commercial
     environment:
       POSTGRES_DSN:      ${POSTGRES_DSN}
       HTTP_ADDR:         :8082
       GRPC_ADDR:         :50053
+      ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
     ports:
       - "8082:8082"
     depends_on:
-      postgres:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8082/health || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 3
-    labels:
-      <<: *prod-labels
+      start_period: 15s
 
+  # 4 ── Order Management & Provisioning ─────────────────────────────────────────
+  order-management-provisioning:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/order-management-provisioning:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-order-management-provisioning
+    environment:
+      POSTGRES_DSN:        ${POSTGRES_DSN}
+      HTTP_ADDR:           :8083
+      GRPC_ADDR:           :50054
+      ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
+      IDENTITY_JWKS_URL:   http://identity-tenancy:8080/oauth/v1/jwks
+      TEMPORAL_HOSTPORT:   temporal:7233
+      TEMPORAL_TASK_QUEUE: ORDER_TASK_QUEUE
+      KAFKA_BROKERS:       kafka:29092
+    ports:
+      - "8083:8083"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+      temporal: { condition: service_started }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 5 ── Customer Lifecycle & KYC ────────────────────────────────────────────────
+  custmr-lfc-kyc:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/custmr-lfc-kyc:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-custmr-lfc-kyc
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN}
+      HTTP_ADDR:         :8091
+      GRPC_ADDR:         :50059
+      ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
+    ports:
+      - "8091:8091"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8091/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 6 ── Usage Ingestion & Mediation ─────────────────────────────────────────────
+  usage-ingestion-mediation:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/usage-ingestion-mediation:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-usage-ingestion-mediation
+    environment:
+      DATABASE_URL:    ${POSTGRES_DSN}
+      HTTP_ADDR:       :8094
+      GRPC_ADDR:       :50064
+      ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
+      KAFKA_BROKERS:   kafka:29092
+    ports:
+      - "8094:8094"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8094/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 7 ── Rating & Charging ───────────────────────────────────────────────────────
+  rating-charging:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/rating-charging:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-rating-charging
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN}
+      HTTP_ADDR:       :8085
+      GRPC_ADDR:       :50057
+      ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
+      KAFKA_BROKERS:   kafka:29092
+    ports:
+      - "8085:8085"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8085/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 8 ── Billing & Invoice ───────────────────────────────────────────────────────
+  billing-invoice:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/billing-invoice:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-billing-invoice
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN}
+      HTTP_ADDR:         :8092
+      GRPC_ADDR:         :50058
+      ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
+    ports:
+      - "8092:8092"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8092/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 9 ── Payments ────────────────────────────────────────────────────────────────
+  payments:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/payments:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-payments
+    environment:
+      POSTGRES_DSN:           ${POSTGRES_DSN}
+      HTTP_ADDR:              :8096
+      GRPC_ADDR:              :50066
+      ALLOWED_ORIGINS:        "https://zoikonex.com,https://www.zoikonex.com"
+      IDENTITY_JWKS_URL:      http://identity-tenancy:8080/oauth/v1/jwks
+      WEBHOOK_SIGNING_SECRET: ${PAYMENTS_WEBHOOK_SIGNING_SECRET:?required}
+      KAFKA_BROKERS:          kafka:29092
+    ports:
+      - "8096:8096"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8096/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 10 ── Tax & Jurisdiction ─────────────────────────────────────────────────────
+  tax-jurisdiction:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/tax-jurisdiction:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-tax-jurisdiction
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN}
+      HTTP_ADDR:         :8089
+      GRPC_ADDR:         :50065
+      ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
+    ports:
+      - "8089:8089"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8089/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 11 ── Partner Settlement ─────────────────────────────────────────────────────
+  partner-settlement:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/partner-settlement:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-partner-settlement
+    environment:
+      POSTGRES_DSN:            ${POSTGRES_DSN}
+      HTTP_ADDR:               :8086
+      GRPC_ADDR:               :50063
+      ALLOWED_ORIGINS:         "https://zoikonex.com,https://www.zoikonex.com"
+      KAFKA_BROKERS:           kafka:29092
+      EVIDENCE_LEDGER_URL:     http://evidence-ledger:8093
+      JURISDICTION_POLICY_URL: http://tax-jurisdiction:8089
+    ports:
+      - "8086:8086"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8086/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 12 ── Finance Fabric & Ledger ────────────────────────────────────────────────
+  finance-fabric-ledger:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/finance-fabric-ledger:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-finance-fabric-ledger
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN}
+      HTTP_ADDR:       :8084
+      GRPC_ADDR:       :50055
+      ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
+      KAFKA_BROKERS:   kafka:29092
+    ports:
+      - "8084:8084"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8084/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 13 ── Evidence Ledger ────────────────────────────────────────────────────────
+  evidence-ledger:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/evidence-ledger:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-evidence-ledger
+    environment:
+      POSTGRES_DSN:     ${POSTGRES_DSN}
+      HTTP_ADDR:        :8093
+      GRPC_ADDR:        :50056
+      ALLOWED_ORIGINS:  "https://zoikonex.com,https://www.zoikonex.com"
+      SIGNING_HMAC_KEY: ${SIGNING_HMAC_KEY:?required}
+    ports:
+      - "8093:8093"
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8093/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 14 ── Revenue Assurance ──────────────────────────────────────────────────────
+  revenue-assurance:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/revenue-assurance:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-revenue-assurance
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN}
+      HTTP_ADDR:       :8087
+      GRPC_ADDR:       :50062
+      ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
+      KAFKA_BROKERS:   kafka:29092
+    ports:
+      - "8087:8087"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8087/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 15 ── Dunning, Collections & Disputes ────────────────────────────────────────
+  dunning-collections-disputes:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/dunning-collections-disputes:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-dunning-collections-disputes
+    environment:
+      DATABASE_URL:      ${POSTGRES_DSN}
+      HTTP_ADDR:         :8095
+      ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
+    ports:
+      - "8095:8095"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8095/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 16 ── Fraud & Risk ───────────────────────────────────────────────────────────
+  fraud-risk:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/fraud-risk:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-fraud-risk
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN}
+      REDIS_ADDR:        redis:6379
+      REDIS_PASSWORD:    ${REDIS_PASSWORD}
+      HTTP_ADDR:         :8090
+      GRPC_ADDR:         :50061
+      ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
+    ports:
+      - "8090:8090"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 17 ── Reporting & Regulatory ─────────────────────────────────────────────────
+  reporting-regulatory:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/reporting-regulatory:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-reporting-regulatory
+    environment:
+      POSTGRES_DSN:    ${POSTGRES_DSN}
+      HTTP_ADDR:       :8098
+      GRPC_ADDR:       :50068
+      ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
+      KAFKA_BROKERS:   kafka:29092
+    ports:
+      - "8098:8098"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8098/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # 18 ── Integration Ecosystem ──────────────────────────────────────────────────
+  integration-ecosystem:
+    <<: *svc-defaults
+    image: ${IMAGE_REGISTRY}/integration-ecosystem:${IMAGE_TAG:-latest}
+    container_name: zoikonex-prod-integration-ecosystem
+    environment:
+      POSTGRES_DSN:      ${POSTGRES_DSN}
+      HTTP_ADDR:         :8097
+      GRPC_ADDR:         :50067
+      ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
+      IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
+      KAFKA_BROKERS:     kafka:29092
+    ports:
+      - "8097:8097"
+    depends_on:
+      postgres: { condition: service_healthy }
+      kafka:    { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8097/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+# ─── Secrets ──────────────────────────────────────────────────────────────────
+# Provision the RS256 signing key on the VM out-of-band (NOT in git):
+#   openssl genrsa -out /opt/zoikonex/secrets/jwt_signing_key.pem 2048
+secrets:
+  jwt_signing_key:
+    file: /opt/zoikonex/secrets/jwt_signing_key.pem
+
+# ─── Named volumes ────────────────────────────────────────────────────────────
 volumes:
-  postgres_prod_data:
-    driver: local
-  redis_prod_data:
-    driver: local
+  postgres_prod_data:   { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
+  redis_prod_data:      { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
+  kafka_prod_data:      { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
+  zookeeper_prod_data:  { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
+  zookeeper_prod_log:   { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
+
+# ─── Networks ─────────────────────────────────────────────────────────────────
+networks:
+  default:
+    name: zoikonex-prod-net
+    driver: bridge
+    labels:
+      com.zoikonex.project: "zoikonex"

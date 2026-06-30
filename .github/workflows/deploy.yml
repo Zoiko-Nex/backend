@@ -1,15 +1,20 @@
 name: CD - Build, Push, Deploy
 
-# Chains off "ZoikoNex Architecture Enforcement", which already runs the real
-# CI gate (ADR checks, Go build/vet/test, migration lint) on every push to
-# main. This workflow only starts AFTER that one succeeds — it does not
-# re-run those checks itself, and it does NOT trigger independently on push,
-# so there's no risk of building/deploying code that hasn't passed the gate.
+# Chains off "ZoikoNex Architecture Enforcement", which runs the real CI gate
+# (ADR checks, Go build/vet/test, migration lint) on every push to main. This
+# workflow starts only AFTER that one succeeds, and never triggers on push
+# directly — so we never build/deploy code that hasn't passed the gate.
 on:
   workflow_run:
     workflows: ["ZoikoNex Architecture Enforcement"]
     types: [completed]
     branches: [main]
+
+# Only one deploy at a time. A newer green push waits for the in-flight rollout
+# to finish rather than interleaving image pulls / restarts on the VM.
+concurrency:
+  group: zoikonex-production-deploy
+  cancel-in-progress: false
 
 env:
   GCP_PROJECT_ID: project-4b10b0ae-f69d-47e2-90d
@@ -19,13 +24,17 @@ env:
 
 jobs:
   # ─────────────────────────────────────────────────────────────────────────
-  # Build + push all 18 service images — only if the upstream CI gate passed
+  # Build + push all 18 service images, tagged with the exact tested SHA.
   # ─────────────────────────────────────────────────────────────────────────
   build-and-push:
     name: Build & push images
     if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     strategy:
+      # fail-fast: false lets all 18 attempt to build so one flaky build doesn't
+      # mask others. The all-built gate below enforces that every one succeeded
+      # before we deploy — a partial build never reaches the VM.
+      fail-fast: false
       matrix:
         service:
           - billing-invoice
@@ -46,8 +55,6 @@ jobs:
           - revenue-assurance
           - tax-jurisdiction
           - usage-ingestion-mediation
-      fail-fast: false   # one service failing to build shouldn't cancel the other 17
-
     steps:
       - name: Checkout the commit that was actually tested
         uses: actions/checkout@v4
@@ -68,78 +75,204 @@ jobs:
       - name: Build and push ${{ matrix.service }}
         uses: docker/build-push-action@v5
         with:
-          # Build context is the REPO ROOT, not the service folder — this matches
-          # the fix already applied on the VM for the packages/platform shared
-          # module issue (15/18 services needed this; applying it to all 18 here
-          # is harmless and keeps every Dockerfile path consistent).
+          # Build context is the REPO ROOT (services share packages/platform).
           context: .
           file: services/${{ matrix.service }}/Dockerfile
           push: true
+          # We push BOTH an immutable :<sha> tag (what the deploy pins to) and a
+          # convenience :latest. Deploy NEVER pulls :latest — see deploy job.
           tags: |
-            ${{ env.AR_HOST }}/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ matrix.service }}:latest
             ${{ env.AR_HOST }}/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ matrix.service }}:${{ github.event.workflow_run.head_sha }}
+            ${{ env.AR_HOST }}/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ matrix.service }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Deploy: SSH into the VM, pull the new images, restart the stack
+  # Gate: every one of the 18 matrix builds must have succeeded. With
+  # fail-fast:false a single failure leaves the matrix job "failure"; this
+  # explicit gate makes the intent loud and gives a single clean dependency
+  # for deploy.
   # ─────────────────────────────────────────────────────────────────────────
-  deploy:
-    name: Deploy to VM
+  all-images-built:
+    name: Verify all images built
     needs: build-and-push
+    if: always() && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any image build failed
+        if: needs.build-and-push.result != 'success'
+        run: |
+          echo "::error::One or more of the 18 service images failed to build. Aborting deploy — no partial rollout."
+          exit 1
+      - name: All images built
+        run: echo "All 18 images built and pushed for ${{ github.event.workflow_run.head_sha }}."
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Detect pending migrations between the currently-deployed SHA and this one.
+  # Migrations are NOT auto-applied (auto-migrating a Class-A financial DB on
+  # every push is unsafe). Instead we surface them and BLOCK the rollout if any
+  # are pending, so a human applies them deliberately before app code that
+  # depends on the new schema goes live. Set ALLOW_PENDING_MIGRATIONS=true in
+  # the Environment to override for a known-safe deploy.
+  # ─────────────────────────────────────────────────────────────────────────
+  migration-gate:
+    name: Migration gate
+    needs: all-images-built
     if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    env:
-      AR_HOST: us-central1-docker.pkg.dev
-      GCP_PROJECT_ID: project-4b10b0ae-f69d-47e2-90d
-      AR_REPO: zoikonex-images
+    environment: production   # surfaces required reviewers + env vars/secrets
     steps:
-      - name: SSH into VM and redeploy
+      - name: Checkout tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Record currently-deployed SHA from the VM
+        id: current
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VM_HOST }}
           username: ${{ secrets.VM_USER }}
           key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
-          envs: AR_HOST,GCP_PROJECT_ID,AR_REPO
           script: |
-            set -e
+            cat ~/backend/.deployed_sha 2>/dev/null || echo "none"
+
+      - name: Diff migrations between deployed SHA and target SHA
+        env:
+          DEPLOYED_SHA: ${{ steps.current.outputs.stdout }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+          ALLOW_PENDING: ${{ vars.ALLOW_PENDING_MIGRATIONS }}
+        run: |
+          set -e
+          DEPLOYED_SHA="$(echo "$DEPLOYED_SHA" | tr -d '[:space:]')"
+          echo "Deployed SHA: ${DEPLOYED_SHA:-none}"
+          echo "Target SHA:   $TARGET_SHA"
+
+          if [ -z "$DEPLOYED_SHA" ] || [ "$DEPLOYED_SHA" = "none" ] || ! git cat-file -e "$DEPLOYED_SHA^{commit}" 2>/dev/null; then
+            echo "::warning::No known/valid previously-deployed SHA. Treating ALL migrations as potentially pending — review before approving."
+            CHANGED=$(git ls-files 'services/*/migrations/*.up.sql')
+          else
+            CHANGED=$(git diff --name-only "$DEPLOYED_SHA" "$TARGET_SHA" -- 'services/*/migrations/*.up.sql' || true)
+          fi
+
+          if [ -z "$CHANGED" ]; then
+            echo "No new migrations between deployed and target. Safe to roll out app code."
+            exit 0
+          fi
+
+          echo "::warning::Pending migrations detected:"
+          echo "$CHANGED"
+          if [ "$ALLOW_PENDING" = "true" ]; then
+            echo "ALLOW_PENDING_MIGRATIONS=true — proceeding. Operator is responsible for having applied these."
+            exit 0
+          fi
+          echo "::error::Pending migrations must be applied before this deploy. On the VM run, per service:"
+          echo "::error::  docker compose -f deployments/docker-compose.production.yml --profile migrate --env-file .env.production up --no-build <svc>-migrate"
+          echo "::error::Then re-run this deploy, or set repo/Environment variable ALLOW_PENDING_MIGRATIONS=true to override."
+          exit 1
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Deploy: pin the tested SHA, pull by immutable tag, health-gate, auto-rollback.
+  # ─────────────────────────────────────────────────────────────────────────
+  deploy:
+    name: Deploy to VM
+    needs: migration-gate
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      AR_HOST: us-central1-docker.pkg.dev
+      GCP_PROJECT_ID: project-4b10b0ae-f69d-47e2-90d
+      AR_REPO: zoikonex-images
+      IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: SSH into VM and roll out (SHA-pinned, health-gated, auto-rollback)
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          envs: AR_HOST,GCP_PROJECT_ID,AR_REPO,IMAGE_TAG
+          command_timeout: 20m
+          script: |
+            set -euo pipefail
             cd ~/backend
 
-            # docker-compose.yml's image: lines still say "zoikonex/<service>:local"
-            # (no registry host) — Docker treats that as local-only and pulling
-            # it does nothing. Rather than rewrite all 18 image: lines tonight,
-            # pull each freshly-built image from Artifact Registry by its exact
-            # tag, then retag it locally to the name docker-compose.yml expects.
-            # TODO: once this is stable, switch docker-compose.yml's image:
-            # lines to point directly at Artifact Registry and drop this step.
-            for svc in identity-tenancy partner-settlement fraud-risk rating-charging \
-                       billing-invoice finance-fabric-ledger dunning-collections-disputes \
-                       tax-jurisdiction payments usage-ingestion-mediation \
-                       integration-ecosystem reporting-regulatory custmr-lfc-kyc \
-                       evidence-ledger customer-account product-catalogue-commercial \
-                       order-management-provisioning revenue-assurance; do
-              docker pull "${AR_HOST}/${GCP_PROJECT_ID}/${AR_REPO}/${svc}:latest"
-              docker tag "${AR_HOST}/${GCP_PROJECT_ID}/${AR_REPO}/${svc}:latest" "zoikonex/${svc}:local"
+            COMPOSE_FILE="deployments/docker-compose.production.yml"
+            ENV_FILE=".env.production"
+            REGISTRY="${AR_HOST}/${GCP_PROJECT_ID}/${AR_REPO}"
+
+            SERVICES="identity-tenancy customer-account product-catalogue-commercial \
+                      order-management-provisioning custmr-lfc-kyc usage-ingestion-mediation \
+                      rating-charging billing-invoice payments tax-jurisdiction \
+                      partner-settlement finance-fabric-ledger evidence-ledger \
+                      revenue-assurance dunning-collections-disputes fraud-risk \
+                      reporting-regulatory integration-ecosystem"
+
+            # Remember the SHA we are replacing, for rollback + the migration gate.
+            PREV_SHA="$(cat .deployed_sha 2>/dev/null || echo "")"
+            echo "Rolling out ${IMAGE_TAG} (previous: ${PREV_SHA:-none})"
+
+            # Compose reads IMAGE_REGISTRY/IMAGE_TAG from the env file; pin this rollout.
+            grep -q '^IMAGE_REGISTRY=' "$ENV_FILE" || echo "IMAGE_REGISTRY=${REGISTRY}" >> "$ENV_FILE"
+            sed -i "s|^IMAGE_REGISTRY=.*|IMAGE_REGISTRY=${REGISTRY}|" "$ENV_FILE"
+            sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=${IMAGE_TAG}|" "$ENV_FILE"
+            grep -q '^IMAGE_TAG=' "$ENV_FILE" || echo "IMAGE_TAG=${IMAGE_TAG}" >> "$ENV_FILE"
+
+            COMPOSE="docker compose -f ${COMPOSE_FILE} --env-file ${ENV_FILE}"
+
+            # Pull every service image by its immutable SHA tag (NOT :latest).
+            for svc in $SERVICES; do
+              echo "Pulling ${REGISTRY}/${svc}:${IMAGE_TAG}"
+              docker pull "${REGISTRY}/${svc}:${IMAGE_TAG}"
             done
 
-            # IMPORTANT: this deliberately restarts only the long-running app
-            # services, NOT the *-migrate one-shot containers. Auto-running
-            # migrations on every push is risky (already seen real conflicts
-            # this session — table-name mismatches, a constraint violation on
-            # seeded data, a missing schema). Migrations stay a manual,
-            # deliberate step: a person runs
-            #   docker compose --env-file .env.docker up <service>-migrate
-            # and checks the exit code before rolling out app changes that
-            # depend on it. List every app service explicitly so a brand new
-            # service added later doesn't get silently skipped here too —
-            # update this list when services/ changes.
-            docker compose --env-file .env.docker up -d --no-deps \
-              identity-tenancy partner-settlement fraud-risk rating-charging \
-              billing-invoice finance-fabric-ledger dunning-collections-disputes \
-              tax-jurisdiction payments usage-ingestion-mediation \
-              integration-ecosystem reporting-regulatory custmr-lfc-kyc \
-              evidence-ledger customer-account product-catalogue-commercial \
-              order-management-provisioning revenue-assurance
+            # Bring up app services (migrations are a separate, gated step — the
+            # migrate profile is intentionally not activated here).
+            $COMPOSE up -d --no-build $SERVICES
 
-            # Quick sanity check: show final container states in the deploy log.
-            docker compose --env-file .env.docker ps
+            # ── Health gate ──────────────────────────────────────────────────
+            # Poll docker healthchecks. Fail (and roll back) if any service isn't
+            # healthy within the budget.
+            echo "Waiting for services to become healthy..."
+            DEADLINE=$(( $(date +%s) + 180 ))
+            unhealthy=""
+            while :; do
+              unhealthy=""
+              for svc in $SERVICES; do
+                cid="$($COMPOSE ps -q "$svc" || true)"
+                if [ -z "$cid" ]; then unhealthy="$unhealthy $svc(missing)"; continue; fi
+                status="$(docker inspect -f '{{ if .State.Health }}{{ .State.Health.Status }}{{ else }}{{ .State.Status }}{{ end }}' "$cid" 2>/dev/null || echo unknown)"
+                case "$status" in
+                  healthy|running) ;;  # running = no healthcheck defined but up
+                  *) unhealthy="$unhealthy $svc($status)";;
+                esac
+              done
+              [ -z "$unhealthy" ] && { echo "All services healthy."; break; }
+              if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+                echo "::error::Unhealthy after timeout:${unhealthy}"
+                break
+              fi
+              sleep 5
+            done
+
+            if [ -n "$unhealthy" ]; then
+              echo "::error::Deploy failed health gate. Rolling back."
+              if [ -n "$PREV_SHA" ]; then
+                sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=${PREV_SHA}|" "$ENV_FILE"
+                for svc in $SERVICES; do
+                  docker pull "${REGISTRY}/${svc}:${PREV_SHA}" || true
+                done
+                $COMPOSE up -d --no-build $SERVICES
+                echo "Rolled back to ${PREV_SHA}."
+              else
+                echo "::error::No previous SHA recorded — cannot auto-rollback. Manual intervention required."
+              fi
+              exit 1
+            fi
+
+            # Success — record the SHA now serving as the rollback baseline.
+            echo "${IMAGE_TAG}" > .deployed_sha
+            $COMPOSE ps
+            echo "Deploy of ${IMAGE_TAG} complete."

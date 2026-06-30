@@ -54,7 +54,34 @@ func NewRatingUsecase(repo postgres.RatingRepository, txManager postgres.TxManag
 	}
 }
 
+// ErrInvalidInput is returned when a required identifier is missing or not a
+// valid UUID. The delivery layer maps it to HTTP 400 (not 500) — the underlying
+// columns are UUID NOT NULL, so an empty string would otherwise surface as an
+// opaque Postgres "invalid input syntax for type uuid" 500.
+var ErrInvalidInput = errors.New("invalid input")
+
+const nilUUID = "00000000-0000-0000-0000-000000000000"
+
 func (u *ratingUsecase) CreateBalanceAccount(ctx context.Context, tenantID, brandID, subscriberID, accountID, customerID, currencyCode string, initialBalance int64) (*rating.BalanceAccount, error) {
+	// UUID NOT NULL columns reject ""; validate up front and 400 clearly.
+	for name, v := range map[string]string{
+		"tenant_id": tenantID, "subscriber_id": subscriberID,
+		"account_id": accountID, "customer_id": customerID,
+	} {
+		if _, err := uuid.Parse(v); err != nil {
+			return nil, fmt.Errorf("%w: %s must be a valid uuid", ErrInvalidInput, name)
+		}
+	}
+	if currencyCode == "" {
+		return nil, fmt.Errorf("%w: currency_code is required", ErrInvalidInput)
+	}
+	// brand_id is optional — fall back to the table's nil-UUID default.
+	if brandID == "" {
+		brandID = nilUUID
+	} else if _, err := uuid.Parse(brandID); err != nil {
+		return nil, fmt.Errorf("%w: brand_id must be a valid uuid", ErrInvalidInput)
+	}
+
 	ba := &rating.BalanceAccount{
 		BalanceAccountID:    uuid.NewString(),
 		TenantID:            tenantID,

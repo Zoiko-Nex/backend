@@ -17,6 +17,7 @@ type Config struct {
 	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
+	IdentityJWKSURL         string
 }
 
 func Load() Config {
@@ -29,6 +30,7 @@ func Load() Config {
 		KafkaBrokers:            strings.Split(envOrDefault("KAFKA_BROKERS", ""), ","),
 		OutboxPollInterval:      durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
 		OutboxBatchSize:         intOrDefault("OUTBOX_BATCH_SIZE", 100),
+		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
 	}
 }
 

@@ -34,7 +34,7 @@ func (r *lifecycleRepository) Create(ctx context.Context, e *lifecycle.Lifecycle
 			COALESCE(NULLIF($1,'')::uuid, gen_random_uuid()),
 			$2::uuid, $3::uuid, $4::uuid,
 			$5, $6, $7,
-			$8, $9, $10,
+			$8, $9, NULLIF($10,'')::jsonb,
 			$11, $12, $13
 		) RETURNING event_id, occurred_at
 	`,
