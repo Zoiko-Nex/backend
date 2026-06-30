@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -43,6 +44,10 @@ func (h *HTTPHandler) CreateBalanceAccount(w http.ResponseWriter, r *http.Reques
 
 	ba, err := h.usecase.CreateBalanceAccount(r.Context(), tenantID, req.BrandID, req.SubscriberID, req.AccountID, req.CustomerID, req.CurrencyCode, req.InitialBalance)
 	if err != nil {
+		if errors.Is(err, ratingUC.ErrInvalidInput) {
+			h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+			return
+		}
 		h.respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create balance account.")
 		return
 	}

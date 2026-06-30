@@ -109,6 +109,12 @@ services:
       GRPC_ADDR:       ${GRPC_ADDR:-:50051}
       POLICY_HMAC_KEY: ${POLICY_HMAC_KEY:-change-me-use-a-long-random-secret-here}
       KAFKA_BROKERS:   kafka:29092
+      # Stable RS256 signing key, delivered as a mounted secret file (never an
+      # inline/committed value). Keeps the JWKS key consistent across restarts
+      # and replicas so downstream verifiers don't reject tokens.
+      JWT_SIGNING_KEY_FILE: /run/secrets/jwt_signing_key
+    secrets:
+      - jwt_signing_key
     ports:
       - "8080:8080"   # HTTP REST Gateway
       - "50051:50051" # gRPC
@@ -1106,6 +1112,15 @@ volumes:
     driver: local
     labels:
       com.zoikonex.project: "zoikonex"
+
+# ─── Secrets ──────────────────────────────────────────────────────────────────
+# Generate once (kept out of git, see .gitignore):
+#   openssl genrsa -out secrets/jwt_signing_key.pem 2048
+# Docker mounts this at /run/secrets/jwt_signing_key inside identity-tenancy,
+# which reads it via JWT_SIGNING_KEY_FILE.
+secrets:
+  jwt_signing_key:
+    file: ./secrets/jwt_signing_key.pem
 
 # ─── Networks ─────────────────────────────────────────────────────────────────
 networks:

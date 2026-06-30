@@ -104,6 +104,7 @@ func (r *invoiceRepository) CreateInvoice(ctx context.Context, inv *billing.Invo
 	if err != nil {
 		return fmt.Errorf("postgres.CreateInvoice: %w", err)
 	}
+	inv.LoadedVersion = inv.Version
 	return nil
 }
 
@@ -129,7 +130,7 @@ func (r *invoiceRepository) UpdateInvoice(ctx context.Context, inv *billing.Invo
 		inv.TenantID, inv.InvoiceID, inv.Status,
 		inv.SubtotalMinorUnits, inv.TaxAmountMinorUnits, inv.TotalMinorUnits,
 		nullString(inv.TaxDecisionID), inv.ApprovalID, inv.LedgerEntryID, inv.EvidenceID,
-		inv.CausationID, inv.IssuedAt, inv.Version,
+		inv.CausationID, inv.IssuedAt, inv.LoadedVersion,
 	)
 	if err != nil {
 		return fmt.Errorf("postgres.UpdateInvoice: %w", err)
@@ -137,6 +138,10 @@ func (r *invoiceRepository) UpdateInvoice(ctx context.Context, inv *billing.Invo
 	if res.RowsAffected() == 0 {
 		return billing.ErrVersionConflict
 	}
+	// Reflect the persisted version (DB did version = version + 1 on the
+	// matched row) so the response and any reuse of this aggregate are correct.
+	inv.Version = inv.LoadedVersion + 1
+	inv.LoadedVersion = inv.Version
 	return nil
 }
 
@@ -186,6 +191,8 @@ func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 	inv.TemplateVersionID = tVersion.String
 	inv.LegalTextVersionID = lVersion.String
 	inv.TaxDecisionID = taxDecID.String
+	// Capture the optimistic-lock baseline before any in-memory mutation.
+	inv.LoadedVersion = inv.Version
 	return &inv, nil
 }
 
