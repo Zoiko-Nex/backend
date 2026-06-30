@@ -78,3 +78,5 @@ identity-tenancy-server
 # Local signing keys / secrets — never commit
 secrets/
 *.pem
+.env.production
+deployments/.env.production
