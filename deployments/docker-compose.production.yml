@@ -75,6 +75,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
     volumes:
       - postgres_prod_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
@@ -188,126 +189,126 @@ services:
     container_name: zoikonex-prod-identity-migrate
     volumes:
       - ../services/identity-tenancy/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN:?required}&x-migrations-table=identity_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${IDENTITY_MIGRATE_DSN:?required}&x-migrations-table=identity_schema_migrations", "up"]
 
   customer-account-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-customer-account-migrate
     volumes:
       - ../services/customer-account/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=customer_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${CUSTOMER_MIGRATE_DSN:?required}&x-migrations-table=customer_schema_migrations", "up"]
 
   catalogue-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-catalogue-migrate
     volumes:
       - ../services/product-catalogue-commercial/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=catalogue_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${CATALOGUE_MIGRATE_DSN:?required}&x-migrations-table=catalogue_schema_migrations", "up"]
 
   ordering-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-ordering-migrate
     volumes:
       - ../services/order-management-provisioning/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=ordering_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${ORDERING_MIGRATE_DSN:?required}&x-migrations-table=ordering_schema_migrations", "up"]
 
   kyc-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-kyc-migrate
     volumes:
       - ../services/custmr-lfc-kyc/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=kyc_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${KYC_MIGRATE_DSN:?required}&x-migrations-table=kyc_schema_migrations", "up"]
 
   usage-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-usage-migrate
     volumes:
       - ../services/usage-ingestion-mediation/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=usage_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${USAGE_MIGRATE_DSN:?required}&x-migrations-table=usage_schema_migrations", "up"]
 
   rating-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-rating-migrate
     volumes:
       - ../services/rating-charging/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=rating_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${RATING_MIGRATE_DSN:?required}&x-migrations-table=rating_schema_migrations", "up"]
 
   billing-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-billing-migrate
     volumes:
       - ../services/billing-invoice/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=billing_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${BILLING_MIGRATE_DSN:?required}&x-migrations-table=billing_schema_migrations", "up"]
 
   payments-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-payments-migrate
     volumes:
       - ../services/payments/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=payments_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${PAYMENTS_MIGRATE_DSN:?required}&x-migrations-table=payments_schema_migrations", "up"]
 
   tax-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-tax-migrate
     volumes:
       - ../services/tax-jurisdiction/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=tax_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${TAX_MIGRATE_DSN:?required}&x-migrations-table=tax_schema_migrations", "up"]
 
   partner-settlement-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-partner-settlement-migrate
     volumes:
       - ../services/partner-settlement/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=settlement_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${SETTLEMENT_MIGRATE_DSN:?required}&x-migrations-table=settlement_schema_migrations", "up"]
 
   finance-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-finance-migrate
     volumes:
       - ../services/finance-fabric-ledger/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=finance_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${FINANCE_MIGRATE_DSN:?required}&x-migrations-table=finance_schema_migrations", "up"]
 
   evidence-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-evidence-migrate
     volumes:
       - ../services/evidence-ledger/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=evidence_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${EVIDENCE_MIGRATE_DSN:?required}&x-migrations-table=evidence_schema_migrations", "up"]
 
   assurance-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-assurance-migrate
     volumes:
       - ../services/revenue-assurance/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=assurance_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${ASSURANCE_MIGRATE_DSN:?required}&x-migrations-table=assurance_schema_migrations", "up"]
 
   dunning-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-dunning-migrate
     volumes:
       - ../services/dunning-collections-disputes/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=dunning_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${DUNNING_MIGRATE_DSN:?required}&x-migrations-table=dunning_schema_migrations", "up"]
 
   fraud-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-fraud-migrate
     volumes:
       - ../services/fraud-risk/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=fraud_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${FRAUD_MIGRATE_DSN:?required}&x-migrations-table=fraud_schema_migrations", "up"]
 
   reporting-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-reporting-migrate
     volumes:
       - ../services/reporting-regulatory/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=reporting_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${REPORTING_MIGRATE_DSN:?required}&x-migrations-table=reporting_schema_migrations", "up"]
 
   integration-migrate:
     <<: *migrate-defaults
     container_name: zoikonex-prod-integration-migrate
     volumes:
       - ../services/integration-ecosystem/migrations:/migrations:ro
-    command: ["-path=/migrations", "-database=${POSTGRES_MIGRATE_DSN}&x-migrations-table=integration_schema_migrations", "up"]
+    command: ["-path=/migrations", "-database=${INTEGRATION_MIGRATE_DSN:?required}&x-migrations-table=integration_schema_migrations", "up"]
 
   # ════════════════════════════════════════════════════════════════════════════
   # Application services  (1–18)
@@ -320,7 +321,7 @@ services:
     image: ${IMAGE_REGISTRY:?required}/identity-tenancy:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-identity-tenancy
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN:?required}
+      POSTGRES_DSN: ${IDENTITY_DSN:?required}
       REDIS_ADDR:      redis:6379
       REDIS_PASSWORD:  ${REDIS_PASSWORD}
       HTTP_ADDR:       :8080
@@ -350,7 +351,7 @@ services:
     image: ${IMAGE_REGISTRY}/customer-account:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-customer-account
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN}
+      POSTGRES_DSN: ${CUSTOMER_DSN:?required}
       HTTP_ADDR:         :8081
       GRPC_ADDR:         :50052
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -374,7 +375,7 @@ services:
     image: ${IMAGE_REGISTRY}/product-catalogue-commercial:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-product-catalogue-commercial
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN}
+      POSTGRES_DSN: ${CATALOGUE_DSN:?required}
       HTTP_ADDR:         :8082
       GRPC_ADDR:         :50053
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -398,7 +399,7 @@ services:
     image: ${IMAGE_REGISTRY}/order-management-provisioning:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-order-management-provisioning
     environment:
-      POSTGRES_DSN:        ${POSTGRES_DSN}
+      POSTGRES_DSN: ${ORDERING_DSN:?required}
       HTTP_ADDR:           :8083
       GRPC_ADDR:           :50054
       ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
@@ -425,7 +426,7 @@ services:
     image: ${IMAGE_REGISTRY}/custmr-lfc-kyc:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-custmr-lfc-kyc
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN}
+      POSTGRES_DSN: ${KYC_DSN:?required}
       HTTP_ADDR:         :8091
       GRPC_ADDR:         :50059
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -449,7 +450,7 @@ services:
     image: ${IMAGE_REGISTRY}/usage-ingestion-mediation:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-usage-ingestion-mediation
     environment:
-      DATABASE_URL:    ${POSTGRES_DSN}
+      DATABASE_URL: ${USAGE_DSN:?required}
       HTTP_ADDR:       :8094
       GRPC_ADDR:       :50064
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -472,7 +473,7 @@ services:
     image: ${IMAGE_REGISTRY}/rating-charging:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-rating-charging
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN}
+      POSTGRES_DSN: ${RATING_DSN:?required}
       HTTP_ADDR:       :8085
       GRPC_ADDR:       :50057
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -495,7 +496,7 @@ services:
     image: ${IMAGE_REGISTRY}/billing-invoice:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-billing-invoice
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN}
+      POSTGRES_DSN: ${BILLING_DSN:?required}
       HTTP_ADDR:         :8092
       GRPC_ADDR:         :50058
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -519,7 +520,7 @@ services:
     image: ${IMAGE_REGISTRY}/payments:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-payments
     environment:
-      POSTGRES_DSN:           ${POSTGRES_DSN}
+      POSTGRES_DSN: ${PAYMENTS_DSN:?required}
       HTTP_ADDR:              :8096
       GRPC_ADDR:              :50066
       ALLOWED_ORIGINS:        "https://zoikonex.com,https://www.zoikonex.com"
@@ -544,7 +545,7 @@ services:
     image: ${IMAGE_REGISTRY}/tax-jurisdiction:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-tax-jurisdiction
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN}
+      POSTGRES_DSN: ${TAX_DSN:?required}
       HTTP_ADDR:         :8089
       GRPC_ADDR:         :50065
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -568,7 +569,7 @@ services:
     image: ${IMAGE_REGISTRY}/partner-settlement:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-partner-settlement
     environment:
-      POSTGRES_DSN:            ${POSTGRES_DSN}
+      POSTGRES_DSN: ${SETTLEMENT_DSN:?required}
       HTTP_ADDR:               :8086
       GRPC_ADDR:               :50063
       ALLOWED_ORIGINS:         "https://zoikonex.com,https://www.zoikonex.com"
@@ -593,7 +594,7 @@ services:
     image: ${IMAGE_REGISTRY}/finance-fabric-ledger:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-finance-fabric-ledger
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN}
+      POSTGRES_DSN: ${FINANCE_DSN:?required}
       HTTP_ADDR:       :8084
       GRPC_ADDR:       :50055
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -616,7 +617,7 @@ services:
     image: ${IMAGE_REGISTRY}/evidence-ledger:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-evidence-ledger
     environment:
-      POSTGRES_DSN:     ${POSTGRES_DSN}
+      POSTGRES_DSN: ${EVIDENCE_DSN:?required}
       HTTP_ADDR:        :8093
       GRPC_ADDR:        :50056
       ALLOWED_ORIGINS:  "https://zoikonex.com,https://www.zoikonex.com"
@@ -638,7 +639,7 @@ services:
     image: ${IMAGE_REGISTRY}/revenue-assurance:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-revenue-assurance
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN}
+      POSTGRES_DSN: ${ASSURANCE_DSN:?required}
       HTTP_ADDR:       :8087
       GRPC_ADDR:       :50062
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -661,7 +662,7 @@ services:
     image: ${IMAGE_REGISTRY}/dunning-collections-disputes:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-dunning-collections-disputes
     environment:
-      DATABASE_URL:      ${POSTGRES_DSN}
+      DATABASE_URL: ${DUNNING_DSN:?required}
       HTTP_ADDR:         :8095
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -684,7 +685,7 @@ services:
     image: ${IMAGE_REGISTRY}/fraud-risk:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-fraud-risk
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN}
+      POSTGRES_DSN: ${FRAUD_DSN:?required}
       REDIS_ADDR:        redis:6379
       REDIS_PASSWORD:    ${REDIS_PASSWORD}
       HTTP_ADDR:         :8090
@@ -711,7 +712,7 @@ services:
     image: ${IMAGE_REGISTRY}/reporting-regulatory:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-reporting-regulatory
     environment:
-      POSTGRES_DSN:    ${POSTGRES_DSN}
+      POSTGRES_DSN: ${REPORTING_DSN:?required}
       HTTP_ADDR:       :8098
       GRPC_ADDR:       :50068
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -734,7 +735,7 @@ services:
     image: ${IMAGE_REGISTRY}/integration-ecosystem:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-integration-ecosystem
     environment:
-      POSTGRES_DSN:      ${POSTGRES_DSN}
+      POSTGRES_DSN: ${INTEGRATION_DSN:?required}
       HTTP_ADDR:         :8097
       GRPC_ADDR:         :50067
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
