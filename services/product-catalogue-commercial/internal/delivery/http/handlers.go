@@ -1,3 +1,4 @@
+// CI/CD pipeline end-to-end test — 2026-07-01 — safe to remove
 package http
 
 import (
