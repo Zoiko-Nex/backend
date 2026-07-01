@@ -20,6 +20,9 @@ coverage.txt
 go.work
 go.work.sum
 
+# Vendored local Go toolchain — must not be committed (large; machine-specific)
+go_local/
+
 # IDEs and Editors
 .idea/
 .vscode/
