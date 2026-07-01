@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
 )
 
@@ -29,7 +30,7 @@ type HTTPServer struct {
 // NewHTTPServer builds the REST gateway. All /v1 routes are protected: the JWT is
 // verified against identity-tenancy's JWKS and the tenant is taken from its claims
 // (architecture rule — never from the X-Tenant-ID header or request body).
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) *HTTPServer {
 	mux := http.NewServeMux()
 
 	recovery := RecoveryMiddleware(logger)
@@ -47,6 +48,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return standardChain(auth(scope(RequireTenantID(h))))
 	}
 
+	// idempotent = authed + P1-4 idempotency enforcement. Applied only to
+	// financial mutations: a client-supplied Idempotency-Key is required, and a
+	// retried request returns the cached response instead of a duplicate record.
+	idemMW := idempotency.Middleware(idemStore, nil, writeErrorReq)
+	idempotent := func(h http.HandlerFunc) http.Handler {
+		return authed(idemMW(h))
+	}
+
 	// ─── Docs (public) ──────────────────────────────────────────────────────────
 	mux.Handle("GET /swagger/openapi.yaml", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-yaml")
@@ -61,24 +70,25 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /health", health)
 
 	// ─── Invoices ───────────────────────────────────────────────────────────────
-	mux.Handle("POST /v1/invoices", authed(http.HandlerFunc(handler.CreateInvoice)))
+	// Financial mutations require an Idempotency-Key (P1-4); reads do not.
+	mux.Handle("POST /v1/invoices", idempotent(handler.CreateInvoice))
 	mux.Handle("GET /v1/invoices", authed(http.HandlerFunc(handler.ListInvoices)))
 	mux.Handle("GET /v1/invoices/{id}", authed(http.HandlerFunc(handler.GetInvoice)))
-	mux.Handle("POST /v1/invoices/{id}/line-items", authed(http.HandlerFunc(handler.AddLineItem)))
-	mux.Handle("POST /v1/invoices/{id}/issue", authed(http.HandlerFunc(handler.IssueInvoice)))
-	mux.Handle("POST /v1/invoices/{id}/cancel", authed(http.HandlerFunc(handler.CancelInvoice)))
+	mux.Handle("POST /v1/invoices/{id}/line-items", idempotent(handler.AddLineItem))
+	mux.Handle("POST /v1/invoices/{id}/issue", idempotent(handler.IssueInvoice))
+	mux.Handle("POST /v1/invoices/{id}/cancel", idempotent(handler.CancelInvoice))
 
 	// ─── Credit / debit notes ─────────────────────────────────────────────────
-	mux.Handle("POST /v1/invoices/{id}/credit-notes", authed(http.HandlerFunc(handler.CreateCreditNote)))
+	mux.Handle("POST /v1/invoices/{id}/credit-notes", idempotent(handler.CreateCreditNote))
 	mux.Handle("GET /v1/invoices/{id}/credit-notes", authed(http.HandlerFunc(handler.ListCreditNotes)))
-	mux.Handle("POST /v1/invoices/{id}/debit-notes", authed(http.HandlerFunc(handler.CreateDebitNote)))
+	mux.Handle("POST /v1/invoices/{id}/debit-notes", idempotent(handler.CreateDebitNote))
 	mux.Handle("GET /v1/invoices/{id}/debit-notes", authed(http.HandlerFunc(handler.ListDebitNotes)))
 
 	// ─── Bill cycles ────────────────────────────────────────────────────────────
-	mux.Handle("POST /v1/bill-cycles", authed(http.HandlerFunc(handler.OpenBillCycle)))
+	mux.Handle("POST /v1/bill-cycles", idempotent(handler.OpenBillCycle))
 	mux.Handle("GET /v1/bill-cycles", authed(http.HandlerFunc(handler.ListBillCycles)))
 	mux.Handle("GET /v1/bill-cycles/{id}", authed(http.HandlerFunc(handler.GetBillCycle)))
-	mux.Handle("POST /v1/bill-cycles/{id}/close", authed(http.HandlerFunc(handler.CloseBillCycle)))
+	mux.Handle("POST /v1/bill-cycles/{id}/close", idempotent(handler.CloseBillCycle))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,

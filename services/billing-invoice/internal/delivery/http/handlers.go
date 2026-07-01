@@ -377,13 +377,28 @@ func (h *HTTPHandler) writeInvoiceJSON(w http.ResponseWriter, status int, inv *b
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeErrorEnvelope(w, "", status, code, message)
+}
+
+// writeErrorEnvelope emits the mandated platform error envelope
+// (CLAUDE.md §9): {code, message, details, correlation_id, retryable}.
+func writeErrorEnvelope(w http.ResponseWriter, correlationID string, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"code":      code,
-		"message":   message,
-		"retryable": code == "INTERNAL_ERROR",
+		"code":           code,
+		"message":        message,
+		"details":        map[string]any{},
+		"correlation_id": correlationID,
+		"retryable":      status >= 500,
 	})
+}
+
+// writeErrorReq is the request-aware error writer: it pulls the correlation id
+// from the request context so the envelope is fully populated.
+func writeErrorReq(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	corrID, _ := contextkeys.CorrelationID(r.Context())
+	writeErrorEnvelope(w, corrID, status, code, message)
 }
 
 // writeMappedError translates domain/usecase errors into the right HTTP status.
