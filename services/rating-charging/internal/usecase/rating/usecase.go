@@ -17,6 +17,9 @@ type RatingUsecase interface {
 	ReservePrepaid(ctx context.Context, tenantID, subscriberID, idempotencyKey, currencyCode string, amount int64, causationID, correlationID, traceID string) (*rating.OCSReservation, error)
 	DebitPrepaid(ctx context.Context, tenantID, reservationID string, amount int64, evidenceID, causationID, correlationID string) error
 	RatePostpaidUsage(ctx context.Context, req *RatePostpaidInput) (*rating.RatedCharge, error)
+	// ExpireStaleReservations releases funds held by reservations whose window has
+	// passed (OCS reservation timeout). Returns the number expired. Run periodically.
+	ExpireStaleReservations(ctx context.Context, limit int) (int, error)
 }
 
 type RatePostpaidInput struct {
@@ -172,12 +175,24 @@ func (u *ratingUsecase) ReservePrepaid(ctx context.Context, tenantID, subscriber
 			return err
 		}
 
-		// Mock authorise for rapid local setup (directly transition to authorised)
+		// Auto-authorise: this deployment charges on a single reserve→authorise→debit
+		// call rather than a separate network authorisation callback. When a real OCS
+		// Gy/Ro authorisation signal is wired, move this transition to that path and
+		// keep ReservePrepaid at RESERVED. Failing to authorise here must abort the
+		// whole reservation (roll back the tx) — we no longer swallow the error.
 		authEvent, err := res.Authorise(causationID, "system")
-		if err == nil {
-			_ = u.repo.UpdateOCSReservation(ctx, res)
-			payloadAuth, _ := json.Marshal(authEvent)
-			_ = u.repo.CreateOutbox(ctx, "OCSReservation", res.ReservationID, authEvent.EventType, string(payloadAuth), tenantID, ba.BrandID)
+		if err != nil {
+			return fmt.Errorf("authorise reservation %s: %w", res.ReservationID, err)
+		}
+		if err := u.repo.UpdateOCSReservation(ctx, res); err != nil {
+			return err
+		}
+		payloadAuth, err := json.Marshal(authEvent)
+		if err != nil {
+			return err
+		}
+		if err := u.repo.CreateOutbox(ctx, "OCSReservation", res.ReservationID, authEvent.EventType, string(payloadAuth), tenantID, ba.BrandID); err != nil {
+			return err
 		}
 
 		reservation = res
@@ -207,18 +222,34 @@ func (u *ratingUsecase) DebitPrepaid(ctx context.Context, tenantID, reservationI
 			return errors.New("balance account not found")
 		}
 
+		// A debit may never exceed what was reserved for this session. Overspend is
+		// a charging-integrity fault: reject it (and evidence it) rather than let
+		// money leak. (ZN-ADR-011 / CLAUDE.md §8 OCS.)
+		if amount < 0 {
+			return errors.New("debit amount must be non-negative")
+		}
+		if amount > res.ReservedMinorUnits {
+			return fmt.Errorf("debit %d exceeds reserved amount %d for reservation %s",
+				amount, res.ReservedMinorUnits, reservationID)
+		}
+
 		// 3. Apply Debit transition on aggregate
 		event, err := res.Debit(amount, evidenceID, causationID, "system")
 		if err != nil {
 			return err
 		}
 
-		// 4. Update balances on account
-		// Release reservation, decrement actual balance
+		// 4. Update balances on account: release the full reservation hold, then
+		// debit the actual consumed amount from the real balance. The balance must
+		// never be driven negative — that would mean we authorised more than we
+		// held, which is a bug, not a state to silently clamp to zero.
 		ba.ReservedMinorUnits -= res.ReservedMinorUnits
+		if ba.ReservedMinorUnits < 0 {
+			return fmt.Errorf("reserved balance would go negative for account %s (data integrity fault)", ba.BalanceAccountID)
+		}
 		ba.BalanceMinorUnits -= amount
 		if ba.BalanceMinorUnits < 0 {
-			ba.BalanceMinorUnits = 0 // prevent negative balance
+			return fmt.Errorf("available balance would go negative for account %s (debit %d exceeds balance; reservation invariant violated)", ba.BalanceAccountID, amount)
 		}
 
 		if err := u.repo.UpdateBalanceAccount(ctx, ba); err != nil {
@@ -237,6 +268,67 @@ func (u *ratingUsecase) DebitPrepaid(ctx context.Context, tenantID, reservationI
 
 		return u.repo.CreateOutbox(ctx, "OCSReservation", res.ReservationID, event.EventType, string(payload), tenantID, res.BrandID)
 	})
+}
+
+// ExpireStaleReservations finds reservations whose window has passed and releases
+// their held funds back to the balance account, transitioning them to TIMED_OUT.
+// Without this, a reserve that never receives a matching debit would lock the
+// reserved funds forever (CLAUDE.md §8 OCS: reservation release on timeout).
+// Each reservation is processed in its own transaction so one failure cannot
+// block the rest of the sweep.
+func (u *ratingUsecase) ExpireStaleReservations(ctx context.Context, limit int) (int, error) {
+	expired, err := u.repo.ListExpiredReservations(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+
+	count := 0
+	for _, res := range expired {
+		// Only RESERVED reservations can transition to TIMED_OUT (the OCS state
+		// machine). An expired-but-AUTHORISED reservation is a distinct anomaly:
+		// skip it here so it surfaces on the next sweep / monitoring rather than
+		// silently mutating an authorised hold.
+		if res.Status != rating.OCSStatusReserved {
+			continue
+		}
+		r := res
+		txErr := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+			ba, err := u.repo.GetBalanceAccount(ctx, r.TenantID, r.SubscriberID)
+			if err != nil {
+				return err
+			}
+			if ba == nil {
+				return fmt.Errorf("balance account not found for expired reservation %s", r.ReservationID)
+			}
+
+			event, err := r.Expire(r.CausationID, "system")
+			if err != nil {
+				return err
+			}
+
+			// Release the hold. Guard against underflow (would indicate corruption).
+			ba.ReservedMinorUnits -= r.ReservedMinorUnits
+			if ba.ReservedMinorUnits < 0 {
+				return fmt.Errorf("reserved balance would go negative releasing reservation %s (data integrity fault)", r.ReservationID)
+			}
+			if err := u.repo.UpdateBalanceAccount(ctx, ba); err != nil {
+				return err
+			}
+			if err := u.repo.UpdateOCSReservation(ctx, r); err != nil {
+				return err
+			}
+			payload, err := json.Marshal(event)
+			if err != nil {
+				return err
+			}
+			return u.repo.CreateOutbox(ctx, "OCSReservation", r.ReservationID, event.EventType, string(payload), r.TenantID, r.BrandID)
+		})
+		if txErr != nil {
+			return count, fmt.Errorf("expiring reservation %s: %w", r.ReservationID, txErr)
+		}
+		count++
+	}
+	return count, nil
 }
 
 func (u *ratingUsecase) RatePostpaidUsage(ctx context.Context, req *RatePostpaidInput) (*rating.RatedCharge, error) {
