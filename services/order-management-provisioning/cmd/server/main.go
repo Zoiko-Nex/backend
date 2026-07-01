@@ -97,6 +97,9 @@ func main() {
 
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase)
 
+	// ─── Idempotency store (P1-4) ─────────────────────────────────────────────
+	idemStore := pgstore.NewIdempotencyStore(pool)
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("order-management-provisioning").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
@@ -120,7 +123,7 @@ func main() {
 		})
 	}
 
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, healthHandler)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, healthHandler, idemStore)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(

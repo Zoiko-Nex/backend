@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"zoikonex/order-management-provisioning/internal/config"
 )
 
@@ -14,7 +15,7 @@ type HTTPServer struct {
 	logger *slog.Logger
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) *HTTPServer {
 	mux := http.NewServeMux()
 
 	standard := func(h http.Handler) http.Handler {
@@ -29,14 +30,26 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return standard(auth(scope(RequireTenantID(h))))
 	}
 
+	// idempotent = tenant chain + P1-4 idempotency enforcement, applied only to
+	// mutating routes. A client-supplied Idempotency-Key is required, and a retried
+	// request returns the cached response instead of creating a duplicate record.
+	// This service stores the tenant under pgstore.TenantIDKey (not the platform
+	// contextkeys package), so we pass an explicit tenant resolver.
+	idemMW := idempotency.Middleware(idemStore, func(r *http.Request) string {
+		return GetTenantID(r.Context())
+	}, writeErrorReq)
+	idempotent := func(h http.HandlerFunc) http.Handler {
+		return tenant(idemMW(h))
+	}
+
 	// Health
 	mux.Handle("GET /health", health)
 
-	// Orders
-	mux.Handle("POST /v1/orders", tenant(http.HandlerFunc(handler.CreateOrder)))
+	// Orders — mutations require an Idempotency-Key (P1-4); reads do not.
+	mux.Handle("POST /v1/orders", idempotent(handler.CreateOrder))
 	mux.Handle("GET /v1/orders/{id}", tenant(http.HandlerFunc(handler.GetOrder)))
-	mux.Handle("PATCH /v1/orders/{id}", tenant(http.HandlerFunc(handler.UpdateOrder)))
-	mux.Handle("POST /v1/orders/{id}/items", tenant(http.HandlerFunc(handler.AddOrderItem)))
+	mux.Handle("PATCH /v1/orders/{id}", idempotent(handler.UpdateOrder))
+	mux.Handle("POST /v1/orders/{id}/items", idempotent(handler.AddOrderItem))
 	mux.Handle("GET /v1/orders/{id}/items", tenant(http.HandlerFunc(handler.ListOrderItems)))
 
 	// Orders nested under account / customer
@@ -44,14 +57,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/customers/{id}/orders", tenant(http.HandlerFunc(handler.ListOrdersByCustomer)))
 
 	// Provisioning
-	mux.Handle("POST /v1/provisioning", tenant(http.HandlerFunc(handler.CreateProvisioning)))
+	mux.Handle("POST /v1/provisioning", idempotent(handler.CreateProvisioning))
 	mux.Handle("GET /v1/provisioning/{id}", tenant(http.HandlerFunc(handler.GetProvisioning)))
-	mux.Handle("PATCH /v1/provisioning/{id}", tenant(http.HandlerFunc(handler.UpdateProvisioning)))
+	mux.Handle("PATCH /v1/provisioning/{id}", idempotent(handler.UpdateProvisioning))
 
 	// SIMs
-	mux.Handle("POST /v1/sims", tenant(http.HandlerFunc(handler.AddSIM)))
+	mux.Handle("POST /v1/sims", idempotent(handler.AddSIM))
 	mux.Handle("GET /v1/sims/{id}", tenant(http.HandlerFunc(handler.GetSIM)))
-	mux.Handle("PATCH /v1/sims/{id}", tenant(http.HandlerFunc(handler.UpdateSIM)))
+	mux.Handle("PATCH /v1/sims/{id}", idempotent(handler.UpdateSIM))
 	mux.Handle("GET /v1/customers/{id}/sims", tenant(http.HandlerFunc(handler.ListSIMsByCustomer)))
 
 	srv := &http.Server{

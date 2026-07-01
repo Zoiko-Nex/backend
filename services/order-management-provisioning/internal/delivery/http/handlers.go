@@ -604,6 +604,19 @@ func respondError(w http.ResponseWriter, _ *http.Request, code int, errorCode, m
 	})
 }
 
+// writeErrorReq emits the full platform error envelope (CLAUDE.md §9) with the
+// request's correlation id. It matches the signature expected by the P1-4
+// idempotency middleware.
+func writeErrorReq(w http.ResponseWriter, r *http.Request, code int, errorCode, message string) {
+	respondJSON(w, code, map[string]any{
+		"code":           errorCode,
+		"message":        message,
+		"details":        map[string]any{},
+		"correlation_id": GetCorrelationID(r.Context()),
+		"retryable":      code >= 500,
+	})
+}
+
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
 		respondError(w, r, http.StatusBadRequest, "INVALID_JSON", "Request body is not valid JSON.")
