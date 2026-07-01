@@ -538,6 +538,11 @@ services:
       IDENTITY_JWKS_URL:      http://identity-tenancy:8080/oauth/v1/jwks
       WEBHOOK_SIGNING_SECRET: ${PAYMENTS_WEBHOOK_SIGNING_SECRET:?required}
       KAFKA_BROKERS:          kafka:29092
+      # TEMPORARY: the real integration-ecosystem provider adapter is not built yet,
+      # so payments still runs on the no-op SimulatedGateway. The service now fails
+      # closed without this flag. REMOVE this line and set PROVIDER_GATEWAY_GRPC_ADDR
+      # once the real adapter lands — a simulated gateway must not stay in a money path.
+      PAYMENTS_ALLOW_SIMULATED_GATEWAY: "true"
     ports:
       - "8096:8096"
     depends_on:

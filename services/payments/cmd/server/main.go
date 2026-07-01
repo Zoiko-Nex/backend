@@ -18,6 +18,7 @@ import (
 	"zoikonex/payments/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/payments/internal/delivery/http"
 	pgstore "zoikonex/payments/internal/repository/postgres"
+	providerdomain "zoikonex/payments/internal/domain/provider"
 	provideradapter "zoikonex/payments/internal/repository/provider"
 	paymentUC "zoikonex/payments/internal/usecase/payment"
 	refundUC "zoikonex/payments/internal/usecase/refund"
@@ -87,12 +88,27 @@ func main() {
 	refundRepo := pgstore.NewRefundRepository(pool)
 	settlementRepo := pgstore.NewSettlementRepository(pool)
 	outboxRepo := pgstore.NewOutboxRepository(pool)
+	idemStore := pgstore.NewIdempotencyStore(pool)
 
 	// ─── Provider gateway (Integration & Ecosystem adapter boundary) ─────────
-	// Dev: simulated gateway (no external calls). Production: replace with the
-	// integration-ecosystem adapter. ai-build-contract §7.
-	gateway := provideradapter.NewSimulatedGateway()
-	logger.Info("payment provider gateway: SIMULATED (dev) — replace with integration-ecosystem adapter in prod")
+	// Production wires the integration-ecosystem adapter (real Stripe/Adyen/MoMo).
+	// The no-op SimulatedGateway reports every capture/refund as succeeded, so it
+	// must NEVER sit in a live money path: boot FAILS CLOSED unless the operator
+	// explicitly opts in with PAYMENTS_ALLOW_SIMULATED_GATEWAY=true (dev/CI only).
+	var gateway providerdomain.Gateway
+	switch {
+	case cfg.ProviderGatewayGRPCAddr != "":
+		// TODO(payments): construct the integration-ecosystem gRPC adapter here.
+		// Until that adapter lands, refuse to boot rather than silently faking money.
+		logger.Error("PROVIDER_GATEWAY_GRPC_ADDR is set but the real gateway adapter is not yet implemented; refusing to start")
+		os.Exit(1)
+	case cfg.AllowSimulatedGateway:
+		gateway = provideradapter.NewSimulatedGateway()
+		logger.Warn("payment provider gateway: SIMULATED (no external calls) — PAYMENTS_ALLOW_SIMULATED_GATEWAY=true; NOT for production")
+	default:
+		logger.Error("no payment provider gateway configured: set PROVIDER_GATEWAY_GRPC_ADDR for the real adapter, or PAYMENTS_ALLOW_SIMULATED_GATEWAY=true for dev. Refusing to start with no gateway.")
+		os.Exit(1)
+	}
 
 	// ─── Evidence Ledger gRPC Client (Stream 5 & Stream 6) ─────────────────────
 	var evClient evidenceclient.Client
@@ -152,7 +168,7 @@ func main() {
 		})
 	}
 
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, healthHandler)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, healthHandler, idemStore)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(

@@ -26,6 +26,16 @@ type Config struct {
 	// Empty in dev → signature verification is skipped with a logged warning.
 	WebhookSigningSecret string
 
+	// AllowSimulatedGateway must be explicitly true to boot with the no-op
+	// SimulatedGateway (dev/CI only). In production it is unset, so the service
+	// FAILS CLOSED rather than reporting fake capture/refund success — a
+	// simulated gateway must never sit in a live money path.
+	AllowSimulatedGateway bool
+
+	// ProviderGatewayGRPCAddr is the integration-ecosystem adapter endpoint that
+	// fronts the real Stripe/Adyen/MoMo connectors. Required in production.
+	ProviderGatewayGRPCAddr string
+
 	// Outbox relay (ZN-ADR-010 / P0-4): Kafka brokers and poller tuning.
 	KafkaBrokers       []string
 	OutboxPollInterval time.Duration
@@ -50,6 +60,8 @@ func Load() Config {
 		RedisDB:                 0,
 		EvidenceLedgerGRPCAddr:  envOrDefault("EVIDENCE_LEDGER_GRPC_ADDR", "localhost:50056"),
 		WebhookSigningSecret:    envOrDefault("WEBHOOK_SIGNING_SECRET", ""),
+		AllowSimulatedGateway:   os.Getenv("PAYMENTS_ALLOW_SIMULATED_GATEWAY") == "true",
+		ProviderGatewayGRPCAddr: envOrDefault("PROVIDER_GATEWAY_GRPC_ADDR", ""),
 		KafkaBrokers:            splitAndTrim(envOrDefault("KAFKA_BROKERS", "")),
 		OutboxPollInterval:      durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
 		OutboxBatchSize:         intOrDefault("OUTBOX_BATCH_SIZE", 100),
