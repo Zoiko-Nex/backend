@@ -81,7 +81,7 @@ func RequireTenantID(next http.Handler) http.Handler {
 			return
 		}
 		if getTenantID(r.Context()) == "" {
-			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated tenant context is required")
+			writeErrorCtx(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated tenant context is required")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -145,10 +145,25 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeErrorEnvelope(w, "", status, code, message)
+}
+
+// writeErrorCtx emits the error envelope with the correlation id from the request.
+func writeErrorCtx(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	writeErrorEnvelope(w, getCorrelationID(r.Context()), status, code, message)
+}
+
+// writeErrorEnvelope emits the mandated platform error envelope (CLAUDE.md §9):
+// {code, message, details, correlation_id, retryable}.
+func writeErrorEnvelope(w http.ResponseWriter, correlationID string, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(dto.ErrorResponse{
-		Code:    code,
-		Message: message,
+		Code:          code,
+		Message:       message,
+		Details:       map[string]any{},
+		CorrelationID: correlationID,
+		Retryable:     status >= 500,
+		TraceRef:      correlationID,
 	})
 }
