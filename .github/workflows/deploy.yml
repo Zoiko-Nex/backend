@@ -146,7 +146,7 @@ jobs:
           ALLOW_PENDING: ${{ vars.ALLOW_PENDING_MIGRATIONS }}
         run: |
           set -e
-          DEPLOYED_SHA="$(printf '%s\n' "$RAW_OUTPUT" | grep '^out: ' | sed 's/^out: //' | tr -d '[:space:]' | tail -c 40)"
+          DEPLOYED_SHA="$(printf '%s' "$RAW_OUTPUT" | tr -d '[:space:]' | tail -c 40)"
           echo "Deployed SHA: ${DEPLOYED_SHA:-none}"
           echo "Target SHA:   $TARGET_SHA"
 
