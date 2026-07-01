@@ -1,10 +1,11 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/zoiko/zoikonex/packages/platform/configguard"
 )
 
 type Config struct {
@@ -32,7 +33,10 @@ func Load() Config {
 		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50058"),
 		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8092"),
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoiko23%40nex@db.brsvaseqdbcztqrwzstt.supabase.co:5432/postgres"),
+		// No insecure default: POSTGRES_DSN must be supplied explicitly so a
+		// missing value fails fast at boot (Validate) instead of silently
+		// connecting to a hardcoded fallback. See CLAUDE.md §15.
+		PostgresDSN:             os.Getenv("POSTGRES_DSN"),
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
 		TaxJurisdictionGRPCAddr: envOrDefault("TAX_JURISDICTION_GRPC_ADDR", "localhost:50065"),
 		TaxJurisdictionURL:      envOrDefault("TAX_JURISDICTION_URL", "http://localhost:8089"),
@@ -53,11 +57,5 @@ func envOrDefault(key, def string) string {
 // Validate enforces fail-fast security invariants before the service accepts
 // traffic. ALLOW_INSECURE_DB=true permits sslmode=disable for local dev only.
 func (c Config) Validate() error {
-	if strings.TrimSpace(c.PostgresDSN) == "" {
-		return fmt.Errorf("POSTGRES_DSN is required (no insecure default; use sslmode=require or verify-full)")
-	}
-	if os.Getenv("ALLOW_INSECURE_DB") != "true" && strings.Contains(c.PostgresDSN, "sslmode=disable") {
-		return fmt.Errorf("POSTGRES_DSN uses sslmode=disable (plaintext); set sslmode=require, or ALLOW_INSECURE_DB=true for local dev only")
-	}
-	return nil
+	return configguard.ValidateDSN(c.PostgresDSN, os.Getenv("ALLOW_INSECURE_DB") == "true")
 }
