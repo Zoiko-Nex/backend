@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"zoikonex/payments/internal/config"
 )
 
@@ -29,8 +30,19 @@ type HTTPServer struct {
 // NewHTTPServer wires all payments REST routes. Most are behind JWT auth;
 // /health and the provider webhook ingress are public (the webhook is
 // authenticated by HMAC signature instead — platform-interface-control §7).
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) *HTTPServer {
 	mux := http.NewServeMux()
+
+	// idem wraps a mutating handler with P1-4 idempotency: an Idempotency-Key is
+	// required and a retried request returns the cached response instead of moving
+	// money twice. Tenant comes from the verified JWT (getTenantIDFromCtx).
+	idemMW := idempotency.Middleware(idemStore, func(r *http.Request) string {
+		return getTenantIDFromCtx(r.Context())
+	}, writeErrorReq)
+	idem := func(h http.HandlerFunc) http.HandlerFunc {
+		wrapped := idemMW(h)
+		return wrapped.ServeHTTP
+	}
 
 	// ─── Health (public) ──────────────────────────────────────────────────────
 	mux.Handle("GET /health", health)
@@ -51,22 +63,23 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("POST /v1/webhooks/{provider}", handler.HandleWebhook)
 
 	// ─── Payment Intents ────────────────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/payment-intents", handler.CreateIntent)
+	// Mutations require an Idempotency-Key (P1-4); reads do not.
+	mux.HandleFunc("POST /v1/payment-intents", idem(handler.CreateIntent))
 	mux.HandleFunc("GET /v1/payment-intents", handler.ListIntents)
 	mux.HandleFunc("GET /v1/payment-intents/dashboard", handler.GetDashboard)
 	mux.HandleFunc("GET /v1/payment-intents/{id}", handler.GetIntent)
-	mux.HandleFunc("POST /v1/payment-intents/{id}/authorise", handler.AuthoriseIntent)
-	mux.HandleFunc("POST /v1/payment-intents/{id}/capture", handler.CaptureIntent)
-	mux.HandleFunc("POST /v1/payment-intents/{id}/void", handler.VoidIntent)
+	mux.HandleFunc("POST /v1/payment-intents/{id}/authorise", idem(handler.AuthoriseIntent))
+	mux.HandleFunc("POST /v1/payment-intents/{id}/capture", idem(handler.CaptureIntent))
+	mux.HandleFunc("POST /v1/payment-intents/{id}/void", idem(handler.VoidIntent))
 	mux.HandleFunc("GET /v1/payment-intents/{id}/events", handler.ListEvents)
 
 	// ─── Refunds ──────────────────────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/payment-intents/{id}/refunds", handler.CreateRefund)
+	mux.HandleFunc("POST /v1/payment-intents/{id}/refunds", idem(handler.CreateRefund))
 	mux.HandleFunc("GET /v1/payment-intents/{id}/refunds", handler.ListRefunds)
 	mux.HandleFunc("GET /v1/refunds/{id}", handler.GetRefund)
 
 	// ─── Settlements ────────────────────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/payment-intents/{id}/settlements", handler.RecordSettlement)
+	mux.HandleFunc("POST /v1/payment-intents/{id}/settlements", idem(handler.RecordSettlement))
 	mux.HandleFunc("GET /v1/payment-intents/{id}/settlements", handler.ListSettlements)
 	mux.HandleFunc("GET /v1/settlements/{id}", handler.GetSettlement)
 

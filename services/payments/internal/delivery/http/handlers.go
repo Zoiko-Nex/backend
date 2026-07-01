@@ -398,13 +398,27 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string, retryable bool) {
+	writeErrorEnvelope(w, "", status, code, message, retryable)
+}
+
+// writeErrorEnvelope emits the mandated platform error envelope (CLAUDE.md §9):
+// {code, message, details, correlation_id, retryable}.
+func writeErrorEnvelope(w http.ResponseWriter, correlationID string, status int, code, message string, retryable bool) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"code":      code,
-		"message":   message,
-		"retryable": retryable,
+		"code":           code,
+		"message":        message,
+		"details":        map[string]any{},
+		"correlation_id": correlationID,
+		"retryable":      retryable,
 	})
+}
+
+// writeErrorReq is the request-aware error writer used by middleware: it fills
+// correlation_id from the request context. retryable is derived from status.
+func writeErrorReq(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	writeErrorEnvelope(w, getCorrelationIDFromCtx(r.Context()), status, code, message, status >= 500)
 }
 
 // handleDomainError maps domain errors to HTTP status codes and the standard

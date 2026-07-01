@@ -235,3 +235,8 @@ func getBrandIDFromCtx(ctx context.Context) string {
 	v, _ := ctx.Value(brandIDCtxKey).(string)
 	return v
 }
+
+func getCorrelationIDFromCtx(ctx context.Context) string {
+	v, _ := ctx.Value(correlationIDCtxKey).(string)
+	return v
+}
