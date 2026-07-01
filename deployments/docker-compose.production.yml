@@ -645,6 +645,11 @@ services:
       GRPC_ADDR:        :50056
       ALLOWED_ORIGINS:  "https://zoikonex.com,https://www.zoikonex.com"
       SIGNING_HMAC_KEY: ${SIGNING_HMAC_KEY:?required}
+      # TEMPORARY: no persistent RSA signing key is provisioned yet, so the signer
+      # runs on an ephemeral key that cannot verify records across restarts. Mount a
+      # PEM key (Docker secret) and set EVIDENCE_SIGNING_KEY_PATH, then REMOVE this
+      # flag — evidence signing must not depend on an ephemeral key in production.
+      EVIDENCE_ALLOW_EPHEMERAL_KEY: "true"
     ports:
       - "8093:8093"
     depends_on:

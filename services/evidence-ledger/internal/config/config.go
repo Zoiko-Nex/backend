@@ -14,9 +14,15 @@ type Config struct {
 	AllowedOrigins []string
 	PostgresDSN    string
 	// EvidenceSigningKeyPath is the path to the RSA private key PEM file.
-	// Leave empty in dev to use an ephemeral key (logged as dev-only).
-	EvidenceSigningKeyPath  string
-	IdentityJWKSURL         string
+	// Required in production; empty is allowed only with EvidenceAllowEphemeralKey.
+	EvidenceSigningKeyPath string
+	// EvidenceTrustedKeysDir holds PEM public keys of rotated-out signing keys so
+	// records signed by a previous key still verify after rotation (P0-6).
+	EvidenceTrustedKeysDir string
+	// EvidenceAllowEphemeralKey permits a throwaway signing key when no key path
+	// is set. Dev/CI only — must be false in production (fail closed otherwise).
+	EvidenceAllowEphemeralKey bool
+	IdentityJWKSURL           string
 	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
@@ -36,8 +42,10 @@ func Load() Config {
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		// No insecure default: fail closed at boot (Validate) if unset. CLAUDE.md §15.
 		PostgresDSN:             os.Getenv("POSTGRES_DSN"),
-		EvidenceSigningKeyPath:  os.Getenv("EVIDENCE_SIGNING_KEY_PATH"),
-		IdentityJWKSURL:         os.Getenv("IDENTITY_JWKS_URL"),
+		EvidenceSigningKeyPath:    os.Getenv("EVIDENCE_SIGNING_KEY_PATH"),
+		EvidenceTrustedKeysDir:    os.Getenv("EVIDENCE_TRUSTED_KEYS_DIR"),
+		EvidenceAllowEphemeralKey: os.Getenv("EVIDENCE_ALLOW_EPHEMERAL_KEY") == "true",
+		IdentityJWKSURL:           os.Getenv("IDENTITY_JWKS_URL"),
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,
