@@ -102,10 +102,12 @@ type NormalisedUsageResponse struct {
 	// Values: NORMALISED | RATED | DISPUTED
 	Status string `json:"status"`
 
-	// RatedAmount is the billed value in the account's currency.
-	// Nil until the rating engine processes the record. Pointer + omitempty
-	// prevents null pollution on unrated records in mixed-status batches.
-	RatedAmount *float64 `json:"rated_amount,omitempty"`
+	// RatedAmountMinorUnits is the billed value in integer minor units (ZN-ADR-011:
+	// money is never a float — a JSON float would lose exactness). Paired with
+	// RatedCurrencyCode (ISO 4217). Nil until the rating engine processes the record;
+	// pointer + omitempty suppresses it on unrated records in mixed-status batches.
+	RatedAmountMinorUnits *int64  `json:"rated_amount_minor_units,omitempty"`
+	RatedCurrencyCode     *string `json:"rated_currency_code,omitempty"`
 
 	// RoamingPartner is conditionally included only for ROAMING_DATA records.
 	// Nil for domestic usage — omitempty suppresses it entirely, saving bytes
