@@ -169,7 +169,7 @@ jobs:
             exit 0
           fi
           echo "::error::Pending migrations must be applied before this deploy. On the VM run, per service:"
-          echo "::error::  docker compose -f deployments/docker-compose.production.yml --profile migrate --env-file .env.production up --no-build <svc>-migrate"
+          echo "::error::  docker compose -f deployments/docker-compose.production.yml --profile migrate --env-file deployments/.env.production up --no-build <svc>-migrate"
           echo "::error::Then re-run this deploy, or set repo/Environment variable ALLOW_PENDING_MIGRATIONS=true to override."
           exit 1
 
@@ -201,7 +201,7 @@ jobs:
             cd ~/backend
 
             COMPOSE_FILE="deployments/docker-compose.production.yml"
-            ENV_FILE=".env.production"
+            ENV_FILE="deployments/.env.production"
             REGISTRY="${AR_HOST}/${GCP_PROJECT_ID}/${AR_REPO}"
 
             SERVICES="identity-tenancy customer-account product-catalogue-commercial \
