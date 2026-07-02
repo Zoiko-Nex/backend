@@ -28,7 +28,9 @@ func (u *billingUsecase) CancelInvoice(ctx context.Context, tenantID, invoiceID,
 		if err != nil {
 			return err
 		}
-		if err := u.repo.UpdateInvoice(ctx, inv); err != nil {
+		// SetInvoiceStatus persists only the status/evidence transition and never
+		// touches monetary columns — issued-invoice amounts stay immutable (P1-6).
+		if err := u.repo.SetInvoiceStatus(ctx, inv); err != nil {
 			return err
 		}
 		if err := u.emit(ctx, "Invoice", inv.InvoiceID, event.EventType, event, tenantID, inv.BrandID); err != nil {

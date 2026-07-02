@@ -28,6 +28,7 @@ import (
 	"zoikonex/payments/internal/domain/outbox"
 
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
 
@@ -134,7 +135,7 @@ func main() {
 	paymentUsecase := paymentUC.NewPaymentUsecase(paymentRepo, outboxRepo, gateway, txManager, evClient)
 	refundUsecase := refundUC.NewRefundUsecase(refundRepo, paymentRepo, outboxRepo, gateway, txManager, evClient)
 	settlementUsecase := settlementUC.NewSettlementUsecase(settlementRepo, paymentRepo, outboxRepo, txManager, evClient)
-	webhookUsecase := webhookUC.NewWebhookUsecase(paymentRepo, outboxRepo, txManager)
+	webhookUsecase := webhookUC.NewWebhookUsecase(paymentRepo, outboxRepo, txManager, evClient)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -192,6 +193,11 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+
+	// Prune completed idempotency keys older than the retention window so the
+	// table does not grow unbounded (the retry window is far shorter than 72h).
+	idemSweeper := idempotency.NewSweeper(idemStore, 72*time.Hour, time.Hour, logger)
+	go idemSweeper.Run(outboxCtx)
 
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {

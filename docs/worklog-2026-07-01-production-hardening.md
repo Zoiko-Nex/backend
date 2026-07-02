@@ -178,14 +178,24 @@ Ordered so the branch compiles at every commit. No co-author trailers.
 
 - **No real payment provider adapter** — still simulated; the gateway now fails closed rather
   than faking money, but there is no live Stripe/Adyen/MoMo integration yet.
-- **Payments webhook still fabricates an evidence id** (`ev_sim_...`) instead of writing to the
-  Evidence Ledger.
-- **Idempotency tables have no retention/cleanup job** — they grow unbounded (an index exists
-  for a future sweeper).
-- **billing `CancelInvoice`** still routes through the shared `UpdateInvoice`, which writes
-  monetary columns unconditionally — the immutability guard is convention, not structural.
-- **Cross-currency journal guard** not added in finance (debit/credit summed across currencies).
-- **Test coverage is thin** (24 `_test.go` files across all services).
+- ~~**Payments webhook still fabricates an evidence id** (`ev_sim_...`)~~ — **CLOSED
+  (2026-07-02).** The webhook capture path now appends a real Evidence Ledger record via the
+  injected `evidenceclient.Client`, matching the synchronous capture path. Dead
+  `generateEvidenceRef` helpers removed from payment/refund/settlement.
+- ~~**Idempotency tables have no retention/cleanup job**~~ — **CLOSED (2026-07-02).** Added a
+  shared `idempotency.Sweeper` (Pruner interface + `DeleteExpiredBefore` on the Postgres store
+  in billing/payments/order-management), started from each service `main` (72h retention,
+  hourly sweep) alongside the outbox relay.
+- ~~**billing `CancelInvoice`** routed through the shared `UpdateInvoice`~~ — **CLOSED
+  (2026-07-02).** Cancel now goes through a dedicated `SetInvoiceStatus` repo method whose SQL
+  never lists monetary columns, so issued-invoice amounts are structurally immutable (P1-6).
+- ~~**Cross-currency journal guard** not added in finance~~ — **CLOSED (2026-07-02).**
+  `JournalEntry.Validate` now rejects any line whose currency differs from the entry currency
+  (`ErrLineCurrencyMismatch`), so debits/credits can no longer "balance" across currencies;
+  inherited line currencies are stamped on `Post`. Unit tests added.
+- **Test coverage is still thin**, but the two new domain guards (finance currency, sweeper
+  retention) now have unit tests. Billing cancel immutability is structural in SQL and needs a
+  Postgres integration test to fully cover.
 - **mTLS between services (P1-14)** and **NFR/SLO catalogue, load tests, chaos drills (P2)**
   are not in place.
 - **Out of band:** rotate the leaked Supabase/Upstash credentials and purge git history.

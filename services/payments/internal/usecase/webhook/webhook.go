@@ -11,7 +11,10 @@ package webhook
 
 import (
 	"context"
+	"fmt"
 	"time"
+
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 
 	"zoikonex/payments/internal/domain/outbox"
 	paymentDomain "zoikonex/payments/internal/domain/payment"
@@ -53,10 +56,11 @@ type webhookUsecase struct {
 	paymentRepo paymentDomain.Repository
 	outbox      outbox.Repository
 	txManager   pgstore.TxManager
+	evidence    evidenceclient.Client
 }
 
-func NewWebhookUsecase(paymentRepo paymentDomain.Repository, outboxRepo outbox.Repository, txManager pgstore.TxManager) WebhookUsecase {
-	return &webhookUsecase{paymentRepo: paymentRepo, outbox: outboxRepo, txManager: txManager}
+func NewWebhookUsecase(paymentRepo paymentDomain.Repository, outboxRepo outbox.Repository, txManager pgstore.TxManager, evidence evidenceclient.Client) WebhookUsecase {
+	return &webhookUsecase{paymentRepo: paymentRepo, outbox: outboxRepo, txManager: txManager, evidence: evidence}
 }
 
 func (uc *webhookUsecase) Process(ctx context.Context, tenantID string, in Input) (*Result, error) {
@@ -95,7 +99,25 @@ func (uc *webhookUsecase) Process(ctx context.Context, tenantID string, in Input
 			if err := pi.Capture(in.ProviderPaymentID, now); err != nil {
 				return nil, err
 			}
-			pi.EvidenceID = "ev_sim_" + pi.ID
+			// A capture confirmed via webhook is money movement and must be
+			// evidenced for real (ZN-ADR-012), exactly like the synchronous
+			// capture path — never a fabricated ev_sim_ id. Append runs before
+			// the DB transaction because it is an out-of-process call.
+			evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
+				TenantID:            pi.TenantID,
+				BrandID:             pi.BrandID,
+				AggregateType:       "PaymentIntent",
+				AggregateID:         pi.ID,
+				ProducerService:     "payments",
+				OccurredAt:          now,
+				JurisdictionCode:    pi.JurisdictionCode,
+				DataResidencyRegion: pi.DataResidencyRegion,
+				Payload:             pi,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("payments: webhook capture append evidence failed: %w", err)
+			}
+			pi.EvidenceID = evResp.EvidenceID
 			applied = "captured"
 			integrationEvent = paymentDomain.EventCaptureSucceeded
 		}
