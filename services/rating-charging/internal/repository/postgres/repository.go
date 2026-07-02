@@ -42,6 +42,9 @@ type RatingRepository interface {
 	UpdateOCSReservation(ctx context.Context, res *rating.OCSReservation) error
 	GetOCSReservation(ctx context.Context, tenantID, reservationID string) (*rating.OCSReservation, error)
 	GetOCSReservationByIdempotencyKey(ctx context.Context, tenantID, key string) (*rating.OCSReservation, error)
+	// ListExpiredReservations returns RESERVED/AUTHORISED reservations whose
+	// expires_at has passed, so their held funds can be released (OCS timeout).
+	ListExpiredReservations(ctx context.Context, limit int) ([]*rating.OCSReservation, error)
 
 	CreateRatedCharge(ctx context.Context, rc *rating.RatedCharge) error
 
@@ -250,6 +253,39 @@ func (r *ratingRepository) GetOCSReservationByIdempotencyKey(ctx context.Context
 	`, tenantID, key)
 
 	return scanReservation(row)
+}
+
+func (r *ratingRepository) ListExpiredReservations(ctx context.Context, limit int) ([]*rating.OCSReservation, error) {
+	queryer := GetQueryer(ctx, r.pool)
+	rows, err := queryer.Query(ctx, `
+		SELECT
+			reservation_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
+			balance_account_id, subscriber_id, account_id, customer_id, product_id, catalog_version_id,
+			reserved_minor_units, debited_minor_units, currency_code, rounding_policy_id,
+			reserved_allowance, used_allowance, allowance_type,
+			status, idempotency_key, reserved_at, expires_at, debited_at, refunded_at,
+			policy_version_id, evidence_id, correlation_id, causation_id, trace_id, version, created_at, updated_at
+		FROM rating.ocs_reservations
+		WHERE status IN ('RESERVED', 'AUTHORISED')
+		  AND expires_at IS NOT NULL
+		  AND expires_at < now()
+		ORDER BY expires_at ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("postgres.ListExpiredReservations: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*rating.OCSReservation
+	for rows.Next() {
+		res, err := scanReservation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, res)
+	}
+	return out, rows.Err()
 }
 
 func (r *ratingRepository) CreateRatedCharge(ctx context.Context, rc *rating.RatedCharge) error {

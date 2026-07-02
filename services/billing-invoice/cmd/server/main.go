@@ -94,6 +94,9 @@ func main() {
 	}
 	handler := delivery.NewHTTPHandler(logger, usecase)
 
+	// ─── Idempotency store (P1-4) ─────────────────────────────────────────────
+	idemStore := pgrepo.NewIdempotencyStore(pool)
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("billing-invoice").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
@@ -117,7 +120,7 @@ func main() {
 		})
 	}
 
-	server := delivery.NewHTTPServer(cfg, logger, handler, verifier, healthHandler)
+	server := delivery.NewHTTPServer(cfg, logger, handler, verifier, healthHandler, idemStore)
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
 	relayAdapter := &outboxRelayAdapter{repo: repo, pool: pool}

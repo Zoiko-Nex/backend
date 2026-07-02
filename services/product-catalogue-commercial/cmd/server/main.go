@@ -17,12 +17,14 @@ import (
 	grpcDelivery "zoikonex/product-catalogue-commercial/internal/delivery/grpc"
 	"zoikonex/product-catalogue-commercial/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/product-catalogue-commercial/internal/delivery/http"
+	"zoikonex/product-catalogue-commercial/internal/domain/outbox"
 	pgstore "zoikonex/product-catalogue-commercial/internal/repository/postgres"
 	offerUC "zoikonex/product-catalogue-commercial/internal/usecase/offer"
 	priceRuleUC "zoikonex/product-catalogue-commercial/internal/usecase/pricerule"
 	productUC "zoikonex/product-catalogue-commercial/internal/usecase/product"
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
 )
@@ -134,6 +136,16 @@ func main() {
 	pb.RegisterOfferServiceServer(grpcServer, grpcDelivery.NewOfferServer(offerUsecase))
 	pb.RegisterPriceRuleServiceServer(grpcServer, grpcDelivery.NewPriceRuleServer(priceRuleUsecase))
 
+	// ─── Outbox Relay ─────────────────────────────────────────────────────────
+	relayAdapter := &outboxRelayAdapter{repo: outboxRepo, pool: pool}
+	relay := outboxrelay.New(relayAdapter, cfg.KafkaBrokers, nil, logger)
+	relay.SetPollInterval(cfg.OutboxPollInterval)
+	relay.SetBatchSize(cfg.OutboxBatchSize)
+
+	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
+	defer cancelOutbox()
+	go relay.Start(outboxCtx)
+
 	// ─── Net Listener ────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
@@ -169,4 +181,37 @@ func main() {
 	}
 	grpcServer.GracefulStop()
 	logger.Info("product-catalogue-commercial service stopped gracefully")
+}
+
+// outboxRelayAdapter adapts the service's outbox repository to the platform outbox relay.
+type outboxRelayAdapter struct {
+	repo outbox.OutboxRepository
+	pool *pgxpool.Pool
+}
+
+func (a *outboxRelayAdapter) GetPending(ctx context.Context, limit int) ([]outboxrelay.OutboxMessage, error) {
+	msgs, err := a.repo.GetPending(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]outboxrelay.OutboxMessage, len(msgs))
+	for i, m := range msgs {
+		res[i] = outboxrelay.OutboxMessage{
+			ID:            m.ID,
+			AggregateType: m.AggregateType,
+			AggregateID:   m.AggregateID,
+			EventType:     m.EventType,
+			PayloadJSON:   []byte(m.PayloadJSON),
+		}
+	}
+	return res, nil
+}
+
+func (a *outboxRelayAdapter) MarkProcessed(ctx context.Context, id string) error {
+	return a.repo.MarkProcessed(ctx, id)
+}
+
+func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason string) error {
+	_, err := a.pool.Exec(ctx, `UPDATE catalogue.outbox SET status = 'FAILED' WHERE id = $1::uuid`, id)
+	return err
 }

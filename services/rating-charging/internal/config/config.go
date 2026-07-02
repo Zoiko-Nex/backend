@@ -1,11 +1,12 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/zoiko/zoikonex/packages/platform/configguard"
 )
 
 type Config struct {
@@ -25,7 +26,8 @@ func Load() Config {
 		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50057"),
 		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8085"),
 		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
-		PostgresDSN:             envOrDefault("POSTGRES_DSN", "postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=require"),
+		// No insecure default: fail closed at boot (Validate) if unset. CLAUDE.md §15.
+		PostgresDSN:             os.Getenv("POSTGRES_DSN"),
 		GracefulShutdownTimeout: 15 * time.Second,
 		KafkaBrokers:            strings.Split(envOrDefault("KAFKA_BROKERS", ""), ","),
 		OutboxPollInterval:      durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
@@ -62,11 +64,5 @@ func intOrDefault(key string, def int) int {
 // Validate enforces fail-fast security invariants before the service accepts
 // traffic. ALLOW_INSECURE_DB=true permits sslmode=disable for local dev only.
 func (c Config) Validate() error {
-	if strings.TrimSpace(c.PostgresDSN) == "" {
-		return fmt.Errorf("POSTGRES_DSN is required (no insecure default; use sslmode=require or verify-full)")
-	}
-	if os.Getenv("ALLOW_INSECURE_DB") != "true" && strings.Contains(c.PostgresDSN, "sslmode=disable") {
-		return fmt.Errorf("POSTGRES_DSN uses sslmode=disable (plaintext); set sslmode=require, or ALLOW_INSECURE_DB=true for local dev only")
-	}
-	return nil
+	return configguard.ValidateDSN(c.PostgresDSN, os.Getenv("ALLOW_INSECURE_DB") == "true")
 }

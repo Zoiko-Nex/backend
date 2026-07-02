@@ -117,6 +117,26 @@ func main() {
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
 
+	// ─── OCS reservation-expiry sweeper ───────────────────────────────────────
+	// Releases funds held by reservations whose window has passed (CLAUDE.md §8).
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-outboxCtx.Done():
+				return
+			case <-ticker.C:
+				n, err := usecase.ExpireStaleReservations(outboxCtx, 500)
+				if err != nil {
+					logger.Error("reservation expiry sweep failed", slog.String("error", err.Error()))
+				} else if n > 0 {
+					logger.Info("released expired reservations", slog.Int("count", n))
+				}
+			}
+		}
+	}()
+
 	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)

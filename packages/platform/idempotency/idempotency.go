@@ -30,6 +30,11 @@ var ErrLockConflict = errors.New("idempotency: key is locked by a concurrent req
 // ErrKeyExpired is returned when the stored result has expired.
 var ErrKeyExpired = errors.New("idempotency: key has expired")
 
+// ErrFingerprintMismatch is returned when a key is replayed with a different
+// request payload than the one that originally acquired it (P1-4). The caller
+// must reject this with 422, never return the original response.
+var ErrFingerprintMismatch = errors.New("idempotency: key reused with a different request payload")
+
 // Status represents the current state of an idempotency key entry.
 type Status string
 
@@ -42,12 +47,14 @@ const (
 
 // Entry holds the stored state for an idempotency key.
 type Entry struct {
-	Key        string          `json:"key"`
-	ServiceID  string          `json:"service_id"`
-	Status     Status          `json:"status"`
-	ResultJSON json.RawMessage `json:"result,omitempty"`
-	CreatedAt  time.Time       `json:"created_at"`
-	CompletedAt *time.Time     `json:"completed_at,omitempty"`
+	Key         string          `json:"key"`
+	ServiceID   string          `json:"service_id"`
+	Status      Status          `json:"status"`
+	Fingerprint string          `json:"fingerprint"`
+	StatusCode  int             `json:"status_code,omitempty"`
+	ResultJSON  json.RawMessage `json:"result,omitempty"`
+	CreatedAt   time.Time       `json:"created_at"`
+	CompletedAt *time.Time      `json:"completed_at,omitempty"`
 }
 
 // Store defines the idempotency store interface.
@@ -55,13 +62,15 @@ type Entry struct {
 type Store interface {
 	// GetOrLock returns an existing completed entry if found, or acquires a lock
 	// for the given key so the caller can process the request exclusively.
-	// Returns (entry, true, nil) if a completed result exists.
+	// fingerprint binds the key to a specific request payload (P1-4).
+	// Returns (entry, true, nil) if a completed result with a matching fingerprint exists.
 	// Returns (nil, false, nil) if the lock was acquired (no existing result).
 	// Returns (nil, false, ErrLockConflict) if another request holds the lock.
-	GetOrLock(ctx context.Context, tenantID, key string) (*Entry, bool, error)
+	// Returns (nil, false, ErrFingerprintMismatch) if the key exists with a different fingerprint.
+	GetOrLock(ctx context.Context, tenantID, key, fingerprint string) (*Entry, bool, error)
 
-	// Complete stores the result for a completed request and releases the lock.
-	Complete(ctx context.Context, tenantID, key string, result json.RawMessage) error
+	// Complete stores the result + HTTP status for a completed request and releases the lock.
+	Complete(ctx context.Context, tenantID, key string, statusCode int, result json.RawMessage) error
 
 	// Release releases a lock without storing a result (on processing failure).
 	Release(ctx context.Context, tenantID, key string) error
@@ -95,9 +104,12 @@ func (m *MemoryStore) storeKey(tenantID, key string) string {
 	return fmt.Sprintf("%s:%s", tenantID, key)
 }
 
-func (m *MemoryStore) GetOrLock(ctx context.Context, tenantID, key string) (*Entry, bool, error) {
+func (m *MemoryStore) GetOrLock(ctx context.Context, tenantID, key, fingerprint string) (*Entry, bool, error) {
 	k := m.storeKey(tenantID, key)
 	if e, ok := m.entries[k]; ok {
+		if e.Fingerprint != "" && e.Fingerprint != fingerprint {
+			return nil, false, ErrFingerprintMismatch
+		}
 		if e.Status == StatusLocked {
 			return nil, false, ErrLockConflict
 		}
@@ -106,20 +118,28 @@ func (m *MemoryStore) GetOrLock(ctx context.Context, tenantID, key string) (*Ent
 		}
 	}
 	m.entries[k] = &Entry{
-		Key:       key,
-		ServiceID: tenantID,
-		Status:    StatusLocked,
-		CreatedAt: time.Now().UTC(),
+		Key:         key,
+		ServiceID:   tenantID,
+		Status:      StatusLocked,
+		Fingerprint: fingerprint,
+		CreatedAt:   time.Now().UTC(),
 	}
 	return nil, false, nil
 }
 
-func (m *MemoryStore) Complete(ctx context.Context, tenantID, key string, result json.RawMessage) error {
+func (m *MemoryStore) Complete(ctx context.Context, tenantID, key string, statusCode int, result json.RawMessage) error {
 	k := m.storeKey(tenantID, key)
 	now := time.Now().UTC()
+	fp := ""
+	if e, ok := m.entries[k]; ok {
+		fp = e.Fingerprint
+	}
 	m.entries[k] = &Entry{
 		Key:         key,
+		ServiceID:   tenantID,
 		Status:      StatusCompleted,
+		Fingerprint: fp,
+		StatusCode:  statusCode,
 		ResultJSON:  result,
 		CreatedAt:   now,
 		CompletedAt: &now,

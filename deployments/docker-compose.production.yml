@@ -322,7 +322,6 @@ services:
     container_name: zoikonex-prod-identity-tenancy
     environment:
       POSTGRES_DSN: ${IDENTITY_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       REDIS_ADDR:      redis:6379
       REDIS_PASSWORD:  ${REDIS_PASSWORD}
       HTTP_ADDR:       :8080
@@ -353,7 +352,6 @@ services:
     container_name: zoikonex-prod-customer-account
     environment:
       POSTGRES_DSN: ${CUSTOMER_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8081
       GRPC_ADDR:         :50052
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -378,7 +376,6 @@ services:
     container_name: zoikonex-prod-product-catalogue-commercial
     environment:
       POSTGRES_DSN: ${CATALOGUE_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8082
       GRPC_ADDR:         :50053
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -403,7 +400,6 @@ services:
     container_name: zoikonex-prod-order-management-provisioning
     environment:
       POSTGRES_DSN: ${ORDERING_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:           :8083
       GRPC_ADDR:           :50054
       ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
@@ -431,7 +427,6 @@ services:
     container_name: zoikonex-prod-custmr-lfc-kyc
     environment:
       POSTGRES_DSN: ${KYC_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8091
       GRPC_ADDR:         :50059
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -457,7 +452,6 @@ services:
     environment:
       DATABASE_URL: ${USAGE_DSN:?required}
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:       :8094
       GRPC_ADDR:       :50064
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -482,7 +476,6 @@ services:
     environment:
       POSTGRES_DSN: ${RATING_DSN:?required}
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:       :8085
       GRPC_ADDR:       :50057
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -506,7 +499,6 @@ services:
     container_name: zoikonex-prod-billing-invoice
     environment:
       POSTGRES_DSN: ${BILLING_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8092
       GRPC_ADDR:         :50058
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -531,13 +523,17 @@ services:
     container_name: zoikonex-prod-payments
     environment:
       POSTGRES_DSN: ${PAYMENTS_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:              :8096
       GRPC_ADDR:              :50066
       ALLOWED_ORIGINS:        "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL:      http://identity-tenancy:8080/oauth/v1/jwks
       WEBHOOK_SIGNING_SECRET: ${PAYMENTS_WEBHOOK_SIGNING_SECRET:?required}
       KAFKA_BROKERS:          kafka:29092
+      # TEMPORARY: the real integration-ecosystem provider adapter is not built yet,
+      # so payments still runs on the no-op SimulatedGateway. The service now fails
+      # closed without this flag. REMOVE this line and set PROVIDER_GATEWAY_GRPC_ADDR
+      # once the real adapter lands — a simulated gateway must not stay in a money path.
+      PAYMENTS_ALLOW_SIMULATED_GATEWAY: "true"
     ports:
       - "8096:8096"
     depends_on:
@@ -557,7 +553,6 @@ services:
     container_name: zoikonex-prod-tax-jurisdiction
     environment:
       POSTGRES_DSN: ${TAX_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8089
       GRPC_ADDR:         :50065
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
@@ -583,7 +578,6 @@ services:
     environment:
       POSTGRES_DSN: ${SETTLEMENT_DSN:?required}
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:               :8086
       GRPC_ADDR:               :50063
       ALLOWED_ORIGINS:         "https://zoikonex.com,https://www.zoikonex.com"
@@ -610,7 +604,6 @@ services:
     environment:
       POSTGRES_DSN: ${FINANCE_DSN:?required}
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:       :8084
       GRPC_ADDR:       :50055
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -635,11 +628,15 @@ services:
     environment:
       POSTGRES_DSN: ${EVIDENCE_DSN:?required}
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:        :8093
       GRPC_ADDR:        :50056
       ALLOWED_ORIGINS:  "https://zoikonex.com,https://www.zoikonex.com"
       SIGNING_HMAC_KEY: ${SIGNING_HMAC_KEY:?required}
+      # TEMPORARY: no persistent RSA signing key is provisioned yet, so the signer
+      # runs on an ephemeral key that cannot verify records across restarts. Mount a
+      # PEM key (Docker secret) and set EVIDENCE_SIGNING_KEY_PATH, then REMOVE this
+      # flag — evidence signing must not depend on an ephemeral key in production.
+      EVIDENCE_ALLOW_EPHEMERAL_KEY: "true"
     ports:
       - "8093:8093"
     depends_on:
@@ -659,7 +656,6 @@ services:
     environment:
       POSTGRES_DSN: ${ASSURANCE_DSN:?required}
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:       :8087
       GRPC_ADDR:       :50062
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -683,7 +679,6 @@ services:
     container_name: zoikonex-prod-dunning-collections-disputes
     environment:
       DATABASE_URL: ${DUNNING_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8095
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -707,7 +702,6 @@ services:
     container_name: zoikonex-prod-fraud-risk
     environment:
       POSTGRES_DSN: ${FRAUD_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       REDIS_ADDR:        redis:6379
       REDIS_PASSWORD:    ${REDIS_PASSWORD}
       HTTP_ADDR:         :8090
@@ -736,7 +730,6 @@ services:
     environment:
       POSTGRES_DSN: ${REPORTING_DSN:?required}
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:       :8098
       GRPC_ADDR:       :50068
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
@@ -760,7 +753,6 @@ services:
     container_name: zoikonex-prod-integration-ecosystem
     environment:
       POSTGRES_DSN: ${INTEGRATION_DSN:?required}
-      ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8097
       GRPC_ADDR:         :50067
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"

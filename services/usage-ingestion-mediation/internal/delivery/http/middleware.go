@@ -269,10 +269,23 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeError(w http.ResponseWriter, code int, errCode, msg string, retryable bool) {
+	writeErrorEnvelope(w, "", code, errCode, msg, retryable)
+}
+
+// writeErrorCtx emits the error envelope with the correlation id from the request.
+func writeErrorCtx(w http.ResponseWriter, r *http.Request, code int, errCode, msg string, retryable bool) {
+	writeErrorEnvelope(w, GetCorrelationID(r.Context()), code, errCode, msg, retryable)
+}
+
+// writeErrorEnvelope emits the mandated platform error envelope (CLAUDE.md §9):
+// {code, message, details, correlation_id, retryable}.
+func writeErrorEnvelope(w http.ResponseWriter, correlationID string, code int, errCode, msg string, retryable bool) {
 	writeJSON(w, code, map[string]any{
-		"code":      errCode,
-		"message":   msg,
-		"retryable": retryable,
+		"code":           errCode,
+		"message":        msg,
+		"details":        map[string]any{},
+		"correlation_id": correlationID,
+		"retryable":      retryable,
 	})
 }
 

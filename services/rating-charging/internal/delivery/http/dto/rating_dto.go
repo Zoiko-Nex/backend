@@ -38,9 +38,14 @@ type RatedChargeResponse struct {
 	RatedAt          time.Time `json:"rated_at"`
 }
 
-// ErrorResponse follows the unified Domain 18/19 pattern.
+// ErrorResponse is the mandated platform error envelope (CLAUDE.md §9):
+// {code, message, details, correlation_id, retryable}. TraceRef is kept as an
+// optional extra for backward compatibility.
 type ErrorResponse struct {
-	Code     string `json:"code"`
-	Message  string `json:"message"`
-	TraceRef string `json:"trace_ref,omitempty"`
+	Code          string         `json:"code"`
+	Message       string         `json:"message"`
+	Details       map[string]any `json:"details"`
+	CorrelationID string         `json:"correlation_id"`
+	Retryable     bool           `json:"retryable"`
+	TraceRef      string         `json:"trace_ref,omitempty"`
 }
