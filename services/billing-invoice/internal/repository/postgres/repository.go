@@ -38,6 +38,10 @@ type InvoiceLineItem struct {
 type InvoiceRepository interface {
 	CreateInvoice(ctx context.Context, inv *billing.Invoice) error
 	UpdateInvoice(ctx context.Context, inv *billing.Invoice) error
+	// SetInvoiceStatus persists a status transition and its cancel/evidence
+	// metadata ONLY. It never writes monetary columns, so an issued invoice's
+	// amounts are structurally immutable on the cancel path (P1-6).
+	SetInvoiceStatus(ctx context.Context, inv *billing.Invoice) error
 	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error)
 	ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error)
 
@@ -140,6 +144,39 @@ func (r *invoiceRepository) UpdateInvoice(ctx context.Context, inv *billing.Invo
 	}
 	// Reflect the persisted version (DB did version = version + 1 on the
 	// matched row) so the response and any reuse of this aggregate are correct.
+	inv.Version = inv.LoadedVersion + 1
+	inv.LoadedVersion = inv.Version
+	return nil
+}
+
+// SetInvoiceStatus updates only the status and its accompanying metadata
+// (evidence, causation, updated_by, issued_at). Monetary columns
+// (subtotal/tax/total) are deliberately excluded from the SET list so that no
+// status transition — cancellation in particular — can alter a persisted
+// amount. This makes issued-invoice immutability structural rather than a
+// convention enforced by the caller.
+func (r *invoiceRepository) SetInvoiceStatus(ctx context.Context, inv *billing.Invoice) error {
+	queryer := GetQueryer(ctx, r.pool)
+	res, err := queryer.Exec(ctx, `
+		UPDATE billing.invoices
+		SET
+			status = $3,
+			evidence_id = $4,
+			causation_id = $5,
+			updated_by = $6,
+			version = version + 1,
+			updated_at = NOW()
+		WHERE tenant_id = $1 AND invoice_id = $2 AND version = $7
+	`,
+		inv.TenantID, inv.InvoiceID, inv.Status,
+		inv.EvidenceID, inv.CausationID, inv.UpdatedBy, inv.LoadedVersion,
+	)
+	if err != nil {
+		return fmt.Errorf("postgres.SetInvoiceStatus: %w", err)
+	}
+	if res.RowsAffected() == 0 {
+		return billing.ErrVersionConflict
+	}
 	inv.Version = inv.LoadedVersion + 1
 	inv.LoadedVersion = inv.Version
 	return nil

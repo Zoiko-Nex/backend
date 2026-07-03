@@ -17,6 +17,7 @@ import (
 
 	"fmt"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"net"
@@ -131,6 +132,12 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+
+	// ─── Idempotency Retention Sweeper ────────────────────────────────────────
+	// Prune completed idempotency keys older than the retention window so the
+	// table does not grow unbounded (the retry window is far shorter than 72h).
+	idemSweeper := idempotency.NewSweeper(idemStore, 72*time.Hour, time.Hour, logger)
+	go idemSweeper.Run(outboxCtx)
 
 	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)

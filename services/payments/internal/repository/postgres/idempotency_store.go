@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
@@ -124,6 +125,21 @@ func (s *IdempotencyStore) MarkProcessed(ctx context.Context, serviceID, eventID
 		"evt:"+serviceID+":"+eventID,
 	)
 	return err
+}
+
+// DeleteExpiredBefore prunes COMPLETED keys created before cutoff (retention
+// job — implements idempotency.Pruner). LOCKED rows are left untouched so an
+// in-flight payment keeps its lock. Uses the created_at sweep index.
+func (s *IdempotencyStore) DeleteExpiredBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	ct, err := s.pool.Exec(ctx,
+		`DELETE FROM payments.idempotency_keys
+		 WHERE status = 'COMPLETED' AND created_at < $1`,
+		cutoff,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return ct.RowsAffected(), nil
 }
 
 var _ idempotency.Store = (*IdempotencyStore)(nil)

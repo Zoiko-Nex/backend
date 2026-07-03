@@ -15,6 +15,7 @@ var (
 	ErrInvalidDebitCredit     = errors.New("debit_credit must be D or C")
 	ErrNegativeAmount         = errors.New("amount must be non-negative")
 	ErrAlreadyReversed        = errors.New("entry has already been reversed")
+	ErrLineCurrencyMismatch   = errors.New("journal line currency does not match the entry currency")
 )
 
 // Entry types — only REVERSAL entries may reference reversal_of_entry_id.
@@ -120,6 +121,15 @@ func (e *JournalEntry) Validate() error {
 		if l.DebitCredit != "D" && l.DebitCredit != "C" {
 			return ErrInvalidDebitCredit
 		}
+		// A journal entry is single-currency: every line must be denominated in
+		// the entry's currency. Otherwise summing debits and credits across
+		// currencies could "balance" numerically while being imbalanced within
+		// each currency (e.g. 100 USD debit vs 100 EUR credit). Multi-currency
+		// postings must be recorded as separate entries. An empty line currency
+		// inherits the entry currency.
+		if l.CurrencyCode != "" && l.CurrencyCode != e.CurrencyCode {
+			return ErrLineCurrencyMismatch
+		}
 		if l.DebitCredit == "D" {
 			totalDebit += l.AmountMinorUnits
 		} else {
@@ -168,6 +178,12 @@ func (e *JournalEntry) Post(
 		l.TenantID = tenantID
 		l.DataResidencyRegion = dataResidencyRegion
 		l.PostedAt = e.PostedAt
+		// Persist the resolved currency: a line that inherited the entry currency
+		// (empty above, accepted by Validate) is stamped explicitly so downstream
+		// readers never see a blank line currency.
+		if l.CurrencyCode == "" {
+			l.CurrencyCode = e.CurrencyCode
+		}
 		e.Lines[i] = l
 	}
 
