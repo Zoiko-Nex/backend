@@ -62,7 +62,7 @@ State machine: `OPEN → INVESTIGATING → ESCALATED → RESOLVED / FALSE_POSITI
 
 | Signal | ID | Source | Score |
 |---|---|---|---|
-| AI SIM-swap alert | `rs110001-0000-4000-8000-000000000001` | `AI_MODEL` (fraud-scorer-v2 / 2.1.0 / 91.3%) | 91 |
+| AI SIM-swap alert | `d5110001-0000-4000-8000-000000000001` | `AI_MODEL` (fraud-scorer-v2 / 2.1.0 / 91.3%) | 91 |
 
 `signal_source`: `USAGE_ANOMALY`, `VELOCITY_CHECK`, `AI_MODEL`, `RULE_ENGINE`, `MANUAL`, `EXTERNAL_FEED`, `PAYMENT_PATTERN`, `SIM_SWAP_ALERT`.
 
@@ -72,7 +72,7 @@ AI signals must always carry `model_id`, `model_version`, `model_confidence`, an
 
 | Rule | ID | Type | Status |
 |---|---|---|---|
-| PIN Failure Velocity | `fr110001-0000-4000-8000-000000000001` | `VELOCITY` | `ACTIVE` |
+| PIN Failure Velocity | `fa110001-0000-4000-8000-000000000001` | `VELOCITY` | `ACTIVE` |
 
 `rule_type`: `VELOCITY`, `THRESHOLD`, `PATTERN`, `GEOFENCE`, `BLACKLIST`.
 State machine: `DRAFT → ACTIVE → DISABLED → ARCHIVED`.

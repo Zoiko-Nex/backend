@@ -68,15 +68,15 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 ### Invoices (account `ac000001-…0001`, customer `cc000001-…0001`)
 | Invoice | ID | Number | Status | Total | Use for |
 |---|---|---|---|---|---|
-| Issued | `in000001-…0001` | `INV-2026-0001` | `ISSUED` | `55000` minor = **$550.00** | Reads; credit/debit notes; immutability (line-item add → `422`). |
-| Draft | `in000002-…0002` | `INV-2026-0002` | `DRAFT` | `0` | `add line-item` → `issue` / `cancel`. |
+| Issued | `1b000001-…0001` | `INV-2026-0001` | `ISSUED` | `55000` minor = **$550.00** | Reads; credit/debit notes; immutability (line-item add → `422`). |
+| Draft | `1b000002-…0002` | `INV-2026-0002` | `DRAFT` | `0` | `add line-item` → `issue` / `cancel`. |
 
-`in000001` line items: `li000001` (plan, $440.00) + `li000002` (roaming, $110.00).
+`1b000001` line items: `1e000001` (plan, $440.00) + `1e000002` (roaming, $110.00).
 
 ### Credit note
 | Note | ID | Invoice | Amount |
 |---|---|---|---|
-| Billing error | `cn000001-…0001` | `in000001` | `5500` minor = **$55.00** |
+| Billing error | `cd000001-…0001` | `1b000001` | `5500` minor = **$55.00** |
 
 > Money is integer **minor units** (ZN-ADR-011). Divide by 100 at display time.
 
@@ -125,18 +125,18 @@ TOKEN=$(curl -s -X POST $IDENTITY/oauth/v1/token \
   | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
 
 # Read the issued invoice + line items
-curl -s $BASE/v1/invoices/in000001-0000-4000-8000-000000000001 -H "Authorization: Bearer $TOKEN"
+curl -s $BASE/v1/invoices/1b000001-0000-4000-8000-000000000001 -H "Authorization: Bearer $TOKEN"
 
 # Raise a credit note against it
-curl -s -X POST $BASE/v1/invoices/in000001-0000-4000-8000-000000000001/credit-notes \
+curl -s -X POST $BASE/v1/invoices/1b000001-0000-4000-8000-000000000001/credit-notes \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"reason_code":"GOODWILL","amount_minor_units":1000,"tax_minor_units":100}'
 
 # Drive the draft invoice: add a line, then issue
-curl -s -X POST $BASE/v1/invoices/in000002-0000-4000-8000-000000000002/line-items \
+curl -s -X POST $BASE/v1/invoices/1b000002-0000-4000-8000-000000000002/line-items \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"line_description":"Setup fee","unit_amount_minor_units":2000,"tax_amount_minor_units":200}'
-curl -s -X POST $BASE/v1/invoices/in000002-0000-4000-8000-000000000002/issue \
+curl -s -X POST $BASE/v1/invoices/1b000002-0000-4000-8000-000000000002/issue \
   -H "Authorization: Bearer $TOKEN"
 ```
 

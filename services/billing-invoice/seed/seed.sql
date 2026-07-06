@@ -36,21 +36,21 @@ VALUES
 ON CONFLICT (bill_cycle_id) DO NOTHING;
 
 -- ── Invoices ──────────────────────────────────────────────────────────────────
--- in000001: ISSUED (immutable) — happy-path reads, credit/debit notes attach here.
--- in000002: DRAFT — add line items / issue / cancel against this one.
+-- 1b000001: ISSUED (immutable) — happy-path reads, credit/debit notes attach here.
+-- 1b000002: DRAFT — add line items / issue / cancel against this one.
 INSERT INTO billing.invoices
     (invoice_id, tenant_id, brand_id, bill_cycle_id, account_id, customer_id,
      invoice_number, status, subtotal_minor_units, tax_amount_minor_units, total_minor_units,
      currency_code, issue_date, due_date, issued_at, evidence_id, created_by, updated_by, version)
 VALUES
-    ('in000001-0000-4000-8000-000000000001',
+    ('1b000001-0000-4000-8000-000000000001',
      '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
      'bc000001-0000-4000-8000-000000000001',
      'ac000001-0000-4000-8000-000000000001', 'cc000001-0000-4000-8000-000000000001',
      'INV-2026-0001', 'ISSUED', 50000, 5000, 55000,
      'USD', (NOW() - INTERVAL '30 days')::date, (NOW())::date, NOW() - INTERVAL '30 days',
-     'ev000001-0000-4000-8000-000000000001', 'system', 'system', 3),
-    ('in000002-0000-4000-8000-000000000002',
+     'eb000001-0000-4000-8000-000000000001', 'system', 'system', 3),
+    ('1b000002-0000-4000-8000-000000000002',
      '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
      'bc000002-0000-4000-8000-000000000002',
      'ac000001-0000-4000-8000-000000000001', 'cc000001-0000-4000-8000-000000000001',
@@ -64,12 +64,12 @@ INSERT INTO billing.invoice_line_items
      unit_amount_minor_units, line_amount_minor_units, tax_amount_minor_units, total_amount_minor_units,
      currency_code, sort_order)
 VALUES
-    ('li000001-0000-4000-8000-000000000001',
-     'in000001-0000-4000-8000-000000000001', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
+    ('1e000001-0000-4000-8000-000000000001',
+     '1b000001-0000-4000-8000-000000000001', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
      'Monthly plan — Unlimited 5G', 'RECURRING', 1, 'MONTH',
      40000, 40000, 4000, 44000, 'USD', 1),
-    ('li000002-0000-4000-8000-000000000002',
-     'in000001-0000-4000-8000-000000000001', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
+    ('1e000002-0000-4000-8000-000000000002',
+     '1b000001-0000-4000-8000-000000000001', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
      'International roaming — data', 'USAGE', 2, 'GB',
      5000, 10000, 1000, 11000, 'USD', 2)
 ON CONFLICT (line_item_id) DO NOTHING;
@@ -80,9 +80,9 @@ INSERT INTO billing.credit_notes
      reason_description, amount_minor_units, tax_credit_minor_units, total_credit_minor_units,
      currency_code, status, version)
 VALUES
-    ('cn000001-0000-4000-8000-000000000001',
+    ('cd000001-0000-4000-8000-000000000001',
      '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
-     'in000001-0000-4000-8000-000000000001', 'CN-2026-0001', 'BILLING_ERROR',
+     '1b000001-0000-4000-8000-000000000001', 'CN-2026-0001', 'BILLING_ERROR',
      'Roaming charge applied in error', 5000, 500, 5500, 'USD', 'ISSUED', 1)
 ON CONFLICT (credit_note_id) DO NOTHING;
 
@@ -91,12 +91,12 @@ INSERT INTO billing.outbox
     (id, aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id, processed_at)
 VALUES
     ('0b000001-0000-4000-8000-000000000001',
-     'Invoice', 'in000001-0000-4000-8000-000000000001', 'billing.invoice.issued.v1',
-     '{"invoice_id":"in000001-0000-4000-8000-000000000001","invoice_number":"INV-2026-0001","total_minor_units":55000,"currency_code":"USD","status":"ISSUED"}'::jsonb,
+     'Invoice', '1b000001-0000-4000-8000-000000000001', 'billing.invoice.issued.v1',
+     '{"invoice_id":"1b000001-0000-4000-8000-000000000001","invoice_number":"INV-2026-0001","total_minor_units":55000,"currency_code":"USD","status":"ISSUED"}'::jsonb,
      'PROCESSED', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', NOW() - INTERVAL '30 days'),
     ('0b000002-0000-4000-8000-000000000002',
-     'CreditNote', 'cn000001-0000-4000-8000-000000000001', 'billing.credit_note.issued.v1',
-     '{"note_id":"cn000001-0000-4000-8000-000000000001","invoice_id":"in000001-0000-4000-8000-000000000001","total_minor_units":5500,"currency_code":"USD","reason_code":"BILLING_ERROR"}'::jsonb,
+     'CreditNote', 'cd000001-0000-4000-8000-000000000001', 'billing.credit_note.issued.v1',
+     '{"note_id":"cd000001-0000-4000-8000-000000000001","invoice_id":"1b000001-0000-4000-8000-000000000001","total_minor_units":5500,"currency_code":"USD","reason_code":"BILLING_ERROR"}'::jsonb,
      'PENDING', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', NULL)
 ON CONFLICT (id) DO NOTHING;
 

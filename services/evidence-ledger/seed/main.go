@@ -60,7 +60,7 @@ func main() {
 			AggregateType:       "Invoice",
 			AggregateID:         "10000000-0000-0000-0001-000000000001",
 			ProducerService:     "billing-invoice",
-			EventID:             "ev-0000-0000-0000-0001",
+			EventID:             "e0000001-0000-4000-8000-000000000001",
 			OccurredAt:          now.Add(-5 * 24 * time.Hour),
 			JurisdictionCode:    "GBR",
 			DataResidencyRegion: "eu-west-2",
@@ -77,7 +77,7 @@ func main() {
 			AggregateType:       "Payment",
 			AggregateID:         "10000000-0000-0000-0002-000000000001",
 			ProducerService:     "payment-processing",
-			EventID:             "ev-0000-0000-0000-0002",
+			EventID:             "e0000002-0000-4000-8000-000000000002",
 			OccurredAt:          now.Add(-4 * 24 * time.Hour),
 			JurisdictionCode:    "GBR",
 			DataResidencyRegion: "eu-west-2",
@@ -95,7 +95,7 @@ func main() {
 			AggregateType:       "KYCApproval",
 			AggregateID:         "10000000-0000-0000-0003-000000000001",
 			ProducerService:     "kyc-onboarding",
-			EventID:             "ev-0000-0000-0000-0003",
+			EventID:             "e0000003-0000-4000-8000-000000000003",
 			OccurredAt:          now.Add(-3 * 24 * time.Hour),
 			JurisdictionCode:    "NGA",
 			DataResidencyRegion: "af-south-1",
@@ -112,7 +112,7 @@ func main() {
 			AggregateType:       "RegulatoryExport",
 			AggregateID:         "10000000-0000-0000-0004-000000000001",
 			ProducerService:     "reporting-regulatory",
-			EventID:             "ev-0000-0000-0000-0004",
+			EventID:             "e0000004-0000-4000-8000-000000000004",
 			OccurredAt:          now.Add(-2 * 24 * time.Hour),
 			JurisdictionCode:    "GBR",
 			DataResidencyRegion: "eu-west-2",
@@ -129,7 +129,7 @@ func main() {
 			AggregateType:       "RatedCharge",
 			AggregateID:         "10000000-0000-0000-0005-000000000001",
 			ProducerService:     "billing-rating",
-			EventID:             "ev-0000-0000-0000-0005",
+			EventID:             "e0000005-0000-4000-8000-000000000005",
 			OccurredAt:          now.Add(-1 * 24 * time.Hour),
 			JurisdictionCode:    "ZAF",
 			DataResidencyRegion: "af-south-1",
@@ -146,10 +146,10 @@ func main() {
 	}
 
 	type evidenceResp struct {
-		EvidenceID    string    `json:"EvidenceID"`
-		ChainSequence int64     `json:"ChainSequence"`
-		PayloadHash   string    `json:"PayloadHash"`
-		RecordedAt    time.Time `json:"RecordedAt"`
+		EvidenceID    string    `json:"evidence_id"`
+		ChainSequence int64     `json:"chain_sequence"`
+		PayloadHash   string    `json:"payload_hash"`
+		RecordedAt    time.Time `json:"recorded_at"`
 	}
 
 	for i, fix := range fixtures {

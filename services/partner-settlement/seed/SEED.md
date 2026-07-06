@@ -63,10 +63,10 @@ Class A: cost lines are append-only — corrections are **reversal rows** via `P
 ### Settlement runs (Class B)
 | Run | ID | Status | Partner |
 |---|---|---|---|
-| May / GlobalConnect | `5e700001-0000-4000-8000-000000000001` | `DRAFT` | USD (lifecycle: CALCULATE→SUBMIT→APPROVE→SETTLE) |
+| May / GlobalConnect | `5e700001-0000-4000-8000-000000000001` | `OPEN` | USD (lifecycle: CALCULATE→SUBMIT→APPROVE→SETTLE) |
 | April / BritTel | `5e700002-0000-4000-8000-000000000002` | `DISPUTED` | GBP |
 
-Run lifecycle: `DRAFT → CALCULATED → UNDER_REVIEW → APPROVED → SETTLED` (DISPUTED branch).
+Run lifecycle: `OPEN → CLOSED → STATEMENT_GENERATED → APPROVED → PAYMENT_INITIATED → SETTLED` (DISPUTED branch).
 
 ### Settlement disputes (Class B)
 | Dispute | ID | Run | Status |

@@ -120,6 +120,7 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 		CustomerID        string    `json:"customer_id"`
 		ProductID         string    `json:"product_id"`
 		CatalogVersionID  string    `json:"catalog_version_id"`
+		BillCycleID       string    `json:"bill_cycle_id"`
 		CurrencyCode      string    `json:"currency_code"`
 		UsageType         string    `json:"usage_type"`
 		Quantity          string    `json:"quantity"`
@@ -144,6 +145,7 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 		CustomerID:          req.CustomerID,
 		ProductID:           req.ProductID,
 		CatalogVersionID:    req.CatalogVersionID,
+		BillCycleID:         req.BillCycleID,
 		CurrencyCode:        req.CurrencyCode,
 		UsageType:           req.UsageType,
 		Quantity:            req.Quantity,

@@ -1,13 +1,3 @@
-<<<<<<< HEAD
--- KYC Seed Data
-INSERT INTO kyc.cases (
-    case_id, customer_id, tenant_id, brand_id,
-    status, verification_level, risk_level, risk_score
-) VALUES (
-    'c0000000-0000-0000-0000-000000000001', '582d0529-d3bb-4a4e-ab7d-83c9730268d0', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000000',
-    'DRAFT', 'BASIC', 'MEDIUM', 50
-) ON CONFLICT DO NOTHING;
-=======
 -- ─────────────────────────────────────────────────────────────────────────────
 -- custmr-lfc-kyc — deterministic seed
 --
@@ -156,4 +146,3 @@ UNION ALL
 SELECT 'lifecycle_events', count(*) FROM kyc.lifecycle_events WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL
 SELECT 'outbox',          count(*) FROM kyc.outbox          WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
->>>>>>> origin/main

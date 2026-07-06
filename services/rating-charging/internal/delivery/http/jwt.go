@@ -279,7 +279,7 @@ func normalizeID(id string) string {
 func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/health" || r.URL.Path == "/healthz" {
+			if r.URL.Path == "/health" || r.URL.Path == "/healthz" || r.URL.Path == "/v1/dev/token" {
 				next.ServeHTTP(w, r)
 				return
 			}

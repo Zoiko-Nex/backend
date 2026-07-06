@@ -32,13 +32,13 @@ INSERT INTO payments.payment_intents
      authorised_at, captured_at,
      correlation_id, version)
 VALUES (
-    'pay00001-0000-4000-8000-000000000001',
+    'ea100001-0000-4000-8000-000000000001',
     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', 'US-CA',
     'a9900001-0000-4000-8000-000000000001',
     'acc00001-0000-4000-8000-000000000001', 'c0570001-0000-4000-8000-000000000001',
     'CARD', 'STRIPE', 'CAPTURED',
     10000, 'USD',
-    'pm_seed_visa_4242', 'sim_pay000010000', 'seed-idem-pay-1',
+    'pm_seed_visa_4242', 'sim_ea1000010000', 'seed-idem-pay-1',
     'CAPTURED', 'ev_sim_seed_0001',
     NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours',
     'seed-corr-pay-1', 3)
@@ -53,12 +53,12 @@ INSERT INTO payments.payment_intents
      payment_method_token, provider_payment_id, idempotency_key,
      immutable_after_status, authorised_at, correlation_id, version)
 VALUES (
-    'pay00002-0000-4000-8000-000000000002',
+    'ea100002-0000-4000-8000-000000000002',
     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
     'acc00001-0000-4000-8000-000000000001', 'c0570001-0000-4000-8000-000000000001',
     'CARD', 'STRIPE', 'AUTHORISED',
     4250, 'USD',
-    'pm_seed_mc_5555', 'sim_pay000020000', 'seed-idem-pay-2',
+    'pm_seed_mc_5555', 'sim_ea1000020000', 'seed-idem-pay-2',
     'CAPTURED', NOW() - INTERVAL '30 minutes', 'seed-corr-pay-2', 2)
 ON CONFLICT (payment_intent_id) DO UPDATE SET status = EXCLUDED.status;
 
@@ -71,7 +71,7 @@ INSERT INTO payments.payment_intents
      provider_payment_id, idempotency_key,
      immutable_after_status, correlation_id, version)
 VALUES (
-    'pay00003-0000-4000-8000-000000000003',
+    'ea100003-0000-4000-8000-000000000003',
     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
     'acc00002-0000-4000-8000-000000000002', 'c0570002-0000-4000-8000-000000000002',
     'MOBILE_MONEY', 'MTN_MOMO', 'CREATED',
@@ -85,12 +85,12 @@ INSERT INTO payments.payment_events
     (event_id, payment_intent_id, tenant_id, event_type, from_status, to_status,
      provider_event_id, event_amount_minor_units, currency_code, evidence_id, correlation_id)
 VALUES
-    ('ev000001-0000-4000-8000-000000000001', 'pay00001-0000-4000-8000-000000000001',
+    ('eb000001-0000-4000-8000-000000000001', 'ea100001-0000-4000-8000-000000000001',
      '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', 'AUTHORISATION', 'CREATED', 'AUTHORISED',
-     'sim_pay000010000', 10000, 'USD', NULL, 'seed-corr-pay-1'),
-    ('ev000002-0000-4000-8000-000000000002', 'pay00001-0000-4000-8000-000000000001',
+     'sim_ea1000010000', 10000, 'USD', NULL, 'seed-corr-pay-1'),
+    ('eb000002-0000-4000-8000-000000000002', 'ea100001-0000-4000-8000-000000000001',
      '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', 'CAPTURE', 'AUTHORISED', 'CAPTURED',
-     'sim_pay000010000', 10000, 'USD', 'ev_sim_seed_0001', 'seed-corr-pay-1')
+     'sim_ea1000010000', 10000, 'USD', 'ev_sim_seed_0001', 'seed-corr-pay-1')
 ON CONFLICT (event_id) DO NOTHING;
 
 -- ── 5. Outbox event for the captured payment ──────────────────────────────────
@@ -98,9 +98,9 @@ INSERT INTO payments.outbox
     (id, aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id)
 VALUES (
     'c0ba0020-0000-4000-8000-000000000001',
-    'payment_intent', 'pay00001-0000-4000-8000-000000000001',
+    'payment_intent', 'ea100001-0000-4000-8000-000000000001',
     'payment.capture.succeeded.v1',
-    '{"payment_intent_id":"pay00001-0000-4000-8000-000000000001","status":"CAPTURED","amount_minor_units":10000,"currency_code":"USD","provider_name":"STRIPE"}'::jsonb,
+    '{"payment_intent_id":"ea100001-0000-4000-8000-000000000001","status":"CAPTURED","amount_minor_units":10000,"currency_code":"USD","provider_name":"STRIPE"}'::jsonb,
     'PENDING', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
 ON CONFLICT (id) DO NOTHING;
 

@@ -71,7 +71,7 @@ INSERT INTO fraud.risk_signals
      model_id, model_version, model_confidence, model_explanation,
      raw_signal, correlation_id)
 VALUES (
-    'rs110001-0000-4000-8000-000000000001',
+    'd5110001-0000-4000-8000-000000000001',
     'fc110001-0000-4000-8000-000000000001',
     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
     'AI_MODEL', 'SIM_SWAP_ALERT', 91,
@@ -86,7 +86,7 @@ INSERT INTO fraud.fraud_rules
      name, description, rule_type, status,
      config_json, output_score, output_type)
 VALUES (
-    'fr110001-0000-4000-8000-000000000001',
+    'fa110001-0000-4000-8000-000000000001',
     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
     'PIN Failure Velocity', 'Flags accounts with 3+ failed PIN attempts within 5 minutes.',
     'VELOCITY', 'ACTIVE',

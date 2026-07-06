@@ -26,6 +26,25 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// ─── Health ───────────────────────────────────────────────────────────────
 	mux.Handle("GET /health", health)
 
+	// ─── Dev token (local dev only — 403s unless ALLOW_DEV_JWT=true; see jwt.go) ─
+	mux.HandleFunc("GET /v1/dev/token", func(w http.ResponseWriter, r *http.Request) {
+		t, err := verifier.SignToken(JWTClaims{
+			TenantID: "10000000-0000-0000-0000-000000000001",
+			BrandID:  "20000000-0000-0000-0000-000000000001",
+			Sub:      "dev-smoke-test",
+			Email:    "dev@zoikonex.local",
+			Roles:    []string{"role_tenant_admin"},
+			Iat:      time.Now().Unix(),
+			Exp:      time.Now().Add(time.Hour).Unix(),
+		})
+		if err != nil {
+			writeError(w, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": t, "expires_in": 3600})
+	})
+
 	// ─── API Routes ───────────────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/balance-accounts", handler.CreateBalanceAccount)
 	mux.HandleFunc("POST /v1/prepaid/reserve", handler.ReservePrepaid)
@@ -76,7 +95,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 // JWT. Tenant is NEVER taken from a client header (architecture rule).
 func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" || r.URL.Path == "/healthz" {
+		if r.URL.Path == "/health" || r.URL.Path == "/healthz" || r.URL.Path == "/v1/dev/token" {
 			next.ServeHTTP(w, r)
 			return
 		}

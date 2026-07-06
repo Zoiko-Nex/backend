@@ -67,7 +67,7 @@ VALUES (
     '5e700001-0000-4000-8000-000000000001',
     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', 'US', 'US-CA',
     'a4711001-0000-4000-8000-000000000001', 'GlobalConnect Carrier',
-    'DRAFT', '2026-05-01T00:00:00Z', '2026-05-31T23:59:59Z',
+    'OPEN', '2026-05-01T00:00:00Z', '2026-05-31T23:59:59Z',
     1550000, 1000000, 550000, 'USD', 2, 'seed-corr-run-1', 'seed')
 ON CONFLICT (run_id) DO UPDATE SET status = EXCLUDED.status;
 
