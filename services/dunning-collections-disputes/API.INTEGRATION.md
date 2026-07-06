@@ -29,7 +29,32 @@ plus a dispute **Evidence Pack**. Platform invariants the frontend must respect:
 
 ---
 
-## 2. Auth — federated, no login endpoint here
+## 2. Configuration (backend environment variables)
+
+Not needed by the frontend at runtime, but useful for standing up a local
+backend to integrate against. See `.env.example` for the full template.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `DATABASE_URL` | Yes* | — | Postgres DSN. *Either this or `POSTGRES_DSN` must be set. |
+| `POSTGRES_DSN` | Yes* | — | Fallback name for the Postgres DSN if `DATABASE_URL` is unset. |
+| `ALLOW_INSECURE_DB` | No | `false` | Must be `true` to allow `sslmode=disable`; otherwise boot fails closed on plaintext DB connections. |
+| `HTTP_ADDR` | No | `:8095` | REST gateway listen address. |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
+| `IDENTITY_JWKS_URL` | No | — | identity-tenancy JWKS endpoint for verifying RS256 tokens. If unset, requires `ALLOW_DEV_JWT=true` to boot. |
+| `JWT_EXPECTED_ISSUER` | No | — | Optional strict validation of the JWT `iss` claim. |
+| `JWT_EXPECTED_AUDIENCE` | No | — | Optional strict validation of the JWT `aud` claim. |
+| `ALLOW_DEV_JWT` | No | `false` | Enables a self-signed dev JWT fallback when `IDENTITY_JWKS_URL` is empty. Local dev only — bypasses real token verification. |
+| `KAFKA_BROKERS` | No | — | Comma-separated broker list for the transactional outbox relay (P0-4). |
+| `KAFKA_OUTBOX_POLL_INTERVAL` | No | `5s` | Outbox relay poll interval (Go duration string). |
+| `REDIS_URL` | No | — | Redis connection string. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | — | OTLP/HTTP collector endpoint; falls back to a stdout trace exporter when unset. |
+| `LOG_LEVEL` | No | `info` | Log verbosity. |
+| `SERVICE_NAME` | No | `dunning-collections-disputes` | Logical service name used in config/log tagging. |
+
+---
+
+## 3. Auth — federated, no login endpoint here
 
 dunning does **not** authenticate users. It **verifies** RS256 JWTs issued by
 identity-tenancy against that service's JWKS
@@ -54,7 +79,7 @@ Missing token → `401 UNAUTHORIZED`; insufficient scope → `403`.
 
 ---
 
-## 3. Error envelope
+## 4. Error envelope
 
 Every error shares one shape:
 
@@ -75,7 +100,7 @@ Every error shares one shape:
 
 ---
 
-## 4. Dunning Cases
+## 5. Dunning Cases
 
 Lifecycle: `PENDING → GRACE_PERIOD → WARNING → FINAL_NOTICE → RESTRICTED →
 SUSPENDED → COLLECTIONS → RESOLVED | WRITTEN_OFF`.
@@ -110,7 +135,7 @@ Transition bodies take `{ "updated_by": "<actor>" }`.
 
 ---
 
-## 5. Disputes
+## 6. Disputes
 
 Lifecycle: `OPEN → INVESTIGATING → (RESOLVED_IN_FAVOUR | RESOLVED_AGAINST |
 PARTIALLY_ADJUSTED | WRITTEN_OFF) → CLOSED`.
@@ -143,7 +168,7 @@ UNAUTHORIZED_CHARGE, OTHER}`.
 
 ---
 
-## 6. Dispute Evidence Pack
+## 7. Dispute Evidence Pack
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -159,7 +184,7 @@ POST /v1/disputes/{id}/evidence
 
 ---
 
-## 7. Events emitted (transactional outbox)
+## 8. Events emitted (transactional outbox)
 
 Each state change writes an event in the same DB transaction (P0-4), drained by
 the outbox relay. Names: `dunning.case.opened.v1`, `dunning.case.notice_issued.v1`,
@@ -171,7 +196,7 @@ the outbox relay. Names: `dunning.case.opened.v1`, `dunning.case.notice_issued.v
 
 ---
 
-## 8. Quick start
+## 9. Quick start
 
 ```bash
 # 1. start identity-tenancy (token issuer)        :8080

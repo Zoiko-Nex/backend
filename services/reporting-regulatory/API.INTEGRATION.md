@@ -17,7 +17,23 @@ The frontend client communicates with this service via the HTTP port `:8098`.
 
 ---
 
-## 2. Headers / Auth
+## 2. Configuration / Environment Variables
+
+The service is configured entirely via environment variables (see `.env.example`). No value has a hardcoded secret default.
+
+| Variable | Required | Default | Purpose |
+|---|:---:|---|---|
+| `POSTGRES_DSN` | Yes | *(none — fails closed at boot)* | PostgreSQL connection string. Service refuses to start if unset or if it fails the DSN security policy. |
+| `ALLOW_INSECURE_DB` | No | `false` | Permits `sslmode=disable` DSNs. Local dev only; never `true` outside local environments. |
+| `GRPC_ADDR` | No | `:50068` | Internal gRPC listen address (service-to-service, mTLS in production). |
+| `HTTP_ADDR` | No | `:8098` | HTTP/REST gateway listen address. |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated list of allowed CORS origins. |
+| `IDENTITY_JWKS_URL` | No | *(empty — dev fallback)* | JWKS endpoint of `identity-tenancy` used to verify inbound JWTs. Must be set explicitly outside local dev. |
+| `KAFKA_BROKERS` | No | *(empty — outbox publishing disabled)* | Comma-separated Kafka broker list for the transactional outbox relay that publishes regulatory export events. |
+
+---
+
+## 3. Headers / Auth
 
 Every mutation and query request must include the following headers for proper authentication, tenancy, and tracing:
 
@@ -31,7 +47,7 @@ Every mutation and query request must include the following headers for proper a
 
 ---
 
-## 3. Error Handling
+## 4. Error Handling
 
 All errors from this service conform to the standard ZoikoNex error envelope structure:
 
@@ -58,7 +74,7 @@ All errors from this service conform to the standard ZoikoNex error envelope str
 
 ---
 
-## 4. Endpoint Matrix
+## 5. Endpoint Matrix
 
 All paths are relative to the service's base URL (`http://localhost:8098`).
 
@@ -74,7 +90,7 @@ All paths are relative to the service's base URL (`http://localhost:8098`).
 
 ---
 
-## 5. Integration Code Examples
+## 6. Integration Code Examples
 
 ### 5a. Creating an Export
 To trigger a new regulatory export (e.g. for tax filing), submit a `POST` request with the required details and an idempotency key:

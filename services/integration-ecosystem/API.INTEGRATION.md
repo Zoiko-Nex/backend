@@ -27,7 +27,30 @@ This service owns the **connector registry** (external provider adapters) and th
 
 ---
 
-## 2. Auth — federated, no login endpoint here
+## 2. Configuration
+
+Env vars read by `internal/config/config.go`, `internal/delivery/http/jwt.go`
+and `seed/main.go`. See [`.env.example`](.env.example) for a copyable
+starting point — never commit real values from `.env`.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `HTTP_ADDR` | No | `:8097` | REST gateway bind address. |
+| `GRPC_ADDR` | No | `:50067` | Internal gRPC bind address (do not expose publicly). |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
+| `POSTGRES_DSN` | **Yes** | — | Connector registry / DLQ database DSN. No insecure default — service fails closed at boot if unset or if it uses `sslmode=disable` without `ALLOW_INSECURE_DB=true` (CLAUDE.md §15). |
+| `ALLOW_INSECURE_DB` | No | `false` | Dev-only opt-in to allow `sslmode=disable` on `POSTGRES_DSN`. |
+| `DATABASE_URL` | No | — | Fallback DSN read only by `seed/main.go` when `POSTGRES_DSN` is unset. |
+| `IDENTITY_JWKS_URL` | No | `""` | JWKS endpoint of identity-tenancy used to verify RS256 JWTs. Empty triggers the self-signed dev fallback (see `ALLOW_DEV_JWT`). |
+| `JWT_EXPECTED_ISSUER` | No | `""` | Optional expected `iss` claim check; empty = not validated. |
+| `JWT_EXPECTED_AUDIENCE` | No | `""` | Optional expected `aud` claim check; empty = not validated. |
+| `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow self-minted/self-trusted JWTs when `IDENTITY_JWKS_URL` is empty. Fails closed otherwise (auth-bypass guard) — local dev only. |
+| `KAFKA_BROKERS` | No | `""` | Comma-separated Kafka broker list for the transactional outbox relay (P1-10). Empty disables publish + the optional Kafka health check. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | `""` | OTLP HTTP trace exporter endpoint. Empty = traces print to stdout. |
+
+---
+
+## 3. Auth — federated, no login endpoint here
 
 This service **verifies** RS256 JWTs issued by identity-tenancy against its JWKS
 (`IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks`, set on the backend).
@@ -48,7 +71,7 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 
 ---
 
-## 3. State machines
+## 4. State machines
 
 ```
 Connector:  DRAFT ──activate──▶ ACTIVE ──suspend──▶ SUSPENDED ──retire──▶ RETIRED
@@ -62,7 +85,7 @@ Reprocess and write-off are valid only from `PENDING`; any other transition → 
 
 ---
 
-## 4. Endpoints
+## 5. Endpoints
 
 All `/v1` routes require `Authorization: Bearer <token>`.
 
@@ -92,7 +115,7 @@ All `/v1` routes require `Authorization: Bearer <token>`.
 
 ---
 
-## 5. Error envelope
+## 6. Error envelope
 
 ```json
 { "code": "VALIDATION_ERROR", "message": "invalid connector state transition", "details": {}, "correlation_id": "…", "retryable": false }
@@ -109,7 +132,7 @@ All `/v1` routes require `Authorization: Bearer <token>`.
 
 ---
 
-## 6. Quick verification
+## 7. Quick verification
 
 ```bash
 bash ./scripts/smoke_test.sh    # expect: ✔ All N endpoint checks passed.

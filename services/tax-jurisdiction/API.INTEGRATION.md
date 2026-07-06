@@ -25,7 +25,31 @@ Invariants:
 | REST base URL (dev) | `http://localhost:8089` |
 | Token issuer | identity-tenancy `http://localhost:8080` |
 
-## 2. Auth — federated
+## 2. Configuration
+
+Backend environment variables (see `.env.example`). None of these are read by
+the frontend directly, but they determine the behavior integrators observe
+(auth failures, missing tax decisions, etc.).
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `GRPC_ADDR` | No | `:50065` | Internal gRPC listen address |
+| `HTTP_ADDR` | No | `:8089` | REST gateway listen address (this is what the frontend calls) |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list |
+| `POSTGRES_DSN` | **Yes** | — | Postgres connection string; service fails closed at boot if unset |
+| `ALLOW_INSECURE_DB` | No | `false` | Set `true` only for local dev to allow `sslmode=disable` |
+| `IDENTITY_JWKS_URL` | Yes (or `ALLOW_DEV_JWT`) | `""` | JWKS endpoint of identity-tenancy used to verify inbound JWTs |
+| `ALLOW_DEV_JWT` | No | `false` | Dev-only bypass that self-mints/self-trusts JWTs when `IDENTITY_JWKS_URL` is empty — never set in shared/prod environments |
+| `JWT_EXPECTED_ISSUER` | No | `""` | Optional strict `iss` claim check; empty = not validated |
+| `JWT_EXPECTED_AUDIENCE` | No | `""` | Optional strict `aud` claim check; empty = not validated |
+| `REDIS_ADDR` | No | `localhost:6379` | Redis host:port |
+| `REDIS_PASSWORD` | No | `""` | Redis auth password |
+| `KAFKA_BROKERS` | No | `""` | Comma-separated Kafka brokers the outbox relay publishes `tax.decision.recorded.v1` etc. to |
+| `OUTBOX_POLL_INTERVAL` | No | `5s` | Outbox relay poll interval |
+| `OUTBOX_BATCH_SIZE` | No | `100` | Max outbox rows relayed per poll |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | `""` | OTLP HTTP trace exporter endpoint; empty falls back to stdout exporter |
+
+## 3. Auth — federated
 
 Verifies RS256 JWTs against identity-tenancy's JWKS (`IDENTITY_JWKS_URL` on the
 backend). Mint a dev token:
@@ -39,7 +63,7 @@ const tok = await fetch("http://localhost:8080/oauth/v1/token", {
 ```
 Tenant is bound to the token. **No `X-Tenant-Id` header.**
 
-## 3. Error envelope
+## 4. Error envelope
 
 ```json
 { "code": "INVALID_INPUT", "message": "...", "retryable": false }
@@ -55,7 +79,7 @@ Tenant is bound to the token. **No `X-Tenant-Id` header.**
 | 422 | `UNPROCESSABLE` | Currency mismatch, or tax_category not mapped |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable: true`) |
 
-## 4. The determination flow
+## 5. The determination flow
 
 ```
 Billing/Rating  ──POST /v1/tax-decisions──▶  Tax Engine
@@ -73,7 +97,7 @@ Billing/Rating  ──POST /v1/tax-decisions──▶  Tax Engine
                           ◀──── 201 { tax_decision_id, tax_amount_minor_units, … }
 ```
 
-## 5. Endpoints
+## 6. Endpoints
 
 ### 5.1 Jurisdiction Policies
 
@@ -192,7 +216,7 @@ Get one; revoke moves `ACTIVE → REVOKED`.
 
 ---
 
-## 6. Gotchas
+## 7. Gotchas
 
 1. **No `X-Tenant-Id` header** — tenant is bound to the JWT.
 2. **Need identity-tenancy running** for any authenticated call.
@@ -204,7 +228,7 @@ Get one; revoke moves `ACTIVE → REVOKED`.
 6. **`is_fallback: true`** means a live provider was unavailable and the cached
    table was used — surface it; revenue assurance reviews these.
 
-## 7. Smoke-test
+## 8. Smoke-test
 
 ```bash
 cd services/tax-jurisdiction

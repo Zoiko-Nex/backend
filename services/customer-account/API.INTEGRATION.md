@@ -30,7 +30,27 @@ with three platform invariants the frontend must respect:
 
 ---
 
-## 2. Auth — federated, no login endpoint here
+## 2. Configuration
+
+Backend environment variables (see `.env.example`). The frontend doesn't set
+these, but they explain the auth/CORS behaviour described below.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `GRPC_ADDR` | No | `:50052` | Internal gRPC address (service-to-service only). |
+| `HTTP_ADDR` | No | `:8081` | Public REST gateway address. |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
+| `POSTGRES_DSN` | **Yes** | *(none)* | DB connection string. Fails closed at boot if unset (CLAUDE.md §15). |
+| `ALLOW_INSECURE_DB` | No | `false` | Local-dev-only opt-in to allow `sslmode=disable` in `POSTGRES_DSN`. |
+| `IDENTITY_JWKS_URL` | No | *(empty)* | identity-tenancy JWKS endpoint used to verify RS256 JWTs. Empty ⇒ dev fallback. |
+| `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow the self-signed dev key fallback when `IDENTITY_JWKS_URL` is empty. Fails closed otherwise. |
+| `JWT_EXPECTED_ISSUER` | No | *(empty)* | If set, incoming JWTs must match this `iss` claim. |
+| `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | If set, incoming JWTs must match this `aud` claim. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated brokers for the transactional outbox relay. Empty disables publishing. |
+
+---
+
+## 3. Auth — federated, no login endpoint here
 
 customer-account does **not** authenticate users. It **verifies** RS256 JWTs
 issued by identity-tenancy against that service's JWKS
@@ -76,7 +96,7 @@ automatically (5-min cache).
 
 ---
 
-## 3. The two domain invariants the UI must encode
+## 4. The two domain invariants the UI must encode
 
 ### 3a. PII vault (ZN-ADR-013)
 Before creating a Party, POST the person's PII to the identity-tenancy vault and
@@ -96,7 +116,7 @@ Never send a decimal `credit_limit`. The float column was removed (ADR-011).
 
 ---
 
-## 4. Error handling — one consistent envelope
+## 5. Error handling — one consistent envelope
 
 Every non-2xx response is shaped like this:
 
@@ -123,7 +143,7 @@ when **`retryable: true`**.
 
 ---
 
-## 5. Endpoint matrix
+## 6. Endpoint matrix
 
 All routes require `Authorization: Bearer <token>` (tenant from claims).
 `{id}` path params and `party_id`/`customer_id`/`parent_account_id`/`pii_token`
@@ -157,7 +177,7 @@ in bodies must be **UUIDs**.
 
 ---
 
-## 6. CORS
+## 7. CORS
 
 The server allows origins from `ALLOWED_ORIGINS` (default **`http://localhost:3000`**).
 If your dev server runs elsewhere, set:
@@ -171,7 +191,7 @@ Content-Type, X-Correlation-ID`. Preflight (`OPTIONS`) is handled automatically.
 
 ---
 
-## 7. Gotchas / things that will surprise you
+## 8. Gotchas / things that will surprise you
 
 1. **No `X-Tenant-ID` header.** Tenant is bound to the JWT. Unlike identity-tenancy,
    sending the header does nothing.
@@ -188,7 +208,7 @@ Content-Type, X-Correlation-ID`. Preflight (`OPTIONS`) is handled automatically.
 
 ---
 
-## 8. Smoke-test before you start
+## 9. Smoke-test before you start
 
 ```bash
 cd services/customer-account

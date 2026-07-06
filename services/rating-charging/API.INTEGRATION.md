@@ -11,6 +11,29 @@ The Rating & Charging engine for ZoikoNex (Domain 09). It handles real-time OCS 
 | Health Check | `GET /health` |
 | Swagger UI | `GET /swagger` |
 
+## 1a. Configuration — environment variables
+
+See [`.env.example`](.env.example) for the full annotated file. `POSTGRES_DSN`
+is the only variable with no safe default — the service refuses to boot
+without it (fails closed rather than falling back to an insecure localhost
+DSN).
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `GRPC_ADDR` | No | `:50057` | Internal gRPC listen address |
+| `HTTP_ADDR` | No | `:8085` | REST listen address |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list |
+| `POSTGRES_DSN` | **Yes** | — | This service's Postgres DSN (`rating` schema); empty fails `Validate()` at boot |
+| `ALLOW_INSECURE_DB` | No | `false` | **Dev only.** Permits `sslmode=disable` on `POSTGRES_DSN`. Never `true` outside local dev. |
+| `IDENTITY_JWKS_URL` | Effectively yes | *(empty)* | JWKS endpoint on identity-tenancy for verifying inbound JWTs; empty fails closed unless `ALLOW_DEV_JWT=true` |
+| `JWT_EXPECTED_ISSUER` | No | *(empty)* | Optional `iss` claim check; empty skips the check |
+| `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | Optional `aud` claim check; empty skips the check |
+| `ALLOW_DEV_JWT` | No | `false` | **Dev only.** Allows a self-trusted RSA key when `IDENTITY_JWKS_URL` is empty. Never `true` outside local dev — auth bypass. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated broker list the outbox poller publishes to |
+| `OUTBOX_POLL_INTERVAL` | No | `5s` | Outbox poller sweep interval; also paces the OCS reservation-expiry sweeper |
+| `OUTBOX_BATCH_SIZE` | No | `100` | Max events relayed per poll cycle |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | *(empty)* | OTLP HTTP trace collector endpoint; empty uses the stdout exporter |
+
 ## 2. Auth & Headers
 
 Authenticated routes require a RS256 JWT Issued by identity-tenancy.

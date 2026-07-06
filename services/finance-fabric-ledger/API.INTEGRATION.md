@@ -24,7 +24,24 @@ Invariants:
 | REST base URL (dev) | `http://localhost:8084` |
 | Token issuer | identity-tenancy `http://localhost:8080` |
 
-## 2. Auth — federated
+## 2. Configuration
+
+Environment variables read by `internal/config/config.go` (see
+[`.env.example`](.env.example) for placeholders and rationale).
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `GRPC_ADDR` | No | `:50055` | Internal gRPC listen address |
+| `HTTP_ADDR` | No | `:8084` | HTTP REST gateway listen address |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list |
+| `POSTGRES_DSN` | **Yes** | none — fails closed at boot | Postgres DSN for the `finance` Class A schema; must use `sslmode=require`/`verify-full` unless `ALLOW_INSECURE_DB=true` |
+| `ALLOW_INSECURE_DB` | No | `false` | Permits `sslmode=disable` in `POSTGRES_DSN`; local dev only |
+| `IDENTITY_JWKS_URL` | No | `""` (dev fallback) | JWKS endpoint of identity-tenancy used to verify RS256 JWTs |
+| `KAFKA_BROKERS` | No | `""` | Comma-separated Kafka brokers for the transactional outbox relay |
+| `OUTBOX_POLL_INTERVAL` | No | `5s` | Outbox relay poll interval (Go duration string) |
+| `OUTBOX_BATCH_SIZE` | No | `100` | Max outbox rows relayed per poll cycle |
+
+## 3. Auth — federated
 
 Verifies RS256 JWTs against identity-tenancy's JWKS (`IDENTITY_JWKS_URL` on the
 backend). Mint a dev token:
@@ -38,7 +55,7 @@ const tok = await fetch("http://localhost:8080/oauth/v1/token", {
 ```
 Tenant is bound to the token. **No `X-Tenant-ID` header.**
 
-## 3. Posting a journal entry
+## 4. Posting a journal entry
 
 ```js
 await fetch(`${BASE}/v1/journal-entries`, {
@@ -59,7 +76,7 @@ await fetch(`${BASE}/v1/journal-entries`, {
 ```
 Sum of `D` lines must equal sum of `C` lines, else **422**.
 
-## 4. Error envelope
+## 5. Error envelope
 
 ```json
 { "code": "INVALID_INPUT", "message": "...", "retryable": false }
@@ -73,12 +90,12 @@ Sum of `D` lines must equal sum of `C` lines, else **422**.
 | 422 | Unbalanced entry / already-reversed |
 | 500 | Transient (`retryable:true`) |
 
-## 5. Endpoint matrix
+## 6. Endpoint matrix
 
 See [`seed/SEED.md`](seed/SEED.md) §4. Summary: `POST/GET/GET{id}` journal
 entries, `POST /{id}/reversal`, `GET /v1/ledger-lines?account_code=`.
 
-## 6. Gotchas
+## 7. Gotchas
 
 1. **No `X-Tenant-ID` header** — tenant is bound to the JWT.
 2. **Entries must balance and have ≥2 lines** — otherwise 422/400.
@@ -87,7 +104,7 @@ entries, `POST /{id}/reversal`, `GET /v1/ledger-lines?account_code=`.
    reversal of the same entry returns 409/422.
 5. **`GET /v1/ledger-lines` requires `?account_code=`.**
 
-## 7. Smoke-test
+## 8. Smoke-test
 
 ```bash
 cd services/finance-fabric-ledger

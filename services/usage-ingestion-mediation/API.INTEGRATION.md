@@ -32,7 +32,35 @@ billable charges. Platform invariants the frontend must respect:
 
 ---
 
-## 2. Auth — federated, no login endpoint here
+## 2. Configuration (backend env vars)
+
+Set via `.env` (see `.env.example` in this service directory — never commit
+real values). The config loader (`internal/config/config.go`) fails closed at
+boot if `POSTGRES_DSN`/`DATABASE_URL` is missing or unencrypted without
+`ALLOW_INSECURE_DB=true` (CLAUDE.md §15).
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `POSTGRES_DSN` | Yes* | — | Connection string for this domain's owned schema. Boot fails if unset. |
+| `DATABASE_URL` | No | — | Back-compat alias for `POSTGRES_DSN` (docker-compose). `POSTGRES_DSN` wins. |
+| `ALLOW_INSECURE_DB` | No | `false` | Permits `sslmode=disable`. Local dev only — never `true` in staging/prod. |
+| `HTTP_ADDR` | No | `:8094`* | REST gateway bind address. |
+| `GRPC_ADDR` | No | `:50064` | Internal gRPC bind address (mTLS between services). |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
+| `IDENTITY_JWKS_URL` | No | `""` | identity-tenancy JWKS endpoint used to verify RS256 JWTs by `kid`. Empty = dev fallback (requires `ALLOW_DEV_JWT=true`). |
+| `JWT_EXPECTED_ISSUER` | No | `""` | Optional `iss` claim check; empty = skip. |
+| `JWT_EXPECTED_AUDIENCE` | No | `""` | Optional `aud` claim check; empty = skip. |
+| `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow a self-minted/self-trusted local JWT key when `IDENTITY_JWKS_URL` is empty (auth-bypass guard). Local dev only. |
+| `KAFKA_BROKERS` | No | `""` (disabled) | Comma-separated broker list for the outbox relay (P0-4 transactional outbox). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | `""` | OTLP HTTP trace endpoint. Empty = dev stdout exporter. |
+
+\* `HTTP_ADDR` in this table is `:8094` per `config.go`'s default; the dev
+`docker-compose`/`.env` in this repo maps the REST gateway externally on
+`:8088` — confirm the value your running instance actually uses.
+
+---
+
+## 3. Auth — federated, no login endpoint here
 
 usage-ingestion-mediation does **not** authenticate users. It **verifies** RS256
 JWTs issued by identity-tenancy against that service's JWKS
@@ -59,7 +87,7 @@ the request is rejected `400 MISSING_TENANT_ID`. Tenant prefixes (`ten_`,
 
 ---
 
-## 3. Error envelope
+## 4. Error envelope
 
 Every error shares one shape:
 
@@ -82,7 +110,7 @@ Every error shares one shape:
 
 ---
 
-## 4. Ingestion
+## 5. Ingestion
 
 `POST /v1/usage/ingest` accepts a single raw usage event. The mediation pipeline
 runs synchronously and the response tells you the outcome.
@@ -126,7 +154,7 @@ Mediation suspends a record when subscriber context is missing — at least one 
 
 ---
 
-## 5. Rating
+## 6. Rating
 
 Turn a `NORMALISED` record into a rated charge. Money math is performed
 server-side in minor units: `charge_amount = round(quantity × rate_per_unit)` and
@@ -165,7 +193,7 @@ record not in a pending/late state → `422 INVALID_STATUS`.
 
 ---
 
-## 6. Suspense queue
+## 7. Suspense queue
 
 Records the pipeline could not resolve. Operators review, then either recycle
 (re-attempt mediation) or write off (terminal).
@@ -195,7 +223,7 @@ Acting on a terminal entry → `422 INVALID_TRANSITION`.
 
 ---
 
-## 7. Events emitted (transactional outbox)
+## 8. Events emitted (transactional outbox)
 
 Each successful state change writes an event in the same DB transaction (P0-4),
 drained by the outbox relay so downstream domains (billing-invoice, fraud-risk)
@@ -210,7 +238,7 @@ Events carry `tenant_id` / `brand_id` and `schema_version: v1`.
 
 ---
 
-## 8. Health
+## 9. Health
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -219,7 +247,7 @@ Events carry `tenant_id` / `brand_id` and `schema_version: v1`.
 
 ---
 
-## 9. Quick start
+## 10. Quick start
 
 ```bash
 # 1. start identity-tenancy (token issuer)        :8080

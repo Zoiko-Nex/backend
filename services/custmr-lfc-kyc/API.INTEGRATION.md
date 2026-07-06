@@ -1,80 +1,3 @@
-<<<<<<< HEAD
-# custmr-lfc-kyc — Frontend & API Integration Guide
-
-Identity verification (KYC) and Customer Lifecycle management. Tracks verification states and provides an immutable audit trail.
-
-## 1. Connection Info
-
-| | Value |
-|---|---|
-| REST Base URL (dev) | `http://localhost:8091` |
-| gRPC (dev) | `localhost:50061` |
-| Health Check | `GET /health` |
-| Swagger UI | `GET /swagger` |
-
-## 2. Auth & Headers
-
-- **Header**: `Authorization: Bearer <JWT>`
-- **Tenant/Brand**: extracted automatically from the JWT.
-- **Roles**: High-privilege actions (like REJECT) require `scope_kyc_write`.
-
-### Required Scopes:
-- `scope_kyc_read`: View cases, docs, and lifecycle logs.
-- `scope_kyc_write`: Transitions and manual reviews.
-
-## 3. Error Handling
-
-Standard ZoikoNex error contract (ZN-ADR-004):
-| Code | HTTP | Meaning |
-|---|---|---|
-| `NOT_FOUND` | 404 | Case or subscriber ID does not exist |
-| `INVALID_TRANSITION` | 422 | E.g. trying to APPROVE a DRAFT case directly |
-| `UNAUTHORIZED` | 401/403 | Missing token or required scope |
-
-## 4. Endpoint Matrix
-
-| Method | Path | Scope | Notes |
-|---|---|---|---|
-| `POST` | `/v1/kyc/cases` | `kyc_write` | Creates a new DRAFT case |
-| `GET` | `/v1/kyc/cases/{id}` | `kyc_read` | Fetch full case details |
-| `PATCH` | `/v1/kyc/cases/{id}` | `kyc_write` | Apply transition (SUBMIT, APPROVE, etc.) |
-| `POST` | `/v1/kyc/documents` | `kyc_write` | Register storage ref for ID docs |
-| `GET` | `/v1/kyc/customers/{id}/lifecycle` | `kyc_read` | Fetch immutable audit trail |
-
-## 5. Integration Code Examples
-
-### Apply State Transition (JavaScript)
-```javascript
-const approve = await fetch("http://localhost:8091/v1/kyc/cases/case-123", {
-  method: "PATCH",
-  headers: {
-    "Authorization": `Bearer ${token}`,
-    "Content-Type": "application/json"
-  },
-  body: JSON.stringify({
-    action: "APPROVE",
-    reviewed_by: "agent-id-456",
-    risk_score: 5,
-    risk_level: "LOW"
-  })
-});
-```
-
-### Upload Document Metadata (Shell)
-```bash
-curl -X POST http://localhost:8091/v1/kyc/documents \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{
-    "case_id": "c123",
-    "document_type": "PASSPORT",
-    "storage_ref": "s3://zoiko-kyc/passports/my-pic.jpg"
-  }'
-```
-
-## 6. Lifecycle Events (Kafka)
-- `kyc.status.changed.v1`: Vital for downstream systems (Billing, Fraud) to react.
-- `kyc.verification.completed.v1`: Final signal for service activation.
-=======
 # custmr-lfc-kyc — Frontend API Integration Guide
 
 Everything the frontend needs to integrate with the Customer Lifecycle & KYC
@@ -110,7 +33,24 @@ respect:
 
 ---
 
-## 2. Auth — federated, no login endpoint here
+## 2. Configuration
+
+Environment variables read by `internal/config/config.go`. See `.env.example`
+for placeholder values and rationale.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `GRPC_ADDR` | No | `:50059` | Internal gRPC listen address (service-to-service, mTLS). |
+| `HTTP_ADDR` | No | `:8091` | REST gateway listen address. |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
+| `POSTGRES_DSN` | **Yes** | — | PostgreSQL connection string. Boot fails closed if missing or insecure (no `sslmode=require`/`verify-full`) unless `ALLOW_INSECURE_DB=true`. |
+| `ALLOW_INSECURE_DB` | No | `false` | Dev-only override permitting `sslmode=disable`. Never set in shared/staging/production. |
+| `IDENTITY_JWKS_URL` | No | *(empty)* | JWKS endpoint of identity-tenancy for verifying RS256 JWTs. Empty falls back to a self-generated dev key — identity-issued tokens will not verify. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka broker list for the transactional outbox relay. |
+
+---
+
+## 3. Auth — federated, no login endpoint here
 
 custmr-lfc-kyc does **not** authenticate users. It **verifies** RS256 JWTs issued
 by identity-tenancy against that service's JWKS
@@ -148,7 +88,7 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 
 ---
 
-## 3. State machines
+## 4. State machines
 
 ```
 KYC case:   DRAFT ──SUBMIT──▶ SUBMITTED ──START_REVIEW──▶ IN_REVIEW ──APPROVE──▶ APPROVED ──EXPIRE──▶ EXPIRED
@@ -164,7 +104,7 @@ other transition returns `422 BUSINESS_ERROR`.
 
 ---
 
-## 4. Endpoints
+## 5. Endpoints
 
 All `/v1` routes require `Authorization: Bearer <token>`.
 
@@ -209,7 +149,7 @@ as a side effect of case transitions.
 
 ---
 
-## 5. Error envelope
+## 6. Error envelope
 
 ```json
 { "error": "BUSINESS_ERROR", "message": "invalid KYC state transition" }
@@ -227,7 +167,7 @@ as a side effect of case transitions.
 
 ---
 
-## 6. Quick verification
+## 7. Quick verification
 
 ```bash
 # from services/custmr-lfc-kyc, with identity-tenancy + this service running:
@@ -235,4 +175,3 @@ bash ./scripts/smoke_test.sh    # expect: ✔ All N endpoint checks passed.
 ```
 
 See [`seed/SEED.md`](seed/SEED.md) for fixed IDs and copy-paste curl examples.
->>>>>>> origin/main

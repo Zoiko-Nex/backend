@@ -24,7 +24,28 @@ Invariants the UI must respect:
 | Token issuer | identity-tenancy `http://localhost:8080` |
 | gRPC `:50054` | Internal service-to-service only — not for the browser. |
 
-## 2. Auth — federated
+## 2. Configuration
+
+Backend environment variables (see [`.env.example`](.env.example)). Not all of
+these are relevant to a frontend integrator, but `IDENTITY_JWKS_URL`/`ALLOW_DEV_JWT`
+explain why auth may fail locally, and `ALLOWED_ORIGINS` explains CORS errors.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `GRPC_ADDR` | No | `:50054` | Internal gRPC listener (service-to-service only). |
+| `HTTP_ADDR` | No | `:8083` | HTTP/REST gateway listener the frontend calls. |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
+| `POSTGRES_DSN` | **Yes** | *(none)* | PostgreSQL DSN, `ordering` schema. Empty/insecure DSN fails closed at boot. |
+| `ALLOW_INSECURE_DB` | No | `false` | Local-dev-only escape hatch to permit `sslmode=disable` on `POSTGRES_DSN`. |
+| `IDENTITY_JWKS_URL` | No* | *(empty)* | JWKS endpoint of identity-tenancy used to verify RS256 JWTs. *Effectively required — empty fails closed unless `ALLOW_DEV_JWT=true`. |
+| `JWT_EXPECTED_ISSUER` | No | *(empty = skip check)* | Expected `iss` claim on incoming JWTs. |
+| `JWT_EXPECTED_AUDIENCE` | No | *(empty = skip check)* | Expected `aud` claim on incoming JWTs. |
+| `ALLOW_DEV_JWT` | No | `false` | Dev-only: self-mint/self-trust JWTs when `IDENTITY_JWKS_URL` is empty. Never enable outside isolated local/test. |
+| `TEMPORAL_HOSTPORT` | No | `temporal:7233` | Temporal server address for the `OrderFulfilmentSaga` worker (P1-5 Sagas & Compensation). |
+| `TEMPORAL_TASK_QUEUE` | No | `ORDER_TASK_QUEUE` | Task queue the saga worker polls. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
+
+## 3. Auth — federated
 
 Verifies RS256 JWTs against identity-tenancy's JWKS (`IDENTITY_JWKS_URL` on the
 backend). Mint a dev token:
@@ -38,7 +59,7 @@ const tok = await fetch("http://localhost:8080/oauth/v1/token", {
 ```
 Tenant is bound to the token. **No `X-Tenant-ID` header.**
 
-## 3. Error envelope
+## 4. Error envelope
 
 ```json
 { "code": "BUSINESS_RULE_VIOLATION", "message": "...", "details": {}, "correlation_id": "…", "retryable": false }
@@ -52,7 +73,7 @@ Tenant is bound to the token. **No `X-Tenant-ID` header.**
 | 422 | `BUSINESS_RULE_VIOLATION` | Illegal lifecycle transition / invariant violation |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) |
 
-## 4. Lifecycles (why you get 422)
+## 5. Lifecycles (why you get 422)
 
 - **Order:** `PENDING → VALIDATING → CONFIRMED → PROVISIONING → ACTIVE → COMPLETED`;
   `FAILED`/`CANCELLED` are compensation terminals. Drive via PATCH `{action}`:
@@ -64,13 +85,13 @@ Tenant is bound to the token. **No `X-Tenant-ID` header.**
   `REPLACED` terminal. Actions: `ASSIGN`, `ACTIVATE`, `SUSPEND`, `REACTIVATE`,
   `TERMINATE`, `REPLACE`.
 
-## 5. Endpoint matrix
+## 6. Endpoint matrix
 
 See [`seed/SEED.md`](seed/SEED.md) §4 for full bodies and enums. Summary: orders
 (POST/GET/PATCH + items + by-account/by-customer lists), provisioning
 (POST/GET/PATCH), SIMs (POST/GET/PATCH + by-customer list).
 
-## 6. Saga / orchestration
+## 7. Saga / orchestration
 
 Order fulfilment crosses domains (catalog → order → provision → activate). Each
 state change emits a domain event via the transactional outbox; the Temporal
@@ -78,7 +99,7 @@ state change emits a domain event via the transactional outbox; the Temporal
 on failure (no orphaned SIM, no phantom charge). The Temporal worker is not yet
 wired into the server process.
 
-## 7. Gotchas
+## 8. Gotchas
 
 1. **No `X-Tenant-ID` header** — tenant is bound to the JWT.
 2. **Need identity-tenancy running** for any call — its JWKS verifies your token.
@@ -88,7 +109,7 @@ wired into the server process.
 5. **404 returns `code: NOT_FOUND`**; illegal transition returns 422 with
    `BUSINESS_RULE_VIOLATION`.
 
-## 8. Smoke-test
+## 9. Smoke-test
 
 ```bash
 cd services/order-management-provisioning

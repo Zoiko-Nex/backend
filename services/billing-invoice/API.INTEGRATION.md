@@ -31,7 +31,30 @@ respect:
 
 ---
 
-## 2. Auth — federated, no login endpoint here
+## 2. Configuration
+
+Backend environment variables (see `.env.example`). Not consumed by the
+frontend directly, but relevant when standing up a local/dev instance to
+integrate against.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `POSTGRES_DSN` | Yes (no default) | — | Postgres DSN for the billing-invoice schema. Missing value fails closed at boot. |
+| `ALLOW_INSECURE_DB` | No | `false` | Permits `sslmode=disable`. Local dev only. |
+| `GRPC_ADDR` | No | `:50058` | Internal gRPC listen address (mTLS; not for browser use). |
+| `HTTP_ADDR` | No | `:8092` | Public REST listen address. |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
+| `IDENTITY_JWKS_URL` | No | *(empty)* | JWKS endpoint of identity-tenancy for verifying RS256 JWTs. If empty, requires `ALLOW_DEV_JWT=true`. |
+| `JWT_EXPECTED_ISSUER` | No | *(empty)* | Expected `iss` claim on verified JWTs; skipped if empty. |
+| `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | Expected `aud` claim on verified JWTs; skipped if empty. |
+| `ALLOW_DEV_JWT` | No | `false` | Opt-in to a self-minted, self-trusted dev JWT key when `IDENTITY_JWKS_URL` is empty. Never `true` outside local dev. |
+| `TAX_JURISDICTION_GRPC_ADDR` | No | `localhost:50065` | gRPC address of the Tax & Jurisdiction service. |
+| `TAX_JURISDICTION_URL` | No | `http://localhost:8089` | REST URL of the Tax & Jurisdiction service. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
+
+---
+
+## 3. Auth — federated, no login endpoint here
 
 billing-invoice **verifies** RS256 JWTs issued by identity-tenancy against its
 JWKS (`IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks`, set on the backend).
@@ -52,7 +75,7 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 
 ---
 
-## 3. State machines
+## 4. State machines
 
 ```
 Invoice:    DRAFT ──submit/issue──▶ PENDING_APPROVAL ──issue──▶ ISSUED
@@ -66,7 +89,7 @@ Bill cycle: OPEN ──close──▶ CLOSED ──(invoiced)──▶ INVOICED
 
 ---
 
-## 4. Endpoints
+## 5. Endpoints
 
 All `/v1` routes require `Authorization: Bearer <token>`. Money fields are
 integer minor units.
@@ -102,7 +125,7 @@ integer minor units.
 
 ---
 
-## 5. Error envelope
+## 6. Error envelope
 
 ```json
 { "code": "BUSINESS_ERROR", "message": "invoice is ISSUED — monetary fields are immutable", "retryable": false }
@@ -119,7 +142,7 @@ integer minor units.
 
 ---
 
-## 6. Quick verification
+## 7. Quick verification
 
 ```bash
 bash ./scripts/smoke_test.sh    # expect: ✔ All N endpoint checks passed.

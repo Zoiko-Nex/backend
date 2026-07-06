@@ -165,6 +165,31 @@ X-Correlation-ID`. Preflight (`OPTIONS`) is handled automatically.
 
 ---
 
+## 7a. Configuration (backend env vars)
+
+These are backend-only environment variables (see `internal/config/config.go` and
+`.env.example`) — the frontend doesn't set them, but it's useful context when a
+route behaves unexpectedly (e.g. CORS rejecting your origin, or a fresh
+environment missing the platform tenant).
+
+| Variable | Required | Default | Purpose |
+|---|:---:|---|---|
+| `HTTP_ADDR` | No | `:8080` | REST gateway listen address. |
+| `GRPC_ADDR` | No | `:50051` | Internal gRPC listen address (not for the browser). |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allowlist — see §7. |
+| `POSTGRES_DSN` | **Yes** | — | Primary DB connection string. Service fails to start if unset/invalid. |
+| `ALLOW_INSECURE_DB` | No | `false` | Local-dev-only escape hatch to allow `sslmode=disable`. |
+| `REDIS_ADDR` | No | `localhost:6379` | Redis host:port. |
+| `REDIS_PASSWORD` | No | *(empty)* | Redis auth password. |
+| `KAFKA_BROKERS` | No | *(none)* | Comma-separated Kafka brokers for the transactional outbox relay. |
+| `POLICY_HMAC_KEY` | No | `change-me-in-production` | Signs access-policy records. The default is insecure — must be overridden outside local dev. |
+| `BOOTSTRAP_SUPERADMIN_*`, `BOOTSTRAP_PLATFORM_*` | No | see [`BOOTSTRAP.md`](BOOTSTRAP.md) | Opt-in platform super-admin reconciliation on startup. Full details, preconditions and fail-closed behavior are documented in `BOOTSTRAP.md` — not duplicated here. |
+
+A ready-to-copy template with placeholder values lives at
+[`.env.example`](.env.example).
+
+---
+
 ## 8. Gotchas / things that will surprise you
 
 1. **JWTs do not survive a backend restart.** The RS256 signing key is regenerated on

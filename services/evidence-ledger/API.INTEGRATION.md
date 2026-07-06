@@ -33,7 +33,30 @@ Invariants callers must respect:
 
 ---
 
-## 2. Headers & Auth — RS256 JWT, tenant always from the token
+## 2. Configuration (environment variables)
+
+See [`.env.example`](.env.example) for a copy-pasteable template (never commit a
+real `.env`). Loaded by `internal/config/config.go` unless noted otherwise.
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `HTTP_ADDR` | No | `:8093` | REST gateway listen address. |
+| `GRPC_ADDR` | No | `:50056` | Internal gRPC listen address (service-to-service only). |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list for the HTTP gateway. |
+| `POSTGRES_DSN` | **Yes** | — | Evidence ledger's own Postgres DSN. No insecure default — boot fails closed (`config.Validate()`) if unset. |
+| `ALLOW_INSECURE_DB` | No | `false` | Set `true` only for local dev to allow `sslmode=disable` on `POSTGRES_DSN`. Must be `false` in every real environment. |
+| `EVIDENCE_SIGNING_KEY_PATH` | Prod: yes | empty | Path to the RSA private key PEM used to sign each evidence record's hash-chain link (RSA-PSS-SHA256). **P0-6.** |
+| `EVIDENCE_TRUSTED_KEYS_DIR` | No | empty | Directory of rotated-out public-key PEMs so records signed by a previous key still verify after rotation. **P0-6.** |
+| `EVIDENCE_ALLOW_EPHEMERAL_KEY` | No | `false` | Allows a throwaway in-memory signing key when `EVIDENCE_SIGNING_KEY_PATH` is empty. Dev/CI only; fails closed otherwise. **P0-6.** |
+| `IDENTITY_JWKS_URL` | No | empty | identity-tenancy JWKS endpoint used to verify RS256 JWTs. Empty ⇒ dev mode (see below). |
+| `ALLOW_DEV_JWT` | No | `false` | Required explicit opt-in to run with `IDENTITY_JWKS_URL` unset (self-minted dev tokens). Never `true` in production. |
+| `KAFKA_BROKERS` | No | empty | Comma-separated broker list. Optional — Kafka health check is skipped entirely when empty. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | empty | OTLP HTTP trace collector endpoint. Empty uses a local stdout exporter (dev only). |
+| `BASE_URL` | No | `http://localhost:8093` | Read by `seed/main.go` only (not the server) — base URL the seed script targets. |
+
+---
+
+## 3. Headers & Auth — RS256 JWT, tenant always from the token
 
 evidence-ledger **verifies** RS256 JWTs issued by identity-tenancy against its
 JWKS endpoint (`IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks`).
@@ -66,7 +89,7 @@ authenticated routes.
 
 ---
 
-## 3. Cryptographic chain (ZN-ADR-012)
+## 4. Cryptographic chain (ZN-ADR-012)
 
 Each evidence record is linked to the previous one via a SHA-256 hash chain:
 
@@ -84,7 +107,7 @@ chain_signature  = HMAC-SHA256(signing_key, signing_input)
 
 ---
 
-## 4. Endpoints
+## 5. Endpoints
 
 All `/v1/evidence*` routes require `Authorization: Bearer <token>`.
 
@@ -160,7 +183,7 @@ Store `evidence_id` on your aggregate before writing the outbox event.
 
 ---
 
-## 5. gRPC (service-to-service only)
+## 6. gRPC (service-to-service only)
 
 Port `:50056`, service `zoikonex.evidence.v1.EvidenceService`, JSON codec
 (`content-type: application/grpc+json`). Two unary RPCs:
@@ -174,7 +197,7 @@ For HTTP callers, gRPC is irrelevant — use the REST endpoints above.
 
 ---
 
-## 6. Error handling
+## 7. Error handling
 
 ```json
 {
@@ -195,7 +218,7 @@ For HTTP callers, gRPC is irrelevant — use the REST endpoints above.
 
 ---
 
-## 7. Quick verification
+## 8. Quick verification
 
 ```bash
 # Start the service (dev mode — no identity-tenancy needed)

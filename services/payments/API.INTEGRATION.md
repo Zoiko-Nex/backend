@@ -30,6 +30,34 @@ Invariants:
 | gRPC (dev) | `localhost:50066` |
 | Token issuer | identity-tenancy `http://localhost:8080` |
 
+## 1a. Configuration — environment variables
+
+See [`.env.example`](.env.example) for the full annotated file. `POSTGRES_DSN`
+is the only variable with no safe default — the service refuses to boot
+without it (fails closed rather than falling back to an insecure localhost
+DSN).
+
+| Variable | Required | Default | Purpose |
+|---|---|---|---|
+| `GRPC_ADDR` | No | `:50066` | Internal gRPC listen address |
+| `HTTP_ADDR` | No | `:8096` | REST listen address |
+| `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list |
+| `POSTGRES_DSN` | **Yes** | — | This service's Postgres DSN; empty fails `Validate()` at boot |
+| `REDIS_ADDR` | No | `localhost:6379` | Redis address (cache / idempotency-key store) |
+| `REDIS_PASSWORD` | No | *(empty)* | Redis auth password |
+| `IDENTITY_JWKS_URL` | Effectively yes | *(empty)* | JWKS endpoint on identity-tenancy for verifying inbound JWTs; empty fails closed unless `ALLOW_DEV_JWT=true` |
+| `JWT_EXPECTED_ISSUER` | No | *(empty)* | Optional `iss` claim check; empty skips the check |
+| `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | Optional `aud` claim check; empty skips the check |
+| `ALLOW_DEV_JWT` | No | `false` | **Dev only.** Allows a self-trusted RSA key when `IDENTITY_JWKS_URL` is empty. Never `true` outside local dev — auth bypass. |
+| `WEBHOOK_SIGNING_SECRET` | Effectively yes | *(empty)* | HMAC-SHA256 secret verifying `X-ZoikoNex-Signature` on provider webhooks |
+| `ALLOW_DEV_WEBHOOK` | No | `false` | **Dev only.** Accepts unsigned webhooks when the secret is empty. Never `true` outside local dev. |
+| `PROVIDER_GATEWAY_GRPC_ADDR` | Effectively yes in prod | *(empty)* | gRPC address of the integration-ecosystem adapter fronting Stripe/Adyen/MoMo (PCI boundary — this service never talks to a rail directly) |
+| `PAYMENTS_ALLOW_SIMULATED_GATEWAY` | No | `false` | **Dev/CI only.** Boots with the no-op simulated gateway. Never `true` in production — a live money path must not report fake capture/refund success. |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | No | `localhost:50056` | gRPC address of evidence-ledger for evidence anchoring |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated broker list the outbox poller publishes to |
+| `OUTBOX_POLL_INTERVAL` | No | `5s` | Outbox poller sweep interval |
+| `OUTBOX_BATCH_SIZE` | No | `100` | Max events relayed per poll cycle |
+
 ## 2. Auth — federated
 
 Verifies RS256 JWTs against identity-tenancy's JWKS (`IDENTITY_JWKS_URL` on the
