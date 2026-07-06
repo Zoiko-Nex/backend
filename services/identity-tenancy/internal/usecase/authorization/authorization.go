@@ -17,6 +17,12 @@ type AuthorizationUsecase interface {
 	UpdatePolicy(ctx context.Context, id string, rules []authorization.PolicyRule, hmacKey []byte) error
 	AddGroupMember(ctx context.Context, groupID, userID string) error
 	RemoveGroupMember(ctx context.Context, groupID, userID string) error
+	// HasWildcardAccess reports whether the subject holds an allow policy
+	// granting action_pattern="*" + resource_pattern="*" (e.g. the bootstrap
+	// super-admin's policy — see internal/bootstrap/superadmin.go). Used at
+	// JWT-issuance time to decide whether to emit the role_platform_admin
+	// claim, which every service's RequireScope treats as a full bypass.
+	HasWildcardAccess(ctx context.Context, tenantID, subjectType, subjectID string) (bool, error)
 }
 
 type authorizationUsecase struct {
@@ -215,6 +221,21 @@ func (u *authorizationUsecase) UpdatePolicy(
 
 		return u.outboxRepo.Create(ctx, outboxMsg)
 	})
+}
+
+func (u *authorizationUsecase) HasWildcardAccess(ctx context.Context, tenantID, subjectType, subjectID string) (bool, error) {
+	policies, err := u.policyRepo.GetBySubject(ctx, tenantID, subjectType, subjectID)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range policies {
+		for _, rule := range p.Rules {
+			if rule.Effect == "allow" && rule.ActionPattern == "*" && rule.ResourcePattern == "*" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, userID string) error {

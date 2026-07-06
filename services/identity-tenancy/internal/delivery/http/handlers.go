@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -96,6 +97,27 @@ func (h *HTTPHandler) respondError(w http.ResponseWriter, status int, code, msg 
 	})
 }
 
+// deriveRoles maps a user's real access policies to the JWT role claim.
+// "role_platform_admin" is the one role string every service's RequireScope
+// treats as a full bypass (see internal/delivery/http/middleware.go and its
+// byte-for-byte copies in every other service) — a subject holding a
+// wildcard allow policy (action="*", resource="*"), such as the bootstrap
+// super-admin, gets it here. Everyone else keeps the existing default.
+// Falls back to the pre-existing default on lookup failure so a transient
+// DB error degrades to normal-user access rather than granting it.
+func (h *HTTPHandler) deriveRoles(ctx context.Context, tenantID, userID string) []string {
+	isSuperAdmin, err := h.authzUC.HasWildcardAccess(ctx, tenantID, "User", userID)
+	if err != nil {
+		h.logger.Warn("failed to evaluate access policies for role derivation; defaulting to tenant admin",
+			slog.String("user_id", userID), slog.String("error", err.Error()))
+		return []string{"role_tenant_admin"}
+	}
+	if isSuperAdmin {
+		return []string{"role_platform_admin"}
+	}
+	return []string{"role_tenant_admin"}
+}
+
 // ─── AUTHENTICATION APIs ──────────────────────────────────────────────────────
 
 type loginRequest struct {
@@ -189,7 +211,7 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 		IdentityType: "Human",
 		Email:        u.Email,
 		Groups:       []string{"grp_finance_operators"},
-		Roles:        []string{"role_tenant_admin"},
+		Roles:        h.deriveRoles(r.Context(), u.TenantID, u.ID),
 	}
 
 	accessToken, err := h.jwtManager.SignToken(claims)
@@ -290,6 +312,18 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Look up the real user behind this session — do not carry forward any
+	// assumption about who they are; the claims below must reflect s.UserID.
+	refreshedUser, err := h.userRepo.GetByID(r.Context(), s.UserID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to look up session owner.")
+		return
+	}
+	if refreshedUser == nil {
+		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Session owner no longer exists.")
+		return
+	}
+
 	// Delete old session and issue rotated new ones (RTR)
 	_ = h.sessionRepo.Delete(r.Context(), s.ID)
 
@@ -306,18 +340,18 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 
 	claims := JWTClaims{
 		Iss:          "https://identity.zoikonex.com",
-		Sub:          s.UserID,
+		Sub:          refreshedUser.ID,
 		Aud:          "https://api.zoikonex.com",
 		Exp:          time.Now().Add(15 * time.Minute).Unix(),
 		Nbf:          time.Now().Unix(),
 		Iat:          time.Now().Unix(),
 		Jti:          newSessionID,
-		TenantID:     "ten_1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
-		BrandID:      "brnd_9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c",
+		TenantID:     refreshedUser.TenantID,
+		BrandID:      refreshedUser.BrandID,
 		IdentityType: "Human",
-		Email:        "engineer@acme.com",
+		Email:        refreshedUser.Email,
 		Groups:       []string{"grp_finance_operators"},
-		Roles:        []string{"role_tenant_admin"},
+		Roles:        h.deriveRoles(r.Context(), refreshedUser.TenantID, refreshedUser.ID),
 	}
 
 	accessToken, err := h.jwtManager.SignToken(claims)
