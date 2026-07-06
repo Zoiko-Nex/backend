@@ -16,6 +16,7 @@ import (
 
 	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
 
+	"zoikonex/identity-tenancy/internal/bootstrap"
 	"zoikonex/identity-tenancy/internal/config"
 	grpcDelivery "zoikonex/identity-tenancy/internal/delivery/grpc"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
@@ -133,6 +134,26 @@ func main() {
 
 	sessionRepo := redisRepo.NewSessionRepository(redisClient)
 	sessionUsecase := identityUC.NewSessionUsecase(sessionRepo, outboxRepo, txManager)
+
+	// ─── Bootstrap Super-Admin ───────────────────────────────────────────────
+	// Opt-in per environment (BOOTSTRAP_SUPERADMIN_ENABLED). Fails closed:
+	// if enabled with invalid config, the service refuses to start, mirroring
+	// the DSN-validation failure path above.
+	if err := bootstrap.ReconcileSuperAdmin(
+		context.Background(),
+		pool,
+		cfg,
+		logger,
+		txManager,
+		userRepo,
+		credRepo,
+		outboxRepo,
+		authzUsecase,
+		auditUsecase,
+	); err != nil {
+		logger.Error("bootstrap superadmin reconciliation failed", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 
 	// ─── HTTP REST Gateway Wiring ─────────────────────────────────────────────
 	jwtManager, err := httpDelivery.NewJWTManager()
