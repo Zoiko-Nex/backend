@@ -178,7 +178,7 @@ func createSuperAdmin(
 	//    the identity.users nullable-credential_id onboarding sequence used
 	//    by seed/seed.sql).
 	usr := &user.User{}
-	registeredEvent, err := usr.Register("", tenantID, brandID, cfg.BootstrapSuperAdminEmail, cfg.BootstrapSuperAdminFullName)
+	registeredEvent, err := usr.Register(uuid.New().String(), tenantID, brandID, cfg.BootstrapSuperAdminEmail, cfg.BootstrapSuperAdminFullName)
 	if err != nil {
 		return fmt.Errorf("failed to construct bootstrap superadmin user: %w", err)
 	}
@@ -191,7 +191,7 @@ func createSuperAdmin(
 
 	// 2. Bind a credential to the new identity.
 	auth := &user.Authenticator{}
-	credEvent, err := auth.Bind("", usr.ID, string(hash), "")
+	credEvent, err := auth.Bind(uuid.New().String(), usr.ID, string(hash), "")
 	if err != nil {
 		return fmt.Errorf("failed to construct bootstrap superadmin credential: %w", err)
 	}
@@ -224,7 +224,7 @@ func createSuperAdmin(
 			ResourcePattern: "*",
 		},
 	}
-	if err := authzUsecase.CreatePolicy(ctx, "", tenantID, "Bootstrap-SuperAdmin-Full-Access", "User", usr.ID, wildcardRule, []byte(cfg.PolicyHMACKey)); err != nil {
+	if err := authzUsecase.CreatePolicy(ctx, uuid.New().String(), tenantID, "Bootstrap-SuperAdmin-Full-Access", "User", usr.ID, wildcardRule, []byte(cfg.PolicyHMACKey)); err != nil {
 		return fmt.Errorf("failed to bind super_admin access policy to bootstrap user: %w", err)
 	}
 
