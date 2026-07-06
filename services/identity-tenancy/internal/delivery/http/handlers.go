@@ -419,6 +419,61 @@ func (h *HTTPHandler) ProvisionTenant(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ResolveTenant looks up a tenant's id from its public domain_suffix "slug"
+// (e.g. "platform.zoikonex.io"). Intentionally unauthenticated: a login form
+// must resolve tenant slug -> id before it has a token, and only the
+// non-sensitive id/name/status are returned (no brands, no PII).
+func (h *HTTPHandler) ResolveTenant(w http.ResponseWriter, r *http.Request) {
+	domain := r.URL.Query().Get("domain")
+	if domain == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Query parameter 'domain' is required.")
+		return
+	}
+
+	t, err := h.tenantUC.ResolveTenantByDomain(r.Context(), domain)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Tenant lookup failed: %s", err.Error()))
+		return
+	}
+	if t == nil {
+		h.respondError(w, http.StatusNotFound, "NOT_FOUND", "No tenant found for the given domain.")
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"tenant_id": t.ID,
+		"name":      t.Name,
+		"status":    t.Status,
+	})
+}
+
+func (h *HTTPHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
+	tenants, err := h.tenantUC.ListTenants(r.Context())
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list tenants: %s", err.Error()))
+		return
+	}
+
+	out := make([]map[string]any, 0, len(tenants))
+	for _, t := range tenants {
+		out = append(out, map[string]any{
+			"tenant_id":     t.ID,
+			"name":          t.Name,
+			"domain_suffix": t.DomainSuffix,
+			"status":        t.Status,
+			"brand_count":   len(t.Brands),
+			"brands":        t.Brands,
+			"created_at":    t.CreatedAt.Format(time.RFC3339),
+			"updated_at":    t.UpdatedAt.Format(time.RFC3339),
+		})
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"tenants": out,
+		"total":   len(out),
+	})
+}
+
 // ─── USER APIs ────────────────────────────────────────────────────────────────
 
 type onboardUserRequest struct {

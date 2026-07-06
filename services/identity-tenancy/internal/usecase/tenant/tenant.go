@@ -16,6 +16,8 @@ type TenantUsecase interface {
 	SuspendTenant(ctx context.Context, id, reason string) error
 	ReactivateTenant(ctx context.Context, id string) error
 	ArchiveTenant(ctx context.Context, id string) error
+	ListTenants(ctx context.Context) ([]tenant.Tenant, error)
+	ResolveTenantByDomain(ctx context.Context, domain string) (*tenant.Tenant, error)
 }
 
 type tenantUsecase struct {
@@ -171,6 +173,14 @@ func (u *tenantUsecase) ReactivateTenant(ctx context.Context, id string) error {
 
 		return u.outboxRepo.Create(ctx, outboxMsg)
 	})
+}
+
+func (u *tenantUsecase) ListTenants(ctx context.Context) ([]tenant.Tenant, error) {
+	return u.repo.List(ctx)
+}
+
+func (u *tenantUsecase) ResolveTenantByDomain(ctx context.Context, domain string) (*tenant.Tenant, error) {
+	return u.repo.GetByDomain(ctx, domain)
 }
 
 func (u *tenantUsecase) ArchiveTenant(ctx context.Context, id string) error {

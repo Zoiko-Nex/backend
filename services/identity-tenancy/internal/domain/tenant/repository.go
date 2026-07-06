@@ -28,4 +28,5 @@ type TenantRepository interface {
 	GetByID(ctx context.Context, id string) (*Tenant, error)
 	GetByDomain(ctx context.Context, domain string) (*Tenant, error)
 	Update(ctx context.Context, tenant *Tenant) error
+	List(ctx context.Context) ([]Tenant, error)
 }

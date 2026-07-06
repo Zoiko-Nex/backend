@@ -39,6 +39,14 @@ func MapToCustomerResponse(c *customer.Customer) dto.CustomerResponse {
 	}
 }
 
+func MapToCustomerList(customers []customer.Customer) []dto.CustomerResponse {
+	res := make([]dto.CustomerResponse, len(customers))
+	for i := range customers {
+		res[i] = MapToCustomerResponse(&customers[i])
+	}
+	return res
+}
+
 func MapToAccountResponse(a *account.Account) dto.AccountResponse {
 	if a == nil {
 		return dto.AccountResponse{}

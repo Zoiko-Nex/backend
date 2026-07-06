@@ -228,6 +228,46 @@ func (r *tenantRepository) Update(ctx context.Context, t *tenant.Tenant) error {
 	return nil
 }
 
+func (r *tenantRepository) List(ctx context.Context) ([]tenant.Tenant, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	queryTenants := `
+		SELECT id, name, domain_suffix, status, version, created_at, updated_at
+		FROM tenancy.tenants
+		ORDER BY created_at DESC
+	`
+
+	rows, err := db.Query(ctx, queryTenants)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list tenants: %w", err)
+	}
+	defer rows.Close()
+
+	var tenants []tenant.Tenant
+	for rows.Next() {
+		var t tenant.Tenant
+		var idUUID string
+		if err := rows.Scan(&idUUID, &t.Name, &t.DomainSuffix, &t.Status, &t.Version, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan tenant row: %w", err)
+		}
+		t.ID = idUUID
+		tenants = append(tenants, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error during tenants row iteration: %w", err)
+	}
+
+	for i := range tenants {
+		brands, err := r.getBrandsForTenant(ctx, db, tenants[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		tenants[i].Brands = brands
+	}
+
+	return tenants, nil
+}
+
 func (r *tenantRepository) getBrandsForTenant(ctx context.Context, db Queryer, tenantID string) ([]tenant.Brand, error) {
 	queryBrands := `
 		SELECT id, name, code_name, created_at

@@ -80,6 +80,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// 2. Tenant administration
 	mux.Handle("POST /v1/tenants", authChain(http.HandlerFunc(handler.ProvisionTenant), "platform:admin"))
+	mux.Handle("GET /v1/tenants", authChain(http.HandlerFunc(handler.ListTenants), "platform:admin"))
+	mux.Handle("GET /v1/tenants/resolve", standardChain(http.HandlerFunc(handler.ResolveTenant)))
 
 	// 3. User operations
 	mux.Handle("POST /v1/users", authTenantChain(http.HandlerFunc(handler.OnboardUser), "tenant:user:create"))

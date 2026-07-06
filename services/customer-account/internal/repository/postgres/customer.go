@@ -109,6 +109,33 @@ func (r *customerRepository) Update(ctx context.Context, c *customer.Customer) e
 	return nil
 }
 
+func (r *customerRepository) List(ctx context.Context, tenantID string) ([]customer.Customer, error) {
+	db := GetQueryer(ctx, r.pool)
+	query := `SELECT ` + customerColumns + `
+		FROM customer.customers
+		WHERE tenant_id=$1::uuid AND deleted_at IS NULL
+		ORDER BY created_at DESC`
+
+	rows, err := db.Query(ctx, query, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("customer list: %w", err)
+	}
+	defer rows.Close()
+
+	var customers []customer.Customer
+	for rows.Next() {
+		c, err := scanCustomer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("customer list scan: %w", err)
+		}
+		customers = append(customers, *c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("customer list iteration: %w", err)
+	}
+	return customers, nil
+}
+
 func scanCustomer(row pgx.Row) (*customer.Customer, error) {
 	var c customer.Customer
 	err := row.Scan(

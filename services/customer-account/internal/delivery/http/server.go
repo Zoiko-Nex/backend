@@ -62,6 +62,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// ─── Customer APIs ────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/customers", authed(http.HandlerFunc(handler.CreateCustomer)))
+	mux.Handle("GET /v1/customers", authed(http.HandlerFunc(handler.ListCustomers)))
 	mux.Handle("GET /v1/customers/{id}", authed(http.HandlerFunc(handler.GetCustomer)))
 	mux.Handle("PATCH /v1/customers/{id}", authed(http.HandlerFunc(handler.UpdateCustomer)))
 	mux.Handle("GET /v1/customers/{id}/accounts", authed(http.HandlerFunc(handler.ListCustomerAccounts)))

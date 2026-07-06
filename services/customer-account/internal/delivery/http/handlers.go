@@ -228,6 +228,21 @@ func (h *HTTPHandler) GetCustomer(w http.ResponseWriter, r *http.Request) {
 	h.respondJSON(w, http.StatusOK, mapper.MapToCustomerResponse(c))
 }
 
+func (h *HTTPHandler) ListCustomers(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	customers, err := h.customerUC.ListCustomers(r.Context(), tenantID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"customers": mapper.MapToCustomerList(customers),
+		"total":     len(customers),
+	})
+}
+
 type updateCustomerRequest struct {
 	Action string `json:"action"` // SUBMIT_KYC | ACTIVATE | SUSPEND | TERMINATE
 	Reason string `json:"reason"`

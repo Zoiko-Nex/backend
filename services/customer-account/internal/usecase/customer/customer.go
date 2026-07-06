@@ -33,6 +33,7 @@ type CreateCustomerInput struct {
 type CustomerUsecase interface {
 	CreateCustomer(ctx context.Context, in CreateCustomerInput) (*customer.Customer, error)
 	GetCustomer(ctx context.Context, tenantID, customerID string) (*customer.Customer, error)
+	ListCustomers(ctx context.Context, tenantID string) ([]customer.Customer, error)
 	SubmitForKYC(ctx context.Context, tenantID, customerID, causationID, updatedBy string) error
 	ActivateCustomer(ctx context.Context, tenantID, customerID, evidenceID, causationID, updatedBy string) error
 	SuspendCustomer(ctx context.Context, tenantID, customerID, reason, causationID, updatedBy string) error
@@ -83,6 +84,10 @@ func (u *customerUsecase) GetCustomer(ctx context.Context, tenantID, customerID 
 		return nil, errors.New("customer not found")
 	}
 	return c, nil
+}
+
+func (u *customerUsecase) ListCustomers(ctx context.Context, tenantID string) ([]customer.Customer, error) {
+	return u.repo.List(ctx, tenantID)
 }
 
 func (u *customerUsecase) SubmitForKYC(ctx context.Context, tenantID, customerID, causationID, updatedBy string) error {
