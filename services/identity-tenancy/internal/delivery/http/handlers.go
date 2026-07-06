@@ -660,11 +660,19 @@ func (h *HTTPHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
 // ─── USER APIs ────────────────────────────────────────────────────────────────
 
 type onboardUserRequest struct {
-	Email    string `json:"email"`
-	FullName string `json:"full_name"`
-	BrandID  string `json:"brand_id"`
+	Email    string                     `json:"email"`
+	FullName string                     `json:"full_name"`
+	BrandID  string                     `json:"brand_id"`
+	Password string                     `json:"password"`
+	Rules    []authorization.PolicyRule `json:"rules"`
 }
 
+// OnboardUser creates a fully usable tenant operator in one call: registers
+// the user, binds a password credential, activates the account, and — if
+// any permission rules were selected — grants them via a user-scoped
+// AccessPolicy. Previously this only registered the user with no
+// credential, leaving them permanently stuck in "Registered" with no way
+// to ever log in.
 func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
 
@@ -674,23 +682,50 @@ func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Email == "" || req.FullName == "" || req.BrandID == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Email, FullName and BrandID are required onboard fields.")
+	if req.Email == "" || req.FullName == "" || req.BrandID == "" || req.Password == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Email, FullName, BrandID and Password are required onboard fields.")
+		return
+	}
+	if len(req.Password) < 12 {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Password must be at least 12 characters.")
 		return
 	}
 
-	// user id column is UUID — generate a real one.
-	userID := newUUID()
-	err := h.userUC.RegisterUser(r.Context(), userID, tenantID, req.BrandID, req.Email, req.FullName)
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password.")
+		return
+	}
+
+	userID := newUUID()
+	if err := h.userUC.RegisterUser(r.Context(), userID, tenantID, req.BrandID, req.Email, req.FullName); err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("User registration failed: %s", err.Error()))
 		return
+	}
+
+	credID := newUUID()
+	if err := h.credUC.BindCredential(r.Context(), credID, userID, string(hash), ""); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to bind credential: %s", err.Error()))
+		return
+	}
+
+	if err := h.userUC.ActivateUser(r.Context(), userID, credID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to activate user: %s", err.Error()))
+		return
+	}
+
+	if len(req.Rules) > 0 {
+		hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+		if err := h.authzUC.CreatePolicy(r.Context(), newUUID(), tenantID, "User-Access-"+req.Email, "User", userID, req.Rules, hmacKey); err != nil {
+			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("User created but granting access failed: %s", err.Error()))
+			return
+		}
 	}
 
 	h.respondJSON(w, http.StatusCreated, map[string]any{
 		"user_id":    userID,
 		"email":      req.Email,
-		"status":     "Registered",
+		"status":     "Active",
 		"created_at": time.Now().UTC().Format(time.RFC3339),
 	})
 }
