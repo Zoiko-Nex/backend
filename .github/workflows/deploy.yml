@@ -140,6 +140,7 @@ jobs:
             cat ~/backend/.deployed_sha 2>/dev/null || echo "none"
 
       - name: Diff migrations between deployed SHA and target SHA
+        id: diff
         env:
           RAW_OUTPUT: ${{ steps.current.outputs.stdout }}
           TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -164,14 +165,25 @@ jobs:
 
           echo "::warning::Pending migrations detected:"
           echo "$CHANGED"
-          if [ "$ALLOW_PENDING" = "true" ]; then
-            echo "ALLOW_PENDING_MIGRATIONS=true — proceeding. Operator is responsible for having applied these."
-            exit 0
-          fi
-          echo "::error::Pending migrations must be applied before this deploy. On the VM run, per service:"
-          echo "::error::  docker compose -f deployments/docker-compose.production.yml --profile migrate --env-file deployments/.env.production up --no-build <svc>-migrate"
-          echo "::error::Then re-run this deploy, or set repo/Environment variable ALLOW_PENDING_MIGRATIONS=true to override."
-          exit 1
+          echo "pending=true" >> "$GITHUB_OUTPUT"
+
+      - name: Auto-apply pending migrations on VM
+        if: steps.diff.outputs.pending == 'true'
+        uses: appleboy/ssh-action@v1.2.1
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          command_timeout: 10m
+          script: |
+            set -euo pipefail
+            cd ~/backend
+            COMPOSE="docker compose -f deployments/docker-compose.production.yml --env-file deployments/.env.production --profile migrate"
+            for svc in identity customer-account catalogue ordering kyc usage rating billing payments tax partner-settlement finance evidence assurance dunning fraud reporting integration; do
+              echo "Applying migrations for ${svc}..."
+              $COMPOSE up --no-build "${svc}-migrate"
+            done
+            echo "All migrations applied."
 
   # ─────────────────────────────────────────────────────────────────────────
   # Deploy: pin the tested SHA, pull by immutable tag, health-gate, auto-rollback.
