@@ -5,10 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/google/uuid"
+
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/repository/postgres"
 )
+
+func newPolicyID() string {
+	return uuid.New().String()
+}
 
 type AuthorizationUsecase interface {
 	CreateRole(ctx context.Context, id, tenantID, name, description string) error
@@ -23,6 +29,25 @@ type AuthorizationUsecase interface {
 	// JWT-issuance time to decide whether to emit the role_platform_admin
 	// claim, which every service's RequireScope treats as a full bypass.
 	HasWildcardAccess(ctx context.Context, tenantID, subjectType, subjectID string) (bool, error)
+	// GetEffectivePermissions resolves every allow/deny rule that applies to a
+	// user: policies bound directly to their user id, plus policies bound to
+	// every group and role they belong to. This is what powers permission-aware
+	// UI (GET /v1/me) — the frontend renders/hides nav sections from this list
+	// rather than trusting a coarse role name alone.
+	GetEffectivePermissions(ctx context.Context, tenantID, userID string) ([]authorization.PolicyRule, error)
+
+	ListRoles(ctx context.Context, tenantID string) ([]authorization.Role, error)
+	// GetRolePermissions returns the rules of the AccessPolicy currently bound
+	// to this role (empty if none has been set yet).
+	GetRolePermissions(ctx context.Context, tenantID, roleID string) ([]authorization.PolicyRule, error)
+	// SetRolePermissions replaces the role's entire permission grant in one
+	// call (upsert: updates the existing policy bound to this role, or creates
+	// one on first use) — the tenant-facing permission picker always sends
+	// the full checked set, not a diff.
+	SetRolePermissions(ctx context.Context, tenantID, roleID, roleName string, rules []authorization.PolicyRule, hmacKey []byte) error
+	AssignRoleToUser(ctx context.Context, roleID, userID string) error
+	RemoveRoleFromUser(ctx context.Context, roleID, userID string) error
+	GetRoleMembers(ctx context.Context, roleID string) ([]string, error)
 }
 
 type authorizationUsecase struct {
@@ -236,6 +261,151 @@ func (u *authorizationUsecase) HasWildcardAccess(ctx context.Context, tenantID, 
 		}
 	}
 	return false, nil
+}
+
+func (u *authorizationUsecase) GetEffectivePermissions(ctx context.Context, tenantID, userID string) ([]authorization.PolicyRule, error) {
+	var rules []authorization.PolicyRule
+
+	directPolicies, err := u.policyRepo.GetBySubject(ctx, tenantID, "User", userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range directPolicies {
+		rules = append(rules, p.Rules...)
+	}
+
+	groupIDs, err := u.groupRepo.GetUserGroupIDs(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, groupID := range groupIDs {
+		groupPolicies, err := u.policyRepo.GetBySubject(ctx, tenantID, "Group", groupID)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range groupPolicies {
+			rules = append(rules, p.Rules...)
+		}
+	}
+
+	roleIDs, err := u.roleRepo.GetUserRoleIDs(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	for _, roleID := range roleIDs {
+		rolePolicies, err := u.policyRepo.GetBySubject(ctx, tenantID, "Role", roleID)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range rolePolicies {
+			rules = append(rules, p.Rules...)
+		}
+	}
+
+	return rules, nil
+}
+
+func (u *authorizationUsecase) ListRoles(ctx context.Context, tenantID string) ([]authorization.Role, error) {
+	return u.roleRepo.List(ctx, tenantID)
+}
+
+func (u *authorizationUsecase) GetRolePermissions(ctx context.Context, tenantID, roleID string) ([]authorization.PolicyRule, error) {
+	policies, err := u.policyRepo.GetBySubject(ctx, tenantID, "Role", roleID)
+	if err != nil {
+		return nil, err
+	}
+	var rules []authorization.PolicyRule
+	for _, p := range policies {
+		rules = append(rules, p.Rules...)
+	}
+	return rules, nil
+}
+
+func (u *authorizationUsecase) SetRolePermissions(ctx context.Context, tenantID, roleID, roleName string, rules []authorization.PolicyRule, hmacKey []byte) error {
+	existing, err := u.policyRepo.GetBySubject(ctx, tenantID, "Role", roleID)
+	if err != nil {
+		return err
+	}
+	if len(existing) > 0 {
+		return u.UpdatePolicy(ctx, existing[0].ID, rules, hmacKey)
+	}
+	return u.CreatePolicy(ctx, newPolicyID(), tenantID, "Role-"+roleName, "Role", roleID, rules, hmacKey)
+}
+
+func (u *authorizationUsecase) AssignRoleToUser(ctx context.Context, roleID, userID string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		role, err := u.roleRepo.GetByID(ctx, roleID)
+		if err != nil {
+			return err
+		}
+		if role == nil {
+			return errors.New("role not found")
+		}
+
+		if err := u.roleRepo.AddMember(ctx, roleID, userID); err != nil {
+			return err
+		}
+
+		event := &authorization.AuthorizationEvent{
+			PolicyID:    roleID,
+			TenantID:    role.TenantID,
+			SubjectID:   userID,
+			SubjectType: "User",
+			EventType:   "RoleMemberAdded",
+		}
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		return u.outboxRepo.Create(ctx, &audit.Outbox{
+			AggregateType: "Role",
+			AggregateID:   roleID,
+			EventType:     event.EventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+}
+
+func (u *authorizationUsecase) RemoveRoleFromUser(ctx context.Context, roleID, userID string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		role, err := u.roleRepo.GetByID(ctx, roleID)
+		if err != nil {
+			return err
+		}
+		if role == nil {
+			return errors.New("role not found")
+		}
+
+		if err := u.roleRepo.RemoveMember(ctx, roleID, userID); err != nil {
+			return err
+		}
+
+		event := &authorization.AuthorizationEvent{
+			PolicyID:    roleID,
+			TenantID:    role.TenantID,
+			SubjectID:   userID,
+			SubjectType: "User",
+			EventType:   "RoleMemberRemoved",
+		}
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		return u.outboxRepo.Create(ctx, &audit.Outbox{
+			AggregateType: "Role",
+			AggregateID:   roleID,
+			EventType:     event.EventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+}
+
+func (u *authorizationUsecase) GetRoleMembers(ctx context.Context, roleID string) ([]string, error) {
+	return u.roleRepo.GetMembers(ctx, roleID)
 }
 
 func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, userID string) error {

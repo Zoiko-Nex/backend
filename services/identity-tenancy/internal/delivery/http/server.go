@@ -57,6 +57,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return standardChain(auth(scopeCheck(h)))
 	}
 
+	// Helper for self-lookup routes: valid JWT required, but no scope check —
+	// every authenticated subject may read their own identity/permissions.
+	selfChain := func(h http.Handler) http.Handler {
+		auth := AuthMiddleware(jwtManager)
+		return standardChain(auth(h))
+	}
+
 	// ─── Route Declarations ───────────────────────────────────────────────────
 
 	// 0. Swagger UI documentation routes
@@ -89,9 +96,16 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// 4. Session management
 	mux.Handle("GET /v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
+	mux.Handle("GET /v1/me", selfChain(http.HandlerFunc(handler.GetMe)))
 
 	// 5. Authorization mappings
 	mux.Handle("POST /v1/roles", authTenantChain(http.HandlerFunc(handler.CreateRole), "tenant:auth:write"))
+	mux.Handle("GET /v1/roles", authTenantChain(http.HandlerFunc(handler.ListRoles), "tenant:auth:read"))
+	mux.Handle("GET /v1/roles/{id}/permissions", authTenantChain(http.HandlerFunc(handler.GetRolePermissions), "tenant:auth:read"))
+	mux.Handle("PUT /v1/roles/{id}/permissions", authTenantChain(http.HandlerFunc(handler.SetRolePermissions), "tenant:policy:write"))
+	mux.Handle("POST /v1/roles/{id}/members", authTenantChain(http.HandlerFunc(handler.AssignRoleMember), "tenant:auth:write"))
+	mux.Handle("GET /v1/roles/{id}/members", authChain(http.HandlerFunc(handler.ListRoleMembers), "tenant:auth:read"))
+	mux.Handle("DELETE /v1/roles/{id}/members/{userId}", authTenantChain(http.HandlerFunc(handler.RemoveRoleMember), "tenant:auth:write"))
 	mux.Handle("POST /v1/policies", authTenantChain(http.HandlerFunc(handler.MapPolicy), "tenant:policy:write"))
 	mux.Handle("POST /v1/groups/{id}/members", authChain(http.HandlerFunc(handler.ManageGroupMembership), "tenant:group:write"))
 

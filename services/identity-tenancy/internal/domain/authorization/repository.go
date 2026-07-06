@@ -53,6 +53,11 @@ type RoleRepository interface {
 	Create(ctx context.Context, role *Role) error
 	GetByID(ctx context.Context, id string) (*Role, error)
 	GetByName(ctx context.Context, tenantID, name string) (*Role, error)
+	List(ctx context.Context, tenantID string) ([]Role, error)
+	AddMember(ctx context.Context, roleID, userID string) error
+	RemoveMember(ctx context.Context, roleID, userID string) error
+	GetMembers(ctx context.Context, roleID string) ([]string, error)
+	GetUserRoleIDs(ctx context.Context, userID string) ([]string, error)
 }
 
 type PermissionRepository interface {

@@ -14,7 +14,7 @@ import (
 // Domain Errors
 var (
 	ErrInvalidActionFormat = errors.New("action must match standard namespace format 'domain:subdomain:action'")
-	ErrInvalidPolicySubj   = errors.New("subject type must be one of 'User', 'ServiceAccount', 'Group'")
+	ErrInvalidPolicySubj   = errors.New("subject type must be one of 'User', 'ServiceAccount', 'Group', 'Role'")
 	ErrPolicySignature     = errors.New("access policy signature verification failed: tampering detected")
 	ErrGroupHumanOnly      = errors.New("groups can only contain human User IDs as members")
 	ErrWildcardPrivilege   = errors.New("wildcard resource policies can only be assigned to Platform Owner or Tenant Admin contexts")
@@ -68,7 +68,7 @@ func (policy *AccessPolicy) Validate() error {
 	if policy.TenantID == "" {
 		return errors.New("tenant ID is required")
 	}
-	if policy.SubjectType != "User" && policy.SubjectType != "ServiceAccount" && policy.SubjectType != "Group" {
+	if policy.SubjectType != "User" && policy.SubjectType != "ServiceAccount" && policy.SubjectType != "Group" && policy.SubjectType != "Role" {
 		return ErrInvalidPolicySubj
 	}
 	if policy.SubjectID == "" {

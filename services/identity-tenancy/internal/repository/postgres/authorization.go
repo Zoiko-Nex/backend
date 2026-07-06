@@ -116,6 +116,128 @@ func (r *roleRepository) GetByName(ctx context.Context, tenantID, name string) (
 	return &role, nil
 }
 
+func (r *roleRepository) List(ctx context.Context, tenantID string) ([]authorization.Role, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		SELECT id, tenant_id, name, description, version, created_at
+		FROM "authorization".roles
+		WHERE tenant_id = $1::uuid
+		ORDER BY name
+	`
+
+	rows, err := db.Query(ctx, query, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list roles: %w", err)
+	}
+	defer rows.Close()
+
+	var roles []authorization.Role
+	for rows.Next() {
+		var role authorization.Role
+		var idUUID, tenantUUID string
+		if err := rows.Scan(&idUUID, &tenantUUID, &role.Name, &role.Description, &role.Version, &role.CreatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan role row: %w", err)
+		}
+		role.ID = idUUID
+		role.TenantID = tenantUUID
+		roles = append(roles, role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error during roles row iteration: %w", err)
+	}
+	return roles, nil
+}
+
+func (r *roleRepository) AddMember(ctx context.Context, roleID, userID string) error {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		INSERT INTO "authorization".role_members (role_id, user_id, joined_at)
+		VALUES ($1::uuid, $2::uuid, $3)
+		ON CONFLICT (role_id, user_id) DO NOTHING
+	`
+
+	_, err := db.Exec(ctx, query, roleID, userID, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("failed to add member to role: %w", err)
+	}
+	return nil
+}
+
+func (r *roleRepository) RemoveMember(ctx context.Context, roleID, userID string) error {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		DELETE FROM "authorization".role_members
+		WHERE role_id = $1::uuid AND user_id = $2::uuid
+	`
+
+	_, err := db.Exec(ctx, query, roleID, userID)
+	if err != nil {
+		return fmt.Errorf("failed to remove member from role: %w", err)
+	}
+	return nil
+}
+
+func (r *roleRepository) GetMembers(ctx context.Context, roleID string) ([]string, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		SELECT user_id
+		FROM "authorization".role_members
+		WHERE role_id = $1::uuid
+	`
+
+	rows, err := db.Query(ctx, query, roleID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query role members: %w", err)
+	}
+	defer rows.Close()
+
+	var userIDs []string
+	for rows.Next() {
+		var uIDUUID string
+		if err := rows.Scan(&uIDUUID); err != nil {
+			return nil, fmt.Errorf("failed to scan role member row: %w", err)
+		}
+		userIDs = append(userIDs, uIDUUID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error during role members iteration: %w", err)
+	}
+	return userIDs, nil
+}
+
+func (r *roleRepository) GetUserRoleIDs(ctx context.Context, userID string) ([]string, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		SELECT role_id
+		FROM "authorization".role_members
+		WHERE user_id = $1::uuid
+	`
+
+	rows, err := db.Query(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query user role IDs: %w", err)
+	}
+	defer rows.Close()
+
+	var roleIDs []string
+	for rows.Next() {
+		var rIDUUID string
+		if err := rows.Scan(&rIDUUID); err != nil {
+			return nil, fmt.Errorf("failed to scan user role membership row: %w", err)
+		}
+		roleIDs = append(roleIDs, rIDUUID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error during user role memberships iteration: %w", err)
+	}
+	return roleIDs, nil
+}
+
 // PermissionRepository Postgres Implementation
 type permissionRepository struct {
 	pool *pgxpool.Pool

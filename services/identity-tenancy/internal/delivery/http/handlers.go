@@ -553,6 +553,43 @@ func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// GetMe resolves the caller's own identity, roles and effective permissions.
+// This is what powers permission-aware UI: rather than trusting the coarse
+// role_tenant_admin/role_platform_admin claim alone, the frontend renders
+// nav/actions from the actual policy rules bound to this user (directly or
+// via group membership).
+func (h *HTTPHandler) GetMe(w http.ResponseWriter, r *http.Request) {
+	claims := GetClaims(r.Context())
+	if claims == nil {
+		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Missing subject credentials.")
+		return
+	}
+
+	isPlatformAdmin := false
+	for _, role := range claims.Roles {
+		if role == "role_platform_admin" {
+			isPlatformAdmin = true
+			break
+		}
+	}
+
+	rules, err := h.authzUC.GetEffectivePermissions(r.Context(), claims.TenantID, claims.Sub)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to resolve permissions: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"user_id":           claims.Sub,
+		"email":             claims.Email,
+		"tenant_id":         claims.TenantID,
+		"brand_id":          claims.BrandID,
+		"roles":             claims.Roles,
+		"is_platform_admin": isPlatformAdmin,
+		"permissions":       rules,
+	})
+}
+
 // ─── SESSIONS APIs ────────────────────────────────────────────────────────────
 
 func (h *HTTPHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
@@ -606,6 +643,125 @@ func (h *HTTPHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 		"name":       req.Name,
 		"created_at": time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+func (h *HTTPHandler) ListRoles(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	roles, err := h.authzUC.ListRoles(r.Context(), tenantID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list roles: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"roles": roles})
+}
+
+type setRolePermissionsRequest struct {
+	Rules []authorization.PolicyRule `json:"rules"`
+}
+
+func (h *HTTPHandler) GetRolePermissions(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	roleID := r.PathValue("id")
+	if roleID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID path parameter is required.")
+		return
+	}
+
+	rules, err := h.authzUC.GetRolePermissions(r.Context(), tenantID, roleID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to load role permissions: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"role_id": roleID,
+		"rules":   rules,
+	})
+}
+
+func (h *HTTPHandler) SetRolePermissions(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	roleID := r.PathValue("id")
+	if roleID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID path parameter is required.")
+		return
+	}
+
+	var req setRolePermissionsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+
+	hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+	if err := h.authzUC.SetRolePermissions(r.Context(), tenantID, roleID, roleID, req.Rules, hmacKey); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to set role permissions: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"role_id": roleID,
+		"rules":   req.Rules,
+	})
+}
+
+func (h *HTTPHandler) AssignRoleMember(w http.ResponseWriter, r *http.Request) {
+	roleID := r.PathValue("id")
+	if roleID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID path parameter is required.")
+		return
+	}
+
+	var req addGroupMemberRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	if req.UserID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "user_id is a required JSON body parameter.")
+		return
+	}
+
+	if err := h.authzUC.AssignRoleToUser(r.Context(), roleID, req.UserID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to assign role: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"role_id": roleID, "user_id": req.UserID, "status": "Assigned"})
+}
+
+func (h *HTTPHandler) RemoveRoleMember(w http.ResponseWriter, r *http.Request) {
+	roleID := r.PathValue("id")
+	userID := r.PathValue("userId")
+	if roleID == "" || userID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID and user ID path parameters are required.")
+		return
+	}
+
+	if err := h.authzUC.RemoveRoleFromUser(r.Context(), roleID, userID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to remove role assignment: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"role_id": roleID, "user_id": userID, "status": "Removed"})
+}
+
+func (h *HTTPHandler) ListRoleMembers(w http.ResponseWriter, r *http.Request) {
+	roleID := r.PathValue("id")
+	if roleID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID path parameter is required.")
+		return
+	}
+
+	userIDs, err := h.authzUC.GetRoleMembers(r.Context(), roleID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list role members: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"role_id": roleID, "user_ids": userIDs})
 }
 
 type mapPolicyRequest struct {
