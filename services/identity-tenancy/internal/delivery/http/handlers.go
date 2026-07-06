@@ -633,6 +633,11 @@ func (h *HTTPHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]map[string]any, 0, len(tenants))
 	for _, t := range tenants {
+		var userCount int
+		if err := h.pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM identity.users WHERE tenant_id = $1::uuid`, t.ID).Scan(&userCount); err != nil {
+			h.logger.Warn("failed to count users for tenant", slog.String("tenant_id", t.ID), slog.String("error", err.Error()))
+		}
+
 		out = append(out, map[string]any{
 			"tenant_id":     t.ID,
 			"name":          t.Name,
@@ -640,6 +645,7 @@ func (h *HTTPHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
 			"status":        t.Status,
 			"brand_count":   len(t.Brands),
 			"brands":        t.Brands,
+			"user_count":    userCount,
 			"created_at":    t.CreatedAt.Format(time.RFC3339),
 			"updated_at":    t.UpdatedAt.Format(time.RFC3339),
 		})
@@ -692,41 +698,40 @@ func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
 
-	// Native database check via SQL execution or mock fallback if DB contains no records
 	var users []map[string]string
 
 	rows, err := h.pool.Query(r.Context(),
-		`SELECT id, email, full_name, status FROM identity.users WHERE tenant_id = $1::uuid ORDER BY id LIMIT 20`,
+		`SELECT id, email, full_name, status, created_at FROM identity.users WHERE tenant_id = $1::uuid ORDER BY created_at DESC LIMIT 100`,
 		tenantID,
 	)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var idUUID, email, fullName, status string
-			if err := rows.Scan(&idUUID, &email, &fullName, &status); err == nil {
-				users = append(users, map[string]string{
-					"user_id":   idUUID,
-					"email":     email,
-					"full_name": fullName,
-					"status":    status,
-				})
-			}
-		}
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list users: %s", err.Error()))
+		return
 	}
-
-	// Mock fallback for direct API verify/tests
-	if len(users) == 0 {
+	defer rows.Close()
+	for rows.Next() {
+		var idUUID, email, fullName, status string
+		var createdAt time.Time
+		if err := rows.Scan(&idUUID, &email, &fullName, &status, &createdAt); err != nil {
+			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to scan user row: %s", err.Error()))
+			return
+		}
 		users = append(users, map[string]string{
-			"user_id":   "usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
-			"email":     "engineer@acme.com",
-			"full_name": "Jane Doe",
-			"status":    "Active",
+			"user_id":    idUUID,
+			"email":      email,
+			"full_name":  fullName,
+			"status":     status,
+			"created_at": createdAt.UTC().Format(time.RFC3339),
 		})
+	}
+	if err := rows.Err(); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Error iterating user rows: %s", err.Error()))
+		return
 	}
 
 	h.respondJSON(w, http.StatusOK, map[string]any{
-		"users":           users,
-		"next_page_token": "eyJwYWdlIjIyLCJ1c...",
+		"users": users,
+		"total": len(users),
 	})
 }
 
