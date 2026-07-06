@@ -48,6 +48,11 @@ type AuthorizationUsecase interface {
 	AssignRoleToUser(ctx context.Context, roleID, userID string) error
 	RemoveRoleFromUser(ctx context.Context, roleID, userID string) error
 	GetRoleMembers(ctx context.Context, roleID string) ([]string, error)
+	// GetUserRoleNames returns the names of the roles (scoped to tenantID)
+	// this user is a member of. Used at JWT-issuance time — see deriveRoles
+	// in delivery/http/handlers.go — so a non-wildcard user's token carries
+	// their real assigned role names instead of a blanket admin claim.
+	GetUserRoleNames(ctx context.Context, tenantID, userID string) ([]string, error)
 }
 
 type authorizationUsecase struct {
@@ -406,6 +411,25 @@ func (u *authorizationUsecase) RemoveRoleFromUser(ctx context.Context, roleID, u
 
 func (u *authorizationUsecase) GetRoleMembers(ctx context.Context, roleID string) ([]string, error) {
 	return u.roleRepo.GetMembers(ctx, roleID)
+}
+
+func (u *authorizationUsecase) GetUserRoleNames(ctx context.Context, tenantID, userID string) ([]string, error) {
+	roleIDs, err := u.roleRepo.GetUserRoleIDs(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var names []string
+	for _, roleID := range roleIDs {
+		role, err := u.roleRepo.GetByID(ctx, roleID)
+		if err != nil {
+			return nil, err
+		}
+		if role != nil && role.TenantID == tenantID {
+			names = append(names, role.Name)
+		}
+	}
+	return names, nil
 }
 
 func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, userID string) error {

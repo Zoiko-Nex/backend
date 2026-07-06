@@ -39,6 +39,10 @@ type HTTPHandler struct {
 	userRepo    user.UserRepository
 	saRepo      user.ServiceAccountRepository
 	sessionRepo session.SessionRepository
+	// platformDomainSuffix identifies the synthetic platform tenant (see
+	// migrations/000009) so deriveRoles can tell a platform-wide wildcard
+	// grant apart from an ordinary tenant's own admin wildcard grant.
+	platformDomainSuffix string
 }
 
 func NewHTTPHandler(
@@ -55,21 +59,23 @@ func NewHTTPHandler(
 	userRepo user.UserRepository,
 	saRepo user.ServiceAccountRepository,
 	sessionRepo session.SessionRepository,
+	platformDomainSuffix string,
 ) *HTTPHandler {
 	return &HTTPHandler{
-		logger:      logger,
-		jwtManager:  jwtManager,
-		pool:        pool,
-		tenantUC:    tenantUC,
-		userUC:      userUC,
-		credUC:      credUC,
-		saUC:        saUC,
-		sessionUC:   sessionUC,
-		authzUC:     authzUC,
-		auditUC:     auditUC,
-		userRepo:    userRepo,
-		saRepo:      saRepo,
-		sessionRepo: sessionRepo,
+		logger:                logger,
+		jwtManager:            jwtManager,
+		pool:                  pool,
+		tenantUC:              tenantUC,
+		userUC:                userUC,
+		credUC:                credUC,
+		saUC:                  saUC,
+		sessionUC:             sessionUC,
+		authzUC:               authzUC,
+		auditUC:               auditUC,
+		userRepo:              userRepo,
+		saRepo:                saRepo,
+		sessionRepo:           sessionRepo,
+		platformDomainSuffix:  platformDomainSuffix,
 	}
 }
 
@@ -105,17 +111,67 @@ func (h *HTTPHandler) respondError(w http.ResponseWriter, status int, code, msg 
 // super-admin, gets it here. Everyone else keeps the existing default.
 // Falls back to the pre-existing default on lookup failure so a transient
 // DB error degrades to normal-user access rather than granting it.
+// deriveRoles resolves the JWT "roles" claim for a user at login time. It
+// does NOT default to a tenant-admin bypass — a wildcard-holding user (the
+// only case any RequireScope check should treat as a full bypass) gets
+// role_platform_admin or role_tenant_admin depending on whether their
+// wildcard is scoped to the synthetic platform tenant or an ordinary
+// customer tenant. Everyone else gets their real assigned role names plus
+// the raw action patterns granted by GetEffectivePermissions — no user is
+// silently treated as an admin just for having logged in.
 func (h *HTTPHandler) deriveRoles(ctx context.Context, tenantID, userID string) []string {
-	isSuperAdmin, err := h.authzUC.HasWildcardAccess(ctx, tenantID, "User", userID)
+	isWildcard, err := h.authzUC.HasWildcardAccess(ctx, tenantID, "User", userID)
 	if err != nil {
-		h.logger.Warn("failed to evaluate access policies for role derivation; defaulting to tenant admin",
+		h.logger.Warn("failed to evaluate wildcard access for role derivation",
 			slog.String("user_id", userID), slog.String("error", err.Error()))
+		return nil
+	}
+	if isWildcard {
+		if h.isPlatformTenant(ctx, tenantID) {
+			return []string{"role_platform_admin"}
+		}
 		return []string{"role_tenant_admin"}
 	}
-	if isSuperAdmin {
-		return []string{"role_platform_admin"}
+
+	roleNames, err := h.authzUC.GetUserRoleNames(ctx, tenantID, userID)
+	if err != nil {
+		h.logger.Warn("failed to resolve user role names", slog.String("user_id", userID), slog.String("error", err.Error()))
 	}
-	return []string{"role_tenant_admin"}
+	rules, err := h.authzUC.GetEffectivePermissions(ctx, tenantID, userID)
+	if err != nil {
+		h.logger.Warn("failed to resolve effective permissions", slog.String("user_id", userID), slog.String("error", err.Error()))
+	}
+
+	seen := make(map[string]bool, len(roleNames)+len(rules))
+	var claims []string
+	for _, name := range roleNames {
+		if !seen[name] {
+			seen[name] = true
+			claims = append(claims, name)
+		}
+	}
+	for _, rule := range rules {
+		if strings.ToLower(rule.Effect) != "allow" || seen[rule.ActionPattern] {
+			continue
+		}
+		seen[rule.ActionPattern] = true
+		claims = append(claims, rule.ActionPattern)
+	}
+	return claims
+}
+
+// isPlatformTenant reports whether tenantID is the synthetic platform
+// tenant created by migrations/000009 (identified by its stable domain
+// suffix, not a hardcoded id).
+func (h *HTTPHandler) isPlatformTenant(ctx context.Context, tenantID string) bool {
+	if h.platformDomainSuffix == "" {
+		return false
+	}
+	platformTenant, err := h.tenantUC.ResolveTenantByDomain(ctx, h.platformDomainSuffix)
+	if err != nil || platformTenant == nil {
+		return false
+	}
+	return platformTenant.ID == tenantID
 }
 
 // ─── AUTHENTICATION APIs ──────────────────────────────────────────────────────
@@ -415,6 +471,127 @@ func (h *HTTPHandler) ProvisionTenant(w http.ResponseWriter, r *http.Request) {
 		"tenant_id":  tenantID,
 		"brand_id":   brandID,
 		"status":     "Provisioned",
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+type updateTenantRequest struct {
+	Action string `json:"action"` // ACTIVATE | SUSPEND | REACTIVATE | ARCHIVE
+	Reason string `json:"reason"`
+}
+
+// UpdateTenant drives the tenant lifecycle state machine (Provisioned ->
+// Active -> Suspended -> Archived). Platform-admin only: a tenant's own
+// users manage their own operational data, never their own tenant record.
+func (h *HTTPHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.PathValue("id")
+	if tenantID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Tenant ID path parameter is required.")
+		return
+	}
+
+	var req updateTenantRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+
+	var err error
+	switch req.Action {
+	case "ACTIVATE":
+		err = h.tenantUC.ActivateTenant(r.Context(), tenantID)
+	case "SUSPEND":
+		err = h.tenantUC.SuspendTenant(r.Context(), tenantID, req.Reason)
+	case "REACTIVATE":
+		err = h.tenantUC.ReactivateTenant(r.Context(), tenantID)
+	case "ARCHIVE":
+		err = h.tenantUC.ArchiveTenant(r.Context(), tenantID)
+	default:
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", fmt.Sprintf("Unknown action: %s. Valid: ACTIVATE, SUSPEND, REACTIVATE, ARCHIVE.", req.Action))
+		return
+	}
+	if err != nil {
+		h.respondError(w, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"tenant_id":  tenantID,
+		"action":     req.Action,
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+type createTenantAdminRequest struct {
+	Email    string `json:"email"`
+	FullName string `json:"full_name"`
+	Password string `json:"password"`
+	BrandID  string `json:"brand_id"`
+}
+
+// CreateTenantAdmin onboards a tenant's first operator in one call: registers
+// the user, binds a password credential, activates the account, and grants a
+// tenant-scoped wildcard access policy (the same recipe
+// internal/bootstrap/superadmin.go uses for the platform super-admin, scoped
+// to this tenant instead of the platform tenant). Without this there is no
+// way for a newly-provisioned tenant to ever log in.
+func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.PathValue("id")
+	if tenantID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Tenant ID path parameter is required.")
+		return
+	}
+
+	var req createTenantAdminRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	if req.Email == "" || req.FullName == "" || req.Password == "" || req.BrandID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "email, full_name, password and brand_id are required.")
+		return
+	}
+	if len(req.Password) < 12 {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Password must be at least 12 characters.")
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password.")
+		return
+	}
+
+	userID := newUUID()
+	if err := h.userUC.RegisterUser(r.Context(), userID, tenantID, req.BrandID, req.Email, req.FullName); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to register admin user: %s", err.Error()))
+		return
+	}
+
+	credID := newUUID()
+	if err := h.credUC.BindCredential(r.Context(), credID, userID, string(hash), ""); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to bind credential: %s", err.Error()))
+		return
+	}
+
+	if err := h.userUC.ActivateUser(r.Context(), userID, credID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to activate admin user: %s", err.Error()))
+		return
+	}
+
+	wildcardRules := []authorization.PolicyRule{{Effect: "allow", ActionPattern: "*", ResourcePattern: "*"}}
+	hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+	policyID := newUUID()
+	if err := h.authzUC.CreatePolicy(r.Context(), policyID, tenantID, "Tenant-Admin-"+req.Email, "User", userID, wildcardRules, hmacKey); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to grant tenant-admin access: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusCreated, map[string]any{
+		"user_id":    userID,
+		"email":      req.Email,
+		"tenant_id":  tenantID,
+		"status":     "Active",
 		"created_at": time.Now().UTC().Format(time.RFC3339),
 	})
 }

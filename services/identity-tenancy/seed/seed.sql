@@ -89,7 +89,7 @@ VALUES (
   'a1111111-1111-4111-8111-111111111111',
   '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
   'Admin-Full-Access', 'User', '11111111-1111-4111-8111-111111111111',
-  '[{"effect":"allow","action":"*","resource":"*"}]'::jsonb,
+  '[{"effect":"allow","action_pattern":"*","resource_pattern":"*"}]'::jsonb,
   'seed_hmac_signature_placeholder', 1)
 ON CONFLICT (id) DO NOTHING;
 

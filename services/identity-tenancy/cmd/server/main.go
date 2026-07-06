@@ -176,6 +176,7 @@ func main() {
 		userRepo,
 		saRepo,
 		sessionRepo,
+		cfg.BootstrapPlatformDomainSuffix,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
