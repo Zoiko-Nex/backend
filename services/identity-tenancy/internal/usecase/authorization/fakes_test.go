@@ -1,0 +1,303 @@
+package authorization
+
+import (
+	"context"
+	"errors"
+
+	"zoikonex/identity-tenancy/internal/domain/audit"
+	"zoikonex/identity-tenancy/internal/domain/authorization"
+)
+
+// fakeRoleRepo is an in-memory stand-in for authorization.RoleRepository.
+type fakeRoleRepo struct {
+	roles         map[string]*authorization.Role
+	members       map[string][]string // roleID -> userIDs
+	createErr     error
+	getErr        error
+	listErr       error
+	addMemberErr  error
+	removeMemErr  error
+	getMembersErr error
+	userRolesErr  error
+}
+
+func newFakeRoleRepo() *fakeRoleRepo {
+	return &fakeRoleRepo{roles: map[string]*authorization.Role{}, members: map[string][]string{}}
+}
+
+func (f *fakeRoleRepo) Create(ctx context.Context, role *authorization.Role) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	cp := *role
+	f.roles[role.ID] = &cp
+	return nil
+}
+
+func (f *fakeRoleRepo) GetByID(ctx context.Context, id string) (*authorization.Role, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	r, ok := f.roles[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *r
+	return &cp, nil
+}
+
+func (f *fakeRoleRepo) GetByName(ctx context.Context, tenantID, name string) (*authorization.Role, error) {
+	for _, r := range f.roles {
+		if r.TenantID == tenantID && r.Name == name {
+			cp := *r
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (f *fakeRoleRepo) List(ctx context.Context, tenantID string) ([]authorization.Role, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []authorization.Role
+	for _, r := range f.roles {
+		if r.TenantID == tenantID {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeRoleRepo) AddMember(ctx context.Context, roleID, userID string) error {
+	if f.addMemberErr != nil {
+		return f.addMemberErr
+	}
+	f.members[roleID] = append(f.members[roleID], userID)
+	return nil
+}
+
+func (f *fakeRoleRepo) RemoveMember(ctx context.Context, roleID, userID string) error {
+	if f.removeMemErr != nil {
+		return f.removeMemErr
+	}
+	var kept []string
+	for _, id := range f.members[roleID] {
+		if id != userID {
+			kept = append(kept, id)
+		}
+	}
+	f.members[roleID] = kept
+	return nil
+}
+
+func (f *fakeRoleRepo) GetMembers(ctx context.Context, roleID string) ([]string, error) {
+	if f.getMembersErr != nil {
+		return nil, f.getMembersErr
+	}
+	return f.members[roleID], nil
+}
+
+func (f *fakeRoleRepo) GetUserRoleIDs(ctx context.Context, userID string) ([]string, error) {
+	if f.userRolesErr != nil {
+		return nil, f.userRolesErr
+	}
+	var roleIDs []string
+	for roleID, members := range f.members {
+		for _, m := range members {
+			if m == userID {
+				roleIDs = append(roleIDs, roleID)
+			}
+		}
+	}
+	return roleIDs, nil
+}
+
+// fakePermissionRepo is an in-memory stand-in for authorization.PermissionRepository.
+type fakePermissionRepo struct {
+	permsByAction map[string]*authorization.Permission
+	createErr     error
+}
+
+func newFakePermissionRepo() *fakePermissionRepo {
+	return &fakePermissionRepo{permsByAction: map[string]*authorization.Permission{}}
+}
+
+func (f *fakePermissionRepo) Create(ctx context.Context, perm *authorization.Permission) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	cp := *perm
+	f.permsByAction[perm.Action] = &cp
+	return nil
+}
+
+func (f *fakePermissionRepo) GetByAction(ctx context.Context, action string) (*authorization.Permission, error) {
+	p, ok := f.permsByAction[action]
+	if !ok {
+		return nil, nil
+	}
+	cp := *p
+	return &cp, nil
+}
+
+// fakeAccessPolicyRepo is an in-memory stand-in for authorization.AccessPolicyRepository.
+type fakeAccessPolicyRepo struct {
+	policies    map[string]*authorization.AccessPolicy
+	createErr   error
+	getErr      error
+	getBySubErr error
+	updateErr   error
+}
+
+func newFakeAccessPolicyRepo() *fakeAccessPolicyRepo {
+	return &fakeAccessPolicyRepo{policies: map[string]*authorization.AccessPolicy{}}
+}
+
+func (f *fakeAccessPolicyRepo) Create(ctx context.Context, policy *authorization.AccessPolicy) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	cp := *policy
+	f.policies[policy.ID] = &cp
+	return nil
+}
+
+func (f *fakeAccessPolicyRepo) GetByID(ctx context.Context, id string) (*authorization.AccessPolicy, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	p, ok := f.policies[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *p
+	return &cp, nil
+}
+
+func (f *fakeAccessPolicyRepo) GetBySubject(ctx context.Context, tenantID, subjectType, subjectID string) ([]authorization.AccessPolicy, error) {
+	if f.getBySubErr != nil {
+		return nil, f.getBySubErr
+	}
+	var out []authorization.AccessPolicy
+	for _, p := range f.policies {
+		if p.TenantID == tenantID && p.SubjectType == subjectType && p.SubjectID == subjectID {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeAccessPolicyRepo) Update(ctx context.Context, policy *authorization.AccessPolicy) error {
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	if _, ok := f.policies[policy.ID]; !ok {
+		return errors.New("not found")
+	}
+	cp := *policy
+	f.policies[policy.ID] = &cp
+	return nil
+}
+
+// fakeGroupRepo is an in-memory stand-in for authorization.GroupRepository.
+type fakeGroupRepo struct {
+	groups        map[string]*authorization.Group
+	members       map[string][]string // groupID -> userIDs
+	createErr     error
+	getErr        error
+	addMemberErr  error
+	removeMemErr  error
+	userGroupsErr error
+}
+
+func newFakeGroupRepo() *fakeGroupRepo {
+	return &fakeGroupRepo{groups: map[string]*authorization.Group{}, members: map[string][]string{}}
+}
+
+func (f *fakeGroupRepo) Create(ctx context.Context, group *authorization.Group) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	cp := *group
+	f.groups[group.ID] = &cp
+	return nil
+}
+
+func (f *fakeGroupRepo) GetByID(ctx context.Context, id string) (*authorization.Group, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	g, ok := f.groups[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *g
+	return &cp, nil
+}
+
+func (f *fakeGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {
+	if f.addMemberErr != nil {
+		return f.addMemberErr
+	}
+	f.members[groupID] = append(f.members[groupID], userID)
+	return nil
+}
+
+func (f *fakeGroupRepo) RemoveMember(ctx context.Context, groupID, userID string) error {
+	if f.removeMemErr != nil {
+		return f.removeMemErr
+	}
+	var kept []string
+	for _, id := range f.members[groupID] {
+		if id != userID {
+			kept = append(kept, id)
+		}
+	}
+	f.members[groupID] = kept
+	return nil
+}
+
+func (f *fakeGroupRepo) GetUserGroupIDs(ctx context.Context, userID string) ([]string, error) {
+	if f.userGroupsErr != nil {
+		return nil, f.userGroupsErr
+	}
+	var groupIDs []string
+	for groupID, members := range f.members {
+		for _, m := range members {
+			if m == userID {
+				groupIDs = append(groupIDs, groupID)
+			}
+		}
+	}
+	return groupIDs, nil
+}
+
+// fakeOutboxRepo is an in-memory stand-in for audit.OutboxRepository.
+type fakeOutboxRepo struct {
+	messages  []*audit.Outbox
+	createErr error
+}
+
+func (f *fakeOutboxRepo) Create(ctx context.Context, msg *audit.Outbox) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	f.messages = append(f.messages, msg)
+	return nil
+}
+
+func (f *fakeOutboxRepo) GetPending(ctx context.Context, limit int) ([]audit.Outbox, error) {
+	return nil, nil
+}
+
+func (f *fakeOutboxRepo) MarkProcessed(ctx context.Context, id string) error {
+	return nil
+}
+
+// fakeTxManager runs the given function inline, with no real transaction semantics.
+type fakeTxManager struct{}
+
+func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	return fn(ctx)
+}

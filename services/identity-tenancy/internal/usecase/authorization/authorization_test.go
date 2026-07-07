@@ -1,0 +1,381 @@
+package authorization
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"zoikonex/identity-tenancy/internal/domain/authorization"
+)
+
+func newUsecase(roleRepo *fakeRoleRepo, permRepo *fakePermissionRepo, policyRepo *fakeAccessPolicyRepo, groupRepo *fakeGroupRepo, outbox *fakeOutboxRepo) AuthorizationUsecase {
+	return NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, outbox, &fakeTxManager{})
+}
+
+var hmacKey = []byte("test-signing-key")
+
+func TestAuthorizationUsecase_CreateRole(t *testing.T) {
+	t.Run("creates a role and writes outbox event", func(t *testing.T) {
+		roleRepo := newFakeRoleRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), outbox)
+
+		err := uc.CreateRole(context.Background(), "role_1", "tn_1", "admin", "administrator role")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		stored, _ := roleRepo.GetByID(context.Background(), "role_1")
+		if stored == nil {
+			t.Fatalf("expected role to be persisted")
+		}
+		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "RoleCreated" {
+			t.Errorf("expected RoleCreated outbox event")
+		}
+	})
+
+	t.Run("invalid role is rejected before persistence", func(t *testing.T) {
+		roleRepo := newFakeRoleRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), outbox)
+
+		err := uc.CreateRole(context.Background(), "role_1", "tn_1", "", "no name")
+		if err == nil {
+			t.Fatalf("expected error for missing role name")
+		}
+		if len(roleRepo.roles) != 0 {
+			t.Errorf("expected no role persisted on validation failure")
+		}
+	})
+}
+
+func TestAuthorizationUsecase_CreatePermission(t *testing.T) {
+	t.Run("creates a permission and writes outbox event", func(t *testing.T) {
+		permRepo := newFakePermissionRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), permRepo, newFakeAccessPolicyRepo(), newFakeGroupRepo(), outbox)
+
+		err := uc.CreatePermission(context.Background(), "perm_1", "read-invoices", "billing:invoice:read", "*")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "PermissionCreated" {
+			t.Errorf("expected PermissionCreated outbox event")
+		}
+	})
+
+	t.Run("invalid action format is rejected", func(t *testing.T) {
+		permRepo := newFakePermissionRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), permRepo, newFakeAccessPolicyRepo(), newFakeGroupRepo(), outbox)
+
+		err := uc.CreatePermission(context.Background(), "perm_1", "read-invoices", "not-namespaced", "*")
+		if err != authorization.ErrInvalidActionFormat {
+			t.Fatalf("expected ErrInvalidActionFormat, got %v", err)
+		}
+	})
+}
+
+func TestAuthorizationUsecase_CreateAndUpdatePolicy(t *testing.T) {
+	rule := authorization.PolicyRule{Effect: "allow", ActionPattern: "billing:invoice:read", ResourcePattern: "*"}
+
+	t.Run("creates a signed policy", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), outbox)
+
+		err := uc.CreatePolicy(context.Background(), "pol_1", "tn_1", "billing-read", "User", "usr_1", []authorization.PolicyRule{rule}, hmacKey)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		stored, _ := policyRepo.GetByID(context.Background(), "pol_1")
+		if stored == nil || stored.Signature == "" {
+			t.Fatalf("expected policy to be persisted and signed")
+		}
+		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "PolicyPublished" {
+			t.Errorf("expected PolicyPublished outbox event")
+		}
+	})
+
+	t.Run("invalid subject type is rejected before persistence", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), outbox)
+
+		err := uc.CreatePolicy(context.Background(), "pol_1", "tn_1", "billing-read", "Robot", "usr_1", []authorization.PolicyRule{rule}, hmacKey)
+		if err != authorization.ErrInvalidPolicySubj {
+			t.Fatalf("expected ErrInvalidPolicySubj, got %v", err)
+		}
+		if len(policyRepo.policies) != 0 {
+			t.Errorf("expected no policy persisted on validation failure")
+		}
+	})
+
+	t.Run("updates policy rules and re-signs", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		policyRepo.policies["pol_1"] = &authorization.AccessPolicy{
+			ID: "pol_1", TenantID: "tn_1", Name: "billing-read", SubjectType: "User", SubjectID: "usr_1",
+			Rules: []authorization.PolicyRule{rule},
+		}
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), outbox)
+
+		newRules := []authorization.PolicyRule{rule, {Effect: "allow", ActionPattern: "billing:invoice:write", ResourcePattern: "*"}}
+		err := uc.UpdatePolicy(context.Background(), "pol_1", newRules, hmacKey)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		stored, _ := policyRepo.GetByID(context.Background(), "pol_1")
+		if len(stored.Rules) != 2 {
+			t.Errorf("expected 2 rules after update, got %d", len(stored.Rules))
+		}
+		if err := stored.Verify(hmacKey); err != nil {
+			t.Errorf("expected updated policy to verify: %v", err)
+		}
+	})
+
+	t.Run("errors updating a policy that does not exist", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), &fakeOutboxRepo{})
+
+		err := uc.UpdatePolicy(context.Background(), "does_not_exist", []authorization.PolicyRule{rule}, hmacKey)
+		if err == nil {
+			t.Fatalf("expected error for missing policy")
+		}
+	})
+}
+
+func TestAuthorizationUsecase_HasWildcardAccess(t *testing.T) {
+	t.Run("detects a wildcard allow policy", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		policyRepo.policies["pol_1"] = &authorization.AccessPolicy{
+			ID: "pol_1", TenantID: "tn_1", SubjectType: "User", SubjectID: "usr_1",
+			Rules: []authorization.PolicyRule{{Effect: "allow", ActionPattern: "*", ResourcePattern: "*"}},
+		}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), &fakeOutboxRepo{})
+
+		has, err := uc.HasWildcardAccess(context.Background(), "tn_1", "User", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !has {
+			t.Errorf("expected wildcard access to be detected")
+		}
+	})
+
+	t.Run("returns false for a scoped policy", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		policyRepo.policies["pol_1"] = &authorization.AccessPolicy{
+			ID: "pol_1", TenantID: "tn_1", SubjectType: "User", SubjectID: "usr_1",
+			Rules: []authorization.PolicyRule{{Effect: "allow", ActionPattern: "billing:invoice:read", ResourcePattern: "*"}},
+		}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), &fakeOutboxRepo{})
+
+		has, err := uc.HasWildcardAccess(context.Background(), "tn_1", "User", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if has {
+			t.Errorf("expected no wildcard access for scoped policy")
+		}
+	})
+}
+
+func TestAuthorizationUsecase_GetEffectivePermissions(t *testing.T) {
+	t.Run("aggregates direct, group, and role policies", func(t *testing.T) {
+		roleRepo := newFakeRoleRepo()
+		roleRepo.members["role_1"] = []string{"usr_1"}
+		groupRepo := newFakeGroupRepo()
+		groupRepo.members["grp_1"] = []string{"usr_1"}
+		policyRepo := newFakeAccessPolicyRepo()
+		policyRepo.policies["direct"] = &authorization.AccessPolicy{
+			ID: "direct", TenantID: "tn_1", SubjectType: "User", SubjectID: "usr_1",
+			Rules: []authorization.PolicyRule{{ActionPattern: "a:b:c"}},
+		}
+		policyRepo.policies["group"] = &authorization.AccessPolicy{
+			ID: "group", TenantID: "tn_1", SubjectType: "Group", SubjectID: "grp_1",
+			Rules: []authorization.PolicyRule{{ActionPattern: "d:e:f"}},
+		}
+		policyRepo.policies["role"] = &authorization.AccessPolicy{
+			ID: "role", TenantID: "tn_1", SubjectType: "Role", SubjectID: "role_1",
+			Rules: []authorization.PolicyRule{{ActionPattern: "g:h:i"}},
+		}
+		uc := newUsecase(roleRepo, newFakePermissionRepo(), policyRepo, groupRepo, &fakeOutboxRepo{})
+
+		rules, err := uc.GetEffectivePermissions(context.Background(), "tn_1", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(rules) != 3 {
+			t.Fatalf("expected 3 aggregated rules, got %d", len(rules))
+		}
+	})
+
+	t.Run("propagates repository failure", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		policyRepo.getBySubErr = errors.New("db down")
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), &fakeOutboxRepo{})
+
+		_, err := uc.GetEffectivePermissions(context.Background(), "tn_1", "usr_1")
+		if err == nil {
+			t.Fatalf("expected error from repository failure")
+		}
+	})
+}
+
+func TestAuthorizationUsecase_SetRolePermissions(t *testing.T) {
+	rule := authorization.PolicyRule{Effect: "allow", ActionPattern: "billing:invoice:read", ResourcePattern: "*"}
+
+	t.Run("creates a new policy when none exists for the role", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), outbox)
+
+		err := uc.SetRolePermissions(context.Background(), "tn_1", "role_1", "admin", []authorization.PolicyRule{rule}, hmacKey)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(policyRepo.policies) != 1 {
+			t.Fatalf("expected 1 policy created, got %d", len(policyRepo.policies))
+		}
+	})
+
+	t.Run("updates the existing policy bound to the role", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		policyRepo.policies["existing"] = &authorization.AccessPolicy{
+			ID: "existing", TenantID: "tn_1", SubjectType: "Role", SubjectID: "role_1",
+			Rules: []authorization.PolicyRule{rule},
+		}
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), outbox)
+
+		newRules := []authorization.PolicyRule{rule, rule}
+		err := uc.SetRolePermissions(context.Background(), "tn_1", "role_1", "admin", newRules, hmacKey)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(policyRepo.policies) != 1 {
+			t.Fatalf("expected still only 1 policy (updated not duplicated), got %d", len(policyRepo.policies))
+		}
+		stored, _ := policyRepo.GetByID(context.Background(), "existing")
+		if len(stored.Rules) != 2 {
+			t.Errorf("expected 2 rules after update, got %d", len(stored.Rules))
+		}
+	})
+}
+
+func TestAuthorizationUsecase_AssignAndRemoveRoleFromUser(t *testing.T) {
+	t.Run("assigns role to user and writes outbox event", func(t *testing.T) {
+		roleRepo := newFakeRoleRepo()
+		roleRepo.roles["role_1"] = &authorization.Role{ID: "role_1", TenantID: "tn_1", Name: "admin"}
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), outbox)
+
+		err := uc.AssignRoleToUser(context.Background(), "role_1", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		members, _ := roleRepo.GetMembers(context.Background(), "role_1")
+		if len(members) != 1 || members[0] != "usr_1" {
+			t.Errorf("expected usr_1 to be a member, got %v", members)
+		}
+		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "RoleMemberAdded" {
+			t.Errorf("expected RoleMemberAdded outbox event")
+		}
+	})
+
+	t.Run("errors assigning a role that does not exist", func(t *testing.T) {
+		roleRepo := newFakeRoleRepo()
+		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), &fakeOutboxRepo{})
+
+		err := uc.AssignRoleToUser(context.Background(), "does_not_exist", "usr_1")
+		if err == nil {
+			t.Fatalf("expected error for missing role")
+		}
+	})
+
+	t.Run("removes role from user and writes outbox event", func(t *testing.T) {
+		roleRepo := newFakeRoleRepo()
+		roleRepo.roles["role_1"] = &authorization.Role{ID: "role_1", TenantID: "tn_1", Name: "admin"}
+		roleRepo.members["role_1"] = []string{"usr_1"}
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), outbox)
+
+		err := uc.RemoveRoleFromUser(context.Background(), "role_1", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		members, _ := roleRepo.GetMembers(context.Background(), "role_1")
+		if len(members) != 0 {
+			t.Errorf("expected no members after removal, got %v", members)
+		}
+		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "RoleMemberRemoved" {
+			t.Errorf("expected RoleMemberRemoved outbox event")
+		}
+	})
+}
+
+func TestAuthorizationUsecase_GetUserRoleNames(t *testing.T) {
+	t.Run("returns names of roles scoped to tenant", func(t *testing.T) {
+		roleRepo := newFakeRoleRepo()
+		roleRepo.roles["role_1"] = &authorization.Role{ID: "role_1", TenantID: "tn_1", Name: "admin"}
+		roleRepo.roles["role_2"] = &authorization.Role{ID: "role_2", TenantID: "tn_2", Name: "other-tenant-role"}
+		roleRepo.members["role_1"] = []string{"usr_1"}
+		roleRepo.members["role_2"] = []string{"usr_1"}
+		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), &fakeOutboxRepo{})
+
+		names, err := uc.GetUserRoleNames(context.Background(), "tn_1", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(names) != 1 || names[0] != "admin" {
+			t.Errorf("expected only tenant-scoped role name, got %v", names)
+		}
+	})
+}
+
+func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
+	t.Run("adds a member to a group and writes outbox event", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "admins"}
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, outbox)
+
+		err := uc.AddGroupMember(context.Background(), "grp_1", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "GroupMemberAdded" {
+			t.Errorf("expected GroupMemberAdded outbox event")
+		}
+	})
+
+	t.Run("errors adding member to a group that does not exist", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, &fakeOutboxRepo{})
+
+		err := uc.AddGroupMember(context.Background(), "does_not_exist", "usr_1")
+		if err == nil {
+			t.Fatalf("expected error for missing group")
+		}
+	})
+
+	t.Run("removes a member from a group and writes outbox event", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "admins"}
+		groupRepo.members["grp_1"] = []string{"usr_1"}
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, outbox)
+
+		err := uc.RemoveGroupMember(context.Background(), "grp_1", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		ids, _ := groupRepo.GetUserGroupIDs(context.Background(), "usr_1")
+		if len(ids) != 0 {
+			t.Errorf("expected no group membership after removal, got %v", ids)
+		}
+		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "GroupMemberRemoved" {
+			t.Errorf("expected GroupMemberRemoved outbox event")
+		}
+	})
+}
