@@ -60,6 +60,24 @@ type Config struct {
 	BootstrapSuperAdminFullName   string
 	BootstrapPlatformDomainSuffix string
 	BootstrapPlatformBrandCode    string
+
+	// SMTP / outbound mail. When SMTPHost is empty the service falls back to a
+	// log-only mailer (invite links are written to logs, nothing is sent) so
+	// local dev works without credentials. See internal/mailer.
+	SMTPHost        string
+	SMTPPort        string
+	SMTPUsername    string
+	SMTPPassword    string
+	SMTPFromAddress string
+	SMTPFromName    string
+	SMTPUseTLS      bool // implicit TLS (port 465). false => STARTTLS (587).
+
+	// Public base URL of the frontend, used to build invite-acceptance links
+	// (e.g. {AppBaseURL}/accept-invite?token=...).
+	AppBaseURL string
+
+	// How long a user invite stays valid before it must be reissued.
+	InviteTTL time.Duration
 }
 
 // Load reads Config from environment variables, applying defaults where needed.
@@ -92,7 +110,32 @@ func Load() Config {
 		BootstrapSuperAdminFullName:   envOrDefault("BOOTSTRAP_SUPERADMIN_FULL_NAME", DefaultBootstrapSuperAdminName),
 		BootstrapPlatformDomainSuffix: envOrDefault("BOOTSTRAP_PLATFORM_DOMAIN_SUFFIX", DefaultBootstrapPlatformDomainSuffix),
 		BootstrapPlatformBrandCode:    envOrDefault("BOOTSTRAP_PLATFORM_BRAND_CODE", DefaultBootstrapPlatformBrandCode),
+
+		SMTPHost:        os.Getenv("SMTP_HOST"),
+		SMTPPort:        envOrDefault("SMTP_PORT", "465"),
+		SMTPUsername:    os.Getenv("SMTP_USERNAME"),
+		SMTPPassword:    os.Getenv("SMTP_PASSWORD"),
+		SMTPFromAddress: envOrDefault("SMTP_FROM_ADDRESS", "info@zoikonex.com"),
+		SMTPFromName:    envOrDefault("SMTP_FROM_NAME", "ZoikoNex"),
+		SMTPUseTLS:      envBool("SMTP_USE_TLS", true),
+
+		AppBaseURL: envOrDefault("APP_BASE_URL", "http://localhost:3000"),
+		InviteTTL:  envDuration("INVITE_TTL", 72*time.Hour),
 	}
+}
+
+// envDuration parses a Go duration string (e.g. "72h", "30m") from the
+// environment, falling back to def on unset or parse error.
+func envDuration(key string, def time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return def
+	}
+	return d
 }
 
 func envOrDefault(key, def string) string {
