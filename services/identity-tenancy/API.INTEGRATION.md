@@ -119,6 +119,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 |---|---|
 | `POST /v1/tenants` | `platform:admin` |
 | `POST /v1/users` | `tenant:user:create` |
+| `POST /v1/users/invite` | `tenant:user:create` |
 | `GET /v1/users` | `tenant:user:read` |
 | `GET /v1/sessions` | `user:session:read` |
 | `POST /v1/roles` | `tenant:auth:write` |
@@ -137,6 +138,8 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `GET /v1/sessions` | ✅ | – | – | 200 `{sessions:[…]}` |
 | `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |
 | `POST /v1/users` | ✅ | ✅ | `{email, full_name, brand_id}` | 201 |
+| `POST /v1/users/invite` | ✅ | ✅ | `{email, full_name, brand_id?}` | 201 `{invite_id, status, expires_at}` |
+| `POST /v1/invites/accept` | – | – | `{token, password, full_name?}` | 201 `{user_id, status}` |
 | `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
 | `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 |
 | `POST /v1/policies` | ✅ | ✅ | `{subject_id, subject_type, rules:[…]}` | 201 |
@@ -184,6 +187,14 @@ environment missing the platform tenant).
 | `KAFKA_BROKERS` | No | *(none)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 | `POLICY_HMAC_KEY` | No | `change-me-in-production` | Signs access-policy records. The default is insecure — must be overridden outside local dev. |
 | `BOOTSTRAP_SUPERADMIN_*`, `BOOTSTRAP_PLATFORM_*` | No | see [`BOOTSTRAP.md`](BOOTSTRAP.md) | Opt-in platform super-admin reconciliation on startup. Full details, preconditions and fail-closed behavior are documented in `BOOTSTRAP.md` — not duplicated here. |
+| `SMTP_HOST` | No | *(empty)* | SMTP server host for outbound mail (invites). **Empty ⇒ log-only mailer**: invite links are written to logs, nothing is sent. |
+| `SMTP_PORT` | No | `465` | SMTP port. |
+| `SMTP_USE_TLS` | No | `true` | `true` ⇒ implicit TLS (465); `false` ⇒ STARTTLS (typically 587). |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | *(empty)* | SMTP auth credentials. Never commit a real password. |
+| `SMTP_FROM_ADDRESS` | No | `info@zoikonex.com` | Envelope + header `From` address. |
+| `SMTP_FROM_NAME` | No | `ZoikoNex` | Display name on outbound mail; also the org name shown in invite emails. |
+| `APP_BASE_URL` | No | `http://localhost:3000` | Frontend origin used to build invite links (`{APP_BASE_URL}/accept-invite?token=...`). |
+| `INVITE_TTL` | No | `72h` | How long an issued invite stays valid (Go duration). |
 
 A ready-to-copy template with placeholder values lives at
 [`.env.example`](.env.example).

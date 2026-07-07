@@ -1,0 +1,7458 @@
+{
+ "info": {
+  "name": "ZoikoNex — All Services",
+  "description": "ZoikoNex — All Services (HTTPS). Run top-to-bottom: '0 Auth → Mint admin token' first (stores {{access_token}}), then each folder in order — ids auto-chain via collection variables. Evidence & Reporting auto-use their own dev tokens (run their 'Dev token' request first). Known server-side issues (not body problems): finance/assurance/settlement reject tokens until those services are restarted (JWKS refresh); billing issue/line-item, KYC approve, and rating have server bugs.",
+  "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+ },
+ "auth": {
+  "type": "bearer",
+  "bearer": [
+   {
+    "key": "token",
+    "value": "{{access_token}}",
+    "type": "string"
+   }
+  ]
+ },
+ "event": [
+  {
+   "listen": "prerequest",
+   "script": {
+    "type": "text/javascript",
+    "exec": [
+     "// Auto-attach a correlation id to every request",
+     "pm.request.headers.upsert({key:'X-Correlation-ID', value: pm.variables.replaceIn('{{$guid}}')});",
+     "pm.request.headers.upsert({key:'X-Tenant-ID', value: pm.collectionVariables.get('tenant_id')});"
+    ]
+   }
+  }
+ ],
+ "variable": [
+  {
+   "key": "base_identity",
+   "value": "https://identity.api.zoikonex.com"
+  },
+  {
+   "key": "base_customer",
+   "value": "https://customer.api.zoikonex.com"
+  },
+  {
+   "key": "base_catalogue",
+   "value": "https://catalogue.api.zoikonex.com"
+  },
+  {
+   "key": "base_order",
+   "value": "https://ordering.api.zoikonex.com"
+  },
+  {
+   "key": "base_finance",
+   "value": "https://finance.api.zoikonex.com"
+  },
+  {
+   "key": "base_rating",
+   "value": "https://rating.api.zoikonex.com"
+  },
+  {
+   "key": "base_partner",
+   "value": "https://settlement.api.zoikonex.com"
+  },
+  {
+   "key": "base_revenue",
+   "value": "https://assurance.api.zoikonex.com"
+  },
+  {
+   "key": "base_tax",
+   "value": "https://tax.api.zoikonex.com"
+  },
+  {
+   "key": "base_fraud",
+   "value": "https://fraud.api.zoikonex.com"
+  },
+  {
+   "key": "base_kyc",
+   "value": "https://kyc.api.zoikonex.com"
+  },
+  {
+   "key": "base_billing",
+   "value": "https://billing.api.zoikonex.com"
+  },
+  {
+   "key": "base_evidence",
+   "value": "https://evidence.api.zoikonex.com"
+  },
+  {
+   "key": "base_usage",
+   "value": "https://usage.api.zoikonex.com"
+  },
+  {
+   "key": "base_dunning",
+   "value": "https://dunning.api.zoikonex.com"
+  },
+  {
+   "key": "base_payments",
+   "value": "https://payments.api.zoikonex.com"
+  },
+  {
+   "key": "base_integration",
+   "value": "https://integration.api.zoikonex.com"
+  },
+  {
+   "key": "base_reporting",
+   "value": "https://reporting.api.zoikonex.com"
+  },
+  {
+   "key": "tenant_id",
+   "value": "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"
+  },
+  {
+   "key": "brand_id",
+   "value": "9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c"
+  },
+  {
+   "key": "party_id",
+   "value": "aa000001-0000-4000-8000-000000000001"
+  },
+  {
+   "key": "customer_id",
+   "value": "cc000001-0000-4000-8000-000000000001"
+  },
+  {
+   "key": "account_id",
+   "value": "ac000001-0000-4000-8000-000000000001"
+  },
+  {
+   "key": "kyc_case_id",
+   "value": "ca000001-0000-4000-8000-000000000001"
+  },
+  {
+   "key": "kyc_doc_id",
+   "value": "d0000001-0000-4000-8000-000000000001"
+  },
+  {
+   "key": "invoice_id",
+   "value": "in000001-0000-4000-8000-000000000001"
+  },
+  {
+   "key": "bill_cycle_id",
+   "value": "bc000002-0000-4000-8000-000000000002"
+  },
+  {
+   "key": "connector_id",
+   "value": "c1000000-0000-4000-8000-000000000001"
+  },
+  {
+   "key": "dlq_id",
+   "value": "d1000000-0000-4000-8000-000000000001"
+  },
+  {
+   "key": "resource_id",
+   "value": "REPLACE_WITH_AN_ID"
+  },
+  {
+   "key": "dev_code",
+   "value": "code_pkce_zoikonex_test_value_12345"
+  },
+  {
+   "key": "access_token",
+   "value": ""
+  },
+  {
+   "key": "product_id",
+   "value": ""
+  },
+  {
+   "key": "offer_id",
+   "value": ""
+  },
+  {
+   "key": "price_rule_id",
+   "value": ""
+  },
+  {
+   "key": "order_id",
+   "value": ""
+  },
+  {
+   "key": "provisioning_id",
+   "value": ""
+  },
+  {
+   "key": "sim_id",
+   "value": ""
+  },
+  {
+   "key": "policy_id",
+   "value": ""
+  },
+  {
+   "key": "exemption_id",
+   "value": ""
+  },
+  {
+   "key": "tax_decision_id",
+   "value": ""
+  },
+  {
+   "key": "payment_intent_id",
+   "value": ""
+  },
+  {
+   "key": "dunning_case_id",
+   "value": ""
+  },
+  {
+   "key": "dispute_id",
+   "value": ""
+  },
+  {
+   "key": "settlement_run_id",
+   "value": ""
+  },
+  {
+   "key": "settlement_dispute_id",
+   "value": ""
+  },
+  {
+   "key": "partner_cost_line_id",
+   "value": ""
+  },
+  {
+   "key": "fraud_case_id",
+   "value": ""
+  },
+  {
+   "key": "fraud_rule_id",
+   "value": ""
+  },
+  {
+   "key": "assurance_rule_id",
+   "value": ""
+  },
+  {
+   "key": "reconciliation_run_id",
+   "value": ""
+  },
+  {
+   "key": "leakage_case_id",
+   "value": ""
+  },
+  {
+   "key": "journal_entry_id",
+   "value": ""
+  },
+  {
+   "key": "balance_account_id",
+   "value": ""
+  },
+  {
+   "key": "export_id",
+   "value": ""
+  },
+  {
+   "key": "risk_signal_id",
+   "value": ""
+  },
+  {
+   "key": "evidence_id",
+   "value": ""
+  },
+  {
+   "key": "evidence_token",
+   "value": ""
+  },
+  {
+   "key": "reporting_token",
+   "value": ""
+  },
+  {
+   "key": "role_id",
+   "value": ""
+  },
+  {
+   "key": "invite_token",
+   "value": ""
+  }
+ ],
+ "item": [
+  {
+   "name": "0 · Auth (run first)",
+   "item": [
+    {
+     "name": "Mint admin token (dev)",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/x-www-form-urlencoded"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/oauth/v1/token",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "oauth",
+        "v1",
+        "token"
+       ]
+      },
+      "body": {
+       "mode": "urlencoded",
+       "urlencoded": [
+        {
+         "key": "grant_type",
+         "value": "authorization_code",
+         "type": "text"
+        }
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      },
+      "description": "Mints a role_tenant_admin RS256 JWT from identity-tenancy and stores it in {{access_token}}. Run this first; every other request inherits it as Bearer auth."
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "pm.test('200', () => pm.response.code === 200);",
+         "const j = pm.response.json();",
+         "if (j.access_token) { pm.collectionVariables.set('access_token', j.access_token);",
+         "  console.log('access_token saved'); }"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "JWKS (public)",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_identity}}/oauth/v1/jwks",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "oauth",
+        "v1",
+        "jwks"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "OIDC discovery (public)",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_identity}}/.well-known/openid-configuration",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        ".well-known",
+        "openid-configuration"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    }
+   ],
+   "description": "Federated auth: services verify identity-tenancy's RS256 JWTs. Tenant comes from the token."
+  },
+  {
+   "name": "identity · Identity & Tenancy (:8080)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_identity}}/health",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Login (create session)",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/sessions",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "sessions"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"email\": \"admin@acme.example\",\n  \"password\": \"ChangeMe123!\",\n  \"device_fingerprint\": \"postman\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "MFA step-up",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/sessions/mfa",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "sessions",
+        "mfa"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"step_up_token\": \"{{resource_id}}\",\n  \"mfa_code\": \"123456\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Refresh session",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/sessions/refresh",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "sessions",
+        "refresh"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"refresh_token\": \"{{resource_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List sessions",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/sessions",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "sessions"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create tenant",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/tenants",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "tenants"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"name\": \"Acme Telecom\",\n  \"domain_suffix\": \"acme\",\n  \"brand_name\": \"Acme\",\n  \"brand_code\": \"ACME\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create user",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/users",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "users"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"email\": \"user@acme.example\",\n  \"full_name\": \"Test User\",\n  \"brand_id\": \"{{brand_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List users",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/users",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "users"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create role",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/roles",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "roles"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"name\": \"support_agent_{{$randomInt}}\",\n  \"description\": \"Support\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.role_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('role_id', v); console.log('role_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Create policy",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/policies",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "policies"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"subject_id\": \"{{customer_id}}\",\n  \"subject_type\": \"USER\",\n  \"rules\": [\n    {\n      \"effect\": \"allow\",\n      \"action_pattern\": \"*\",\n      \"resource_pattern\": \"*\"\n    }\n  ]\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Add group member",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/groups/{{resource_id}}/members",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "groups",
+        "{{resource_id}}",
+        "members"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"user_id\": \"{{resource_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get me (self)",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/me",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "me"
+       ]
+      },
+      "description": "Self-lookup: any authenticated subject may read their own identity/permissions (no scope check)."
+     },
+     "response": []
+    },
+    {
+     "name": "List roles",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/roles",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "roles"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get role permissions",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/roles/{{role_id}}/permissions",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "roles",
+        "{{role_id}}",
+        "permissions"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Set role permissions",
+     "request": {
+      "method": "PUT",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/roles/{{role_id}}/permissions",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "roles",
+        "{{role_id}}",
+        "permissions"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"rules\": [\n    {\n      \"effect\": \"allow\",\n      \"action_pattern\": \"customer:*\",\n      \"resource_pattern\": \"*\"\n    }\n  ]\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Assign role member",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/roles/{{role_id}}/members",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "roles",
+        "{{role_id}}",
+        "members"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"user_id\": \"{{customer_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List role members",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/roles/{{role_id}}/members",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "roles",
+        "{{role_id}}",
+        "members"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Remove role member",
+     "request": {
+      "method": "DELETE",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/roles/{{role_id}}/members/{{customer_id}}",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "roles",
+        "{{role_id}}",
+        "members",
+        "{{customer_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List tenants",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/tenants",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "tenants"
+       ]
+      },
+      "description": "Platform-admin only (platform:admin scope)."
+     },
+     "response": []
+    },
+    {
+     "name": "Resolve tenant by domain",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_identity}}/v1/tenants/resolve?domain=acme",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "tenants",
+        "resolve"
+       ],
+       "query": [
+        {
+         "key": "domain",
+         "value": "acme"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update tenant (lifecycle)",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/tenants/{{resource_id}}",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "tenants",
+        "{{resource_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"SUSPEND\",\n  \"reason\": \"postman\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "description": "Platform-admin only. action: ACTIVATE | SUSPEND | REACTIVATE | ARCHIVE."
+     },
+     "response": []
+    },
+    {
+     "name": "Create tenant admin",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/tenants/{{resource_id}}/admin-user",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "tenants",
+        "{{resource_id}}",
+        "admin-user"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"email\": \"admin@acme.example\",\n  \"full_name\": \"Tenant Admin\",\n  \"password\": \"ChangeMe123!\",\n  \"brand_id\": \"{{brand_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "description": "Platform-admin only. Provisions a tenant admin user for the given tenant."
+     },
+     "response": []
+    },
+    {
+     "name": "Invite user",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "X-Tenant-ID",
+        "value": "{{tenant_id}}"
+       },
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/users/invite",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "users",
+        "invite"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"email\": \"invitee@acme.example\",\n  \"full_name\": \"Invited User\",\n  \"brand_id\": \"{{brand_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "description": "Issues a tokenized invite and emails an accept link. The user is not created until they accept. Requires tenant:user:create. The raw token is delivered only in the email (or in service logs when SMTP is unconfigured) — copy it into the invite_token variable to run 'Accept invite'."
+     },
+     "response": []
+    },
+    {
+     "name": "Accept invite",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_identity}}/v1/invites/accept",
+       "host": [
+        "{{base_identity}}"
+       ],
+       "path": [
+        "v1",
+        "invites",
+        "accept"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"token\": \"{{invite_token}}\",\n  \"password\": \"ChangeMe123!\",\n  \"full_name\": \"Invited User\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "noauth"
+      },
+      "description": "Public — the token is the credential. Consumes the invite, provisions the user, sets their password and activates the account. Set invite_token first."
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "customer · Customer & Account (:8081)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_customer}}/health",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List customers",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_customer}}/v1/customers",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "customers"
+       ]
+      },
+      "description": "Lists all customers for the tenant (tenant scoped from JWT)."
+     },
+     "response": []
+    },
+    {
+     "name": "Create party",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_customer}}/v1/parties",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "parties"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"party_type\": \"INDIVIDUAL\",\n  \"pii_token\": \"{{$guid}}\",\n  \"jurisdiction_code\": \"US-CA\",\n  \"country_code\": \"US\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.party_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('party_id', v); console.log('party_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get party",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_customer}}/v1/parties/{{party_id}}",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "parties",
+        "{{party_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update party (rotate pii_token)",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_customer}}/v1/parties/{{party_id}}",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "parties",
+        "{{party_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"pii_token\": \"f1110001-0000-4000-8000-000000000001\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create customer",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_customer}}/v1/customers",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "customers"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"party_id\": \"{{party_id}}\",\n  \"customer_type\": \"RETAIL\",\n  \"segment\": \"PREMIUM\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.customer_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('customer_id', v); console.log('customer_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get customer",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_customer}}/v1/customers/{{customer_id}}",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "customers",
+        "{{customer_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Customer lifecycle action",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_customer}}/v1/customers/{{customer_id}}",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "customers",
+        "{{customer_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"SUBMIT_KYC\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List customer accounts",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_customer}}/v1/customers/{{customer_id}}/accounts",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "customers",
+        "{{customer_id}}",
+        "accounts"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Erase customer (GDPR)",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_customer}}/v1/customers/{{customer_id}}/erase",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "customers",
+        "{{customer_id}}",
+        "erase"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"erasure_key_id\": \"{{$guid}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create account",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_customer}}/v1/accounts",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "accounts"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"account_number\": \"ACC-{{$randomInt}}\",\n  \"account_type\": \"RETAIL\",\n  \"currency_code\": \"USD\",\n  \"credit_limit_minor_units\": 50000\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.account_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('account_id', v); console.log('account_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get account",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_customer}}/v1/accounts/{{account_id}}",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "accounts",
+        "{{account_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Account action",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_customer}}/v1/accounts/{{account_id}}",
+       "host": [
+        "{{base_customer}}"
+       ],
+       "path": [
+        "v1",
+        "accounts",
+        "{{account_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"SUSPEND\",\n  \"reason\": \"postman\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "catalogue · Product Catalogue (:8082)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_catalogue}}/health",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create product",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/products",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "products"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"product_name\": \"Unlimited 5G\",\n  \"product_type\": \"POSTPAID\",\n  \"charging_model\": \"OFFLINE\",\n  \"charge_structure\": \"RECURRING\",\n  \"currency_code\": \"USD\",\n  \"tax_category\": \"TELECOM\",\n  \"country_code\": \"US\",\n  \"jurisdiction_code\": \"US-CA\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.product_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('product_id', v); console.log('product_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List products",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/products",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "products"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get product",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/products/{{product_id}}",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "products",
+        "{{product_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update product",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/products/{{product_id}}",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "products",
+        "{{product_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"SUSPEND\",\n  \"reason\": \"demo\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List product offers",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/products/{{offer_id}}/offers",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "products",
+        "{{offer_id}}",
+        "offers"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List product price-rules",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/products/{{price_rule_id}}/price-rules",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "products",
+        "{{price_rule_id}}",
+        "price-rules"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create offer",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/offers",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "offers"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"product_id\": \"{{product_id}}\",\n  \"offer_name\": \"Launch Offer\",\n  \"country_code\": \"US\",\n  \"jurisdiction_code\": \"US-CA\",\n  \"validity_days\": 30\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.offer_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('offer_id', v); console.log('offer_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get offer",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/offers/{{offer_id}}",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "offers",
+        "{{offer_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update offer",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/offers/{{offer_id}}",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "offers",
+        "{{offer_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"ACTIVATE\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create price-rule",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/price-rules",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "price-rules"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"product_id\": \"{{product_id}}\",\n  \"amount_minor_units\": 5000,\n  \"currency_code\": \"USD\",\n  \"charge_structure\": \"RECURRING\",\n  \"country_code\": \"US\",\n  \"jurisdiction_code\": \"US-CA\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.price_rule_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('price_rule_id', v); console.log('price_rule_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get price-rule",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/price-rules/{{price_rule_id}}",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "price-rules",
+        "{{price_rule_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update price-rule",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_catalogue}}/v1/price-rules/{{price_rule_id}}",
+       "host": [
+        "{{base_catalogue}}"
+       ],
+       "path": [
+        "v1",
+        "price-rules",
+        "{{price_rule_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"amount_minor_units\": 6000\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "order · Order Mgmt & Provisioning (:8083)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_order}}/health",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create order",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_order}}/v1/orders",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "orders"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"account_id\": \"{{account_id}}\",\n  \"order_type\": \"NEW_SERVICE\",\n  \"currency_code\": \"USD\",\n  \"jurisdiction_code\": \"US-CA\",\n  \"country_code\": \"US\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.order_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('order_id', v); console.log('order_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get order",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_order}}/v1/orders/{{order_id}}",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "orders",
+        "{{order_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update order",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_order}}/v1/orders/{{order_id}}",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "orders",
+        "{{order_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"VALIDATE\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Add order item",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_order}}/v1/orders/{{order_id}}/items",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "orders",
+        "{{order_id}}",
+        "items"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"product_id\": \"{{product_id}}\",\n  \"offer_id\": \"{{offer_id}}\",\n  \"quantity\": 1,\n  \"amount_minor_units\": 5000,\n  \"currency_code\": \"USD\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List order items",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_order}}/v1/orders/{{order_id}}/items",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "orders",
+        "{{order_id}}",
+        "items"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List customer orders",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_order}}/v1/customers/{{customer_id}}/orders",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "customers",
+        "{{customer_id}}",
+        "orders"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List account orders",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_order}}/v1/accounts/{{account_id}}/orders",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "accounts",
+        "{{account_id}}",
+        "orders"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create provisioning",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_order}}/v1/provisioning",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "provisioning"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"order_id\": \"{{order_id}}\",\n  \"customer_id\": \"{{customer_id}}\",\n  \"account_id\": \"{{account_id}}\",\n  \"product_id\": \"{{product_id}}\",\n  \"subscriber_id\": \"{{customer_id}}\",\n  \"service_type\": \"MOBILE\",\n  \"network_identity\": \"imsi-{{$randomInt}}\",\n  \"jurisdiction_code\": \"US-CA\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.provisioning_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('provisioning_id', v); console.log('provisioning_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get provisioning",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_order}}/v1/provisioning/{{provisioning_id}}",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "provisioning",
+        "{{provisioning_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update provisioning",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_order}}/v1/provisioning/{{provisioning_id}}",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "provisioning",
+        "{{provisioning_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"ACTIVATE\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create SIM",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_order}}/v1/sims",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "sims"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"sim_type\": \"ESIM\",\n  \"iccid\": \"8991000{{$randomInt}}{{$randomInt}}\",\n  \"msisdn\": \"1555{{$randomInt}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.sim_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('sim_id', v); console.log('sim_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get SIM",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_order}}/v1/sims/{{sim_id}}",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "sims",
+        "{{sim_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update SIM",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_order}}/v1/sims/{{sim_id}}",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "sims",
+        "{{sim_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"ASSIGN\",\n  \"customer_id\": \"{{customer_id}}\",\n  \"account_id\": \"{{account_id}}\",\n  \"subscriber_id\": \"{{customer_id}}\",\n  \"order_id\": \"{{order_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List customer SIMs",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_order}}/v1/customers/{{customer_id}}/sims",
+       "host": [
+        "{{base_order}}"
+       ],
+       "path": [
+        "v1",
+        "customers",
+        "{{customer_id}}",
+        "sims"
+       ]
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "finance · Finance Fabric & Ledger (:8084)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_finance}}/health",
+       "host": [
+        "{{base_finance}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create journal entry",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_finance}}/v1/journal-entries",
+       "host": [
+        "{{base_finance}}"
+       ],
+       "path": [
+        "v1",
+        "journal-entries"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"description\": \"Invoice posting\",\n  \"currency_code\": \"USD\",\n  \"lines\": [\n    {\n      \"account\": \"AR\",\n      \"debit_minor_units\": 55000\n    },\n    {\n      \"account\": \"REVENUE\",\n      \"credit_minor_units\": 55000\n    }\n  ]\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.journal_entry_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('journal_entry_id', v); console.log('journal_entry_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List journal entries",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_finance}}/v1/journal-entries",
+       "host": [
+        "{{base_finance}}"
+       ],
+       "path": [
+        "v1",
+        "journal-entries"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get journal entry",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_finance}}/v1/journal-entries/{{journal_entry_id}}",
+       "host": [
+        "{{base_finance}}"
+       ],
+       "path": [
+        "v1",
+        "journal-entries",
+        "{{journal_entry_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Reverse journal entry",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_finance}}/v1/journal-entries/{{journal_entry_id}}/reversal",
+       "host": [
+        "{{base_finance}}"
+       ],
+       "path": [
+        "v1",
+        "journal-entries",
+        "{{journal_entry_id}}",
+        "reversal"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"reason\": \"correction\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List ledger lines",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_finance}}/v1/ledger-lines",
+       "host": [
+        "{{base_finance}}"
+       ],
+       "path": [
+        "v1",
+        "ledger-lines"
+       ]
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "rating · Rating & Charging (:8085)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_rating}}/health",
+       "host": [
+        "{{base_rating}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Dev token",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_rating}}/v1/dev/token",
+       "host": [
+        "{{base_rating}}"
+       ],
+       "path": [
+        "v1",
+        "dev",
+        "token"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      },
+      "description": "Local-dev only — 403s unless the service runs with ALLOW_DEV_JWT=true. Mints a role_tenant_admin token for smoke tests."
+     },
+     "response": []
+    },
+    {
+     "name": "Create balance account",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_rating}}/v1/balance-accounts",
+       "host": [
+        "{{base_rating}}"
+       ],
+       "path": [
+        "v1",
+        "balance-accounts"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"currency_code\": \"USD\",\n  \"balance_minor_units\": 100000\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.balance_account_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('balance_account_id', v); console.log('balance_account_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Prepaid reserve",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_rating}}/v1/prepaid/reserve",
+       "host": [
+        "{{base_rating}}"
+       ],
+       "path": [
+        "v1",
+        "prepaid",
+        "reserve"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"amount_minor_units\": 500,\n  \"currency_code\": \"USD\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Prepaid debit",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_rating}}/v1/prepaid/debit",
+       "host": [
+        "{{base_rating}}"
+       ],
+       "path": [
+        "v1",
+        "prepaid",
+        "debit"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"amount_minor_units\": 500,\n  \"currency_code\": \"USD\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Postpaid rate",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_rating}}/v1/postpaid/rate",
+       "host": [
+        "{{base_rating}}"
+       ],
+       "path": [
+        "v1",
+        "postpaid",
+        "rate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"usage_units\": 100,\n  \"usage_type\": \"DATA\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "partner · Partner Settlement (:8086)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/health",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create partner cost line",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_partner}}/v1/partner-cost-lines",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "partner-cost-lines"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"partner_id\": \"{{$guid}}\",\n  \"amount_minor_units\": 1000,\n  \"currency_code\": \"USD\",\n  \"cost_type\": \"WHOLESALE\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('partner_cost_line_id', v); console.log('partner_cost_line_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List partner cost lines",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/partner-cost-lines",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "partner-cost-lines"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get partner cost line",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/partner-cost-lines/{{partner_cost_line_id}}",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "partner-cost-lines",
+        "{{partner_cost_line_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Reverse cost line",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_partner}}/v1/partner-cost-lines/{{resource_id}}/reverse",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "partner-cost-lines",
+        "{{resource_id}}",
+        "reverse"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"reason\": \"correction\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Sum by partner",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/partner-cost-lines/sum-by-partner",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "partner-cost-lines",
+        "sum-by-partner"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Sum by type",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/partner-cost-lines/sum-by-type",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "partner-cost-lines",
+        "sum-by-type"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create settlement run",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-runs",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-runs"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"partner_id\": \"{{$guid}}\",\n  \"period\": \"2026-06\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.run_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('settlement_run_id', v); console.log('settlement_run_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List settlement runs",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-runs",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-runs"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Settlement runs dashboard",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-runs/dashboard",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-runs",
+        "dashboard"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get settlement run",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-runs/{{settlement_run_id}}",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-runs",
+        "{{settlement_run_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Approve settlement run",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-runs/{{settlement_run_id}}/approve",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-runs",
+        "{{settlement_run_id}}",
+        "approve"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Generate statement",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-runs/{{resource_id}}/generate-statement",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-runs",
+        "{{resource_id}}",
+        "generate-statement"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Settle run",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-runs/{{resource_id}}/settle",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-runs",
+        "{{resource_id}}",
+        "settle"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create settlement dispute",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-disputes",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-disputes"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"settlement_run_id\": \"{{settlement_run_id}}\",\n  \"reason\": \"mismatch\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('settlement_dispute_id', v); console.log('settlement_dispute_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List settlement disputes",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-disputes",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-disputes"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get settlement dispute",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-disputes/{{dispute_id}}",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-disputes",
+        "{{dispute_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Resolve dispute",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_partner}}/v1/settlement-disputes/{{dispute_id}}/resolve",
+       "host": [
+        "{{base_partner}}"
+       ],
+       "path": [
+        "v1",
+        "settlement-disputes",
+        "{{dispute_id}}",
+        "resolve"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"resolution\": \"accepted\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "revenue · Revenue Assurance (:8087)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/health",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create assurance rule",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_revenue}}/v1/assurance-rules",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "assurance-rules"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"name\": \"usage-vs-rating-{{$randomInt}}\",\n  \"description\": \"leakage check\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.rule_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('assurance_rule_id', v); console.log('assurance_rule_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List assurance rules",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/assurance-rules",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "assurance-rules"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Active assurance rules",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/assurance-rules/active",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "assurance-rules",
+        "active"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get assurance rule",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/assurance-rules/{{assurance_rule_id}}",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "assurance-rules",
+        "{{assurance_rule_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Activate assurance rule",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_revenue}}/v1/assurance-rules/{{assurance_rule_id}}/activate",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "assurance-rules",
+        "{{assurance_rule_id}}",
+        "activate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create reconciliation run",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_revenue}}/v1/reconciliation-runs",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "reconciliation-runs"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"scope\": \"usage-rating\",\n  \"period\": \"2026-06\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.run_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('reconciliation_run_id', v); console.log('reconciliation_run_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List reconciliation runs",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/reconciliation-runs",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "reconciliation-runs"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Reconciliation dashboard",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/reconciliation-runs/dashboard",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "reconciliation-runs",
+        "dashboard"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get reconciliation run",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/reconciliation-runs/{{reconciliation_run_id}}",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "reconciliation-runs",
+        "{{reconciliation_run_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Complete reconciliation run",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_revenue}}/v1/reconciliation-runs/{{reconciliation_run_id}}/complete",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "reconciliation-runs",
+        "{{reconciliation_run_id}}",
+        "complete"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List leakage cases",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/leakage-cases",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "leakage-cases"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Leakage dashboard",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/leakage-cases/dashboard",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "leakage-cases",
+        "dashboard"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get leakage case",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_revenue}}/v1/leakage-cases/{{leakage_case_id}}",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "leakage-cases",
+        "{{leakage_case_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Resolve leakage case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_revenue}}/v1/leakage-cases/{{leakage_case_id}}/resolve",
+       "host": [
+        "{{base_revenue}}"
+       ],
+       "path": [
+        "v1",
+        "leakage-cases",
+        "{{leakage_case_id}}",
+        "resolve"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"resolution\": \"recovered\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "tax · Tax & Jurisdiction (:8089)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_tax}}/health",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Determine tax decision",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_tax}}/v1/tax-decisions",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "tax-decisions"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"aggregate_type\": \"Invoice\",\n  \"aggregate_id\": \"{{$guid}}\",\n  \"jurisdiction_code\": \"US-CA\",\n  \"country_code\": \"US\",\n  \"customer_id\": \"{{customer_id}}\",\n  \"amount_minor_units\": 50000,\n  \"currency_code\": \"USD\",\n  \"tax_category\": \"TELECOM\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.tax_decision_id||j.id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('tax_decision_id', v); console.log('tax_decision_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List tax decisions",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_tax}}/v1/tax-decisions",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "tax-decisions"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Tax decisions dashboard",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_tax}}/v1/tax-decisions/dashboard",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "tax-decisions",
+        "dashboard"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get tax decision",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_tax}}/v1/tax-decisions/{{tax_decision_id}}",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "tax-decisions",
+        "{{tax_decision_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create jurisdiction policy",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_tax}}/v1/jurisdiction-policies",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "jurisdiction-policies"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"jurisdiction_code\": \"US-CA\",\n  \"country_code\": \"US\",\n  \"provider_name\": \"INTERNAL\",\n  \"policy_version\": \"v1\",\n  \"currency_code\": \"USD\",\n  \"tax_category_map\": {\n    \"TELECOM\": {\n      \"components\": [\n        {\n          \"name\": \"CA Telecom Tax\",\n          \"rate_bps\": 875\n        }\n      ]\n    },\n    \"DEFAULT\": {\n      \"components\": [\n        {\n          \"name\": \"Default\",\n          \"rate_bps\": 700\n        }\n      ]\n    }\n  }\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.policy_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('policy_id', v); console.log('policy_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List jurisdiction policies",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_tax}}/v1/jurisdiction-policies",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "jurisdiction-policies"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Active jurisdiction policies",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_tax}}/v1/jurisdiction-policies/active?jurisdiction_code=US-CA",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "jurisdiction-policies",
+        "active"
+       ],
+       "query": [
+        {
+         "key": "jurisdiction_code",
+         "value": "US-CA"
+        }
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"jurisdiction_code\": \"US-CA\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get jurisdiction policy",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_tax}}/v1/jurisdiction-policies/{{policy_id}}",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "jurisdiction-policies",
+        "{{policy_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Activate jurisdiction policy",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_tax}}/v1/jurisdiction-policies/{{policy_id}}/activate",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "jurisdiction-policies",
+        "{{policy_id}}",
+        "activate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Supersede jurisdiction policy",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_tax}}/v1/jurisdiction-policies/{{policy_id}}/supersede",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "jurisdiction-policies",
+        "{{policy_id}}",
+        "supersede"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create tax exemption",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_tax}}/v1/tax-exemptions",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "tax-exemptions"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"jurisdiction_code\": \"US-CA\",\n  \"tax_category\": \"TELECOM\",\n  \"certificate_ref\": \"CERT-{{$randomInt}}\",\n  \"exemption_reason\": \"nonprofit\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.exemption_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('exemption_id', v); console.log('exemption_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List tax exemptions",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_tax}}/v1/tax-exemptions",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "tax-exemptions"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get tax exemption",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_tax}}/v1/tax-exemptions/{{exemption_id}}",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "tax-exemptions",
+        "{{exemption_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Revoke tax exemption",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_tax}}/v1/tax-exemptions/{{exemption_id}}/revoke",
+       "host": [
+        "{{base_tax}}"
+       ],
+       "path": [
+        "v1",
+        "tax-exemptions",
+        "{{exemption_id}}",
+        "revoke"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "fraud · Fraud & Risk (:8090)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_fraud}}/health",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Submit risk signal",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_fraud}}/v1/risk-signals",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "risk-signals"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"signal_source\": \"VELOCITY_CHECK\",\n  \"signal_type\": \"VELOCITY\",\n  \"signal_score\": 80,\n  \"raw_signal\": \"demo-signal-payload\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.signal_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('risk_signal_id', v); console.log('risk_signal_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List risk signals",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_fraud}}/v1/risk-signals",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "risk-signals"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create fraud case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"case_type\": \"PAYMENT_FRAUD\",\n  \"description\": \"suspicious activity\",\n  \"risk_score\": 60\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.case_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('fraud_case_id', v); console.log('fraud_case_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List fraud cases",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Fraud dashboard",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases/dashboard",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases",
+        "dashboard"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get fraud case",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases/{{fraud_case_id}}",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases",
+        "{{fraud_case_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get fraud case signals",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases/{{fraud_case_id}}/signals",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases",
+        "{{fraud_case_id}}",
+        "signals"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Investigate fraud case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases/{{fraud_case_id}}/investigate",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases",
+        "{{fraud_case_id}}",
+        "investigate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Update risk score",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases/{{resource_id}}/risk-score",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases",
+        "{{resource_id}}",
+        "risk-score"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"risk_score\": 90\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Escalate fraud case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases/{{fraud_case_id}}/escalate",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases",
+        "{{fraud_case_id}}",
+        "escalate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Resolve fraud case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-cases/{{fraud_case_id}}/resolve",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-cases",
+        "{{fraud_case_id}}",
+        "resolve"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"resolution\": \"confirmed\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create fraud rule",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-rules",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-rules"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"name\": \"high-velocity-{{$randomInt}}\",\n  \"description\": \"block\",\n  \"rule_type\": \"VELOCITY\",\n  \"config_json\": \"{\\\"threshold\\\":5}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.rule_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('fraud_rule_id', v); console.log('fraud_rule_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List fraud rules",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-rules",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-rules"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Active fraud rules",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-rules/active",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-rules",
+        "active"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Activate fraud rule",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_fraud}}/v1/fraud-rules/{{fraud_rule_id}}/activate",
+       "host": [
+        "{{base_fraud}}"
+       ],
+       "path": [
+        "v1",
+        "fraud-rules",
+        "{{fraud_rule_id}}",
+        "activate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "kyc · Customer Lifecycle & KYC (:8091)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_kyc}}/health",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Swagger UI",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_kyc}}/swagger",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "swagger"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Open KYC case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/cases",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "cases"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"verification_level\": \"BASIC\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.case_id||j.kyc_case_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('kyc_case_id', v); console.log('kyc_case_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List KYC cases",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/cases",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "cases"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"limit\": \"20\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get KYC case",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/cases/{{kyc_case_id}}",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "cases",
+        "{{kyc_case_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Transition KYC case",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/cases/{{kyc_case_id}}",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "cases",
+        "{{kyc_case_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"SUBMIT\",\n  \"provider_name\": \"Onfido\",\n  \"provider_ref\": \"ond_{{$randomInt}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get case by customer",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/customers/{{customer_id}}/case",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "customers",
+        "{{customer_id}}",
+        "case"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Upload document",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/documents",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "documents"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"case_id\": \"{{kyc_case_id}}\",\n  \"customer_id\": \"{{customer_id}}\",\n  \"document_type\": \"PASSPORT\",\n  \"storage_ref\": \"s3://kyc/passport.jpg\",\n  \"mime_type\": \"image/jpeg\",\n  \"file_size_bytes\": 12345\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.document_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('kyc_doc_id', v); console.log('kyc_doc_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Get document",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/documents/{{kyc_doc_id}}",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "documents",
+        "{{kyc_doc_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Verify/reject document",
+     "request": {
+      "method": "PATCH",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/documents/{{kyc_doc_id}}",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "documents",
+        "{{kyc_doc_id}}"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"action\": \"VERIFY\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List case documents",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/cases/{{kyc_case_id}}/documents",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "cases",
+        "{{kyc_case_id}}",
+        "documents"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List lifecycle events",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_kyc}}/v1/kyc/customers/{{customer_id}}/lifecycle",
+       "host": [
+        "{{base_kyc}}"
+       ],
+       "path": [
+        "v1",
+        "kyc",
+        "customers",
+        "{{customer_id}}",
+        "lifecycle"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"limit\": \"20\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "billing · Billing & Invoice (:8092)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_billing}}/health",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Swagger UI",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_billing}}/swagger",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "swagger"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Open bill cycle",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/bill-cycles",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "bill-cycles"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"account_id\": \"{{account_id}}\",\n  \"customer_id\": \"{{customer_id}}\",\n  \"cycle_type\": \"MONTHLY\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.bill_cycle_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('bill_cycle_id', v); console.log('bill_cycle_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List bill cycles",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/bill-cycles",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "bill-cycles"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"account_id\": \"{{account_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get bill cycle",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_billing}}/v1/bill-cycles/{{bill_cycle_id}}",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "bill-cycles",
+        "{{bill_cycle_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Close bill cycle",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/bill-cycles/{{bill_cycle_id}}/close",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "bill-cycles",
+        "{{bill_cycle_id}}",
+        "close"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create invoice (draft)",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"account_id\": \"{{account_id}}\",\n  \"customer_id\": \"{{customer_id}}\",\n  \"currency_code\": \"USD\",\n  \"jurisdiction_code\": \"US-CA\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.invoice_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('invoice_id', v); console.log('invoice_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List invoices",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"account_id\": \"{{account_id}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get invoice",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices/{{invoice_id}}",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices",
+        "{{invoice_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Add line item",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices/{{invoice_id}}/line-items",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices",
+        "{{invoice_id}}",
+        "line-items"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"line_description\": \"Unlimited 5G Plan\",\n  \"unit_amount_minor_units\": 40000,\n  \"tax_amount_minor_units\": 3500\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Issue invoice",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices/{{invoice_id}}/issue",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices",
+        "{{invoice_id}}",
+        "issue"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Cancel invoice",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices/{{invoice_id}}/cancel",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices",
+        "{{invoice_id}}",
+        "cancel"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"reason\": \"postman\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create credit note",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices/{{invoice_id}}/credit-notes",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices",
+        "{{invoice_id}}",
+        "credit-notes"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"reason_code\": \"GOODWILL\",\n  \"amount_minor_units\": 1000,\n  \"tax_minor_units\": 100\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List credit notes",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices/{{invoice_id}}/credit-notes",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices",
+        "{{invoice_id}}",
+        "credit-notes"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create debit note",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices/{{invoice_id}}/debit-notes",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices",
+        "{{invoice_id}}",
+        "debit-notes"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"reason_code\": \"UNDERBILL\",\n  \"amount_minor_units\": 500\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List debit notes",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_billing}}/v1/invoices/{{invoice_id}}/debit-notes",
+       "host": [
+        "{{base_billing}}"
+       ],
+       "path": [
+        "v1",
+        "invoices",
+        "{{invoice_id}}",
+        "debit-notes"
+       ]
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "evidence · Evidence Ledger (:8093)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_evidence}}/health",
+       "host": [
+        "{{base_evidence}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{evidence_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Dev token",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_evidence}}/v1/dev/token",
+       "host": [
+        "{{base_evidence}}"
+       ],
+       "path": [
+        "v1",
+        "dev",
+        "token"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j=pm.response.json();",
+         "if(j.token){pm.collectionVariables.set('evidence_token',j.token);console.log('evidence_token saved');}"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Append evidence",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_evidence}}/v1/evidence",
+       "host": [
+        "{{base_evidence}}"
+       ],
+       "path": [
+        "v1",
+        "evidence"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"aggregate_type\": \"Invoice\",\n  \"aggregate_id\": \"{{invoice_id}}\",\n  \"producer_service\": \"billing\",\n  \"event_type\": \"billing.invoice.issued.v1\",\n  \"jurisdiction_code\": \"US-CA\",\n  \"payload\": {\n    \"total_minor_units\": 43500\n  }\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{evidence_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.evidence_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('evidence_id', v); console.log('evidence_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List evidence",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_evidence}}/v1/evidence?aggregate_type=Invoice&aggregate_id={{invoice_id}}",
+       "host": [
+        "{{base_evidence}}"
+       ],
+       "path": [
+        "v1",
+        "evidence"
+       ],
+       "query": [
+        {
+         "key": "aggregate_type",
+         "value": "Invoice"
+        },
+        {
+         "key": "aggregate_id",
+         "value": "{{invoice_id}}"
+        }
+       ]
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{evidence_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get evidence",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_evidence}}/v1/evidence/{{evidence_id}}",
+       "host": [
+        "{{base_evidence}}"
+       ],
+       "path": [
+        "v1",
+        "evidence",
+        "{{evidence_id}}"
+       ]
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{evidence_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Verify evidence record",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_evidence}}/v1/evidence/{{evidence_id}}/verify",
+       "host": [
+        "{{base_evidence}}"
+       ],
+       "path": [
+        "v1",
+        "evidence",
+        "{{evidence_id}}",
+        "verify"
+       ]
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{evidence_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Verify range",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_evidence}}/v1/evidence/verify-range?from=1&to=100",
+       "host": [
+        "{{base_evidence}}"
+       ],
+       "path": [
+        "v1",
+        "evidence",
+        "verify-range"
+       ],
+       "query": [
+        {
+         "key": "from",
+         "value": "1"
+        },
+        {
+         "key": "to",
+         "value": "100"
+        }
+       ]
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{evidence_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "usage · Usage Ingestion & Mediation (:8094)",
+   "item": [
+    {
+     "name": "Ingest usage (CDR)",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/ingest",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "ingest"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"source_type\": \"CDR_DATA\",\n  \"external_id\": \"cdr-{{$randomInt}}\",\n  \"subscriber_id\": \"{{customer_id}}\",\n  \"usage_units\": 1024,\n  \"usage_unit\": \"MB\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List rated usage",
+     "request": {
+      "method": "GET",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/rated?is_billable=true",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "rated"
+       ],
+       "query": [
+        {
+         "key": "is_billable",
+         "value": "true"
+        }
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"is_billable\": \"true\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get rated usage",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/rated/{{resource_id}}",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "rated",
+        "{{resource_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Rate normalised usage",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/normalised/{{resource_id}}/rate",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "normalised",
+        "{{resource_id}}",
+        "rate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"currency_code\": \"USD\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List suspense",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/suspense",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "suspense"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get suspense record",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/suspense/{{resource_id}}",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "suspense",
+        "{{resource_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Recycle suspense",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/suspense/{{resource_id}}/recycle",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "suspense",
+        "{{resource_id}}",
+        "recycle"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Review suspense",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/suspense/{{resource_id}}/review",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "suspense",
+        "{{resource_id}}",
+        "review"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Write-off suspense",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_usage}}/v1/usage/suspense/{{resource_id}}/write-off",
+       "host": [
+        "{{base_usage}}"
+       ],
+       "path": [
+        "v1",
+        "usage",
+        "suspense",
+        "{{resource_id}}",
+        "write-off"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "dunning · Dunning, Collections & Disputes (:8095)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_dunning}}/health",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create dunning case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/dunning-cases",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "dunning-cases"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"account_id\": \"{{account_id}}\",\n  \"invoice_id\": \"{{invoice_id}}\",\n  \"overdue_amount_minor_units\": 55000,\n  \"currency_code\": \"USD\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.dunning_case_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('dunning_case_id', v); console.log('dunning_case_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List dunning cases",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_dunning}}/v1/dunning-cases",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "dunning-cases"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get dunning case",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_dunning}}/v1/dunning-cases/{{dunning_case_id}}",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "dunning-cases",
+        "{{dunning_case_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Send warning",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/dunning-cases/{{resource_id}}/warning",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "dunning-cases",
+        "{{resource_id}}",
+        "warning"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Final notice",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/dunning-cases/{{resource_id}}/final-notice",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "dunning-cases",
+        "{{resource_id}}",
+        "final-notice"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Retry payment",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/dunning-cases/{{payment_intent_id}}/retry-payment",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "dunning-cases",
+        "{{payment_intent_id}}",
+        "retry-payment"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Resolve dunning case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/dunning-cases/{{dunning_case_id}}/resolve",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "dunning-cases",
+        "{{dunning_case_id}}",
+        "resolve"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Write-off dunning case",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/dunning-cases/{{dunning_case_id}}/write-off",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "dunning-cases",
+        "{{dunning_case_id}}",
+        "write-off"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"reason\": \"uncollectable\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create dispute",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/disputes",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "disputes"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"invoice_id\": \"{{invoice_id}}\",\n  \"dispute_reason\": \"INCORRECT_AMOUNT\",\n  \"description\": \"billing error\",\n  \"disputed_amount_minor_units\": 55000\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.dispute_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('dispute_id', v); console.log('dispute_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List disputes",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_dunning}}/v1/disputes",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "disputes"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get dispute",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_dunning}}/v1/disputes/{{dispute_id}}",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "disputes",
+        "{{dispute_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Add dispute evidence",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/disputes/{{dispute_id}}/evidence",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "disputes",
+        "{{dispute_id}}",
+        "evidence"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"evidence_type\": \"DOCUMENT\",\n  \"description\": \"screenshot\",\n  \"file_ref\": \"s3://disputes/shot.png\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Investigate dispute",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/disputes/{{dispute_id}}/investigate",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "disputes",
+        "{{dispute_id}}",
+        "investigate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Resolve dispute in favour",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_dunning}}/v1/disputes/{{dispute_id}}/resolve-in-favour",
+       "host": [
+        "{{base_dunning}}"
+       ],
+       "path": [
+        "v1",
+        "disputes",
+        "{{dispute_id}}",
+        "resolve-in-favour"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "payments · Payments (:8096)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_payments}}/health",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Swagger UI",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_payments}}/swagger",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "swagger"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Create payment intent",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"customer_id\": \"{{customer_id}}\",\n  \"account_id\": \"{{account_id}}\",\n  \"amount_minor_units\": 43500,\n  \"currency_code\": \"USD\",\n  \"payment_rail\": \"CARD\",\n  \"provider_name\": \"stripe\",\n  \"payment_method_token\": \"tok_demo\",\n  \"idempotency_key\": \"{{$guid}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.payment_intent_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('payment_intent_id', v); console.log('payment_intent_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List payment intents",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Payments dashboard",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/dashboard",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "dashboard"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get payment intent",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/{{payment_intent_id}}",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "{{payment_intent_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Authorise",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/{{resource_id}}/authorise",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "{{resource_id}}",
+        "authorise"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Capture",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/{{resource_id}}/capture",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "{{resource_id}}",
+        "capture"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"amount_minor_units\": 43500,\n  \"idempotency_key\": \"{{$guid}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Void",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/{{resource_id}}/void",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "{{resource_id}}",
+        "void"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Refund",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/{{resource_id}}/refunds",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "{{resource_id}}",
+        "refunds"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"refund_amount_minor_units\": 1000,\n  \"currency_code\": \"USD\",\n  \"reason\": \"partial\",\n  \"idempotency_key\": \"{{$guid}}\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List refunds",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/{{resource_id}}/refunds",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "{{resource_id}}",
+        "refunds"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List settlements",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/{{resource_id}}/settlements",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "{{resource_id}}",
+        "settlements"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "List events",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_payments}}/v1/payment-intents/{{resource_id}}/events",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "payment-intents",
+        "{{resource_id}}",
+        "events"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Webhook (provider)",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_payments}}/v1/webhooks/stripe",
+       "host": [
+        "{{base_payments}}"
+       ],
+       "path": [
+        "v1",
+        "webhooks",
+        "stripe"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"type\": \"payment_intent.succeeded\",\n  \"data\": {}\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "integration · Integration Ecosystem (:8097)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_integration}}/health",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Swagger UI",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_integration}}/swagger",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "swagger"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Register connector",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_integration}}/v1/connectors",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "connectors"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"connector_name\": \"Avalara Tax\",\n  \"connector_type\": \"TAX_PROVIDER\",\n  \"provider_name\": \"avalara.com\",\n  \"auth_type\": \"API_KEY\",\n  \"vault_credential_path\": \"secret/integration/avalara\",\n  \"brand_id\": \"{{brand_id}}\",\n  \"data_residency_region\": \"us-east-1\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.connector_id||j.id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('connector_id', v); console.log('connector_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List connectors",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_integration}}/v1/connectors",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "connectors"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get connector",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_integration}}/v1/connectors/{{connector_id}}",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "connectors",
+        "{{connector_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Activate connector",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_integration}}/v1/connectors/{{connector_id}}/activate",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "connectors",
+        "{{connector_id}}",
+        "activate"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Suspend connector",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_integration}}/v1/connectors/{{connector_id}}/suspend",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "connectors",
+        "{{connector_id}}",
+        "suspend"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"reason\": \"postman\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Retire connector",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_integration}}/v1/connectors/{{connector_id}}/retire",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "connectors",
+        "{{connector_id}}",
+        "retire"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Enqueue DLQ",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_integration}}/v1/dlq",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "dlq"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"connector_id\": \"{{connector_id}}\",\n  \"event_type\": \"WebhookFailed\",\n  \"payload_json\": \"{}\",\n  \"failure_reason\": \"timeout\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.dlq_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('dlq_id', v); console.log('dlq_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List DLQ",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_integration}}/v1/dlq",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "dlq"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get DLQ record",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_integration}}/v1/dlq/{{dlq_id}}",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "dlq",
+        "{{dlq_id}}"
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Reprocess DLQ",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_integration}}/v1/dlq/{{dlq_id}}/reprocess",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "dlq",
+        "{{dlq_id}}",
+        "reprocess"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Write-off DLQ",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_integration}}/v1/dlq/{{dlq_id}}/write-off",
+       "host": [
+        "{{base_integration}}"
+       ],
+       "path": [
+        "v1",
+        "dlq",
+        "{{dlq_id}}",
+        "write-off"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      }
+     },
+     "response": []
+    }
+   ]
+  },
+  {
+   "name": "reporting · Reporting & Regulatory (:8098)",
+   "item": [
+    {
+     "name": "Health",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_reporting}}/health",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "health"
+       ]
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{reporting_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Dev token",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_reporting}}/v1/dev/token",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "v1",
+        "dev",
+        "token"
+       ]
+      },
+      "auth": {
+       "type": "noauth"
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j=pm.response.json();",
+         "if(j.token){pm.collectionVariables.set('reporting_token',j.token);console.log('reporting_token saved');}"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "Create export",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_reporting}}/v1/exports",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "v1",
+        "exports"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"export_type\": \"TELECOM_REG_REPORT\",\n  \"jurisdiction_code\": \"US-CA\",\n  \"report_period\": \"2026-06\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{reporting_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": [],
+     "event": [
+      {
+       "listen": "test",
+       "script": {
+        "type": "text/javascript",
+        "exec": [
+         "let j={}; try{ j=pm.response.json(); }catch(e){}",
+         "const v = j.id||j.export_id || (j.data&&j.data.id) || j.id;",
+         "if(v){ pm.collectionVariables.set('export_id', v); console.log('export_id =',v); }",
+         "pm.test('2xx', () => pm.response.code>=200 && pm.response.code<300);"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "name": "List exports",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_reporting}}/v1/exports",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "v1",
+        "exports"
+       ]
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{reporting_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Get export",
+     "request": {
+      "method": "GET",
+      "header": [],
+      "url": {
+       "raw": "{{base_reporting}}/v1/exports/{{export_id}}",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "v1",
+        "exports",
+        "{{export_id}}"
+       ]
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{reporting_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Mark export ready",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_reporting}}/v1/exports/{{export_id}}/ready",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "v1",
+        "exports",
+        "{{export_id}}",
+        "ready"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{reporting_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Submit export",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_reporting}}/v1/exports/{{export_id}}/submit",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "v1",
+        "exports",
+        "{{export_id}}",
+        "submit"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{reporting_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Acknowledge export",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_reporting}}/v1/exports/{{export_id}}/acknowledge",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "v1",
+        "exports",
+        "{{export_id}}",
+        "acknowledge"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{reporting_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    },
+    {
+     "name": "Fail export",
+     "request": {
+      "method": "POST",
+      "header": [
+       {
+        "key": "Content-Type",
+        "value": "application/json"
+       }
+      ],
+      "url": {
+       "raw": "{{base_reporting}}/v1/exports/{{export_id}}/fail",
+       "host": [
+        "{{base_reporting}}"
+       ],
+       "path": [
+        "v1",
+        "exports",
+        "{{export_id}}",
+        "fail"
+       ]
+      },
+      "body": {
+       "mode": "raw",
+       "raw": "{\n  \"reason\": \"schema\"\n}",
+       "options": {
+        "raw": {
+         "language": "json"
+        }
+       }
+      },
+      "auth": {
+       "type": "bearer",
+       "bearer": [
+        {
+         "key": "token",
+         "value": "{{reporting_token}}",
+         "type": "string"
+        }
+       ]
+      }
+     },
+     "response": []
+    }
+   ]
+  }
+ ]
+}

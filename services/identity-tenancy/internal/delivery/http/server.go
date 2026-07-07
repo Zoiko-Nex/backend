@@ -95,6 +95,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// 3. User operations
 	mux.Handle("POST /v1/users", authTenantChain(http.HandlerFunc(handler.OnboardUser), "tenant:user:create"))
 	mux.Handle("GET /v1/users", authTenantChain(http.HandlerFunc(handler.ListUsers), "tenant:user:read"))
+	mux.Handle("POST /v1/users/invite", authTenantChain(http.HandlerFunc(handler.CreateInvite), "tenant:user:create"))
+	// Invite acceptance is public — the token is the credential (no session yet).
+	mux.Handle("POST /v1/invites/accept", standardChain(http.HandlerFunc(handler.AcceptInvite)))
 
 	// 4. Session management
 	mux.Handle("GET /v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))

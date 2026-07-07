@@ -21,11 +21,13 @@ import (
 	grpcDelivery "zoikonex/identity-tenancy/internal/delivery/grpc"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/identity-tenancy/internal/delivery/http"
+	"zoikonex/identity-tenancy/internal/mailer"
 	pgstore "zoikonex/identity-tenancy/internal/repository/postgres"
 	redisRepo "zoikonex/identity-tenancy/internal/repository/redis"
 	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
+	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
@@ -123,6 +125,7 @@ func main() {
 	policyPG := pgstore.NewAccessPolicyRepository(pool)
 	policyRepo := pgstore.NewAccessPolicyCacheDecorator(policyPG, redisClient) // L1+L2 cache
 	groupRepo := pgstore.NewGroupRepository(pool)
+	inviteRepo := pgstore.NewInviteRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	tenantUsecase := tenantUC.NewTenantUsecase(tenantRepo, outboxRepo, txManager)
@@ -131,9 +134,22 @@ func main() {
 	saUsecase := identityUC.NewServiceAccountUsecase(saRepo, outboxRepo, txManager)
 	authzUsecase := authzUC.NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, outboxRepo, txManager)
 	auditUsecase := auditUC.NewAuditUsecase(auditRepo, outboxRepo)
+	inviteUsecase := inviteUC.NewInviteUsecase(inviteRepo, outboxRepo, txManager)
 
 	sessionRepo := redisRepo.NewSessionRepository(redisClient)
 	sessionUsecase := identityUC.NewSessionUsecase(sessionRepo, outboxRepo, txManager)
+
+	// ─── Mailer ──────────────────────────────────────────────────────────────
+	// Falls back to a log-only mailer when SMTP_HOST is unset (see internal/mailer).
+	mailerSvc := mailer.New(mailer.Config{
+		Host:        cfg.SMTPHost,
+		Port:        cfg.SMTPPort,
+		Username:    cfg.SMTPUsername,
+		Password:    cfg.SMTPPassword,
+		FromAddress: cfg.SMTPFromAddress,
+		FromName:    cfg.SMTPFromName,
+		UseTLS:      cfg.SMTPUseTLS,
+	}, logger)
 
 	// ─── Bootstrap Super-Admin ───────────────────────────────────────────────
 	// Opt-in per environment (BOOTSTRAP_SUPERADMIN_ENABLED). Fails closed:
@@ -176,7 +192,12 @@ func main() {
 		userRepo,
 		saRepo,
 		sessionRepo,
+		inviteUsecase,
+		mailerSvc,
 		cfg.BootstrapPlatformDomainSuffix,
+		cfg.AppBaseURL,
+		cfg.InviteTTL,
+		cfg.SMTPFromName,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
