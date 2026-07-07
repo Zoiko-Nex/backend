@@ -128,6 +128,31 @@ func NewRiskSignal(id, tenantID, caseID, source, signalType string, score int, r
 	return rs, nil
 }
 
+// NewAIRiskSignal creates an AI-sourced RiskSignal with its model metadata
+// attached before validation runs, satisfying the AI guardrail check in
+// Validate (an AI_MODEL-sourced signal must never validate without metadata
+// already present — see ScoreAndIngest in the usecase layer for the caller).
+func NewAIRiskSignal(id, tenantID, caseID, signalType string, score int, rawSignal, modelID, modelVersion string, modelConfidence float64, modelExplanation string) (*RiskSignal, error) {
+	rs := &RiskSignal{
+		ID:                  id,
+		FraudCaseID:         caseID,
+		TenantID:            tenantID,
+		SignalSource:        SourceAIModel,
+		SignalType:          signalType,
+		SignalScore:         score,
+		RawSignal:           rawSignal,
+		DetectedAt:          time.Now().UTC(),
+		DataResidencyRegion: "us-east-1",
+	}
+	rs.WithAIMetadata(modelID, modelVersion, modelConfidence, modelExplanation)
+
+	if err := rs.Validate(); err != nil {
+		return nil, err
+	}
+
+	return rs, nil
+}
+
 // WithAIMetadata attaches AI model metadata to the signal.
 func (rs *RiskSignal) WithAIMetadata(modelID, modelVersion string, confidence float64, explanation string) {
 	rs.ModelID = modelID

@@ -61,8 +61,12 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 	}
 
 	scoreResp, err := u.scorer.Score(ctx, scoreReq)
-	if err != nil {
-		// Fallback to NoOpScorer logic if external AI fails (fail-open/safe per ADR)
+	aiScoringFailed := err != nil
+	if aiScoringFailed {
+		// Fallback to NoOpScorer logic if external AI fails (fail-open/safe per ADR).
+		// This is NOT an AI-sourced score, so it must not claim SourceAIModel —
+		// doing so would either fail the AI guardrail (zero confidence) or,
+		// if allowed through, misrepresent a manual fallback as a model decision.
 		scoreResp = &risksignal.AIScoreResponse{
 			Score:       0,
 			Confidence:  0.0,
@@ -80,11 +84,17 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 		// (In a real system, this would be more complex event-to-case mapping)
 		caseID := "" // Placeholder
 
-		signal, err := risksignal.NewRiskSignal("", tenantID, caseID, risksignal.SourceAIModel, eventType, scoreResp.Score, rawPayload)
+		var signal *risksignal.RiskSignal
+		var err error
+		if aiScoringFailed {
+			signal, err = risksignal.NewRiskSignal("", tenantID, caseID, risksignal.SourceManual, eventType, scoreResp.Score, rawPayload)
+		} else {
+			signal, err = risksignal.NewAIRiskSignal("", tenantID, caseID, eventType, scoreResp.Score, rawPayload,
+				scoreResp.ModelID, scoreResp.ModelVersion, scoreResp.Confidence, scoreResp.Explanation)
+		}
 		if err != nil {
 			return err
 		}
-		signal.WithAIMetadata(scoreResp.ModelID, scoreResp.ModelVersion, scoreResp.Confidence, scoreResp.Explanation)
 
 		if err := u.signalRepo.Create(ctx, signal); err != nil {
 			return err
@@ -157,18 +167,19 @@ func (u *riskSignalUsecase) IngestSignal(ctx context.Context, tenantID, caseID, 
 	var created *risksignal.RiskSignal
 
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		signal, err := risksignal.NewRiskSignal("", tenantID, caseID, source, signalType, score, rawSignal)
+		var signal *risksignal.RiskSignal
+		var err error
+		if source == risksignal.SourceAIModel {
+			// AI-sourced signals must carry their model metadata before
+			// validation runs (the AI guardrail check), so they cannot go
+			// through NewRiskSignal, which validates immediately on construction.
+			signal, err = risksignal.NewAIRiskSignal("", tenantID, caseID, signalType, score, rawSignal,
+				modelID, modelVersion, modelConfidence, modelExplanation)
+		} else {
+			signal, err = risksignal.NewRiskSignal("", tenantID, caseID, source, signalType, score, rawSignal)
+		}
 		if err != nil {
 			return err
-		}
-
-		// Attach AI metadata if this is an AI-sourced signal
-		if source == risksignal.SourceAIModel {
-			signal.WithAIMetadata(modelID, modelVersion, modelConfidence, modelExplanation)
-			// Re-validate after adding AI metadata
-			if err := signal.Validate(); err != nil {
-				return err
-			}
 		}
 
 		if err := u.signalRepo.Create(ctx, signal); err != nil {
