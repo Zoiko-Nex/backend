@@ -89,18 +89,53 @@ a **reversal row** referencing the original. Never expect an in-place edit.
 
 ## 6. State machines (why you get 409/422)
 
-- **Settlement run:** `DRAFT → CALCULATED → UNDER_REVIEW → APPROVED → SETTLED`,
-  with a `DISPUTED` branch. Actions: `calculate`, `submit-for-review`, `approve`,
-  `settle`, `dispute`.
+- **Settlement run:** actions are `close`, `generate-statement`, `approve`,
+  `initiate-payment`, `settle`, `dispute`, `adjustment-pending` (7 lifecycle
+  actions — see §7 for the full endpoint matrix).
 - **Dispute:** `OPEN → UNDER_INVESTIGATION → RESOLVED / REJECTED / ESCALATED`.
   Actions: `investigate`, `resolve`, `reject`, `escalate`.
 
 ## 7. Endpoint matrix
 
-See [`seed/SEED.md`](seed/SEED.md) §4 for the full list and bodies. Summary:
-cost-lines (record/get/list/reverse + sum-by-partner/type), settlement-runs
-(create/get/list/dashboard + 5 lifecycle actions + disputes), settlement-disputes
-(open/get/list/dashboard + 4 lifecycle actions).
+All routes require `Authorization: Bearer <token>` except `GET /health`. Tenant
+and brand come from the JWT — **no `X-Tenant-Id` header** on any route. For
+seeded example bodies see [`seed/SEED.md`](seed/SEED.md) §4.
+
+| Method & Path | Bearer? | Body | Success |
+|---|:---:|---|---|
+| `GET /health` | – | – | 200 |
+| `POST /v1/partner-cost-lines` | ✅ | `{partner_id, partner_name, rated_charge_id, settlement_type, cost_amount_minor_units, revenue_amount_minor_units?, share_percentage?, currency_code, rounding_policy_id?, settlement_period, fx_rate_id?, fx_rate_source?, fx_rate_timestamp?, policy_version_id?, created_by}` | 201 cost line |
+| `GET /v1/partner-cost-lines` | ✅ | query `partner_id?,settlement_type?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
+| `GET /v1/partner-cost-lines/sum-by-partner` | ✅ | query `partner_id` (**required**), `currency_code?` | 200 `{partner_id, total_cost_minor_units, currency_code}` |
+| `GET /v1/partner-cost-lines/sum-by-type` | ✅ | query `currency_code?` | 200 `{sums_by_type, currency_code}` |
+| `GET /v1/partner-cost-lines/{id}` | ✅ | – | 200 cost line |
+| `POST /v1/partner-cost-lines/{id}/reverse` | ✅ | `{reason, updated_by}` | 201 reversal cost line |
+| `POST /v1/settlement-runs` | ✅ | `{partner_id, partner_name, currency_code, period_start, period_end, created_by}` | 201 settlement run |
+| `GET /v1/settlement-runs` | ✅ | query `partner_id?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
+| `GET /v1/settlement-runs/dashboard` | ✅ | – | 200 `{status_counts}` |
+| `GET /v1/settlement-runs/{id}` | ✅ | – | 200 settlement run |
+| `POST /v1/settlement-runs/{id}/close` | ✅ | `{total_cost_minor_units, total_revenue_minor_units, net_settlement_minor_units, cost_line_count, fx_rate_id?, fx_rate_source?, fx_rate_snapshot?, updated_by}` | 200 `{status:"CLOSED"}` |
+| `POST /v1/settlement-runs/{id}/generate-statement` | ✅ | `{statement_ref, updated_by}` | 200 `{status:"STATEMENT_GENERATED"}` |
+| `POST /v1/settlement-runs/{id}/approve` | ✅ | `{approved_by, updated_by}` | 200 `{status:"APPROVED"}` |
+| `POST /v1/settlement-runs/{id}/initiate-payment` | ✅ | `{updated_by}` | 200 `{status:"PAYMENT_INITIATED"}` |
+| `POST /v1/settlement-runs/{id}/settle` | ✅ | `{updated_by}` | 200 `{status:"SETTLED"}` |
+| `POST /v1/settlement-runs/{id}/dispute` | ✅ | `{reason, updated_by}` | 200 `{status:"DISPUTED"}` |
+| `POST /v1/settlement-runs/{id}/adjustment-pending` | ✅ | `{updated_by}` | 200 `{status:"ADJUSTMENT_PENDING"}` |
+| `GET /v1/settlement-runs/{id}/disputes` | ✅ | query `page_size?` | 200 `{data:[…]}` |
+| `POST /v1/settlement-disputes` | ✅ | `{run_id, partner_id, reason, created_by}` | 201 dispute |
+| `GET /v1/settlement-disputes` | ✅ | query `status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
+| `GET /v1/settlement-disputes/dashboard` | ✅ | – | 200 `{status_counts}` |
+| `GET /v1/settlement-disputes/{id}` | ✅ | – | 200 dispute |
+| `POST /v1/settlement-disputes/{id}/investigate` | ✅ | `{assigned_to, updated_by}` | 200 `{status:"UNDER_INVESTIGATION"}` |
+| `POST /v1/settlement-disputes/{id}/resolve` | ✅ | `{resolution_notes, adjustment_amount_minor_units?, currency_code?, updated_by}` | 200 `{status:"RESOLVED"}` |
+| `POST /v1/settlement-disputes/{id}/reject` | ✅ | `{resolution_notes, updated_by}` | 200 `{status:"REJECTED"}` |
+| `POST /v1/settlement-disputes/{id}/escalate` | ✅ | `{updated_by}` | 200 `{status:"ESCALATED"}` |
+
+**27 routes total**: 1 health + 6 cost-line + 12 settlement-run (including
+**7 lifecycle actions**: `close`, `generate-statement`, `approve`,
+`initiate-payment`, `settle`, `dispute`, `adjustment-pending`) + 8
+settlement-dispute (including 4 lifecycle actions: `investigate`, `resolve`,
+`reject`, `escalate`).
 
 ## 8. Gotchas
 
