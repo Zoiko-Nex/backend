@@ -83,10 +83,31 @@ Branch on `code`, show `message`, log `correlation_id`, retry only when `retryab
 
 ## 6. Endpoint matrix
 
-See [`seed/SEED.md`](seed/SEED.md) §4 for the full table, bodies and enum values.
-Summary: products (POST/GET-list/GET/PATCH), offers (POST/GET/PATCH +
-`/v1/products/{id}/offers`), price-rules (POST/GET/PATCH +
-`/v1/products/{id}/price-rules`).
+All routes below (except `/health`) require `Authorization: Bearer <JWT>` with
+scope `catalog`; tenant/brand come from the token — never a header. For seeded
+example payloads see [`seed/SEED.md`](seed/SEED.md) §4.
+
+| Method & Path | Bearer? | Scope | Body | Success |
+|---|:---:|---|---|---|
+| `GET /health` | – | – | – | 200 |
+| `POST /v1/products` | ✅ | `catalog` | `{product_name, product_type, charging_model?, charge_structure?, currency_code, tax_category?, country_code?, jurisdiction_code?, catalog_version_id?, policy_version_id?}` | 201 `{id, status, created_at, updated_at, product_name, product_type, charging_model, charge_structure, currency_code, tax_category, effective_from}` |
+| `GET /v1/products` | ✅ | `catalog` | query `brand_id?, status?, limit?, offset?` | 200 `{products:[…ProductResponse], count}` |
+| `GET /v1/products/{id}` | ✅ | `catalog` | – | 200 ProductResponse / 404 |
+| `PATCH /v1/products/{id}` | ✅ | `catalog` | `{action: SUBMIT_FOR_REVIEW\|ACTIVATE\|SUSPEND\|RETIRE, reason?}` | 200 `{product_id, action, updated_at}` / 422 on illegal transition |
+| `POST /v1/offers` | ✅ | `catalog` | `{product_id, offer_name, description?, eligibility_rules?, discount_rules?, contract_rules?, validity_days?, country_code?, jurisdiction_code?, catalog_version_id?, policy_version_id?}` | 201 `{id, status, created_at, updated_at, product_id, offer_name, description, eligibility_rules, discount_rules, contract_rules, validity_days, effective_from}` |
+| `GET /v1/offers/{id}` | ✅ | `catalog` | – | 200 OfferResponse / 404 |
+| `PATCH /v1/offers/{id}` | ✅ | `catalog` | `{action: ACTIVATE\|EXPIRE\|RETIRE, reason?}` | 200 `{offer_id, action, updated_at}` / 422 on illegal transition |
+| `GET /v1/products/{id}/offers` | ✅ | `catalog` | query `limit?, offset?` | 200 `{offers:[…OfferResponse], count}` |
+| `POST /v1/price-rules` | ✅ | `catalog` | `{product_id, offer_id?, country_code?, jurisdiction_code?, amount_minor_units, currency_code, rounding_policy_id?, charge_structure?, billing_period?, catalog_version_id?, policy_version_id?}` | 201 `{id, status:"ACTIVE", created_at, updated_at, product_id, offer_id, amount_minor_units, currency_code, charge_structure, billing_period, effective_from}` |
+| `GET /v1/price-rules/{id}` | ✅ | `catalog` | – | 200 PriceRuleResponse / 404 |
+| `PATCH /v1/price-rules/{id}` | ✅ | `catalog` | `{amount_minor_units, currency_code, rounding_policy_id?}` | 200 `{price_rule_id, updated_at}` / 422 if immutable / on illegal edit |
+| `GET /v1/products/{id}/price-rules` | ✅ | `catalog` | – | 200 `{price_rules:[…PriceRuleResponse], count}` |
+
+> `catalog_version_id` is accepted on every product/offer/price-rule create body
+> and echoed back downstream so rating always resolves the version active at
+> event time; `effective_from` marks when that version's terms took effect.
+> `amount_minor_units` is always an integer (never a decimal) per the platform
+> money standard.
 
 ### State machines (why you get 422)
 - **Product:** `DRAFT → REVIEW → ACTIVE → SUSPENDED → RETIRED`. `SUBMIT_FOR_REVIEW`
