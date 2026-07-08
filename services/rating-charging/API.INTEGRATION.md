@@ -38,13 +38,29 @@ DSN).
 
 Authenticated routes require a RS256 JWT Issued by identity-tenancy.
 - **Header**: `Authorization: Bearer <JWT>`
-- **Idempotency**: `Idempotency-Key` is mandatory for OCS mutations to prevent double-charging.
+- **Idempotency**: `idempotency_key` is a **required body field** on `POST /v1/prepaid/reserve` (the domain layer rejects the reservation with `ErrMissingIdempotencyKey` if it's empty) — see the Gotchas section below for what "idempotent" actually covers on this service.
 - **Tenant Isolation**: `tenant_id` is extracted from the JWT. **No `X-Tenant-Id` header required.**
 
 ### Required Scopes:
 - `scope_rating_admin`: Balance account management.
 - `scope_rating_ocs`: Real-time reservation/debit cycle.
 - `scope_rating_internal`: CDR rating for mediation service.
+
+### Dev token (local dev only)
+
+In dev, obtain a token directly from this service instead of running identity-tenancy:
+
+```bash
+curl -s http://localhost:8085/v1/dev/token | jq .
+```
+
+Returns `200 {"token":"<jwt>","expires_in":3600}`, self-signed with `role_tenant_admin`
+for tenant `10000000-0000-0000-0000-000000000001`. It is gated by `ALLOW_DEV_JWT=true`
+on the verifier (`internal/delivery/http/jwt.go`) — if the service is booted with a real
+`IDENTITY_JWKS_URL` and `ALLOW_DEV_JWT` unset/false, the route returns `403 DEV_TOKEN_UNAVAILABLE`
+rather than minting a token. **Never set `ALLOW_DEV_JWT=true` outside local dev** — it lets
+anyone with network access to the service mint a valid admin-scoped JWT with no credential
+check.
 
 ## 3. Error Handling
 
@@ -63,10 +79,85 @@ All errors follow the ZoikoNex standard envelope (ZN-ADR-004):
 
 | Method | Path | Scope | Notes |
 |---|---|---|---|
+| `GET` | `/health` | None | Liveness check |
+| `GET` | `/v1/dev/token` | None | **Dev only.** Mints a self-signed admin JWT for local testing; `403 DEV_TOKEN_UNAVAILABLE` when `ALLOW_DEV_JWT` is not `true`. See "Dev token" above. |
 | `POST` | `/v1/balance-accounts` | `rating_admin` | Create OCS account for subscriber |
-| `POST` | `/v1/prepaid/reserve` | `rating_ocs` | Ccr-Initial. Locks funds. |
-| `POST` | `/v1/prepaid/debit` | `rating_ocs` | Ccr-Terminate. Captures funds. |
-| `POST` | `/v1/postpaid/rate` | `rating_internal` | Rate a CDR from mediation |
+| `POST` | `/v1/prepaid/reserve` | `rating_ocs` | Ccr-Initial equivalent. Idempotent on `idempotency_key`; locks (`ReservedMinorUnits`) funds, then auto-authorises in the same call (see §5 "Why"). |
+| `POST` | `/v1/prepaid/debit` | `rating_ocs` | Ccr-Terminate equivalent. Captures funds up to the reserved amount; fails if the reservation has expired or was already debited. |
+| `POST` | `/v1/postpaid/rate` | `rating_internal` | Rate a CDR from mediation; appends an immutable rated charge and accumulates it into the open bill-cycle total. |
+
+## 5. Why Prepaid Reserves/Debits in Real Time but Postpaid Accumulates
+
+This split is the platform's P0-2 charging rule, and the code enforces it as two
+separate aggregates rather than one generic "charge" path.
+
+**Prepaid (`OCSReservation`, `internal/domain/rating/rating.go`)** — a subscriber
+has no bill cycle to fall back on, so funds must be provably held before usage is
+allowed to proceed. `ReservePrepaid` runs in one DB transaction that: checks the
+idempotency key, checks `AvailableMinorUnits()` (`balance - already-reserved`) is
+enough, locks the amount into `ReservedMinorUnits` on the balance account, and
+writes a `REQUESTED → RESERVED` reservation. In this deployment the same call also
+immediately transitions `RESERVED → AUTHORISED` (see the "Auto-authorise" comment
+in `usecase.go`) — there's no separate network authorisation callback wired yet, so
+reserve and authorise happen together instead of across two Gy/Ro exchanges. Every
+transition writes an outbox event and only becomes final once `DebitPrepaid`
+records the actually-consumed amount and moves the reservation to its terminal
+`DEBITED` state.
+
+**Postpaid (`RatedCharge`, same file)** — there is no per-session hold because the
+subscriber is billed at the end of a cycle. `RatePostpaidUsage` never touches a
+balance; it appends a Class A, immutable `RatedCharge` row for the CDR and adds its
+amount into the open `bill_cycle_accumulations` total for that account/cycle
+(creating the accumulation row if this is the first charge of the cycle). Nothing
+here can be "insufficient" the way a prepaid reserve can — mediation feeds usage
+in, and it accumulates until the bill run closes the cycle.
+
+## 6. Gotchas
+
+- **Reservations expire in 10 minutes, hard-coded.** `ReservePrepaid` sets
+  `ExpiresAt = now + 10m` (`usecase.go`, not configurable via env). If `DebitPrepaid`
+  is called after that window, it fails with `OCS reservation has expired — debit
+  cannot be applied` even if nothing has swept it yet — the expiry check happens
+  inline in `OCSReservation.Debit`, independent of the background sweeper.
+- **A background sweeper reclaims expired holds, but only for `RESERVED` reservations.**
+  `ExpireStaleReservations` runs on the same cadence as `OUTBOX_POLL_INTERVAL` and
+  releases the hold back to `BalanceMinorUnits`/`ReservedMinorUnits`, moving the
+  reservation to `TIMED_OUT`. A reservation that reached `AUTHORISED` before expiring
+  is deliberately **not** auto-released — it's treated as an anomaly that should
+  surface via monitoring rather than be silently unwound. In practice, since reserve
+  auto-authorises in the same call, every reservation is already `AUTHORISED` by the
+  time it's returned to the caller, so an un-debited reservation will sit past its
+  10-minute expiry without the sweeper reclaiming it until that's changed.
+- **Insufficient balance is a normal rejection, not a 500.** `AvailableMinorUnits()`
+  (`balance - reserved`) is checked before locking funds; if it's short, reserve
+  fails outright with no partial reservation and no outbox event.
+- **`idempotency_key` is a request body field on `/v1/prepaid/reserve`, not the
+  `Idempotency-Key` header.** A duplicate reserve call with the same key returns
+  the existing reservation unchanged (true idempotent replay, no new hold, no new
+  event). `/v1/prepaid/debit` has **no idempotency key at all** — calling debit
+  twice for the same `reservation_id` relies on the aggregate's state machine
+  (`AUTHORISED → DEBITED` is a one-way transition), so the second call fails with
+  `DEBIT_FAILED` / an invalid-transition error rather than returning the original
+  success response.
+- **Debit can never exceed what was reserved.** `DebitPrepaid` rejects any amount
+  greater than `ReservedMinorUnits` for that reservation as a data-integrity fault
+  rather than silently clamping it — a partial debit (less than reserved) is fine
+  and releases the unused remainder back to the balance.
+- **`evidence_id` is mandatory on debit and on postpaid rating**, not optional —
+  both `OCSReservation.Debit` and `AppendRatedCharge` reject an empty
+  `evidence_id` before any outbox write (ZN-ADR-012).
+
+## 7. Smoke Test
+
+`scripts/smoke_test.sh` exercises health, dev-token minting and balance-account
+creation end to end:
+
+```bash
+./scripts/smoke_test.sh http://localhost:8085
+```
+
+Note it currently posts to `/dev/token` (no `/v1` prefix) while the live route is
+`GET /v1/dev/token` — fix the script's path before relying on its token step.
 
 ## 5. Integration Code Examples
 
