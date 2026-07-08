@@ -87,9 +87,30 @@ Tenant is bound to the token. **No `X-Tenant-ID` header.**
 
 ## 6. Endpoint matrix
 
-See [`seed/SEED.md`](seed/SEED.md) §4 for full bodies and enums. Summary: orders
-(POST/GET/PATCH + items + by-account/by-customer lists), provisioning
-(POST/GET/PATCH), SIMs (POST/GET/PATCH + by-customer list).
+All routes below require `Authorization: Bearer <token>` plus the `order` scope
+and a tenant-bound token (`tenant`/`idempotent` middleware chains); mutating
+routes additionally require a client-supplied `Idempotency-Key` header (P1-4).
+No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
+[`seed/SEED.md`](seed/SEED.md) §4 for full enum values and worked examples.
+
+| Method & Path | Bearer? | Idempotency-Key? | Body | Success |
+|---|:---:|:---:|---|---|
+| `POST /v1/orders` | ✅ | ✅ | `{customer_id, account_id, subscriber_id, order_type, catalog_version_id, policy_version_id, jurisdiction_code, country_code, currency_code, trace_id}` | 201 order |
+| `GET /v1/orders/{id}` | ✅ | – | – | 200 order / 404 |
+| `PATCH /v1/orders/{id}` | ✅ | ✅ | `{action: VALIDATE\|CONFIRM\|START_PROVISIONING\|ACTIVATE\|COMPLETE\|FAIL\|CANCEL, reason?}` | 200 `{id, status, updated_at}` / 422 |
+| `POST /v1/orders/{id}/items` | ✅ | ✅ | `{product_id, offer_id, catalog_version_id, quantity, amount_minor_units, currency_code, trace_id}` | 201 order item |
+| `GET /v1/orders/{id}/items` | ✅ | – | – | 200 `{items:[…]}` |
+| `GET /v1/accounts/{id}/orders` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
+| `GET /v1/customers/{id}/orders` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
+| `POST /v1/provisioning` | ✅ | ✅ | `{order_id, customer_id, account_id, subscriber_id, product_id, network_identity, service_type, jurisdiction_code, trace_id}` | 201 provisioning record |
+| `GET /v1/provisioning/{id}` | ✅ | – | – | 200 provisioning record / 404 |
+| `PATCH /v1/provisioning/{id}` | ✅ | ✅ | `{action: START\|ACTIVATE\|SUSPEND\|REACTIVATE\|DEACTIVATE\|FAIL, provider_ref?, network_identity?, reason?}` | 200 `{id, status, updated_at, network_identity, provider_ref}` / 422 |
+| `POST /v1/sims` | ✅ | ✅ | `{iccid, eid, imsi, msisdn, sim_type, jurisdiction_code, trace_id}` | 201 SIM |
+| `GET /v1/sims/{id}` | ✅ | – | – | 200 SIM / 404 |
+| `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}` | 200 `{id, status, updated_at, msisdn}` / 422 |
+| `GET /v1/customers/{id}/sims` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
+
+> `GET /health` is unauthenticated and not counted above (14 business routes total).
 
 ## 7. Saga / orchestration
 
