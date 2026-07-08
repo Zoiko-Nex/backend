@@ -89,10 +89,15 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/sessions/refresh", standardChain(http.HandlerFunc(handler.RefreshToken)))
 
 	// 2. Tenant administration
-	mux.Handle("POST /v1/tenants", authChain(http.HandlerFunc(handler.ProvisionTenant), "platform:admin"))
-	mux.Handle("GET /v1/tenants", authChain(http.HandlerFunc(handler.ListTenants), "platform:admin"))
-	mux.Handle("PATCH /v1/tenants/{id}", authChain(http.HandlerFunc(handler.UpdateTenant), "platform:admin"))
-	mux.Handle("POST /v1/tenants/{id}/admin-user", authChain(http.HandlerFunc(handler.CreateTenantAdmin), "platform:admin"))
+	// Split into read/write so a platform-level role can be granted view-only
+	// access (e.g. support staff who can see tenants and audit history but
+	// cannot onboard/suspend/archive them or create tenant admins). A role
+	// holding role_platform_admin (full wildcard) still bypasses both checks
+	// via RequireScope's admin shortcut.
+	mux.Handle("POST /v1/tenants", authChain(http.HandlerFunc(handler.ProvisionTenant), "platform:admin:write"))
+	mux.Handle("GET /v1/tenants", authChain(http.HandlerFunc(handler.ListTenants), "platform:admin:read"))
+	mux.Handle("PATCH /v1/tenants/{id}", authChain(http.HandlerFunc(handler.UpdateTenant), "platform:admin:write"))
+	mux.Handle("POST /v1/tenants/{id}/admin-user", authChain(http.HandlerFunc(handler.CreateTenantAdmin), "platform:admin:write"))
 	mux.Handle("GET /v1/tenants/resolve", standardChain(http.HandlerFunc(handler.ResolveTenant)))
 
 	// 3. User operations
@@ -122,6 +127,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/groups/{id}/members", authChain(http.HandlerFunc(handler.ManageGroupMembership), "tenant:group:write"))
 	mux.Handle("GET /v1/groups/{id}/members", authChain(http.HandlerFunc(handler.ListGroupMembers), "tenant:group:read"))
 	mux.Handle("DELETE /v1/groups/{id}/members/{userId}", authTenantChain(http.HandlerFunc(handler.RemoveGroupMemberHandler), "tenant:group:write"))
+
+	// 5a. Audit trail — tenant-scoped like the routes above; a platform admin
+	// views a specific tenant's history via X-Tenant-ID the same way as any
+	// other platform-console route (see RequireTenantMatchOrPlatformAdmin).
+	mux.Handle("GET /v1/audit-trails", authTenantChain(http.HandlerFunc(handler.ListAuditTrails), "tenant:audit:read"))
 
 	// 6. Federated OIDC/OAuth2 specifications
 	mux.Handle("GET /.well-known/openid-configuration", standardChain(http.HandlerFunc(handler.OIDCConfig)))

@@ -117,7 +117,10 @@ non-admin users, expect `403` on routes whose scope they lack:
 
 | Route | Required scope |
 |---|---|
-| `POST /v1/tenants` | `platform:admin` |
+| `POST /v1/tenants` | `platform:admin:write` |
+| `GET /v1/tenants` | `platform:admin:read` |
+| `PATCH /v1/tenants/{id}` | `platform:admin:write` |
+| `POST /v1/tenants/{id}/admin-user` | `platform:admin:write` |
 | `POST /v1/users` | `tenant:user:create` |
 | `POST /v1/users/invite` | `tenant:user:create` |
 | `GET /v1/users` | `tenant:user:read` |
@@ -137,6 +140,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/groups/{id}/members` | `tenant:group:write` |
 | `GET /v1/groups/{id}/members` | `tenant:group:read` |
 | `DELETE /v1/groups/{id}/members/{userId}` | `tenant:group:write` |
+| `GET /v1/audit-trails` | `tenant:audit:read` |
 
 ---
 
@@ -149,6 +153,10 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/sessions/refresh` | – | – | `{refresh_token}` | 200 tokens |
 | `GET /v1/sessions` | ✅ | – | – | 200 `{sessions:[…]}` |
 | `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |
+| `GET /v1/tenants` | ✅ | – | – | 200 `{tenants:[…]}` — platform-wide, not tenant-scoped |
+| `PATCH /v1/tenants/{id}` | ✅ | – | `{action: ACTIVATE\|SUSPEND\|REACTIVATE\|ARCHIVE, reason?}` | 200 |
+| `POST /v1/tenants/{id}/admin-user` | ✅ | – | `{email, full_name, password, brand_id}` | 201 `{user_id, email, tenant_id, status}` |
+| `GET /v1/tenants/resolve?domain=` | – | – | – | 200 `{tenant_id, name, status}` — public, used to resolve a tenant slug before login |
 | `POST /v1/users` | ✅ | ✅ | `{email, full_name, brand_id}` | 201 |
 | `POST /v1/users/invite` | ✅ | ✅ | `{email, full_name, brand_id?}` | 201 `{invite_id, status, expires_at}` |
 | `POST /v1/invites/accept` | – | – | `{token, password, full_name?}` | 201 `{user_id, status}` |
@@ -168,6 +176,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/groups/{id}/members` | ✅ | – | `{user_id}` | 200 / 404 — rejects ServiceAccount ids, see §8 |
 | `GET /v1/groups/{id}/members` | ✅ | – | – | 200 `{group_id, user_ids:[…]}` |
 | `DELETE /v1/groups/{id}/members/{userId}` | ✅ | – | – | 200 `{group_id, user_id, status}` |
+| `GET /v1/audit-trails?actor_id=&event_type=&start_time=&end_time=&limit=&cursor=` | ✅ | ✅ | – | 200 `{audit_trails:[…], next_cursor}` — 409 `AUDIT_CHAIN_TAMPERED` if the hash chain fails verification, see §8 |
 | `GET /.well-known/openid-configuration` | – | – | – | 200 |
 | `GET /oauth/v1/jwks` | – | – | – | 200 |
 | `GET /oauth/v1/authorize` | – | – | query `redirect_uri,state` | 302 |
@@ -251,6 +260,22 @@ A ready-to-copy template with placeholder values lives at
    accounts get access via a policy bound directly to them
    (`POST /v1/policies` with `subject_type: "ServiceAccount"`), never via
    group membership.
+10. **`X-Tenant-ID` must match your own JWT's tenant — unless you're a platform
+    admin.** Every tenant-scoped route (users, roles, groups, policies,
+    audit-trails) checks that the `X-Tenant-ID` header equals the caller's own
+    `tenant_id` claim. A regular tenant user sending a different tenant's UUID
+    gets `403 UNAUTHORIZED`. The one exception is `role_platform_admin`
+    (the platform console), which may set `X-Tenant-ID` to any tenant to
+    view/manage that tenant's data — `role_tenant_admin` does **not** get this
+    exception, since it is by definition scoped to the admin's own tenant.
+11. **`GET /v1/audit-trails` fails closed on a broken hash chain.** If any
+    row's signature doesn't verify against its true predecessor, the whole
+    request returns `409 AUDIT_CHAIN_TAMPERED` rather than silently serving
+    data that may have been altered. This can only happen from a direct DB
+    edit outside the normal write path; it does not affect writing new audit
+    rows, only reading history. Tampering with the single oldest row in a
+    given page is not detectable this way (no predecessor within that page
+    to check it against) — a real gap, not a bug in this check.
 
 ---
 

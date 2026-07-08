@@ -10,12 +10,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
+	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/domain/session"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
@@ -965,6 +967,74 @@ func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ListAuditTrails exposes the tamper-evident audit hash chain for a tenant.
+// Any authenticated caller with audit:read may view their OWN tenant's
+// history (via authTenantChain's normal X-Tenant-ID handling); a platform
+// admin may view any tenant's history the same way other platform-console
+// routes work. If any row's signature fails to verify against its true
+// predecessor, the request fails closed with 409 rather than silently
+// returning data that may have been tampered with — see
+// internal/usecase/audit/audit.go ListAuditTrails.
+func (h *HTTPHandler) ListAuditTrails(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	q := r.URL.Query()
+	actorID := q.Get("actor_id")
+	eventType := q.Get("event_type")
+	cursor := q.Get("cursor")
+
+	limit := 50
+	if raw := q.Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	var startTime, endTime time.Time
+	if raw := q.Get("start_time"); raw != "" {
+		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+			startTime = parsed
+		}
+	}
+	if raw := q.Get("end_time"); raw != "" {
+		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+			endTime = parsed
+		}
+	}
+
+	logs, nextCursor, err := h.auditUC.ListAuditTrails(r.Context(), tenantID, actorID, eventType, startTime, endTime, limit, cursor)
+	if err != nil {
+		if errors.Is(err, audit.ErrInvalidSignature) {
+			h.respondError(w, http.StatusConflict, "AUDIT_CHAIN_TAMPERED", "Audit hash-chain verification failed - this tenant's audit history may have been tampered with.")
+			return
+		}
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list audit trails: %s", err.Error()))
+		return
+	}
+
+	// row_signature is server-side tamper-evidence (ZN-ADR-018) - already
+	// verified internally by the usecase above, never returned on the wire.
+	out := make([]map[string]any, 0, len(logs))
+	for _, l := range logs {
+		out = append(out, map[string]any{
+			"id":          l.ID,
+			"tenant_id":   l.TenantID,
+			"event_type":  l.EventType,
+			"actor_id":    l.ActorID,
+			"actor_type":  l.ActorType,
+			"client_ip":   l.ClientIP,
+			"user_agent":  l.UserAgent,
+			"payload":     l.PayloadJSON,
+			"timestamp":   l.Timestamp.UTC().Format(time.RFC3339),
+		})
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"audit_trails": out,
+		"next_cursor":  nextCursor,
+	})
+}
+
 // GetMe resolves the caller's own identity, roles and effective permissions.
 // This is what powers permission-aware UI: rather than trusting the coarse
 // role_tenant_admin/role_platform_admin claim alone, the frontend renders
@@ -1426,7 +1496,7 @@ func (h *HTTPHandler) OIDCConfig(w http.ResponseWriter, r *http.Request) {
 		"authorization_endpoint":                "https://identity.zoikonex.com/oauth/v1/authorize",
 		"token_endpoint":                        "https://identity.zoikonex.com/oauth/v1/token",
 		"jwks_uri":                              "https://identity.zoikonex.com/oauth/v1/jwks",
-		"scopes_supported":                      []string{"openid", "profile", "email", "platform:admin", "tenant:user:create", "tenant:auth:write"},
+		"scopes_supported":                      []string{"openid", "profile", "email", "platform:admin:read", "platform:admin:write", "tenant:user:create", "tenant:auth:write"},
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token", "client_credentials"},
 		"subject_types_supported":               []string{"public"},
