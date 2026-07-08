@@ -9,6 +9,7 @@ import (
 
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
+	"zoikonex/identity-tenancy/internal/domain/user"
 	"zoikonex/identity-tenancy/internal/repository/postgres"
 )
 
@@ -60,6 +61,8 @@ type authorizationUsecase struct {
 	permRepo   authorization.PermissionRepository
 	policyRepo authorization.AccessPolicyRepository
 	groupRepo  authorization.GroupRepository
+	userRepo   user.UserRepository
+	saRepo     user.ServiceAccountRepository
 	outboxRepo audit.OutboxRepository
 	txManager  postgres.TxManager
 }
@@ -69,6 +72,8 @@ func NewAuthorizationUsecase(
 	permRepo authorization.PermissionRepository,
 	policyRepo authorization.AccessPolicyRepository,
 	groupRepo authorization.GroupRepository,
+	userRepo user.UserRepository,
+	saRepo user.ServiceAccountRepository,
 	outboxRepo audit.OutboxRepository,
 	txManager postgres.TxManager,
 ) AuthorizationUsecase {
@@ -77,6 +82,8 @@ func NewAuthorizationUsecase(
 		permRepo:   permRepo,
 		policyRepo: policyRepo,
 		groupRepo:  groupRepo,
+		userRepo:   userRepo,
+		saRepo:     saRepo,
 		outboxRepo: outboxRepo,
 		txManager:  txManager,
 	}
@@ -440,6 +447,31 @@ func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, user
 		}
 		if g == nil {
 			return errors.New("group not found")
+		}
+
+		// Groups may only contain human Users (ZN-ADR authorization rule,
+		// authorization.ErrGroupHumanOnly) — a ServiceAccount ID must be
+		// rejected here rather than silently accepted, since group
+		// membership grants the same policy-bound access as any other
+		// subject and machine identities should never inherit human-scoped
+		// group policies.
+		usr, err := u.userRepo.GetByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if usr == nil {
+			sa, saErr := u.saRepo.GetByID(ctx, userID)
+			if saErr != nil {
+				return saErr
+			}
+			if sa != nil {
+				return authorization.ErrGroupHumanOnly
+			}
+			// Neither a known user nor a known service account — fall
+			// through and let groupRepo.AddMember surface the unknown-id
+			// failure as before.
+		} else if err := authorization.NewGroupDomainService().AddUserToGroup(g, usr.Status); err != nil {
+			return err
 		}
 
 		err = u.groupRepo.AddMember(ctx, groupID, userID)

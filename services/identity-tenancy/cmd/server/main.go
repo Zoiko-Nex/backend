@@ -132,7 +132,7 @@ func main() {
 	userUsecase := identityUC.NewUserUsecase(userRepo, outboxRepo, txManager)
 	credUsecase := identityUC.NewCredentialUsecase(credRepo, outboxRepo, txManager)
 	saUsecase := identityUC.NewServiceAccountUsecase(saRepo, outboxRepo, txManager)
-	authzUsecase := authzUC.NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, outboxRepo, txManager)
+	authzUsecase := authzUC.NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, userRepo, saRepo, outboxRepo, txManager)
 	auditUsecase := auditUC.NewAuditUsecase(auditRepo, outboxRepo)
 	inviteUsecase := inviteUC.NewInviteUsecase(inviteRepo, outboxRepo, txManager)
 

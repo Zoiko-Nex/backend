@@ -6,10 +6,16 @@ import (
 	"testing"
 
 	"zoikonex/identity-tenancy/internal/domain/authorization"
+	"zoikonex/identity-tenancy/internal/domain/user"
 )
 
 func newUsecase(roleRepo *fakeRoleRepo, permRepo *fakePermissionRepo, policyRepo *fakeAccessPolicyRepo, groupRepo *fakeGroupRepo, outbox *fakeOutboxRepo) AuthorizationUsecase {
-	return NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, outbox, &fakeTxManager{})
+	// Empty by default: GetByID returns (nil, nil) for any id, which is the
+	// "not a known user or service account" fallthrough — preserves existing
+	// test behavior for every test that doesn't care about the human-only
+	// group-membership check. Tests exercising that check construct the
+	// usecase directly with a populated fakeUserRepo/fakeServiceAccountRepo.
+	return NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, newFakeUserRepo(), newFakeServiceAccountRepo(), outbox, &fakeTxManager{})
 }
 
 var hmacKey = []byte("test-signing-key")
@@ -376,6 +382,61 @@ func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 		}
 		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "GroupMemberRemoved" {
 			t.Errorf("expected GroupMemberRemoved outbox event")
+		}
+	})
+
+	t.Run("rejects adding a ServiceAccount id as a group member", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "admins"}
+		userRepo := newFakeUserRepo() // sa_1 is not a known user
+		saRepo := newFakeServiceAccountRepo()
+		saRepo.accounts["sa_1"] = &user.ServiceAccount{ID: "sa_1", TenantID: "tn_1", Status: user.SAStateActive}
+		outbox := &fakeOutboxRepo{}
+		uc := NewAuthorizationUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, userRepo, saRepo, outbox, &fakeTxManager{})
+
+		err := uc.AddGroupMember(context.Background(), "grp_1", "sa_1")
+		if !errors.Is(err, authorization.ErrGroupHumanOnly) {
+			t.Fatalf("expected ErrGroupHumanOnly, got %v", err)
+		}
+		if len(groupRepo.members["grp_1"]) != 0 {
+			t.Errorf("expected no member persisted, got %v", groupRepo.members["grp_1"])
+		}
+		if len(outbox.messages) != 0 {
+			t.Errorf("expected no outbox event when rejecting a service account")
+		}
+	})
+
+	t.Run("accepts a human user with an active status", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "admins"}
+		userRepo := newFakeUserRepo()
+		userRepo.users["usr_1"] = &user.User{ID: "usr_1", TenantID: "tn_1", Status: user.UserStateActive}
+		outbox := &fakeOutboxRepo{}
+		uc := NewAuthorizationUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, userRepo, newFakeServiceAccountRepo(), outbox, &fakeTxManager{})
+
+		err := uc.AddGroupMember(context.Background(), "grp_1", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(groupRepo.members["grp_1"]) != 1 {
+			t.Errorf("expected member persisted, got %v", groupRepo.members["grp_1"])
+		}
+	})
+
+	t.Run("rejects a terminated human user", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "admins"}
+		userRepo := newFakeUserRepo()
+		userRepo.users["usr_1"] = &user.User{ID: "usr_1", TenantID: "tn_1", Status: user.UserStateTerminated}
+		outbox := &fakeOutboxRepo{}
+		uc := NewAuthorizationUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, userRepo, newFakeServiceAccountRepo(), outbox, &fakeTxManager{})
+
+		err := uc.AddGroupMember(context.Background(), "grp_1", "usr_1")
+		if err == nil {
+			t.Fatalf("expected error for a terminated user")
+		}
+		if len(groupRepo.members["grp_1"]) != 0 {
+			t.Errorf("expected no member persisted for a terminated user")
 		}
 	})
 }

@@ -6,6 +6,7 @@ import (
 
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
+	"zoikonex/identity-tenancy/internal/domain/user"
 )
 
 // fakeRoleRepo is an in-memory stand-in for authorization.RoleRepository.
@@ -271,6 +272,84 @@ func (f *fakeGroupRepo) GetUserGroupIDs(ctx context.Context, userID string) ([]s
 		}
 	}
 	return groupIDs, nil
+}
+
+// fakeUserRepo is a minimal in-memory stand-in for user.UserRepository,
+// covering only what AddGroupMember's human-only check needs.
+type fakeUserRepo struct {
+	users  map[string]*user.User
+	getErr error
+}
+
+func newFakeUserRepo() *fakeUserRepo {
+	return &fakeUserRepo{users: map[string]*user.User{}}
+}
+
+func (f *fakeUserRepo) Create(ctx context.Context, u *user.User) error { return nil }
+func (f *fakeUserRepo) GetByID(ctx context.Context, id string) (*user.User, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	u, ok := f.users[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *u
+	return &cp, nil
+}
+func (f *fakeUserRepo) GetByEmail(ctx context.Context, tenantID, email string) (*user.User, error) {
+	return nil, nil
+}
+func (f *fakeUserRepo) Update(ctx context.Context, u *user.User) error { return nil }
+
+// fakeServiceAccountRepo is a minimal in-memory stand-in for
+// user.ServiceAccountRepository, covering only what AddGroupMember's
+// human-only check needs.
+type fakeServiceAccountRepo struct {
+	accounts map[string]*user.ServiceAccount
+	getErr   error
+}
+
+func newFakeServiceAccountRepo() *fakeServiceAccountRepo {
+	return &fakeServiceAccountRepo{accounts: map[string]*user.ServiceAccount{}}
+}
+
+func (f *fakeServiceAccountRepo) Create(ctx context.Context, sa *user.ServiceAccount) error {
+	return nil
+}
+func (f *fakeServiceAccountRepo) GetByID(ctx context.Context, id string) (*user.ServiceAccount, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	sa, ok := f.accounts[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := *sa
+	return &cp, nil
+}
+func (f *fakeServiceAccountRepo) GetByName(ctx context.Context, tenantID, name string) (*user.ServiceAccount, error) {
+	return nil, nil
+}
+func (f *fakeServiceAccountRepo) Update(ctx context.Context, sa *user.ServiceAccount) error {
+	return nil
+}
+func (f *fakeServiceAccountRepo) IssueKey(ctx context.Context, key *user.APIKey) error { return nil }
+func (f *fakeServiceAccountRepo) GetKeyByHash(ctx context.Context, hash string) (*user.APIKey, error) {
+	return nil, nil
+}
+func (f *fakeServiceAccountRepo) GetKeyByPrefix(ctx context.Context, prefix string) (*user.APIKey, error) {
+	return nil, nil
+}
+func (f *fakeServiceAccountRepo) UpdateKey(ctx context.Context, key *user.APIKey) error { return nil }
+func (f *fakeServiceAccountRepo) RegisterClient(ctx context.Context, client *user.ClientCredential) error {
+	return nil
+}
+func (f *fakeServiceAccountRepo) GetClientByID(ctx context.Context, clientID string) (*user.ClientCredential, error) {
+	return nil, nil
+}
+func (f *fakeServiceAccountRepo) UpdateClient(ctx context.Context, client *user.ClientCredential) error {
+	return nil
 }
 
 // fakeOutboxRepo is an in-memory stand-in for audit.OutboxRepository.
