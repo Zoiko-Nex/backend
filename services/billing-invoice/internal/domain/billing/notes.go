@@ -17,7 +17,12 @@ const (
 var (
 	ErrMissingReasonCode = errors.New("reason_code is required")
 	ErrMissingNoteNumber = errors.New("note number is required")
-	ErrNoteAmountMismatch = errors.New("total = amount + tax must hold for the note")
+	// ErrInvalidNoteAmount guards the note's own fields: amount must be
+	// positive and any tax component must be non-negative.
+	ErrInvalidNoteAmount = errors.New("note amount must be positive and tax must be non-negative")
+	// ErrNoteAmountMismatch guards the note against the invoice it corrects:
+	// a single note cannot exceed the invoice's total (ZN-ADR-011 exact money).
+	ErrNoteAmountMismatch = errors.New("note total cannot exceed the invoice total")
 	// Corrections are only meaningful against an issued invoice (ZN-ADR-012:
 	// monetary fields are immutable post-issuance, so adjustments flow via notes).
 	ErrInvoiceNotIssued = errors.New("invoice must be ISSUED before a credit/debit note can be raised")
@@ -102,7 +107,13 @@ func NewCreditNote(
 	if reasonCode == "" {
 		return nil, nil, ErrMissingReasonCode
 	}
+	if amountMinorUnits <= 0 || taxCreditMinorUnits < 0 {
+		return nil, nil, ErrInvalidNoteAmount
+	}
 	total := amountMinorUnits + taxCreditMinorUnits
+	if total > inv.TotalMinorUnits {
+		return nil, nil, ErrNoteAmountMismatch
+	}
 	now := time.Now().UTC()
 	cn := &CreditNote{
 		CreditNoteID:          id,
@@ -150,7 +161,13 @@ func NewDebitNote(
 	if reasonCode == "" {
 		return nil, nil, ErrMissingReasonCode
 	}
+	if amountMinorUnits <= 0 || taxDebitMinorUnits < 0 {
+		return nil, nil, ErrInvalidNoteAmount
+	}
 	total := amountMinorUnits + taxDebitMinorUnits
+	if total > inv.TotalMinorUnits {
+		return nil, nil, ErrNoteAmountMismatch
+	}
 	now := time.Now().UTC()
 	dn := &DebitNote{
 		DebitNoteID:          id,
