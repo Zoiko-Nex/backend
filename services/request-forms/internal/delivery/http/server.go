@@ -21,9 +21,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux := http.NewServeMux()
 
 	// ─── Request-a-Demo (public — no auth, this is a marketing lead form) ─────
-	mux.HandleFunc("POST /v1/request-formss", handler.SubmitDemoRequest)
-	mux.HandleFunc("GET /v1/request-formss", handler.ListDemoRequests)
-	mux.HandleFunc("GET /v1/request-formss/{id}", handler.GetDemoRequest)
+	mux.HandleFunc("POST /v1/demo-requests", handler.SubmitDemoRequest)
+	mux.HandleFunc("GET /v1/demo-requests", handler.ListDemoRequests)
+	mux.HandleFunc("GET /v1/demo-requests/{id}", handler.GetDemoRequest)
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

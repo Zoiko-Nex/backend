@@ -55,9 +55,9 @@ func main() {
 	}
 
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM marketing.demo_requests`).Scan(&count); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM request_forms.demo_requests`).Scan(&count); err != nil {
 		fmt.Fprintf(os.Stderr, "verification query failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("seed applied: marketing.demo_requests now has %d rows\n", count)
+	fmt.Printf("seed applied: request_forms.demo_requests now has %d rows\n", count)
 }

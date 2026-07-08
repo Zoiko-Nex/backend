@@ -23,7 +23,7 @@ func NewDemoRequestRepository(pool *pgxpool.Pool) domain.Repository {
 func (r *demoRequestRepository) Create(ctx context.Context, d *domain.DemoRequest) error {
 	db := GetQueryer(ctx, r.pool)
 	_, err := db.Exec(ctx, `
-		INSERT INTO marketing.demo_requests (
+		INSERT INTO request_forms.demo_requests (
 			demo_request_id, full_name, work_email, organization, job_title,
 			country, operator_type, project_requirements, source_page,
 			correlation_id, mail_status, mail_error, mailed_at,
@@ -45,7 +45,7 @@ func (r *demoRequestRepository) Create(ctx context.Context, d *domain.DemoReques
 func (r *demoRequestRepository) UpdateMailStatus(ctx context.Context, d *domain.DemoRequest) error {
 	db := GetQueryer(ctx, r.pool)
 	tag, err := db.Exec(ctx, `
-		UPDATE marketing.demo_requests SET
+		UPDATE request_forms.demo_requests SET
 			mail_status = $1,
 			mail_error  = NULLIF($2,''),
 			mailed_at   = $3,
@@ -107,7 +107,7 @@ const selectColumns = `
 		COALESCE(project_requirements,''), COALESCE(source_page,''),
 		COALESCE(correlation_id,''), mail_status, COALESCE(mail_error,''),
 		mailed_at, created_at, updated_at
-	FROM marketing.demo_requests`
+	FROM request_forms.demo_requests`
 
 // scanner works for both pgx.Row and pgx.Rows via the common Scan interface.
 type scanner interface {

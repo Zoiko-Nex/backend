@@ -14,4 +14,4 @@ go run ./seed
 POSTGRES_DSN="postgresql://postgres:...@localhost:5432/zoikonex?sslmode=disable" go run ./seed
 ```
 
-The runner prints the resulting row count in `marketing.demo_requests`.
+The runner prints the resulting row count in `request_forms.demo_requests`.

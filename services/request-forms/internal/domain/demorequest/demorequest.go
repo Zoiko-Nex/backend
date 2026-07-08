@@ -7,7 +7,7 @@ import (
 )
 
 // Mail delivery states for a demo request. These map directly to the
-// marketing.demo_requests.mail_status CHECK constraint.
+// request_forms.demo_requests.mail_status CHECK constraint.
 const (
 	// MailStatusPending — the submission is saved but the admin notification
 	// has not been attempted yet.

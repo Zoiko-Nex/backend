@@ -8,7 +8,7 @@ echo "→ health"
 curl -fsS "$BASE/health" && echo
 
 echo "→ submit"
-curl -fsS -X POST "$BASE/v1/request-formss" \
+curl -fsS -X POST "$BASE/v1/demo-requests" \
   -H "Content-Type: application/json" \
   -d '{
     "full_name": "Jordan Mensah",
@@ -21,4 +21,4 @@ curl -fsS -X POST "$BASE/v1/request-formss" \
   }' && echo
 
 echo "→ list NOT_SENT"
-curl -fsS "$BASE/v1/request-formss?mail_status=NOT_SENT&limit=10" && echo
+curl -fsS "$BASE/v1/demo-requests?mail_status=NOT_SENT&limit=10" && echo

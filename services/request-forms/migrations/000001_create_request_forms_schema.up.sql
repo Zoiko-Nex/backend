@@ -1,9 +1,9 @@
 -- Demo Request (Request-a-Demo) — Primary Schema
 -- Service: request-forms | Public marketing lead capture
 
-CREATE SCHEMA IF NOT EXISTS marketing;
+CREATE SCHEMA IF NOT EXISTS request_forms;
 
-CREATE TABLE IF NOT EXISTS marketing.demo_requests (
+CREATE TABLE IF NOT EXISTS request_forms.demo_requests (
     demo_request_id      UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
     full_name            VARCHAR(255) NOT NULL,
     work_email           VARCHAR(320) NOT NULL,
@@ -32,15 +32,15 @@ CREATE TABLE IF NOT EXISTS marketing.demo_requests (
     updated_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
-COMMENT ON TABLE marketing.demo_requests IS
+COMMENT ON TABLE request_forms.demo_requests IS
     'owner:request-forms | class:C | public marketing lead capture';
 
-COMMENT ON COLUMN marketing.demo_requests.mail_status IS
+COMMENT ON COLUMN request_forms.demo_requests.mail_status IS
     'PENDING | SENT | NOT_SENT — whether the admin@zoikonex.com notification was delivered.';
-COMMENT ON COLUMN marketing.demo_requests.mail_error IS
+COMMENT ON COLUMN request_forms.demo_requests.mail_error IS
     'When mail_status = NOT_SENT, the reason the admin notification could not be delivered.';
 
 CREATE INDEX IF NOT EXISTS idx_demo_requests_created
-    ON marketing.demo_requests (created_at DESC);
+    ON request_forms.demo_requests (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_demo_requests_mail_status
-    ON marketing.demo_requests (mail_status, created_at DESC);
+    ON request_forms.demo_requests (mail_status, created_at DESC);

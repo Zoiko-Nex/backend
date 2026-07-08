@@ -7,7 +7,7 @@ This service owns the **marketing lead capture** for the public `request-a-demo`
 page. It is intentionally **public and unauthenticated** — there is no JWT and no
 tenant context. On every submission it:
 
-1. Persists the submission to `marketing.demo_requests` (data is saved first).
+1. Persists the submission to `request_forms.demo_requests` (data is saved first).
 2. Sends an admin notification e-mail to `ADMIN_EMAIL` (default `admin@zoikonex.com`).
 3. Records the outcome on the row: `mail_status = SENT`, or `mail_status = NOT_SENT`
    with `mail_error` explaining why the notification could not be delivered.
@@ -21,7 +21,7 @@ A mail failure never fails the submission — the lead is always kept.
 | | Value |
 |---|---|
 | REST base URL (dev) | `http://localhost:8099` |
-| REST base URL (prod) | `https://demo.api.zoikonex.com` |
+| REST base URL (prod) | `https://forms.api.zoikonex.com` |
 | Protocol | JSON over HTTP/1.1 |
 
 ---
@@ -43,12 +43,12 @@ No `Authorization`, `X-Tenant-ID`, or `Idempotency-Key` headers are used.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/v1/request-formss` | Submit a demo request. Saves data + notifies admin. |
-| `GET`  | `/v1/request-formss?mail_status=&limit=` | List submissions (internal/ops). |
-| `GET`  | `/v1/request-formss/{id}` | Fetch a single submission. |
+| `POST` | `/v1/demo-requests` | Submit a demo request. Saves data + notifies admin. |
+| `GET`  | `/v1/demo-requests?mail_status=&limit=` | List submissions (internal/ops). |
+| `GET`  | `/v1/demo-requests/{id}` | Fetch a single submission. |
 | `GET`  | `/health` | Liveness/readiness probe. |
 
-### POST /v1/request-formss — request body
+### POST /v1/demo-requests — request body
 
 ```json
 {
@@ -67,7 +67,7 @@ Required: `full_name`, `work_email`, `organization`, `country`, `operator_type`.
 `operator_type` must be one of: `tier-1-mno`, `tier-2-mno`, `mvne`, `mvna`,
 `mvno`, `enterprise-iot`, `strategic-partner`, `other`.
 
-### POST /v1/request-formss — response (201)
+### POST /v1/demo-requests — response (201)
 
 ```json
 {

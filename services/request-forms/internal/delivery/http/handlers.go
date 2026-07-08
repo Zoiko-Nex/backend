@@ -68,7 +68,7 @@ func (h *HTTPHandler) Health(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]string{"status": "ok", "service": "request-forms"})
 }
 
-// SubmitDemoRequest — POST /v1/request-formss
+// SubmitDemoRequest — POST /v1/demo-requests
 //
 // The submission is always persisted. mail_status in the response tells the
 // caller whether the admin notification was delivered; on failure mail_error
@@ -116,7 +116,7 @@ func (h *HTTPHandler) SubmitDemoRequest(w http.ResponseWriter, r *http.Request) 
 	respond(w, http.StatusCreated, toResponse(result))
 }
 
-// ListDemoRequests — GET /v1/request-formss?mail_status=NOT_SENT&limit=50
+// ListDemoRequests — GET /v1/demo-requests?mail_status=NOT_SENT&limit=50
 func (h *HTTPHandler) ListDemoRequests(w http.ResponseWriter, r *http.Request) {
 	mailStatus := r.URL.Query().Get("mail_status")
 	limit := 50
@@ -143,7 +143,7 @@ func (h *HTTPHandler) ListDemoRequests(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]any{"demo_requests": out})
 }
 
-// GetDemoRequest — GET /v1/request-formss/{id}
+// GetDemoRequest — GET /v1/demo-requests/{id}
 func (h *HTTPHandler) GetDemoRequest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {

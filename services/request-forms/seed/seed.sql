@@ -2,7 +2,7 @@
 -- Two illustrative demo requests showing both mail outcomes.
 BEGIN;
 
-INSERT INTO marketing.demo_requests
+INSERT INTO request_forms.demo_requests
     (full_name, work_email, organization, job_title, country, operator_type,
      project_requirements, source_page, mail_status, mailed_at)
 VALUES
@@ -12,7 +12,7 @@ VALUES
      'SENT', NOW())
 ON CONFLICT DO NOTHING;
 
-INSERT INTO marketing.demo_requests
+INSERT INTO request_forms.demo_requests
     (full_name, work_email, organization, job_title, country, operator_type,
      project_requirements, source_page, mail_status, mail_error)
 VALUES
