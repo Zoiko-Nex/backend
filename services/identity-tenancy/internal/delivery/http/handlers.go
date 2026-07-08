@@ -54,6 +54,10 @@ type HTTPHandler struct {
 	inviteTTL time.Duration
 	// orgName is the display name used in outbound email (SMTP "from" name).
 	orgName string
+	// policyHMACKey signs and verifies AccessPolicy records (ZN-ADR policy
+	// integrity). Must be the same key used everywhere else a policy is
+	// signed (bootstrap, gRPC admin service) or signatures won't verify.
+	policyHMACKey string
 }
 
 func NewHTTPHandler(
@@ -76,6 +80,7 @@ func NewHTTPHandler(
 	appBaseURL string,
 	inviteTTL time.Duration,
 	orgName string,
+	policyHMACKey string,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:               logger,
@@ -97,6 +102,7 @@ func NewHTTPHandler(
 		appBaseURL:           appBaseURL,
 		inviteTTL:            inviteTTL,
 		orgName:              orgName,
+		policyHMACKey:        policyHMACKey,
 	}
 }
 
@@ -601,7 +607,7 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 	}
 
 	wildcardRules := []authorization.PolicyRule{{Effect: "allow", ActionPattern: "*", ResourcePattern: "*"}}
-	hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+	hmacKey := []byte(h.policyHMACKey)
 	policyID := newUUID()
 	if err := h.authzUC.CreatePolicy(r.Context(), policyID, tenantID, "Tenant-Admin-"+req.Email, "User", userID, wildcardRules, hmacKey); err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to grant tenant-admin access: %s", err.Error()))
@@ -736,7 +742,7 @@ func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(req.Rules) > 0 {
-		hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+		hmacKey := []byte(h.policyHMACKey)
 		if err := h.authzUC.CreatePolicy(r.Context(), newUUID(), tenantID, "User-Access-"+req.Email, "User", userID, req.Rules, hmacKey); err != nil {
 			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("User created but granting access failed: %s", err.Error()))
 			return
@@ -1101,7 +1107,7 @@ func (h *HTTPHandler) SetRolePermissions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+	hmacKey := []byte(h.policyHMACKey)
 	if err := h.authzUC.SetRolePermissions(r.Context(), tenantID, roleID, roleID, req.Rules, hmacKey); err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to set role permissions: %s", err.Error()))
 		return
@@ -1190,24 +1196,65 @@ func (h *HTTPHandler) MapPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A wildcard allow rule (action="*", resource="*") grants full access to
+	// whatever it's bound to — equivalent to platform/tenant admin. Only a
+	// caller who already holds that level of access may grant it to someone
+	// else; otherwise any subject with plain "tenant:policy:write" could
+	// escalate themselves (or anyone) to full admin. Bootstrap and the
+	// create-tenant-admin flow bind wildcard policies directly via the
+	// usecase, not through this endpoint, so they are unaffected.
+	if containsWildcardAllow(req.Rules) {
+		claims := GetClaims(r.Context())
+		if claims == nil || !hasAdminRole(claims.Roles) {
+			h.respondError(w, http.StatusForbidden, "UNAUTHORIZED", "Wildcard resource policies can only be granted by a platform or tenant admin.")
+			return
+		}
+	}
+
 	// policy id column is UUID — generate a real one.
 	policyID := newUUID()
 	policyName := "Policy-" + req.SubjectID
 
 	// Call Usecase
-	hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+	hmacKey := []byte(h.policyHMACKey)
 	err := h.authzUC.CreatePolicy(r.Context(), policyID, tenantID, policyName, req.SubjectType, req.SubjectID, req.Rules, hmacKey)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to create dynamic policy: %s", err.Error()))
 		return
 	}
 
+	// Per ZN-ADR-018, the policy signature is server-side tamper-evidence —
+	// verified internally via AccessPolicy.Verify, never returned on the
+	// public wire (see TestIdentityDenylist). The previous hardcoded
+	// placeholder signature violated that rule; the fix is to drop the field,
+	// not to return a real one.
 	h.respondJSON(w, http.StatusCreated, map[string]any{
 		"policy_id":  policyID,
 		"subject_id": req.SubjectID,
 		"status":     "Active",
-		"signature":  "hmac_signature_verification_hash_value_12345",
 	})
+}
+
+// containsWildcardAllow reports whether any rule grants unrestricted access
+// (effect=allow, action_pattern="*", resource_pattern="*").
+func containsWildcardAllow(rules []authorization.PolicyRule) bool {
+	for _, rule := range rules {
+		if strings.ToLower(rule.Effect) == "allow" && rule.ActionPattern == "*" && rule.ResourcePattern == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAdminRole mirrors the admin-bypass check in RequireScope (middleware.go)
+// so the two stay consistent about what counts as "already an admin".
+func hasAdminRole(roles []string) bool {
+	for _, role := range roles {
+		if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
+			return true
+		}
+	}
+	return false
 }
 
 type addGroupMemberRequest struct {

@@ -198,6 +198,7 @@ func main() {
 		cfg.AppBaseURL,
 		cfg.InviteTTL,
 		cfg.SMTPFromName,
+		cfg.PolicyHMACKey,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
