@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Minimal smoke test for the demo-request service.
+# Minimal smoke test for the request-forms service.
 # Usage: BASE=http://localhost:8099 ./scripts/smoke.sh
 set -euo pipefail
 BASE="${BASE:-http://localhost:8099}"
@@ -8,7 +8,7 @@ echo "→ health"
 curl -fsS "$BASE/health" && echo
 
 echo "→ submit"
-curl -fsS -X POST "$BASE/v1/demo-requests" \
+curl -fsS -X POST "$BASE/v1/request-formss" \
   -H "Content-Type: application/json" \
   -d '{
     "full_name": "Jordan Mensah",
@@ -21,4 +21,4 @@ curl -fsS -X POST "$BASE/v1/demo-requests" \
   }' && echo
 
 echo "→ list NOT_SENT"
-curl -fsS "$BASE/v1/demo-requests?mail_status=NOT_SENT&limit=10" && echo
+curl -fsS "$BASE/v1/request-formss?mail_status=NOT_SENT&limit=10" && echo

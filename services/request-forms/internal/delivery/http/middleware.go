@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"zoikonex/demo-request/internal/repository/postgres"
+	"zoikonex/request-forms/internal/repository/postgres"
 )
 
 func newUUID() string {

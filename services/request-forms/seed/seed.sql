@@ -1,4 +1,4 @@
--- demo-request — seed data
+-- request-forms — seed data
 -- Two illustrative demo requests showing both mail outcomes.
 BEGIN;
 

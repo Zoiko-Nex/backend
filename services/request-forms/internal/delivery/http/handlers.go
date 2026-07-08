@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strconv"
 
-	domain "zoikonex/demo-request/internal/domain/demorequest"
-	"zoikonex/demo-request/internal/repository/postgres"
-	uc "zoikonex/demo-request/internal/usecase/demorequest"
+	domain "zoikonex/request-forms/internal/domain/demorequest"
+	"zoikonex/request-forms/internal/repository/postgres"
+	uc "zoikonex/request-forms/internal/usecase/demorequest"
 )
 
 // HTTPHandler holds the usecase dependency for the HTTP delivery layer.
@@ -65,10 +65,10 @@ func toResponse(d *domain.DemoRequest) demoRequestResponse {
 // Health — GET /health (also served by the shared health handler; this is a
 // simple fallback for readiness checks).
 func (h *HTTPHandler) Health(w http.ResponseWriter, r *http.Request) {
-	respond(w, http.StatusOK, map[string]string{"status": "ok", "service": "demo-request"})
+	respond(w, http.StatusOK, map[string]string{"status": "ok", "service": "request-forms"})
 }
 
-// SubmitDemoRequest — POST /v1/demo-requests
+// SubmitDemoRequest — POST /v1/request-formss
 //
 // The submission is always persisted. mail_status in the response tells the
 // caller whether the admin notification was delivered; on failure mail_error
@@ -116,7 +116,7 @@ func (h *HTTPHandler) SubmitDemoRequest(w http.ResponseWriter, r *http.Request) 
 	respond(w, http.StatusCreated, toResponse(result))
 }
 
-// ListDemoRequests — GET /v1/demo-requests?mail_status=NOT_SENT&limit=50
+// ListDemoRequests — GET /v1/request-formss?mail_status=NOT_SENT&limit=50
 func (h *HTTPHandler) ListDemoRequests(w http.ResponseWriter, r *http.Request) {
 	mailStatus := r.URL.Query().Get("mail_status")
 	limit := 50
@@ -143,7 +143,7 @@ func (h *HTTPHandler) ListDemoRequests(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]any{"demo_requests": out})
 }
 
-// GetDemoRequest — GET /v1/demo-requests/{id}
+// GetDemoRequest — GET /v1/request-formss/{id}
 func (h *HTTPHandler) GetDemoRequest(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {

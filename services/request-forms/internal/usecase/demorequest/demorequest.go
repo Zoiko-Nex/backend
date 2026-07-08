@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 
-	domain "zoikonex/demo-request/internal/domain/demorequest"
+	domain "zoikonex/request-forms/internal/domain/demorequest"
 )
 
-// Usecase orchestrates the demo-request submission flow.
+// Usecase orchestrates the request-forms submission flow.
 type Usecase interface {
 	Submit(ctx context.Context, req SubmitRequest) (*domain.DemoRequest, error)
 	Get(ctx context.Context, id string) (*domain.DemoRequest, error)
@@ -36,7 +36,7 @@ type usecase struct {
 	logger     *slog.Logger
 }
 
-// NewUsecase wires the demo-request usecase.
+// NewUsecase wires the request-forms usecase.
 func NewUsecase(repo domain.Repository, mailer domain.Mailer, adminEmail string, logger *slog.Logger) Usecase {
 	return &usecase{repo: repo, mailer: mailer, adminEmail: adminEmail, logger: logger}
 }

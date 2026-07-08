@@ -7,7 +7,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/configguard"
 )
 
-// Config holds all runtime configuration for the demo-request service.
+// Config holds all runtime configuration for the request-forms service.
 type Config struct {
 	HTTPAddr       string
 	AllowedOrigins []string

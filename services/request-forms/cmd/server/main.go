@@ -15,11 +15,11 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 
-	"zoikonex/demo-request/internal/config"
-	httpDelivery "zoikonex/demo-request/internal/delivery/http"
-	"zoikonex/demo-request/internal/mailer"
-	pgstore "zoikonex/demo-request/internal/repository/postgres"
-	demoUC "zoikonex/demo-request/internal/usecase/demorequest"
+	"zoikonex/request-forms/internal/config"
+	httpDelivery "zoikonex/request-forms/internal/delivery/http"
+	"zoikonex/request-forms/internal/mailer"
+	pgstore "zoikonex/request-forms/internal/repository/postgres"
+	demoUC "zoikonex/request-forms/internal/usecase/demorequest"
 )
 
 func main() {
@@ -28,7 +28,7 @@ func main() {
 	// ─── OpenTelemetry (ZN-ADR-012) ───────────────────────────────────────────
 	otelCtx, otelCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer otelCancel()
-	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "demo-request")
+	shutdownTelemetry, err := telemetry.InitTracer(otelCtx, "request-forms")
 	if err != nil {
 		slog.Error("failed to initialize OpenTelemetry", slog.String("error", err.Error()))
 	} else {
@@ -42,7 +42,7 @@ func main() {
 	}
 
 	// ─── Logger ───────────────────────────────────────────────────────────────
-	logger := telemetry.SetupLogger("demo-request")
+	logger := telemetry.SetupLogger("request-forms")
 	slog.SetDefault(logger)
 
 	// ─── Config ───────────────────────────────────────────────────────────────
@@ -85,7 +85,7 @@ func main() {
 	handler := httpDelivery.NewHTTPHandler(logger, usecase)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
-	healthHandler := healthcheck.New("demo-request").
+	healthHandler := healthcheck.New("request-forms").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
 			return pool.Ping(ctx)
 		})

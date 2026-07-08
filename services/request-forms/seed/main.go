@@ -3,7 +3,7 @@
 // It reuses the pgx driver the service already depends on so the seed can be
 // applied without a local `psql` install.
 //
-//	go run ./seed            # from services/demo-request, with .env present
+//	go run ./seed            # from services/request-forms, with .env present
 //	POSTGRES_DSN=... go run ./seed
 package main
 

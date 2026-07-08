@@ -21,4 +21,5 @@ use (
 	./services/tax-jurisdiction
 	./services/usage-ingestion-mediation
 	./tests/integration
+	./services/request-forms
 )

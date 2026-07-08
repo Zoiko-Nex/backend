@@ -1,4 +1,4 @@
-# demo-request — Frontend API Integration Guide
+# request-forms — Frontend API Integration Guide
 
 Everything the frontend needs to integrate with the Request-a-Demo service.
 For seeded test data, see [`seed/SEED.md`](seed/SEED.md).
@@ -43,12 +43,12 @@ No `Authorization`, `X-Tenant-ID`, or `Idempotency-Key` headers are used.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/v1/demo-requests` | Submit a demo request. Saves data + notifies admin. |
-| `GET`  | `/v1/demo-requests?mail_status=&limit=` | List submissions (internal/ops). |
-| `GET`  | `/v1/demo-requests/{id}` | Fetch a single submission. |
+| `POST` | `/v1/request-formss` | Submit a demo request. Saves data + notifies admin. |
+| `GET`  | `/v1/request-formss?mail_status=&limit=` | List submissions (internal/ops). |
+| `GET`  | `/v1/request-formss/{id}` | Fetch a single submission. |
 | `GET`  | `/health` | Liveness/readiness probe. |
 
-### POST /v1/demo-requests — request body
+### POST /v1/request-formss — request body
 
 ```json
 {
@@ -67,7 +67,7 @@ Required: `full_name`, `work_email`, `organization`, `country`, `operator_type`.
 `operator_type` must be one of: `tier-1-mno`, `tier-2-mno`, `mvne`, `mvna`,
 `mvno`, `enterprise-iot`, `strategic-partner`, `other`.
 
-### POST /v1/demo-requests — response (201)
+### POST /v1/request-formss — response (201)
 
 ```json
 {

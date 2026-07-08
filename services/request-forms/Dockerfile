@@ -3,9 +3,9 @@ FROM golang:1.25-alpine AS builder
 WORKDIR /build
 
 COPY packages/platform/ packages/platform/
-COPY services/demo-request/ services/demo-request/
+COPY services/request-forms/ services/request-forms/
 
-WORKDIR /build/services/demo-request
+WORKDIR /build/services/request-forms
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-w -s" -o /out/server ./cmd/server
 
 FROM alpine:3.20
@@ -14,7 +14,7 @@ RUN apk add --no-cache ca-certificates tzdata wget && \
 
 WORKDIR /app
 COPY --from=builder /out/server ./server
-COPY services/demo-request/migrations/ ./migrations/
+COPY services/request-forms/migrations/ ./migrations/
 
 RUN chown -R appuser:appgroup /app
 USER appuser

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	domain "zoikonex/demo-request/internal/domain/demorequest"
+	domain "zoikonex/request-forms/internal/domain/demorequest"
 )
 
 // Config holds SMTP relay connection settings.

@@ -1,4 +1,4 @@
-# demo-request — Seed Data
+# request-forms — Seed Data
 
 `seed/seed.sql` inserts two illustrative demo requests: one delivered
 (`mail_status = SENT`) and one that failed notification
@@ -7,7 +7,7 @@
 Apply it:
 
 ```bash
-# from services/demo-request, with a .env present
+# from services/request-forms, with a .env present
 go run ./seed
 
 # or explicitly

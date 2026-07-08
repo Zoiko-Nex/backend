@@ -1,5 +1,5 @@
 -- Demo Request (Request-a-Demo) — Primary Schema
--- Service: demo-request | Public marketing lead capture
+-- Service: request-forms | Public marketing lead capture
 
 CREATE SCHEMA IF NOT EXISTS marketing;
 
@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS marketing.demo_requests (
 );
 
 COMMENT ON TABLE marketing.demo_requests IS
-    'owner:demo-request | class:C | public marketing lead capture';
+    'owner:request-forms | class:C | public marketing lead capture';
 
 COMMENT ON COLUMN marketing.demo_requests.mail_status IS
     'PENDING | SENT | NOT_SENT — whether the admin@zoikonex.com notification was delivered.';

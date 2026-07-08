@@ -1,4 +1,4 @@
-module zoikonex/demo-request
+module zoikonex/request-forms
 
 go 1.25.0
 
