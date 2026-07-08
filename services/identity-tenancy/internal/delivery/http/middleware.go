@@ -185,6 +185,51 @@ func RequireTenantID(next http.Handler) http.Handler {
 	})
 }
 
+// isPlatformLevelRole reports whether role represents PLATFORM-wide authority,
+// as opposed to role_tenant_admin (full admin, but only within the caller's
+// OWN tenant). Deliberately narrower than hasAdminRole: a tenant's own admin
+// must never be treated as allowed to act on a DIFFERENT tenant.
+func isPlatformLevelRole(roles []string) bool {
+	for _, role := range roles {
+		if role == "role_platform_admin" || role == "Platform Owner" {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireTenantMatchOrPlatformAdmin closes a cross-tenant isolation gap:
+// TenantContextMiddleware sets the request's tenant purely from the
+// X-Tenant-ID header, with no relation to the caller's own identity. Without
+// this check, any authenticated user whose role happens to satisfy a route's
+// RequireScope could read or write another tenant's data simply by sending a
+// different tenant's UUID in that header — the query-level `WHERE tenant_id =
+// $1` filtering (CLAUDE.md rule 3) was always present, but the tenant_id
+// value itself was attacker-controlled instead of derived from authenticated
+// identity.
+//
+// Must run after both TenantContextMiddleware (sets the header-derived
+// tenant in context) and AuthMiddleware (sets verified claims in context).
+// The one legitimate exception is a platform admin deliberately operating on
+// a specific tenant's data (e.g. the platform console listing a tenant's
+// users) — role_tenant_admin does NOT qualify, since by definition it is
+// scoped to the admin's own tenant.
+func RequireTenantMatchOrPlatformAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claims := GetClaims(r.Context())
+		if claims == nil {
+			respondMiddlewareError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Missing subject credentials.")
+			return
+		}
+		headerTenant := GetTenantID(r.Context())
+		if headerTenant != "" && headerTenant != claims.TenantID && !isPlatformLevelRole(claims.Roles) {
+			respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED", "X-Tenant-ID does not match the authenticated subject's own tenant.")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // AuthMiddleware extracts, validates and attaches JWT claims to request context.
 func AuthMiddleware(jwtManager *JWTManager) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {

@@ -43,11 +43,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return standardChain(TenantContextMiddleware(RequireTenantID(h)))
 	}
 
-	// Helper for authenticated tenant isolation routes (tenant ID + Bearer JWT + scope check)
+	// Helper for authenticated tenant isolation routes (tenant ID + Bearer JWT + scope check).
+	// RequireTenantMatchOrPlatformAdmin closes the gap where the X-Tenant-ID
+	// header alone (checked by tenantChain) could point at a tenant other
+	// than the caller's own — see its doc comment in middleware.go.
 	authTenantChain := func(h http.Handler, scope string) http.Handler {
 		auth := AuthMiddleware(jwtManager)
 		scopeCheck := RequireScope(scope)
-		return tenantChain(auth(scopeCheck(h)))
+		return tenantChain(auth(RequireTenantMatchOrPlatformAdmin(scopeCheck(h))))
 	}
 
 	// Helper for direct authenticated routes (Bearer JWT check only)
