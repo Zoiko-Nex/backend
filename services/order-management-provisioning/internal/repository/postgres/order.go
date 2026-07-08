@@ -114,6 +114,44 @@ func (r *orderRepository) ListByCustomer(ctx context.Context, tenantID, customer
 	return r.list(ctx, tenantID, "customer_id", customerID, limit, offset)
 }
 
+func (r *orderRepository) ListByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*order.Order, error) {
+	db := GetQueryer(ctx, r.pool)
+	query := `
+		SELECT order_id, tenant_id, brand_id, customer_id, account_id,
+		       COALESCE(subscriber_id::text,''), order_type, status,
+		       catalog_version_id, policy_version_id,
+		       jurisdiction_code, country_code, currency_code,
+		       failure_reason, correlation_id, trace_id, evidence_id,
+		       created_at, updated_at
+		FROM ordering.orders
+		WHERE tenant_id=$1::uuid
+		ORDER BY created_at DESC LIMIT $2 OFFSET $3
+	`
+
+	rows, err := db.Query(ctx, query, tenantID, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("order list by tenant: %w", err)
+	}
+	defer rows.Close()
+
+	var orders []*order.Order
+	for rows.Next() {
+		var o order.Order
+		if err := rows.Scan(
+			&o.OrderID, &o.TenantID, &o.BrandID, &o.CustomerID, &o.AccountID,
+			&o.SubscriberID, &o.OrderType, &o.Status,
+			&o.CatalogVersionID, &o.PolicyVersionID,
+			&o.JurisdictionCode, &o.CountryCode, &o.CurrencyCode,
+			&o.FailureReason, &o.CorrelationID, &o.TraceID, &o.EvidenceID,
+			&o.CreatedAt, &o.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("order list by tenant scan: %w", err)
+		}
+		orders = append(orders, &o)
+	}
+	return orders, rows.Err()
+}
+
 func (r *orderRepository) list(ctx context.Context, tenantID, filterCol, filterVal string, limit, offset int) ([]*order.Order, error) {
 	db := GetQueryer(ctx, r.pool)
 	query := fmt.Sprintf(`

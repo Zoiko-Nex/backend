@@ -54,12 +54,51 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				respondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("Token validation failed: %s", err.Error()))
 				return
 			}
-			ctx := context.WithValue(r.Context(), pgstore.TenantIDKey, normalizeID(claims.TenantID))
-			ctx = context.WithValue(ctx, pgstore.BrandIDKey, normalizeID(claims.BrandID))
+
+			tenantID, brandID := resolveTenantAndBrand(claims, r.Header.Get("X-Tenant-ID"), r.Header.Get("X-Brand-ID"))
+
+			ctx := context.WithValue(r.Context(), pgstore.TenantIDKey, tenantID)
+			ctx = context.WithValue(ctx, pgstore.BrandIDKey, brandID)
 			ctx = context.WithValue(ctx, claimsKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// resolveTenantAndBrand decides which tenant/brand a request operates on.
+// Default: the caller's own verified JWT claims - safe for every ordinary
+// caller regardless of what headers they send. The one deliberate exception:
+// a platform-wide role (see isPlatformLevelRole) may override via
+// X-Tenant-ID/X-Brand-ID to operate on a DIFFERENT tenant, for the platform
+// console's cross-tenant activity view. This is an explicit opt-in override
+// gated on a verified claim, not a default-trust-the-header model - that
+// model's original version in identity-tenancy was the source of a real
+// cross-tenant data leak, fixed earlier this session.
+func resolveTenantAndBrand(claims *JWTClaims, headerTenant, headerBrand string) (tenantID, brandID string) {
+	tenantID = normalizeID(claims.TenantID)
+	brandID = normalizeID(claims.BrandID)
+
+	if headerTenant != "" && isPlatformLevelRole(claims.Roles) {
+		tenantID = normalizeID(headerTenant)
+		if headerBrand != "" {
+			brandID = normalizeID(headerBrand)
+		}
+	}
+	return tenantID, brandID
+}
+
+// isPlatformLevelRole mirrors identity-tenancy's helper of the same name.
+// Deliberately narrower than RequireScope's admin-bypass list: only a
+// platform-wide role may direct this service to operate on a tenant other
+// than the caller's own JWT tenant_id. role_tenant_admin does NOT qualify,
+// since by definition it is scoped to that admin's own tenant.
+func isPlatformLevelRole(roles []string) bool {
+	for _, role := range roles {
+		if role == "role_platform_admin" || role == "Platform Owner" {
+			return true
+		}
+	}
+	return false
 }
 
 func GetTenantID(ctx context.Context) string {

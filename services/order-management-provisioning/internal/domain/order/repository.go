@@ -8,4 +8,8 @@ type OrderRepository interface {
 	Update(ctx context.Context, o *Order) error
 	ListByAccount(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*Order, error)
 	ListByCustomer(ctx context.Context, tenantID, customerID string, limit, offset int) ([]*Order, error)
+	// ListByTenant returns every order for a tenant regardless of account or
+	// customer, most recent first - used by the platform-admin cross-tenant
+	// activity view (see internal/delivery/http/handlers.go ListOrdersForTenant).
+	ListByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*Order, error)
 }

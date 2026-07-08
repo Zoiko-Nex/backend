@@ -85,6 +85,20 @@ func (f *fakeOrderRepo) ListByCustomer(ctx context.Context, tenantID, customerID
 	return out, nil
 }
 
+func (f *fakeOrderRepo) ListByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*order.Order, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []*order.Order
+	for _, o := range f.orders {
+		if o.TenantID == tenantID {
+			cp := *o
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
 // fakeOrderItemRepo is an in-memory stand-in for orderitem.OrderItemRepository.
 type fakeOrderItemRepo struct {
 	items     map[string]*orderitem.OrderItem

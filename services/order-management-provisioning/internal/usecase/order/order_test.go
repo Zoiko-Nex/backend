@@ -474,6 +474,22 @@ func TestOrderUsecase_ListOrdersByCustomer(t *testing.T) {
 	}
 }
 
+func TestOrderUsecase_ListOrdersByTenant(t *testing.T) {
+	repo := newFakeOrderRepo()
+	repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", CustomerID: "cust_1"}
+	repo.orders["ord_2"] = &order.Order{OrderID: "ord_2", TenantID: "tn_1", CustomerID: "cust_2"}
+	repo.orders["ord_3"] = &order.Order{OrderID: "ord_3", TenantID: "tn_2", CustomerID: "cust_3"}
+	uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+
+	got, err := uc.ListOrdersByTenant(context.Background(), "tn_1", 10, 0)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 orders for tn_1 regardless of customer/account, got %d", len(got))
+	}
+}
+
 func TestOrderUsecase_ListOrderItems(t *testing.T) {
 	itemRepo := newFakeOrderItemRepo()
 	itemRepo.items["item_1"] = &orderitem.OrderItem{OrderItemID: "item_1", OrderID: "ord_1"}

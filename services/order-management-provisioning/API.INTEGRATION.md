@@ -96,6 +96,7 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | Method & Path | Bearer? | Idempotency-Key? | Body | Success |
 |---|:---:|:---:|---|---|
 | `POST /v1/orders` | ✅ | ✅ | `{customer_id, account_id, subscriber_id, order_type, catalog_version_id, policy_version_id, jurisdiction_code, country_code, currency_code, trace_id}` | 201 order |
+| `GET /v1/orders` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` — every order for the caller's own tenant, most recent first. A `role_platform_admin` caller may set `X-Tenant-ID` to view a DIFFERENT tenant's orders, see §8 gotcha 1 |
 | `GET /v1/orders/{id}` | ✅ | – | – | 200 order / 404 |
 | `PATCH /v1/orders/{id}` | ✅ | ✅ | `{action: VALIDATE\|CONFIRM\|START_PROVISIONING\|ACTIVATE\|COMPLETE\|FAIL\|CANCEL, reason?}` | 200 `{id, status, updated_at}` / 422 |
 | `POST /v1/orders/{id}/items` | ✅ | ✅ | `{product_id, offer_id, catalog_version_id, quantity, amount_minor_units, currency_code, trace_id}` | 201 order item |
@@ -122,7 +123,14 @@ wired into the server process.
 
 ## 8. Gotchas
 
-1. **No `X-Tenant-ID` header** — tenant is bound to the JWT.
+1. **`X-Tenant-ID` is normally ignored** — tenant is bound to the JWT for every
+   ordinary caller, regardless of what header they send. The one exception:
+   a caller whose JWT carries `role_platform_admin` (or the legacy
+   `Platform Owner` string) MAY set `X-Tenant-ID` (and optionally
+   `X-Brand-ID`) to explicitly operate on a different tenant's data — this is
+   what powers the platform console's cross-tenant Order Activity view.
+   `role_tenant_admin` does **not** get this override; it is by definition
+   scoped to that admin's own tenant.
 2. **Need identity-tenancy running** for any call — its JWKS verifies your token.
 3. **Money is integer minor units** on order items — never a decimal.
 4. **Lifecycle actions are order-sensitive** — a fresh order must be VALIDATEd
