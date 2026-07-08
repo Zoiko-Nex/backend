@@ -108,6 +108,19 @@ other transition returns `422 BUSINESS_ERROR`.
 
 All `/v1` routes require `Authorization: Bearer <token>`.
 
+### Dev token (local/dev only)
+| Method & Path | Auth | Body | Success |
+|---|---|---|---|
+| `POST /dev/token` | None | `{tenant_id?, scopes?}` | `200 {"token":"dev-token-for-<tenant_id>"}` |
+
+Convenience endpoint for local development and smoke testing — mints an opaque
+`dev-token-for-<tenant_id>` string accepted by `TenantContextMiddleware`
+(see §3) without calling identity-tenancy. It performs no signature
+verification and grants no real claims/scopes; it must be disabled or gated
+behind a non-production build/flag before this service is exposed outside a
+local/dev environment. Prefer the identity-tenancy `/oauth/v1/token` flow (§3)
+for anything that needs real RS256 claims or role/scope enforcement.
+
 ### KYC Cases
 | Method & Path | Body | Success |
 |---|---|---|
