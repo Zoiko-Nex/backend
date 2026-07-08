@@ -375,6 +375,28 @@ func TestFraudCase_UpdateRiskScore(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects update on a resolved case", func(t *testing.T) {
+		fc := &FraudCase{Status: StatusResolved, RiskScore: 40}
+		_, err := fc.UpdateRiskScore(90, "user_1")
+		if !errors.Is(err, ErrResolvedCaseReadOnly) {
+			t.Fatalf("expected ErrResolvedCaseReadOnly, got %v", err)
+		}
+		if fc.RiskScore != 40 {
+			t.Errorf("expected no mutation on rejected update, got risk score %d", fc.RiskScore)
+		}
+	})
+
+	t.Run("rejects update on a false-positive case", func(t *testing.T) {
+		fc := &FraudCase{Status: StatusFalsePositive, RiskScore: 10}
+		_, err := fc.UpdateRiskScore(90, "user_1")
+		if !errors.Is(err, ErrResolvedCaseReadOnly) {
+			t.Fatalf("expected ErrResolvedCaseReadOnly, got %v", err)
+		}
+		if fc.RiskScore != 10 {
+			t.Errorf("expected no mutation on rejected update, got risk score %d", fc.RiskScore)
+		}
+	})
+
 	t.Run("rejects on deleted case", func(t *testing.T) {
 		now := time.Now().UTC()
 		fc := &FraudCase{Status: StatusOpen, DeletedAt: &now}

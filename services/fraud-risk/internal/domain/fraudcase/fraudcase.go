@@ -369,6 +369,9 @@ func (fc *FraudCase) UpdateRiskScore(score int, updatedBy string) (*CaseEvent, e
 	if fc.Status == StatusClosed {
 		return nil, ErrInvalidCaseState
 	}
+	if fc.Status == StatusResolved || fc.Status == StatusFalsePositive {
+		return nil, ErrResolvedCaseReadOnly
+	}
 	if score < 0 || score > 100 {
 		return nil, ErrInvalidRiskScore
 	}
