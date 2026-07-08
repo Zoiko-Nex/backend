@@ -237,6 +237,20 @@ func (f *fakeGroupRepo) GetByID(ctx context.Context, id string) (*authorization.
 	return &cp, nil
 }
 
+func (f *fakeGroupRepo) ListByTenant(ctx context.Context, tenantID string) ([]authorization.Group, error) {
+	var out []authorization.Group
+	for _, g := range f.groups {
+		if g.TenantID == tenantID {
+			out = append(out, *g)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeGroupRepo) GetMembers(ctx context.Context, groupID string) ([]string, error) {
+	return f.members[groupID], nil
+}
+
 func (f *fakeGroupRepo) AddMember(ctx context.Context, groupID, userID string) error {
 	if f.addMemberErr != nil {
 		return f.addMemberErr

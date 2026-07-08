@@ -33,10 +33,25 @@ func (f *fakeAuthzUsecase) CreatePolicy(ctx context.Context, id, tenantID, name,
 func (f *fakeAuthzUsecase) UpdatePolicy(ctx context.Context, id string, rules []authorization.PolicyRule, hmacKey []byte) error {
 	return nil
 }
+func (f *fakeAuthzUsecase) CreateGroup(ctx context.Context, id, tenantID, name string) error {
+	return nil
+}
+func (f *fakeAuthzUsecase) ListGroups(ctx context.Context, tenantID string) ([]authorization.Group, error) {
+	return nil, nil
+}
 func (f *fakeAuthzUsecase) AddGroupMember(ctx context.Context, groupID, userID string) error {
 	return nil
 }
 func (f *fakeAuthzUsecase) RemoveGroupMember(ctx context.Context, groupID, userID string) error {
+	return nil
+}
+func (f *fakeAuthzUsecase) GetGroupMembers(ctx context.Context, groupID string) ([]string, error) {
+	return nil, nil
+}
+func (f *fakeAuthzUsecase) GetGroupPermissions(ctx context.Context, tenantID, groupID string) ([]authorization.PolicyRule, error) {
+	return nil, nil
+}
+func (f *fakeAuthzUsecase) SetGroupPermissions(ctx context.Context, tenantID, groupID, groupName string, rules []authorization.PolicyRule, hmacKey []byte) error {
 	return nil
 }
 func (f *fakeAuthzUsecase) HasWildcardAccess(ctx context.Context, tenantID, subjectType, subjectID string) (bool, error) {

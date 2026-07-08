@@ -1298,6 +1298,126 @@ func (h *HTTPHandler) ManageGroupMembership(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+type createGroupRequest struct {
+	Name string `json:"name"`
+}
+
+func (h *HTTPHandler) CreateGroup(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	var req createGroupRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	if req.Name == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group name parameter is mandatory.")
+		return
+	}
+
+	groupID := newUUID()
+	if err := h.authzUC.CreateGroup(r.Context(), groupID, tenantID, req.Name); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to create group: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusCreated, map[string]any{
+		"group_id":   groupID,
+		"name":       req.Name,
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (h *HTTPHandler) ListGroups(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	groups, err := h.authzUC.ListGroups(r.Context(), tenantID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list groups: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"groups": groups})
+}
+
+func (h *HTTPHandler) GetGroupPermissions(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	groupID := r.PathValue("id")
+	if groupID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID path parameter is required.")
+		return
+	}
+
+	rules, err := h.authzUC.GetGroupPermissions(r.Context(), tenantID, groupID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to load group permissions: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"group_id": groupID,
+		"rules":    rules,
+	})
+}
+
+func (h *HTTPHandler) SetGroupPermissions(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	groupID := r.PathValue("id")
+	if groupID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID path parameter is required.")
+		return
+	}
+
+	var req setRolePermissionsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+
+	hmacKey := []byte(h.policyHMACKey)
+	if err := h.authzUC.SetGroupPermissions(r.Context(), tenantID, groupID, groupID, req.Rules, hmacKey); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to set group permissions: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"group_id": groupID,
+		"rules":    req.Rules,
+	})
+}
+
+func (h *HTTPHandler) ListGroupMembers(w http.ResponseWriter, r *http.Request) {
+	groupID := r.PathValue("id")
+	if groupID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID path parameter is required.")
+		return
+	}
+
+	userIDs, err := h.authzUC.GetGroupMembers(r.Context(), groupID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list group members: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"group_id": groupID, "user_ids": userIDs})
+}
+
+func (h *HTTPHandler) RemoveGroupMemberHandler(w http.ResponseWriter, r *http.Request) {
+	groupID := r.PathValue("id")
+	userID := r.PathValue("userId")
+	if groupID == "" || userID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID and user ID path parameters are required.")
+		return
+	}
+
+	if err := h.authzUC.RemoveGroupMember(r.Context(), groupID, userID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to remove group member: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"group_id": groupID, "user_id": userID, "status": "Removed"})
+}
+
 // ─── OAUTH2 / OIDC PROVIDER APIs ──────────────────────────────────────────────
 
 func (h *HTTPHandler) OIDCConfig(w http.ResponseWriter, r *http.Request) {

@@ -440,3 +440,111 @@ func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthorizationUsecase_CreateGroup(t *testing.T) {
+	t.Run("creates a group and writes outbox event", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, outbox)
+
+		err := uc.CreateGroup(context.Background(), "grp_1", "tn_1", "order_managers")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		stored, _ := groupRepo.GetByID(context.Background(), "grp_1")
+		if stored == nil || stored.Name != "order_managers" {
+			t.Fatalf("expected group persisted with name order_managers, got %+v", stored)
+		}
+		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "GroupCreated" {
+			t.Errorf("expected GroupCreated outbox event")
+		}
+	})
+
+	t.Run("invalid group is rejected before persistence", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		outbox := &fakeOutboxRepo{}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, outbox)
+
+		err := uc.CreateGroup(context.Background(), "grp_1", "tn_1", "")
+		if err == nil {
+			t.Fatalf("expected error for missing group name")
+		}
+		if len(groupRepo.groups) != 0 {
+			t.Errorf("expected no group persisted on validation failure")
+		}
+		if len(outbox.messages) != 0 {
+			t.Errorf("expected no outbox event on validation failure")
+		}
+	})
+}
+
+func TestAuthorizationUsecase_ListGroups(t *testing.T) {
+	groupRepo := newFakeGroupRepo()
+	groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "order_managers"}
+	groupRepo.groups["grp_2"] = &authorization.Group{ID: "grp_2", TenantID: "tn_2", Name: "other_tenant_group"}
+	uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, &fakeOutboxRepo{})
+
+	groups, err := uc.ListGroups(context.Background(), "tn_1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(groups) != 1 || groups[0].ID != "grp_1" {
+		t.Fatalf("expected only tn_1's group, got %+v", groups)
+	}
+}
+
+func TestAuthorizationUsecase_GetGroupMembers(t *testing.T) {
+	groupRepo := newFakeGroupRepo()
+	groupRepo.members["grp_1"] = []string{"usr_1", "usr_2"}
+	uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, &fakeOutboxRepo{})
+
+	members, err := uc.GetGroupMembers(context.Background(), "grp_1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(members) != 2 {
+		t.Fatalf("expected 2 members, got %d", len(members))
+	}
+}
+
+func TestAuthorizationUsecase_SetAndGetGroupPermissions(t *testing.T) {
+	rule := authorization.PolicyRule{Effect: "allow", ActionPattern: "order:*", ResourcePattern: "*"}
+
+	t.Run("creates a new policy when none exists for the group", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), &fakeOutboxRepo{})
+
+		err := uc.SetGroupPermissions(context.Background(), "tn_1", "grp_1", "order_managers", []authorization.PolicyRule{rule}, hmacKey)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(policyRepo.policies) != 1 {
+			t.Fatalf("expected 1 policy created, got %d", len(policyRepo.policies))
+		}
+
+		rules, err := uc.GetGroupPermissions(context.Background(), "tn_1", "grp_1")
+		if err != nil {
+			t.Fatalf("unexpected error fetching permissions: %v", err)
+		}
+		if len(rules) != 1 || rules[0].ActionPattern != "order:*" {
+			t.Fatalf("expected 1 rule with action_pattern order:*, got %+v", rules)
+		}
+	})
+
+	t.Run("updates the existing policy bound to the group instead of duplicating it", func(t *testing.T) {
+		policyRepo := newFakeAccessPolicyRepo()
+		policyRepo.policies["existing"] = &authorization.AccessPolicy{
+			ID: "existing", TenantID: "tn_1", SubjectType: "Group", SubjectID: "grp_1",
+			Rules: []authorization.PolicyRule{rule},
+		}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), policyRepo, newFakeGroupRepo(), &fakeOutboxRepo{})
+
+		err := uc.SetGroupPermissions(context.Background(), "tn_1", "grp_1", "order_managers", []authorization.PolicyRule{rule, rule}, hmacKey)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(policyRepo.policies) != 1 {
+			t.Fatalf("expected still only 1 policy (updated not duplicated), got %d", len(policyRepo.policies))
+		}
+	})
+}

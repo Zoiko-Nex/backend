@@ -123,8 +123,20 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `GET /v1/users` | `tenant:user:read` |
 | `GET /v1/sessions` | `user:session:read` |
 | `POST /v1/roles` | `tenant:auth:write` |
+| `GET /v1/roles` | `tenant:auth:read` |
+| `GET /v1/roles/{id}/permissions` | `tenant:auth:read` |
+| `PUT /v1/roles/{id}/permissions` | `tenant:policy:write` |
+| `POST /v1/roles/{id}/members` | `tenant:auth:write` |
+| `GET /v1/roles/{id}/members` | `tenant:auth:read` |
+| `DELETE /v1/roles/{id}/members/{userId}` | `tenant:auth:write` |
 | `POST /v1/policies` | `tenant:policy:write` |
+| `POST /v1/groups` | `tenant:group:write` |
+| `GET /v1/groups` | `tenant:group:read` |
+| `GET /v1/groups/{id}/permissions` | `tenant:group:read` |
+| `PUT /v1/groups/{id}/permissions` | `tenant:policy:write` |
 | `POST /v1/groups/{id}/members` | `tenant:group:write` |
+| `GET /v1/groups/{id}/members` | `tenant:group:read` |
+| `DELETE /v1/groups/{id}/members/{userId}` | `tenant:group:write` |
 
 ---
 
@@ -141,9 +153,21 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/users/invite` | ✅ | ✅ | `{email, full_name, brand_id?}` | 201 `{invite_id, status, expires_at}` |
 | `POST /v1/invites/accept` | – | – | `{token, password, full_name?}` | 201 `{user_id, status}` |
 | `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
-| `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 |
-| `POST /v1/policies` | ✅ | ✅ | `{subject_id, subject_type, rules:[…]}` | 201 |
-| `POST /v1/groups/{id}/members` | ✅ | – | `{user_id}` | 200 / 404 |
+| `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 `{role_id, name, created_at}` |
+| `GET /v1/roles` | ✅ | ✅ | – | 200 `{roles:[…]}` |
+| `GET /v1/roles/{id}/permissions` | ✅ | ✅ | – | 200 `{role_id, rules:[…]}` |
+| `PUT /v1/roles/{id}/permissions` | ✅ | ✅ | `{rules:[…]}` | 200 `{role_id, rules:[…]}` |
+| `POST /v1/roles/{id}/members` | ✅ | – | `{user_id}` | 200 `{role_id, user_id, status}` |
+| `GET /v1/roles/{id}/members` | ✅ | – | – | 200 `{role_id, user_ids:[…]}` |
+| `DELETE /v1/roles/{id}/members/{userId}` | ✅ | – | – | 200 `{role_id, user_id, status}` |
+| `POST /v1/policies` | ✅ | ✅ | `{subject_id, subject_type, rules:[…]}` | 201 `{policy_id, subject_id, status}` — see §8 gotcha on wildcard rules |
+| `POST /v1/groups` | ✅ | ✅ | `{name}` | 201 `{group_id, name, created_at}` |
+| `GET /v1/groups` | ✅ | ✅ | – | 200 `{groups:[…]}` |
+| `GET /v1/groups/{id}/permissions` | ✅ | ✅ | – | 200 `{group_id, rules:[…]}` |
+| `PUT /v1/groups/{id}/permissions` | ✅ | ✅ | `{rules:[…]}` | 200 `{group_id, rules:[…]}` |
+| `POST /v1/groups/{id}/members` | ✅ | – | `{user_id}` | 200 / 404 — rejects ServiceAccount ids, see §8 |
+| `GET /v1/groups/{id}/members` | ✅ | – | – | 200 `{group_id, user_ids:[…]}` |
+| `DELETE /v1/groups/{id}/members/{userId}` | ✅ | – | – | 200 `{group_id, user_id, status}` |
 | `GET /.well-known/openid-configuration` | – | – | – | 200 |
 | `GET /oauth/v1/jwks` | – | – | – | 200 |
 | `GET /oauth/v1/authorize` | – | – | query `redirect_uri,state` | 302 |
@@ -216,6 +240,17 @@ A ready-to-copy template with placeholder values lives at
    stable but its contents as a stub until session listing is fully implemented.
 7. **OAuth `/oauth/v1/token`** expects **form-encoded** bodies
    (`application/x-www-form-urlencoded`), not JSON, for `client_credentials`.
+8. **`POST /v1/policies` rejects wildcard grants from non-admins.** A rule with
+   `action_pattern: "*"` and `resource_pattern: "*"` grants full admin-equivalent
+   access. Only a caller whose own JWT already carries `role_tenant_admin` or
+   `role_platform_admin` may create one — anyone else gets `403 UNAUTHORIZED`.
+   Scoped rules (e.g. `billing:*`) have no such restriction.
+9. **Groups only ever contain human Users.** `POST /v1/groups/{id}/members` and
+   `POST /v1/roles/{id}/members` both take a `user_id`, but passing a
+   ServiceAccount's id to the groups endpoint returns an error — service
+   accounts get access via a policy bound directly to them
+   (`POST /v1/policies` with `subject_type: "ServiceAccount"`), never via
+   group membership.
 
 ---
 
