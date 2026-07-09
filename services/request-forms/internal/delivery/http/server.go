@@ -25,6 +25,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/demo-requests", handler.ListDemoRequests)
 	mux.HandleFunc("GET /v1/demo-requests/{id}", handler.GetDemoRequest)
 
+	// ─── Press / Media Inquiry (public — no auth, marketing lead form) ────────
+	mux.HandleFunc("POST /v1/press-media", handler.SubmitPressInquiry)
+	mux.HandleFunc("GET /v1/press-media", handler.ListPressInquiries)
+	mux.HandleFunc("GET /v1/press-media/{id}", handler.GetPressInquiry)
+
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health", "/healthz":

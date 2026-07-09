@@ -9,16 +9,18 @@ import (
 	domain "zoikonex/request-forms/internal/domain/demorequest"
 	"zoikonex/request-forms/internal/repository/postgres"
 	uc "zoikonex/request-forms/internal/usecase/demorequest"
+	pmuc "zoikonex/request-forms/internal/usecase/pressmedia"
 )
 
-// HTTPHandler holds the usecase dependency for the HTTP delivery layer.
+// HTTPHandler holds the usecase dependencies for the HTTP delivery layer.
 type HTTPHandler struct {
-	logger  *slog.Logger
-	usecase uc.Usecase
+	logger       *slog.Logger
+	usecase      uc.Usecase
+	pressUsecase pmuc.Usecase
 }
 
-func NewHTTPHandler(logger *slog.Logger, usecase uc.Usecase) *HTTPHandler {
-	return &HTTPHandler{logger: logger, usecase: usecase}
+func NewHTTPHandler(logger *slog.Logger, usecase uc.Usecase, pressUsecase pmuc.Usecase) *HTTPHandler {
+	return &HTTPHandler{logger: logger, usecase: usecase, pressUsecase: pressUsecase}
 }
 
 func respond(w http.ResponseWriter, status int, body any) {

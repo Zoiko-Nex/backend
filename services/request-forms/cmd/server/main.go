@@ -20,6 +20,7 @@ import (
 	"zoikonex/request-forms/internal/mailer"
 	pgstore "zoikonex/request-forms/internal/repository/postgres"
 	demoUC "zoikonex/request-forms/internal/usecase/demorequest"
+	pressUC "zoikonex/request-forms/internal/usecase/pressmedia"
 )
 
 func main() {
@@ -73,16 +74,20 @@ func main() {
 
 	// ─── Wiring ───────────────────────────────────────────────────────────────
 	repo := pgstore.NewDemoRequestRepository(pool)
-	smtpMailer := mailer.NewSMTPMailer(mailer.Config{
+	pressRepo := pgstore.NewPressMediaRepository(pool)
+	mailCfg := mailer.Config{
 		Host:     cfg.SMTPHost,
 		Port:     cfg.SMTPPort,
 		Username: cfg.SMTPUsername,
 		Password: cfg.SMTPPassword,
 		From:     cfg.SMTPFrom,
 		UseTLS:   cfg.SMTPUseTLS,
-	})
+	}
+	smtpMailer := mailer.NewSMTPMailer(mailCfg)
+	pressMailer := mailer.NewPressMediaMailer(mailCfg)
 	usecase := demoUC.NewUsecase(repo, smtpMailer, cfg.AdminEmail, logger)
-	handler := httpDelivery.NewHTTPHandler(logger, usecase)
+	pressUsecase := pressUC.NewUsecase(pressRepo, pressMailer, cfg.AdminEmail, logger)
+	handler := httpDelivery.NewHTTPHandler(logger, usecase, pressUsecase)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("request-forms").
