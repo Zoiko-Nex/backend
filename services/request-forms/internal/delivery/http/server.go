@@ -30,6 +30,17 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/press-media", handler.ListPressInquiries)
 	mux.HandleFunc("GET /v1/press-media/{id}", handler.GetPressInquiry)
 
+	// ─── Contact Us (public — no auth, marketing contact form) ────────────────
+	mux.HandleFunc("POST /v1/contact-us", handler.SubmitContactInquiry)
+	mux.HandleFunc("GET /v1/contact-us", handler.ListContactInquiries)
+	mux.HandleFunc("GET /v1/contact-us/{id}", handler.GetContactInquiry)
+
+	// ─── Careers (public — no auth, job application form) ──────────────────────
+	mux.HandleFunc("POST /v1/careers", handler.SubmitCareerApplication)
+	mux.HandleFunc("GET /v1/careers", handler.ListCareerApplications)
+	mux.HandleFunc("GET /v1/careers/{id}", handler.GetCareerApplication)
+	mux.HandleFunc("GET /v1/careers/{id}/resume", handler.DownloadCareerResume)
+
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health", "/healthz":

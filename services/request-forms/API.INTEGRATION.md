@@ -46,7 +46,51 @@ No `Authorization`, `X-Tenant-ID`, or `Idempotency-Key` headers are used.
 | `POST` | `/v1/demo-requests` | Submit a demo request. Saves data + notifies admin. |
 | `GET`  | `/v1/demo-requests?mail_status=&limit=` | List submissions (internal/ops). |
 | `GET`  | `/v1/demo-requests/{id}` | Fetch a single submission. |
+| `POST` | `/v1/press-media` | Submit a press / media inquiry. Saves data + notifies admin. |
+| `GET`  | `/v1/press-media?mail_status=&limit=` | List press / media inquiries (internal/ops). |
+| `GET`  | `/v1/press-media/{id}` | Fetch a single press / media inquiry. |
+| `POST` | `/v1/contact-us` | Submit a contact-us inquiry. Saves data + notifies admin. |
+| `GET`  | `/v1/contact-us?mail_status=&limit=` | List contact-us inquiries (internal/ops). |
+| `GET`  | `/v1/contact-us/{id}` | Fetch a single contact-us inquiry. |
 | `GET`  | `/health` | Liveness/readiness probe. |
+
+### POST /v1/contact-us — request body
+
+```json
+{
+  "inquiry_type": "sales",
+  "full_name": "Jordan Mensah",
+  "work_email": "jordan@operator.com",
+  "country": "GB",
+  "message": "Interested in the ZoikoNex BSS platform for our MVNO launch.",
+  "consent": true,
+  "source_page": "/contact-us"
+}
+```
+
+Required: `inquiry_type`, `full_name`, `work_email`, `country`, `message`, `consent` (must be `true`).
+`inquiry_type` must be one of: `sales`, `support`, `partnership`, `developers`,
+`security`, `press`.
+
+### POST /v1/contact-us — response (201)
+
+```json
+{
+  "contact_us_id": "b3f1c2d4-...",
+  "inquiry_type": "sales",
+  "full_name": "Jordan Mensah",
+  "work_email": "jordan@operator.com",
+  "country": "GB",
+  "consent": true,
+  "mail_status": "SENT",
+  "mailed_at": "2026-07-18T10:15:03Z",
+  "created_at": "2026-07-18T10:15:02Z"
+}
+```
+
+When the admin notification fails, the same 201 is returned with
+`"mail_status": "NOT_SENT"` and a `"mail_error"` explaining why. The submission
+is stored in `request_forms.contact_us` regardless.
 
 ### POST /v1/demo-requests — request body
 

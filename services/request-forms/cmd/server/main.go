@@ -4,8 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,6 +21,8 @@ import (
 	httpDelivery "zoikonex/request-forms/internal/delivery/http"
 	"zoikonex/request-forms/internal/mailer"
 	pgstore "zoikonex/request-forms/internal/repository/postgres"
+	careersUC "zoikonex/request-forms/internal/usecase/careers"
+	contactUC "zoikonex/request-forms/internal/usecase/contactus"
 	demoUC "zoikonex/request-forms/internal/usecase/demorequest"
 	pressUC "zoikonex/request-forms/internal/usecase/pressmedia"
 )
@@ -58,6 +62,15 @@ func main() {
 		slog.Bool("smtp_configured", cfg.SMTPHost != ""),
 	)
 
+	// Log WHICH database this server connects to (host + db name only — never
+	// the password). This makes "wrong database" mistakes impossible to miss.
+	if u, perr := url.Parse(cfg.PostgresDSN); perr == nil {
+		logger.Info("postgres target",
+			slog.String("host", u.Host),
+			slog.String("db", strings.TrimPrefix(u.Path, "/")),
+		)
+	}
+
 	// ─── PostgreSQL ───────────────────────────────────────────────────────────
 	pool, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
 	if err != nil {
@@ -72,9 +85,23 @@ func main() {
 	}
 	logger.Info("postgres connected")
 
+	// Ensure career_applications.role exists on the DB this server actually uses.
+	// Idempotent (ADD COLUMN IF NOT EXISTS) — safe to run on every startup, and
+	// guarantees the column is on the correct database because it goes through
+	// the very same connection pool the rest of the app uses.
+	if _, err := pool.Exec(context.Background(), `
+		ALTER TABLE request_forms.career_applications
+			ADD COLUMN IF NOT EXISTS role VARCHAR(255)`); err != nil {
+		logger.Error("failed to ensure career_applications.role column", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	logger.Info("schema check: career_applications.role present")
+
 	// ─── Wiring ───────────────────────────────────────────────────────────────
 	repo := pgstore.NewDemoRequestRepository(pool)
 	pressRepo := pgstore.NewPressMediaRepository(pool)
+	contactRepo := pgstore.NewContactUsRepository(pool)
+	careersRepo := pgstore.NewCareersRepository(pool)
 	mailCfg := mailer.Config{
 		Host:     cfg.SMTPHost,
 		Port:     cfg.SMTPPort,
@@ -85,9 +112,13 @@ func main() {
 	}
 	smtpMailer := mailer.NewSMTPMailer(mailCfg)
 	pressMailer := mailer.NewPressMediaMailer(mailCfg)
+	contactMailer := mailer.NewContactUsMailer(mailCfg)
+	careersMailer := mailer.NewCareersMailer(mailCfg)
 	usecase := demoUC.NewUsecase(repo, smtpMailer, cfg.AdminEmail, logger)
 	pressUsecase := pressUC.NewUsecase(pressRepo, pressMailer, cfg.AdminEmail, logger)
-	handler := httpDelivery.NewHTTPHandler(logger, usecase, pressUsecase)
+	contactUsecase := contactUC.NewUsecase(contactRepo, contactMailer, cfg.AdminEmail, logger)
+	careersUsecase := careersUC.NewUsecase(careersRepo, careersMailer, cfg.AdminEmail, logger)
+	handler := httpDelivery.NewHTTPHandler(logger, usecase, pressUsecase, contactUsecase, careersUsecase)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("request-forms").

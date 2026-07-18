@@ -31,7 +31,7 @@ func Load() Config {
 		// No insecure default: fail closed at boot (Validate) if unset.
 		PostgresDSN: os.Getenv("POSTGRES_DSN"),
 
-		AdminEmail:   envOrDefault("ADMIN_EMAIL", "admin@zoikonex.com"),
+		AdminEmail:   envOrDefault("ADMIN_EMAIL", "info@zoikonex.com"),
 		SMTPHost:     os.Getenv("SMTP_HOST"),
 		SMTPPort:     envOrDefault("SMTP_PORT", "587"),
 		SMTPUsername: os.Getenv("SMTP_USERNAME"),
