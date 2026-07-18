@@ -104,6 +104,13 @@ keep the returned token. Send that as `pii_token` (a UUID). To display a name,
 resolve `pii_token` against the vault — it is **not** in any customer-account
 response.
 
+Erasure (`POST /v1/customers/{id}/erase`, §6) is how the right-to-erasure request
+is fulfilled under this model: it crypto-shreds the subject's per-subject vault
+key (`erasure_key_id`) rather than deleting rows, so the vaulted PII becomes
+permanently unrecoverable while the customer record, ledger and evidence chain
+stay intact (CLAUDE.md P0-7). Pass an `evidence_id` if you already minted one
+upstream; otherwise the service generates it.
+
 ### 3b. Exact money (ZN-ADR-011)
 ```js
 // reading
@@ -157,9 +164,11 @@ in bodies must be **UUIDs**.
 | `GET /v1/parties/{id}` | – | 200 / 404 |
 | `PATCH /v1/parties/{id}` | `{pii_token}` | 200 |
 | `POST /v1/customers` | `{party_id, customer_type, segment?}` | 201 |
+| `GET /v1/customers` | – | 200 `{customers:[…], total}` (tenant-scoped, no pagination/filters) |
 | `GET /v1/customers/{id}` | – | 200 / 404 |
 | `PATCH /v1/customers/{id}` | `{action, reason?}` | 200 / 422 |
 | `GET /v1/customers/{id}/accounts` | – | 200 `{accounts:[…]}` |
+| `POST /v1/customers/{id}/erase` | `{erasure_key_id, evidence_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` — see §3a |
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?}` | 201 |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 422 |

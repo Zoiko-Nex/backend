@@ -9,19 +9,24 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
+	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/domain/session"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
 	"zoikonex/identity-tenancy/internal/domain/user"
+	"zoikonex/identity-tenancy/internal/mailer"
 	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
+	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 )
 
@@ -39,10 +44,22 @@ type HTTPHandler struct {
 	userRepo    user.UserRepository
 	saRepo      user.ServiceAccountRepository
 	sessionRepo session.SessionRepository
+	inviteUC    inviteUC.InviteUsecase
+	mailer      mailer.Mailer
 	// platformDomainSuffix identifies the synthetic platform tenant (see
 	// migrations/000009) so deriveRoles can tell a platform-wide wildcard
 	// grant apart from an ordinary tenant's own admin wildcard grant.
 	platformDomainSuffix string
+	// appBaseURL is the frontend origin used to build invite-acceptance links.
+	appBaseURL string
+	// inviteTTL is how long a freshly issued invite stays valid.
+	inviteTTL time.Duration
+	// orgName is the display name used in outbound email (SMTP "from" name).
+	orgName string
+	// policyHMACKey signs and verifies AccessPolicy records (ZN-ADR policy
+	// integrity). Must be the same key used everywhere else a policy is
+	// signed (bootstrap, gRPC admin service) or signatures won't verify.
+	policyHMACKey string
 }
 
 func NewHTTPHandler(
@@ -59,23 +76,35 @@ func NewHTTPHandler(
 	userRepo user.UserRepository,
 	saRepo user.ServiceAccountRepository,
 	sessionRepo session.SessionRepository,
+	inviteUsecase inviteUC.InviteUsecase,
+	mailerSvc mailer.Mailer,
 	platformDomainSuffix string,
+	appBaseURL string,
+	inviteTTL time.Duration,
+	orgName string,
+	policyHMACKey string,
 ) *HTTPHandler {
 	return &HTTPHandler{
-		logger:                logger,
-		jwtManager:            jwtManager,
-		pool:                  pool,
-		tenantUC:              tenantUC,
-		userUC:                userUC,
-		credUC:                credUC,
-		saUC:                  saUC,
-		sessionUC:             sessionUC,
-		authzUC:               authzUC,
-		auditUC:               auditUC,
-		userRepo:              userRepo,
-		saRepo:                saRepo,
-		sessionRepo:           sessionRepo,
-		platformDomainSuffix:  platformDomainSuffix,
+		logger:               logger,
+		jwtManager:           jwtManager,
+		pool:                 pool,
+		tenantUC:             tenantUC,
+		userUC:               userUC,
+		credUC:               credUC,
+		saUC:                 saUC,
+		sessionUC:            sessionUC,
+		authzUC:              authzUC,
+		auditUC:              auditUC,
+		userRepo:             userRepo,
+		saRepo:               saRepo,
+		sessionRepo:          sessionRepo,
+		inviteUC:             inviteUsecase,
+		mailer:               mailerSvc,
+		platformDomainSuffix: platformDomainSuffix,
+		appBaseURL:           appBaseURL,
+		inviteTTL:            inviteTTL,
+		orgName:              orgName,
+		policyHMACKey:        policyHMACKey,
 	}
 }
 
@@ -580,7 +609,7 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 	}
 
 	wildcardRules := []authorization.PolicyRule{{Effect: "allow", ActionPattern: "*", ResourcePattern: "*"}}
-	hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+	hmacKey := []byte(h.policyHMACKey)
 	policyID := newUUID()
 	if err := h.authzUC.CreatePolicy(r.Context(), policyID, tenantID, "Tenant-Admin-"+req.Email, "User", userID, wildcardRules, hmacKey); err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to grant tenant-admin access: %s", err.Error()))
@@ -715,7 +744,7 @@ func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(req.Rules) > 0 {
-		hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+		hmacKey := []byte(h.policyHMACKey)
 		if err := h.authzUC.CreatePolicy(r.Context(), newUUID(), tenantID, "User-Access-"+req.Email, "User", userID, req.Rules, hmacKey); err != nil {
 			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("User created but granting access failed: %s", err.Error()))
 			return
@@ -728,6 +757,174 @@ func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 		"status":     "Active",
 		"created_at": time.Now().UTC().Format(time.RFC3339),
 	})
+}
+
+type inviteUserRequest struct {
+	Email    string `json:"email"`
+	FullName string `json:"full_name"`
+	BrandID  string `json:"brand_id"` // optional; defaults to the caller's brand
+}
+
+// CreateInvite issues a pending invite for a prospective user and emails them a
+// tokenized acceptance link. The user is not created until they accept and set
+// a password (see AcceptInvite). Tenant-scoped; requires tenant:user:create.
+func (h *HTTPHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	var req inviteUserRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	req.Email = strings.TrimSpace(req.Email)
+	if req.Email == "" || req.FullName == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "email and full_name are required.")
+		return
+	}
+
+	brandID := req.BrandID
+	if brandID == "" {
+		brandID = GetBrandID(r.Context())
+	}
+	if brandID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "brand_id is required (absent from token and body).")
+		return
+	}
+
+	// Reject if the email already belongs to a user in this tenant.
+	existing, err := h.userRepo.GetByEmail(r.Context(), tenantID, req.Email)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to check existing user: %s", err.Error()))
+		return
+	}
+	if existing != nil {
+		h.respondError(w, http.StatusConflict, "CONFLICT", "A user with this email already exists in this tenant.")
+		return
+	}
+
+	invitedBy := ""
+	if claims := GetClaims(r.Context()); claims != nil {
+		invitedBy = claims.Sub
+	}
+
+	rawToken, inv, err := h.inviteUC.CreateInvite(r.Context(), tenantID, brandID, req.Email, req.FullName, invitedBy, h.inviteTTL)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to create invite: %s", err.Error()))
+		return
+	}
+
+	acceptURL := h.buildAcceptURL(rawToken)
+	subject, htmlBody, textBody := mailer.InviteEmail(req.FullName, acceptURL, h.orgName)
+	if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err != nil {
+		// The invite row exists but the link never reached the invitee. Surface
+		// the failure so the operator retries rather than assuming success.
+		h.logger.Error("failed to send invite email",
+			slog.String("invite_id", inv.ID),
+			slog.String("email", req.Email),
+			slog.String("error", err.Error()),
+		)
+		h.respondError(w, http.StatusBadGateway, "MAIL_DELIVERY_FAILED", "Invite was created but the email could not be delivered. Please retry.")
+		return
+	}
+
+	h.respondJSON(w, http.StatusCreated, map[string]any{
+		"invite_id":  inv.ID,
+		"email":      inv.Email,
+		"status":     inv.Status,
+		"expires_at": inv.ExpiresAt.UTC().Format(time.RFC3339),
+	})
+}
+
+type acceptInviteRequest struct {
+	Token    string `json:"token"`
+	Password string `json:"password"`
+	FullName string `json:"full_name"` // optional override of the invited name
+}
+
+// AcceptInvite consumes a valid invite token: it provisions the user, binds the
+// supplied password, activates the account and marks the invite accepted.
+// Public (no auth) — the token is the credential.
+func (h *HTTPHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
+	var req acceptInviteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	if req.Token == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "token is required.")
+		return
+	}
+	if len(req.Password) < 12 {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Password must be at least 12 characters.")
+		return
+	}
+
+	inv, err := h.inviteUC.ValidateToken(r.Context(), req.Token)
+	if err != nil {
+		switch {
+		case errors.Is(err, inviteUC.ErrExpired):
+			h.respondError(w, http.StatusGone, "INVITE_EXPIRED", "This invitation has expired. Please request a new one.")
+		case errors.Is(err, inviteUC.ErrInvalidToken):
+			h.respondError(w, http.StatusUnauthorized, "INVALID_TOKEN", "This invitation link is invalid or has already been used.")
+		default:
+			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to validate invite: %s", err.Error()))
+		}
+		return
+	}
+
+	fullName := inv.FullName
+	if strings.TrimSpace(req.FullName) != "" {
+		fullName = req.FullName
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password.")
+		return
+	}
+
+	userID := newUUID()
+	if err := h.userUC.RegisterUser(r.Context(), userID, inv.TenantID, inv.BrandID, inv.Email, fullName); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("User registration failed: %s", err.Error()))
+		return
+	}
+
+	credID := newUUID()
+	if err := h.credUC.BindCredential(r.Context(), credID, userID, string(hash), ""); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to bind credential: %s", err.Error()))
+		return
+	}
+
+	if err := h.userUC.ActivateUser(r.Context(), userID, credID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to activate user: %s", err.Error()))
+		return
+	}
+
+	if err := h.inviteUC.MarkAccepted(r.Context(), inv); err != nil {
+		// User is live; failing to close the invite would let the token be
+		// reused. Log loudly — the unique email index still blocks a second
+		// account, but the invite should be marked accepted.
+		h.logger.Error("user activated but failed to mark invite accepted",
+			slog.String("invite_id", inv.ID),
+			slog.String("user_id", userID),
+			slog.String("error", err.Error()),
+		)
+	}
+
+	h.respondJSON(w, http.StatusCreated, map[string]any{
+		"user_id":    userID,
+		"email":      inv.Email,
+		"status":     "Active",
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// buildAcceptURL composes the frontend acceptance link carrying the raw token.
+func (h *HTTPHandler) buildAcceptURL(rawToken string) string {
+	base := strings.TrimRight(h.appBaseURL, "/")
+	q := url.Values{}
+	q.Set("token", rawToken)
+	return fmt.Sprintf("%s/accept-invite?%s", base, q.Encode())
 }
 
 func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
@@ -767,6 +964,74 @@ func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	h.respondJSON(w, http.StatusOK, map[string]any{
 		"users": users,
 		"total": len(users),
+	})
+}
+
+// ListAuditTrails exposes the tamper-evident audit hash chain for a tenant.
+// Any authenticated caller with audit:read may view their OWN tenant's
+// history (via authTenantChain's normal X-Tenant-ID handling); a platform
+// admin may view any tenant's history the same way other platform-console
+// routes work. If any row's signature fails to verify against its true
+// predecessor, the request fails closed with 409 rather than silently
+// returning data that may have been tampered with — see
+// internal/usecase/audit/audit.go ListAuditTrails.
+func (h *HTTPHandler) ListAuditTrails(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	q := r.URL.Query()
+	actorID := q.Get("actor_id")
+	eventType := q.Get("event_type")
+	cursor := q.Get("cursor")
+
+	limit := 50
+	if raw := q.Get("limit"); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	var startTime, endTime time.Time
+	if raw := q.Get("start_time"); raw != "" {
+		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+			startTime = parsed
+		}
+	}
+	if raw := q.Get("end_time"); raw != "" {
+		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+			endTime = parsed
+		}
+	}
+
+	logs, nextCursor, err := h.auditUC.ListAuditTrails(r.Context(), tenantID, actorID, eventType, startTime, endTime, limit, cursor)
+	if err != nil {
+		if errors.Is(err, audit.ErrInvalidSignature) {
+			h.respondError(w, http.StatusConflict, "AUDIT_CHAIN_TAMPERED", "Audit hash-chain verification failed - this tenant's audit history may have been tampered with.")
+			return
+		}
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list audit trails: %s", err.Error()))
+		return
+	}
+
+	// row_signature is server-side tamper-evidence (ZN-ADR-018) - already
+	// verified internally by the usecase above, never returned on the wire.
+	out := make([]map[string]any, 0, len(logs))
+	for _, l := range logs {
+		out = append(out, map[string]any{
+			"id":          l.ID,
+			"tenant_id":   l.TenantID,
+			"event_type":  l.EventType,
+			"actor_id":    l.ActorID,
+			"actor_type":  l.ActorType,
+			"client_ip":   l.ClientIP,
+			"user_agent":  l.UserAgent,
+			"payload":     l.PayloadJSON,
+			"timestamp":   l.Timestamp.UTC().Format(time.RFC3339),
+		})
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"audit_trails": out,
+		"next_cursor":  nextCursor,
 	})
 }
 
@@ -912,7 +1177,7 @@ func (h *HTTPHandler) SetRolePermissions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+	hmacKey := []byte(h.policyHMACKey)
 	if err := h.authzUC.SetRolePermissions(r.Context(), tenantID, roleID, roleID, req.Rules, hmacKey); err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to set role permissions: %s", err.Error()))
 		return
@@ -1001,24 +1266,65 @@ func (h *HTTPHandler) MapPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A wildcard allow rule (action="*", resource="*") grants full access to
+	// whatever it's bound to — equivalent to platform/tenant admin. Only a
+	// caller who already holds that level of access may grant it to someone
+	// else; otherwise any subject with plain "tenant:policy:write" could
+	// escalate themselves (or anyone) to full admin. Bootstrap and the
+	// create-tenant-admin flow bind wildcard policies directly via the
+	// usecase, not through this endpoint, so they are unaffected.
+	if containsWildcardAllow(req.Rules) {
+		claims := GetClaims(r.Context())
+		if claims == nil || !hasAdminRole(claims.Roles) {
+			h.respondError(w, http.StatusForbidden, "UNAUTHORIZED", "Wildcard resource policies can only be granted by a platform or tenant admin.")
+			return
+		}
+	}
+
 	// policy id column is UUID — generate a real one.
 	policyID := newUUID()
 	policyName := "Policy-" + req.SubjectID
 
 	// Call Usecase
-	hmacKey := []byte("secret-policy-key-signature-zoikonex-default")
+	hmacKey := []byte(h.policyHMACKey)
 	err := h.authzUC.CreatePolicy(r.Context(), policyID, tenantID, policyName, req.SubjectType, req.SubjectID, req.Rules, hmacKey)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to create dynamic policy: %s", err.Error()))
 		return
 	}
 
+	// Per ZN-ADR-018, the policy signature is server-side tamper-evidence —
+	// verified internally via AccessPolicy.Verify, never returned on the
+	// public wire (see TestIdentityDenylist). The previous hardcoded
+	// placeholder signature violated that rule; the fix is to drop the field,
+	// not to return a real one.
 	h.respondJSON(w, http.StatusCreated, map[string]any{
 		"policy_id":  policyID,
 		"subject_id": req.SubjectID,
 		"status":     "Active",
-		"signature":  "hmac_signature_verification_hash_value_12345",
 	})
+}
+
+// containsWildcardAllow reports whether any rule grants unrestricted access
+// (effect=allow, action_pattern="*", resource_pattern="*").
+func containsWildcardAllow(rules []authorization.PolicyRule) bool {
+	for _, rule := range rules {
+		if strings.ToLower(rule.Effect) == "allow" && rule.ActionPattern == "*" && rule.ResourcePattern == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAdminRole mirrors the admin-bypass check in RequireScope (middleware.go)
+// so the two stay consistent about what counts as "already an admin".
+func hasAdminRole(roles []string) bool {
+	for _, role := range roles {
+		if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
+			return true
+		}
+	}
+	return false
 }
 
 type addGroupMemberRequest struct {
@@ -1062,6 +1368,126 @@ func (h *HTTPHandler) ManageGroupMembership(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+type createGroupRequest struct {
+	Name string `json:"name"`
+}
+
+func (h *HTTPHandler) CreateGroup(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	var req createGroupRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	if req.Name == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group name parameter is mandatory.")
+		return
+	}
+
+	groupID := newUUID()
+	if err := h.authzUC.CreateGroup(r.Context(), groupID, tenantID, req.Name); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to create group: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusCreated, map[string]any{
+		"group_id":   groupID,
+		"name":       req.Name,
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (h *HTTPHandler) ListGroups(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	groups, err := h.authzUC.ListGroups(r.Context(), tenantID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list groups: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"groups": groups})
+}
+
+func (h *HTTPHandler) GetGroupPermissions(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	groupID := r.PathValue("id")
+	if groupID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID path parameter is required.")
+		return
+	}
+
+	rules, err := h.authzUC.GetGroupPermissions(r.Context(), tenantID, groupID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to load group permissions: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"group_id": groupID,
+		"rules":    rules,
+	})
+}
+
+func (h *HTTPHandler) SetGroupPermissions(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	groupID := r.PathValue("id")
+	if groupID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID path parameter is required.")
+		return
+	}
+
+	var req setRolePermissionsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+
+	hmacKey := []byte(h.policyHMACKey)
+	if err := h.authzUC.SetGroupPermissions(r.Context(), tenantID, groupID, groupID, req.Rules, hmacKey); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to set group permissions: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"group_id": groupID,
+		"rules":    req.Rules,
+	})
+}
+
+func (h *HTTPHandler) ListGroupMembers(w http.ResponseWriter, r *http.Request) {
+	groupID := r.PathValue("id")
+	if groupID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID path parameter is required.")
+		return
+	}
+
+	userIDs, err := h.authzUC.GetGroupMembers(r.Context(), groupID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list group members: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"group_id": groupID, "user_ids": userIDs})
+}
+
+func (h *HTTPHandler) RemoveGroupMemberHandler(w http.ResponseWriter, r *http.Request) {
+	groupID := r.PathValue("id")
+	userID := r.PathValue("userId")
+	if groupID == "" || userID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID and user ID path parameters are required.")
+		return
+	}
+
+	if err := h.authzUC.RemoveGroupMember(r.Context(), groupID, userID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to remove group member: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"group_id": groupID, "user_id": userID, "status": "Removed"})
+}
+
 // ─── OAUTH2 / OIDC PROVIDER APIs ──────────────────────────────────────────────
 
 func (h *HTTPHandler) OIDCConfig(w http.ResponseWriter, r *http.Request) {
@@ -1070,7 +1496,7 @@ func (h *HTTPHandler) OIDCConfig(w http.ResponseWriter, r *http.Request) {
 		"authorization_endpoint":                "https://identity.zoikonex.com/oauth/v1/authorize",
 		"token_endpoint":                        "https://identity.zoikonex.com/oauth/v1/token",
 		"jwks_uri":                              "https://identity.zoikonex.com/oauth/v1/jwks",
-		"scopes_supported":                      []string{"openid", "profile", "email", "platform:admin", "tenant:user:create", "tenant:auth:write"},
+		"scopes_supported":                      []string{"openid", "profile", "email", "platform:admin:read", "platform:admin:write", "tenant:user:create", "tenant:auth:write"},
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code", "refresh_token", "client_credentials"},
 		"subject_types_supported":               []string{"public"},

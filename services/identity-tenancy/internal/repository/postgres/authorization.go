@@ -561,6 +561,67 @@ func (r *groupRepository) GetByID(ctx context.Context, id string) (*authorizatio
 	return &group, nil
 }
 
+func (r *groupRepository) ListByTenant(ctx context.Context, tenantID string) ([]authorization.Group, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		SELECT id, tenant_id, name, version, created_at
+		FROM "authorization".groups
+		WHERE tenant_id = $1::uuid
+		ORDER BY created_at DESC
+	`
+
+	rows, err := db.Query(ctx, query, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list groups: %w", err)
+	}
+	defer rows.Close()
+
+	var groups []authorization.Group
+	for rows.Next() {
+		var g authorization.Group
+		if err := rows.Scan(&g.ID, &g.TenantID, &g.Name, &g.Version, &g.CreatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan group row: %w", err)
+		}
+		groups = append(groups, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate group rows: %w", err)
+	}
+
+	return groups, nil
+}
+
+func (r *groupRepository) GetMembers(ctx context.Context, groupID string) ([]string, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		SELECT user_id
+		FROM "authorization".group_members
+		WHERE group_id = $1::uuid
+	`
+
+	rows, err := db.Query(ctx, query, groupID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list group members: %w", err)
+	}
+	defer rows.Close()
+
+	var userIDs []string
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			return nil, fmt.Errorf("failed to scan group member row: %w", err)
+		}
+		userIDs = append(userIDs, userID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate group member rows: %w", err)
+	}
+
+	return userIDs, nil
+}
+
 func (r *groupRepository) AddMember(ctx context.Context, groupID, userID string) error {
 	db := GetQueryer(ctx, r.pool)
 

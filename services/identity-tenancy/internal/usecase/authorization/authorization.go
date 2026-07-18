@@ -9,6 +9,7 @@ import (
 
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
+	"zoikonex/identity-tenancy/internal/domain/user"
 	"zoikonex/identity-tenancy/internal/repository/postgres"
 )
 
@@ -21,8 +22,19 @@ type AuthorizationUsecase interface {
 	CreatePermission(ctx context.Context, id, name, action, pattern string) error
 	CreatePolicy(ctx context.Context, id, tenantID, name, subjectType, subjectID string, rules []authorization.PolicyRule, hmacKey []byte) error
 	UpdatePolicy(ctx context.Context, id string, rules []authorization.PolicyRule, hmacKey []byte) error
+	// CreateGroup creates a new tenant-scoped group. Groups may only ever
+	// contain human Users (ZN authorization.ErrGroupHumanOnly) — see
+	// AddGroupMember.
+	CreateGroup(ctx context.Context, id, tenantID, name string) error
+	ListGroups(ctx context.Context, tenantID string) ([]authorization.Group, error)
 	AddGroupMember(ctx context.Context, groupID, userID string) error
 	RemoveGroupMember(ctx context.Context, groupID, userID string) error
+	GetGroupMembers(ctx context.Context, groupID string) ([]string, error)
+	// GetGroupPermissions / SetGroupPermissions mirror GetRolePermissions /
+	// SetRolePermissions — a group's access grant is an AccessPolicy bound
+	// to subject_type="Group".
+	GetGroupPermissions(ctx context.Context, tenantID, groupID string) ([]authorization.PolicyRule, error)
+	SetGroupPermissions(ctx context.Context, tenantID, groupID, groupName string, rules []authorization.PolicyRule, hmacKey []byte) error
 	// HasWildcardAccess reports whether the subject holds an allow policy
 	// granting action_pattern="*" + resource_pattern="*" (e.g. the bootstrap
 	// super-admin's policy — see internal/bootstrap/superadmin.go). Used at
@@ -60,6 +72,8 @@ type authorizationUsecase struct {
 	permRepo   authorization.PermissionRepository
 	policyRepo authorization.AccessPolicyRepository
 	groupRepo  authorization.GroupRepository
+	userRepo   user.UserRepository
+	saRepo     user.ServiceAccountRepository
 	outboxRepo audit.OutboxRepository
 	txManager  postgres.TxManager
 }
@@ -69,6 +83,8 @@ func NewAuthorizationUsecase(
 	permRepo authorization.PermissionRepository,
 	policyRepo authorization.AccessPolicyRepository,
 	groupRepo authorization.GroupRepository,
+	userRepo user.UserRepository,
+	saRepo user.ServiceAccountRepository,
 	outboxRepo audit.OutboxRepository,
 	txManager postgres.TxManager,
 ) AuthorizationUsecase {
@@ -77,6 +93,8 @@ func NewAuthorizationUsecase(
 		permRepo:   permRepo,
 		policyRepo: policyRepo,
 		groupRepo:  groupRepo,
+		userRepo:   userRepo,
+		saRepo:     saRepo,
 		outboxRepo: outboxRepo,
 		txManager:  txManager,
 	}
@@ -432,6 +450,48 @@ func (u *authorizationUsecase) GetUserRoleNames(ctx context.Context, tenantID, u
 	return names, nil
 }
 
+func (u *authorizationUsecase) CreateGroup(ctx context.Context, id, tenantID, name string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		group := &authorization.Group{
+			ID:       id,
+			TenantID: tenantID,
+			Name:     name,
+			Version:  1,
+		}
+
+		if err := group.Validate(); err != nil {
+			return err
+		}
+
+		if err := u.groupRepo.Create(ctx, group); err != nil {
+			return err
+		}
+
+		event := &authorization.AuthorizationEvent{
+			PolicyID:  group.ID,
+			TenantID:  group.TenantID,
+			EventType: "GroupCreated",
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+
+		return u.outboxRepo.Create(ctx, &audit.Outbox{
+			AggregateType: "Group",
+			AggregateID:   group.ID,
+			EventType:     event.EventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+}
+
+func (u *authorizationUsecase) ListGroups(ctx context.Context, tenantID string) ([]authorization.Group, error) {
+	return u.groupRepo.ListByTenant(ctx, tenantID)
+}
+
 func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, userID string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		g, err := u.groupRepo.GetByID(ctx, groupID)
@@ -440,6 +500,31 @@ func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, user
 		}
 		if g == nil {
 			return errors.New("group not found")
+		}
+
+		// Groups may only contain human Users (ZN-ADR authorization rule,
+		// authorization.ErrGroupHumanOnly) — a ServiceAccount ID must be
+		// rejected here rather than silently accepted, since group
+		// membership grants the same policy-bound access as any other
+		// subject and machine identities should never inherit human-scoped
+		// group policies.
+		usr, err := u.userRepo.GetByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if usr == nil {
+			sa, saErr := u.saRepo.GetByID(ctx, userID)
+			if saErr != nil {
+				return saErr
+			}
+			if sa != nil {
+				return authorization.ErrGroupHumanOnly
+			}
+			// Neither a known user nor a known service account — fall
+			// through and let groupRepo.AddMember surface the unknown-id
+			// failure as before.
+		} else if err := authorization.NewGroupDomainService().AddUserToGroup(g, usr.Status); err != nil {
+			return err
 		}
 
 		err = u.groupRepo.AddMember(ctx, groupID, userID)
@@ -510,4 +595,31 @@ func (u *authorizationUsecase) RemoveGroupMember(ctx context.Context, groupID, u
 
 		return u.outboxRepo.Create(ctx, outboxMsg)
 	})
+}
+
+func (u *authorizationUsecase) GetGroupMembers(ctx context.Context, groupID string) ([]string, error) {
+	return u.groupRepo.GetMembers(ctx, groupID)
+}
+
+func (u *authorizationUsecase) GetGroupPermissions(ctx context.Context, tenantID, groupID string) ([]authorization.PolicyRule, error) {
+	policies, err := u.policyRepo.GetBySubject(ctx, tenantID, "Group", groupID)
+	if err != nil {
+		return nil, err
+	}
+	var rules []authorization.PolicyRule
+	for _, p := range policies {
+		rules = append(rules, p.Rules...)
+	}
+	return rules, nil
+}
+
+func (u *authorizationUsecase) SetGroupPermissions(ctx context.Context, tenantID, groupID, groupName string, rules []authorization.PolicyRule, hmacKey []byte) error {
+	existing, err := u.policyRepo.GetBySubject(ctx, tenantID, "Group", groupID)
+	if err != nil {
+		return err
+	}
+	if len(existing) > 0 {
+		return u.UpdatePolicy(ctx, existing[0].ID, rules, hmacKey)
+	}
+	return u.CreatePolicy(ctx, newPolicyID(), tenantID, "Group-"+groupName, "Group", groupID, rules, hmacKey)
 }

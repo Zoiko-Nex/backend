@@ -117,13 +117,30 @@ non-admin users, expect `403` on routes whose scope they lack:
 
 | Route | Required scope |
 |---|---|
-| `POST /v1/tenants` | `platform:admin` |
+| `POST /v1/tenants` | `platform:admin:write` |
+| `GET /v1/tenants` | `platform:admin:read` |
+| `PATCH /v1/tenants/{id}` | `platform:admin:write` |
+| `POST /v1/tenants/{id}/admin-user` | `platform:admin:write` |
 | `POST /v1/users` | `tenant:user:create` |
+| `POST /v1/users/invite` | `tenant:user:create` |
 | `GET /v1/users` | `tenant:user:read` |
 | `GET /v1/sessions` | `user:session:read` |
 | `POST /v1/roles` | `tenant:auth:write` |
+| `GET /v1/roles` | `tenant:auth:read` |
+| `GET /v1/roles/{id}/permissions` | `tenant:auth:read` |
+| `PUT /v1/roles/{id}/permissions` | `tenant:policy:write` |
+| `POST /v1/roles/{id}/members` | `tenant:auth:write` |
+| `GET /v1/roles/{id}/members` | `tenant:auth:read` |
+| `DELETE /v1/roles/{id}/members/{userId}` | `tenant:auth:write` |
 | `POST /v1/policies` | `tenant:policy:write` |
+| `POST /v1/groups` | `tenant:group:write` |
+| `GET /v1/groups` | `tenant:group:read` |
+| `GET /v1/groups/{id}/permissions` | `tenant:group:read` |
+| `PUT /v1/groups/{id}/permissions` | `tenant:policy:write` |
 | `POST /v1/groups/{id}/members` | `tenant:group:write` |
+| `GET /v1/groups/{id}/members` | `tenant:group:read` |
+| `DELETE /v1/groups/{id}/members/{userId}` | `tenant:group:write` |
+| `GET /v1/audit-trails` | `tenant:audit:read` |
 
 ---
 
@@ -136,11 +153,30 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/sessions/refresh` | – | – | `{refresh_token}` | 200 tokens |
 | `GET /v1/sessions` | ✅ | – | – | 200 `{sessions:[…]}` |
 | `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |
+| `GET /v1/tenants` | ✅ | – | – | 200 `{tenants:[…]}` — platform-wide, not tenant-scoped |
+| `PATCH /v1/tenants/{id}` | ✅ | – | `{action: ACTIVATE\|SUSPEND\|REACTIVATE\|ARCHIVE, reason?}` | 200 |
+| `POST /v1/tenants/{id}/admin-user` | ✅ | – | `{email, full_name, password, brand_id}` | 201 `{user_id, email, tenant_id, status}` |
+| `GET /v1/tenants/resolve?domain=` | – | – | – | 200 `{tenant_id, name, status}` — public, used to resolve a tenant slug before login |
 | `POST /v1/users` | ✅ | ✅ | `{email, full_name, brand_id}` | 201 |
+| `POST /v1/users/invite` | ✅ | ✅ | `{email, full_name, brand_id?}` | 201 `{invite_id, status, expires_at}` |
+| `POST /v1/invites/accept` | – | – | `{token, password, full_name?}` | 201 `{user_id, status}` |
 | `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
-| `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 |
-| `POST /v1/policies` | ✅ | ✅ | `{subject_id, subject_type, rules:[…]}` | 201 |
-| `POST /v1/groups/{id}/members` | ✅ | – | `{user_id}` | 200 / 404 |
+| `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 `{role_id, name, created_at}` |
+| `GET /v1/roles` | ✅ | ✅ | – | 200 `{roles:[…]}` |
+| `GET /v1/roles/{id}/permissions` | ✅ | ✅ | – | 200 `{role_id, rules:[…]}` |
+| `PUT /v1/roles/{id}/permissions` | ✅ | ✅ | `{rules:[…]}` | 200 `{role_id, rules:[…]}` |
+| `POST /v1/roles/{id}/members` | ✅ | – | `{user_id}` | 200 `{role_id, user_id, status}` |
+| `GET /v1/roles/{id}/members` | ✅ | – | – | 200 `{role_id, user_ids:[…]}` |
+| `DELETE /v1/roles/{id}/members/{userId}` | ✅ | – | – | 200 `{role_id, user_id, status}` |
+| `POST /v1/policies` | ✅ | ✅ | `{subject_id, subject_type, rules:[…]}` | 201 `{policy_id, subject_id, status}` — see §8 gotcha on wildcard rules |
+| `POST /v1/groups` | ✅ | ✅ | `{name}` | 201 `{group_id, name, created_at}` |
+| `GET /v1/groups` | ✅ | ✅ | – | 200 `{groups:[…]}` |
+| `GET /v1/groups/{id}/permissions` | ✅ | ✅ | – | 200 `{group_id, rules:[…]}` |
+| `PUT /v1/groups/{id}/permissions` | ✅ | ✅ | `{rules:[…]}` | 200 `{group_id, rules:[…]}` |
+| `POST /v1/groups/{id}/members` | ✅ | – | `{user_id}` | 200 / 404 — rejects ServiceAccount ids, see §8 |
+| `GET /v1/groups/{id}/members` | ✅ | – | – | 200 `{group_id, user_ids:[…]}` |
+| `DELETE /v1/groups/{id}/members/{userId}` | ✅ | – | – | 200 `{group_id, user_id, status}` |
+| `GET /v1/audit-trails?actor_id=&event_type=&start_time=&end_time=&limit=&cursor=` | ✅ | ✅ | – | 200 `{audit_trails:[…], next_cursor}` — 409 `AUDIT_CHAIN_TAMPERED` if the hash chain fails verification, see §8 |
 | `GET /.well-known/openid-configuration` | – | – | – | 200 |
 | `GET /oauth/v1/jwks` | – | – | – | 200 |
 | `GET /oauth/v1/authorize` | – | – | query `redirect_uri,state` | 302 |
@@ -184,6 +220,14 @@ environment missing the platform tenant).
 | `KAFKA_BROKERS` | No | *(none)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 | `POLICY_HMAC_KEY` | No | `change-me-in-production` | Signs access-policy records. The default is insecure — must be overridden outside local dev. |
 | `BOOTSTRAP_SUPERADMIN_*`, `BOOTSTRAP_PLATFORM_*` | No | see [`BOOTSTRAP.md`](BOOTSTRAP.md) | Opt-in platform super-admin reconciliation on startup. Full details, preconditions and fail-closed behavior are documented in `BOOTSTRAP.md` — not duplicated here. |
+| `SMTP_HOST` | No | *(empty)* | SMTP server host for outbound mail (invites). **Empty ⇒ log-only mailer**: invite links are written to logs, nothing is sent. |
+| `SMTP_PORT` | No | `465` | SMTP port. |
+| `SMTP_USE_TLS` | No | `true` | `true` ⇒ implicit TLS (465); `false` ⇒ STARTTLS (typically 587). |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | No | *(empty)* | SMTP auth credentials. Never commit a real password. |
+| `SMTP_FROM_ADDRESS` | No | `info@zoikonex.com` | Envelope + header `From` address. |
+| `SMTP_FROM_NAME` | No | `ZoikoNex` | Display name on outbound mail; also the org name shown in invite emails. |
+| `APP_BASE_URL` | No | `http://localhost:3000` | Frontend origin used to build invite links (`{APP_BASE_URL}/accept-invite?token=...`). |
+| `INVITE_TTL` | No | `72h` | How long an issued invite stays valid (Go duration). |
 
 A ready-to-copy template with placeholder values lives at
 [`.env.example`](.env.example).
@@ -205,6 +249,33 @@ A ready-to-copy template with placeholder values lives at
    stable but its contents as a stub until session listing is fully implemented.
 7. **OAuth `/oauth/v1/token`** expects **form-encoded** bodies
    (`application/x-www-form-urlencoded`), not JSON, for `client_credentials`.
+8. **`POST /v1/policies` rejects wildcard grants from non-admins.** A rule with
+   `action_pattern: "*"` and `resource_pattern: "*"` grants full admin-equivalent
+   access. Only a caller whose own JWT already carries `role_tenant_admin` or
+   `role_platform_admin` may create one — anyone else gets `403 UNAUTHORIZED`.
+   Scoped rules (e.g. `billing:*`) have no such restriction.
+9. **Groups only ever contain human Users.** `POST /v1/groups/{id}/members` and
+   `POST /v1/roles/{id}/members` both take a `user_id`, but passing a
+   ServiceAccount's id to the groups endpoint returns an error — service
+   accounts get access via a policy bound directly to them
+   (`POST /v1/policies` with `subject_type: "ServiceAccount"`), never via
+   group membership.
+10. **`X-Tenant-ID` must match your own JWT's tenant — unless you're a platform
+    admin.** Every tenant-scoped route (users, roles, groups, policies,
+    audit-trails) checks that the `X-Tenant-ID` header equals the caller's own
+    `tenant_id` claim. A regular tenant user sending a different tenant's UUID
+    gets `403 UNAUTHORIZED`. The one exception is `role_platform_admin`
+    (the platform console), which may set `X-Tenant-ID` to any tenant to
+    view/manage that tenant's data — `role_tenant_admin` does **not** get this
+    exception, since it is by definition scoped to the admin's own tenant.
+11. **`GET /v1/audit-trails` fails closed on a broken hash chain.** If any
+    row's signature doesn't verify against its true predecessor, the whole
+    request returns `409 AUDIT_CHAIN_TAMPERED` rather than silently serving
+    data that may have been altered. This can only happen from a direct DB
+    edit outside the normal write path; it does not affect writing new audit
+    rows, only reading history. Tampering with the single oldest row in a
+    given page is not detectable this way (no predecessor within that page
+    to check it against) — a real gap, not a bug in this check.
 
 ---
 

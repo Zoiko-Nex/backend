@@ -202,6 +202,22 @@ func (h *HTTPHandler) ListOrdersByCustomer(w http.ResponseWriter, r *http.Reques
 	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderList(orders)})
 }
 
+// ListOrders returns every order for the current tenant, most recent first.
+// For a normal caller that's always their own tenant (from their JWT); for a
+// platform-admin caller it's whatever tenant X-Tenant-ID names (see
+// AuthMiddleware's platform-admin override) - this is what powers the
+// platform console's cross-tenant Order Activity view.
+func (h *HTTPHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	limit, offset := parsePagination(r)
+	orders, err := h.orderUC.ListOrdersByTenant(r.Context(), tenantID, limit, offset)
+	if err != nil {
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderList(orders)})
+}
+
 func (h *HTTPHandler) UpdateOrder(w http.ResponseWriter, r *http.Request) {
 	orderID := r.PathValue("id")
 	tenantID := GetTenantID(r.Context())

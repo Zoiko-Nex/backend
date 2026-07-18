@@ -15,8 +15,9 @@ billable charges. Platform invariants the frontend must respect:
   was removed — it was a tenant-isolation hole.)
 - **Append-only mediation.** Raw and normalised records move through a state
   machine (`RECEIVED → NORMALISED | SUSPENDED | DUPLICATE`, then `→ RATED`); they
-  are never edited or deleted. Illegal suspense transitions return
-  `422 INVALID_TRANSITION`; re-rating a record returns `422 ALREADY_RATED`.
+  are never edited or deleted. Re-rating a record returns `422 ALREADY_RATED`.
+  (Suspense review/recycle/write-off transitions are modeled in the domain but
+  not yet exposed as HTTP routes — see §8.)
 
 ---
 
@@ -24,11 +25,12 @@ billable charges. Platform invariants the frontend must respect:
 
 | | Value |
 |---|---|
-| REST base URL (dev) | `http://localhost:8088` |
+| REST base URL (dev) | `http://localhost:8094` |
 | Token issuer (identity-tenancy) | `http://localhost:8080` |
 | Protocol | JSON over HTTP/1.1 |
 
-> The frontend talks **only** to the REST gateway on `:8088`.
+> The frontend talks **only** to the REST gateway on `:8094` (the `HTTP_ADDR`
+> default in `config.go`, `.env.example` and `docker-compose.yml`).
 
 ---
 
@@ -44,7 +46,7 @@ boot if `POSTGRES_DSN`/`DATABASE_URL` is missing or unencrypted without
 | `POSTGRES_DSN` | Yes* | — | Connection string for this domain's owned schema. Boot fails if unset. |
 | `DATABASE_URL` | No | — | Back-compat alias for `POSTGRES_DSN` (docker-compose). `POSTGRES_DSN` wins. |
 | `ALLOW_INSECURE_DB` | No | `false` | Permits `sslmode=disable`. Local dev only — never `true` in staging/prod. |
-| `HTTP_ADDR` | No | `:8094`* | REST gateway bind address. |
+| `HTTP_ADDR` | No | `:8094` | REST gateway bind address. |
 | `GRPC_ADDR` | No | `:50064` | Internal gRPC bind address (mTLS between services). |
 | `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
 | `IDENTITY_JWKS_URL` | No | `""` | identity-tenancy JWKS endpoint used to verify RS256 JWTs by `kid`. Empty = dev fallback (requires `ALLOW_DEV_JWT=true`). |
@@ -53,10 +55,6 @@ boot if `POSTGRES_DSN`/`DATABASE_URL` is missing or unencrypted without
 | `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow a self-minted/self-trusted local JWT key when `IDENTITY_JWKS_URL` is empty (auth-bypass guard). Local dev only. |
 | `KAFKA_BROKERS` | No | `""` (disabled) | Comma-separated broker list for the outbox relay (P0-4 transactional outbox). |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No | `""` | OTLP HTTP trace endpoint. Empty = dev stdout exporter. |
-
-\* `HTTP_ADDR` in this table is `:8094` per `config.go`'s default; the dev
-`docker-compose`/`.env` in this repo maps the REST gateway externally on
-`:8088` — confirm the value your running instance actually uses.
 
 ---
 
@@ -154,7 +152,43 @@ Mediation suspends a record when subscriber context is missing — at least one 
 
 ---
 
-## 6. Rating
+## 6. Normalised records
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/usage/normalised` | List normalised usage records for the caller's tenant |
+
+`GET /v1/usage/normalised` requires the standard `Authorization: Bearer <token>`
+header (tenant/brand read from the JWT, same as every other route). Query
+params: `status`, `usage_type` (both optional filters), `limit` (default `20`),
+`offset` (default `0`).
+
+```http
+GET /v1/usage/normalised?status=NORMALISED&usage_type=DATA&limit=20&offset=0
+Authorization: Bearer <token>
+
+→ 200 {
+  "data": [{
+    "subscriber_id": "…", "usage_type": "DATA",
+    "quantity": 104857600, "unit": "BYTES",
+    "start_at": "2026-06-17T10:00:00Z", "end_at": "2026-06-17T10:05:00Z",
+    "status": "NORMALISED",
+    "rated_amount_minor_units": null, "rated_currency_code": null,
+    "roaming_partner": null
+  }],
+  "pagination": { "offset": 0, "limit": 20, "total": 1, "has_more": false },
+  "meta": { "request_id": "…", "service_version": "…", "record_count": 1 }
+}
+```
+
+The response DTO is a deliberately lean 8-field-per-record projection (not the
+full raw model); `rated_amount_minor_units`/`rated_currency_code` are omitted
+(`null`/absent) until the record is rated, and `roaming_partner` is only
+present for roaming usage.
+
+---
+
+## 7. Rating
 
 Turn a `NORMALISED` record into a rated charge. Money math is performed
 server-side in minor units: `charge_amount = round(quantity × rate_per_unit)` and
@@ -193,37 +227,27 @@ record not in a pending/late state → `422 INVALID_STATUS`.
 
 ---
 
-## 7. Suspense queue
+## 8. Suspense queue
 
-Records the pipeline could not resolve. Operators review, then either recycle
-(re-attempt mediation) or write off (terminal).
+Records the pipeline could not resolve, parked for operator investigation.
+
+> **Read-only today.** Only listing/fetching is registered in
+> `internal/delivery/http/server.go`. Review/recycle/write-off actions
+> (`POST /v1/usage/suspense/{id}/review|recycle|write-off`) are **not**
+> registered routes yet, despite the state-machine language in the platform
+> invariants above (`UNDER_REVIEW`, `RECYCLED`, `WRITTEN_OFF`) — do not build
+> against those paths until they ship.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/usage/suspense` | List entries (filters: `status`, `limit`, `offset`) |
 | GET | `/v1/usage/suspense/{id}` | Fetch one entry |
-| POST | `/v1/usage/suspense/{id}/review` | Assign for review (`assigned_to`) → `UNDER_REVIEW` |
-| POST | `/v1/usage/suspense/{id}/recycle` | Re-attempt mediation of the raw record |
-| POST | `/v1/usage/suspense/{id}/write-off` | Write off (`resolution_notes`) → `WRITTEN_OFF` (terminal) |
-
-```http
-POST /v1/usage/suspense/{id}/review
-{ "assigned_to": "ops-agent@brand" }
-→ 200 { "status": "UNDER_REVIEW" }
-
-POST /v1/usage/suspense/{id}/write-off
-{ "resolution_notes": "Unresolvable subscriber" }
-→ 200 { "status": "WRITTEN_OFF" }
-```
 
 `GET /v1/usage/suspense` returns `{ "suspense_entries": [...], "count": N }`.
-Recycle returns the same `IngestResult` shape as ingestion (`status` becomes
-`RECYCLED` on success, or `SUSPENDED` again if it still cannot be resolved).
-Acting on a terminal entry → `422 INVALID_TRANSITION`.
 
 ---
 
-## 8. Events emitted (transactional outbox)
+## 9. Events emitted (transactional outbox)
 
 Each successful state change writes an event in the same DB transaction (P0-4),
 drained by the outbox relay so downstream domains (billing-invoice, fraud-risk)
@@ -238,7 +262,7 @@ Events carry `tenant_id` / `brand_id` and `schema_version: v1`.
 
 ---
 
-## 9. Health
+## 10. Health
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -247,14 +271,14 @@ Events carry `tenant_id` / `brand_id` and `schema_version: v1`.
 
 ---
 
-## 10. Quick start
+## 11. Quick start
 
 ```bash
 # 1. start identity-tenancy (token issuer)        :8080
 # 2. apply migrations / seed (if applicable)
 # 3. run with federation auth
 cd services/usage-ingestion-mediation
-IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server   # :8088
+IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server   # :8094
 # 4. smoke test
 IDENTITY_URL=http://localhost:8080 ./scripts/smoke_test.sh
 ```

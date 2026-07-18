@@ -2,6 +2,7 @@ package costline
 
 import (
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -150,6 +151,12 @@ func (cl *PartnerCostLine) Validate() error {
 	}
 	if cl.CostAmountMinorUnits < 0 {
 		return ErrInvalidAmount
+	}
+	if cl.SharePercentage != nil {
+		pct, err := strconv.ParseFloat(*cl.SharePercentage, 64)
+		if err != nil || pct < 0 || pct > 100 {
+			return ErrInvalidSharePct
+		}
 	}
 	return nil
 }

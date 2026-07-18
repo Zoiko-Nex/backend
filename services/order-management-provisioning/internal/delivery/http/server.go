@@ -22,8 +22,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return GzipMiddleware(CorrelationIDMiddleware(RecoveryMiddleware(logger)(LoggingMiddleware(logger)(h))))
 	}
 
-	// Authenticated, tenant-scoped chain — tenant/brand come from the verified JWT,
-	// never a header. RequireTenantID is a defensive guard for a tokenless claim.
+	// Authenticated, tenant-scoped chain — tenant/brand come from the verified
+	// JWT for every caller EXCEPT a platform-admin-role caller explicitly
+	// overriding via X-Tenant-ID (see AuthMiddleware's platform admin
+	// override, used by the platform console's cross-tenant activity view).
+	// RequireTenantID is a defensive guard for a tokenless claim.
 	tenant := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
 		scope := RequireScope("order")
@@ -47,6 +50,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// Orders — mutations require an Idempotency-Key (P1-4); reads do not.
 	mux.Handle("POST /v1/orders", idempotent(handler.CreateOrder))
+	mux.Handle("GET /v1/orders", tenant(http.HandlerFunc(handler.ListOrders)))
 	mux.Handle("GET /v1/orders/{id}", tenant(http.HandlerFunc(handler.GetOrder)))
 	mux.Handle("PATCH /v1/orders/{id}", idempotent(handler.UpdateOrder))
 	mux.Handle("POST /v1/orders/{id}/items", idempotent(handler.AddOrderItem))

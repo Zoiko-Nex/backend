@@ -60,7 +60,24 @@ func (u *auditUsecase) ListAuditTrails(
 	limit int,
 	cursor string,
 ) ([]audit.AuditTrail, string, error) {
-	return u.repo.List(ctx, tenantID, actorID, eventType, startTime, endTime, limit, cursor)
+	logs, nextCursor, err := u.repo.List(ctx, tenantID, actorID, eventType, startTime, endTime, limit, cursor)
+	if err != nil {
+		return nil, "", err
+	}
+
+	// Rows come back newest-first (ORDER BY timestamp DESC), so each row's
+	// true chain predecessor is the next entry in this slice. Tampering with
+	// any one row's stored signature breaks verification for it and every
+	// newer row that chained off it — that cascade is the hash chain doing
+	// its job, not a bug. Fail closed: a broken chain must not be served as
+	// if it were trustworthy audit evidence.
+	for i := 0; i < len(logs)-1; i++ {
+		if !logs[i].VerifySignature(logs[i+1].RowSignature) {
+			return nil, "", audit.ErrInvalidSignature
+		}
+	}
+
+	return logs, nextCursor, nil
 }
 
 func (u *auditUsecase) ProcessPendingOutbox(ctx context.Context, limit int, publishFn func(msg *audit.Outbox) error) error {

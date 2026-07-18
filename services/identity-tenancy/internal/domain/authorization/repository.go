@@ -75,7 +75,9 @@ type AccessPolicyRepository interface {
 type GroupRepository interface {
 	Create(ctx context.Context, group *Group) error
 	GetByID(ctx context.Context, id string) (*Group, error)
+	ListByTenant(ctx context.Context, tenantID string) ([]Group, error)
 	AddMember(ctx context.Context, groupID, userID string) error
 	RemoveMember(ctx context.Context, groupID, userID string) error
+	GetMembers(ctx context.Context, groupID string) ([]string, error)
 	GetUserGroupIDs(ctx context.Context, userID string) ([]string, error)
 }

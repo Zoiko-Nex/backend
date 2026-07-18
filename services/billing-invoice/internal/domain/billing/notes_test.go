@@ -88,22 +88,40 @@ func TestNewCreditNote(t *testing.T) {
 			wantErr:       ErrMissingReasonCode,
 		},
 		{
-			name:          "zero amount credit note is structurally valid",
+			name:          "zero amount credit note is rejected",
 			invoiceStatus: StatusIssued,
 			noteNumber:    "CN-0001",
 			reasonCode:    "ADMIN_CORRECTION",
 			amount:        0,
 			taxCredit:     0,
-			wantTotal:     0,
+			wantErr:       ErrInvalidNoteAmount,
 		},
 		{
-			name:          "negative amount rejected only if that becomes a rule -- currently accepted (documents behavior)",
+			name:          "negative amount is rejected",
 			invoiceStatus: StatusIssued,
 			noteNumber:    "CN-0001",
 			reasonCode:    "ADMIN_CORRECTION",
 			amount:        -100,
 			taxCredit:     -8,
-			wantTotal:     -108,
+			wantErr:       ErrInvalidNoteAmount,
+		},
+		{
+			name:          "negative tax with positive amount is rejected",
+			invoiceStatus: StatusIssued,
+			noteNumber:    "CN-0001",
+			reasonCode:    "ADMIN_CORRECTION",
+			amount:        100,
+			taxCredit:     -8,
+			wantErr:       ErrInvalidNoteAmount,
+		},
+		{
+			name:          "note total exceeding the invoice total is rejected",
+			invoiceStatus: StatusIssued,
+			noteNumber:    "CN-0001",
+			reasonCode:    "OVER_BILLED",
+			amount:        20000,
+			taxCredit:     0,
+			wantErr:       ErrNoteAmountMismatch,
 		},
 	}
 
@@ -207,13 +225,22 @@ func TestNewDebitNote(t *testing.T) {
 			wantErr:       ErrMissingReasonCode,
 		},
 		{
-			name:          "zero amount debit note",
+			name:          "zero amount debit note is rejected",
 			invoiceStatus: StatusIssued,
 			noteNumber:    "DN-0001",
 			reasonCode:    "ADMIN_CORRECTION",
 			amount:        0,
 			taxDebit:      0,
-			wantTotal:     0,
+			wantErr:       ErrInvalidNoteAmount,
+		},
+		{
+			name:          "note total exceeding the invoice total is rejected",
+			invoiceStatus: StatusIssued,
+			noteNumber:    "DN-0001",
+			reasonCode:    "UNDER_BILLED",
+			amount:        20000,
+			taxDebit:      0,
+			wantErr:       ErrNoteAmountMismatch,
 		},
 	}
 
@@ -296,19 +323,20 @@ func TestNotes_NilInvoicePanicsWithoutGuard(t *testing.T) {
 // TestNotes_TotalIsSumNoRounding verifies notes total is a plain integer sum
 // of minor units, with no floating point / rounding drift (ZN-ADR-011).
 func TestNotes_TotalIsSumNoRounding(t *testing.T) {
+	// issuedInvoiceForNotes sets an invoice total of 10800 minor units
+	// (10000 + 800 tax) — all cases here must stay within that cap.
 	inv := issuedInvoiceForNotes(t)
 	amounts := []struct {
 		amount, tax, wantTotal int64
 	}{
 		{1, 1, 2},
-		{999999999, 1, 1000000000},
-		{0, 0, 0},
-		{-1, -1, -2},
+		{9999, 1, 10000},
+		{10800, 0, 10800}, // exactly the invoice total is allowed, not just strictly less
 	}
 	for _, a := range amounts {
 		cn, _, err := NewCreditNote("cn-x", inv, "CN-X", "REASON", "", a.amount, a.tax, "", "", "")
 		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatalf("amount=%d tax=%d: unexpected error: %v", a.amount, a.tax, err)
 		}
 		if cn.TotalCreditMinorUnits != a.wantTotal {
 			t.Errorf("amount=%d tax=%d: TotalCreditMinorUnits = %d, want %d", a.amount, a.tax, cn.TotalCreditMinorUnits, a.wantTotal)
