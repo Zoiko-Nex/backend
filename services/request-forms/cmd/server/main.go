@@ -25,6 +25,7 @@ import (
 	contactUC "zoikonex/request-forms/internal/usecase/contactus"
 	demoUC "zoikonex/request-forms/internal/usecase/demorequest"
 	pressUC "zoikonex/request-forms/internal/usecase/pressmedia"
+	termsUC "zoikonex/request-forms/internal/usecase/termsservices"
 )
 
 func main() {
@@ -102,6 +103,7 @@ func main() {
 	pressRepo := pgstore.NewPressMediaRepository(pool)
 	contactRepo := pgstore.NewContactUsRepository(pool)
 	careersRepo := pgstore.NewCareersRepository(pool)
+	termsRepo := pgstore.NewTermsServicesRepository(pool)
 	mailCfg := mailer.Config{
 		Host:     cfg.SMTPHost,
 		Port:     cfg.SMTPPort,
@@ -114,11 +116,13 @@ func main() {
 	pressMailer := mailer.NewPressMediaMailer(mailCfg)
 	contactMailer := mailer.NewContactUsMailer(mailCfg)
 	careersMailer := mailer.NewCareersMailer(mailCfg)
+	termsMailer := mailer.NewTermsServicesMailer(mailCfg)
 	usecase := demoUC.NewUsecase(repo, smtpMailer, cfg.AdminEmail, logger)
 	pressUsecase := pressUC.NewUsecase(pressRepo, pressMailer, cfg.AdminEmail, logger)
 	contactUsecase := contactUC.NewUsecase(contactRepo, contactMailer, cfg.AdminEmail, logger)
 	careersUsecase := careersUC.NewUsecase(careersRepo, careersMailer, cfg.AdminEmail, logger)
-	handler := httpDelivery.NewHTTPHandler(logger, usecase, pressUsecase, contactUsecase, careersUsecase)
+	termsUsecase := termsUC.NewUsecase(termsRepo, termsMailer, cfg.AdminEmail, logger)
+	handler := httpDelivery.NewHTTPHandler(logger, usecase, pressUsecase, contactUsecase, careersUsecase, termsUsecase)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("request-forms").
