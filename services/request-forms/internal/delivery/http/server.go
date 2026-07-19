@@ -41,6 +41,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/careers/{id}", handler.GetCareerApplication)
 	mux.HandleFunc("GET /v1/careers/{id}/resume", handler.DownloadCareerResume)
 
+	// ─── Terms & Services (public — no auth, legal review request form) ───────
+	mux.HandleFunc("POST /v1/terms-and-services", handler.SubmitTermsRequest)
+	mux.HandleFunc("GET /v1/terms-and-services", handler.ListTermsRequests)
+	mux.HandleFunc("GET /v1/terms-and-services/{id}", handler.GetTermsRequest)
+
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health", "/healthz":
