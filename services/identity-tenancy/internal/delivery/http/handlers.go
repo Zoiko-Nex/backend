@@ -493,6 +493,10 @@ func (h *HTTPHandler) ProvisionTenant(w http.ResponseWriter, r *http.Request) {
 	// For simple implementation matching gRPC server tenancy_server.go:
 	err := h.tenantUC.ProvisionTenant(r.Context(), tenantID, req.Name, req.DomainSuffix, brands)
 	if err != nil {
+		if strings.Contains(err.Error(), "idx_tenants_domain_lower") || strings.Contains(err.Error(), "duplicate key") {
+			h.respondError(w, http.StatusConflict, "DOMAIN_ALREADY_EXISTS", fmt.Sprintf("A tenant with domain suffix '%s' already exists.", req.DomainSuffix))
+			return
+		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Provisioning failed: %s", err.Error()))
 		return
 	}
