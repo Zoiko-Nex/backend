@@ -365,8 +365,8 @@ func TestCapture_ConcurrentCaptureAttempts(t *testing.T) {
 	if successes == 0 {
 		t.Fatalf("expected at least one capture to succeed, got errors: %v, %v", err1, err2)
 	}
-	if repo.updateCalls > 2 {
-		t.Errorf("expected at most 2 update attempts, got %d", repo.updateCalls)
+	if repo.updateCalls > 3 {
+		t.Errorf("expected at most 3 update attempts (1 authorise + 2 concurrent capture attempts), got %d", repo.updateCalls)
 	}
 	final, _ := repo.GetByID(context.Background(), tTenant, pi.ID)
 	if final.Status != domain.StatusCaptured {
