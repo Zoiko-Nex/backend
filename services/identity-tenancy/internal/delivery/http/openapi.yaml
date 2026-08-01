@@ -62,7 +62,7 @@ paths:
                     example:
                       postgres: { status: down, error: "connection refused" }
                       redis: { status: up }
-  /api/v1/auth/login:
+  /v1/auth/login:
     post:
       summary: User Interactive Login
       description: Authenticates a physical user using credentials and returns active session JWTs.
@@ -149,7 +149,7 @@ paths:
                     type: string
                     example: Account is temporarily locked.
 
-  /api/v1/auth/mfa/verify:
+  /v1/auth/mfa/verify:
     post:
       summary: Submit MFA Verification Token
       description: Validates the step-up MFA token and completes session creation.
@@ -189,7 +189,7 @@ paths:
         "401":
           description: Authentication failed
 
-  /api/v1/auth/refresh:
+  /v1/auth/refresh:
     post:
       summary: Rotate Session Token
       description: Exchanges an active refresh token for a new access token using RTR.
@@ -223,7 +223,7 @@ paths:
                     type: integer
                     example: 900
 
-  /api/v1/admin/tenants:
+  /v1/admin/tenants:
     post:
       summary: Provision New Tenant
       description: Platform Owner provisions a new client Tenant and initial Brand.
@@ -277,7 +277,7 @@ paths:
                     format: date-time
                     example: "2026-06-02T16:06:15Z"
 
-  /api/v1/users:
+  /v1/users:
     post:
       summary: Onboard New Tenant User
       description: Registers a human user under the active Tenant context.
@@ -386,7 +386,7 @@ paths:
                     type: string
                     example: eyJwYWdlIjIyLCJ1c...
 
-  /api/v1/sessions:
+  /v1/sessions:
     get:
       summary: List Active Sessions
       description: Returns a list of active interactive logins for the authenticated user.
@@ -419,7 +419,7 @@ paths:
                           type: boolean
                           example: true
 
-  /api/v1/roles:
+  /v1/roles:
     post:
       summary: Create Custom Role
       description: Tenant Admin creates a new custom business Role in the database.
@@ -466,7 +466,7 @@ paths:
                     format: date-time
                     example: "2026-06-02T16:06:15Z"
 
-  /api/v1/policies:
+  /v1/policies:
     post:
       summary: Map dynamic AccessPolicy
       description: Maps specific PBAC rules to a subject (User or Group) under step-up validation.
@@ -540,7 +540,7 @@ paths:
                     type: string
                     example: hmac_signature_verification_hash
 
-  /api/v1/groups/{id}/members:
+  /v1/groups/{id}/members:
     post:
       summary: Manage Group Membership
       description: Adds a user to a group boundary.

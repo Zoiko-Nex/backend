@@ -6,6 +6,9 @@ CREATE TABLE IF NOT EXISTS identity.user_invites (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id UUID NOT NULL,
     brand_id UUID NOT NULL,
+    country_code VARCHAR(10) NOT NULL DEFAULT 'US',
+    jurisdiction_code VARCHAR(50) NOT NULL DEFAULT 'US-CA',
+    data_residency_region VARCHAR(50) NOT NULL DEFAULT 'us-east-1',
     email VARCHAR(255) NOT NULL,
     full_name VARCHAR(255) NOT NULL,
     token_hash VARCHAR(64) NOT NULL, -- SHA-256 hex
@@ -15,6 +18,16 @@ CREATE TABLE IF NOT EXISTS identity.user_invites (
     accepted_at TIMESTAMP WITH TIME ZONE,
     version INT NOT NULL DEFAULT 1,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by VARCHAR(255) DEFAULT 'SYSTEM',
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_by VARCHAR(255) DEFAULT 'SYSTEM',
+    deleted_at TIMESTAMP WITH TIME ZONE,
+    deleted_by VARCHAR(255),
+    correlation_id VARCHAR(255),
+    causation_id VARCHAR(255),
+    source_system VARCHAR(100) DEFAULT 'identity-tenancy',
+    trace_id VARCHAR(255),
+    evidence_id VARCHAR(255),
     CONSTRAINT chk_invite_status CHECK (status IN ('Pending', 'Accepted', 'Revoked', 'Expired'))
 );
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -626,15 +627,28 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 }
 
 // ResolveTenant looks up a tenant's id from its public domain_suffix "slug"
-// (e.g. "platform.zoikonex.io"). Intentionally unauthenticated: a login form
+// (e.g. "platform.zoikonex.io" or "golite.zoikonex.com"). Intentionally unauthenticated: a login form
 // must resolve tenant slug -> id before it has a token, and only the
 // non-sensitive id/name/status are returned (no brands, no PII).
 func (h *HTTPHandler) ResolveTenant(w http.ResponseWriter, r *http.Request) {
-	domain := r.URL.Query().Get("domain")
+	domain := strings.TrimSpace(r.URL.Query().Get("domain"))
 	if domain == "" {
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Query parameter 'domain' is required.")
 		return
 	}
+
+	// Normalize domain: strip scheme (http://, https://), port suffix (:8080), and www. prefix
+	domain = strings.ToLower(domain)
+	if idx := strings.Index(domain, "://"); idx != -1 {
+		domain = domain[idx+3:]
+	}
+	if idx := strings.Index(domain, "/"); idx != -1 {
+		domain = domain[:idx]
+	}
+	if host, _, err := net.SplitHostPort(domain); err == nil {
+		domain = host
+	}
+	domain = strings.TrimPrefix(domain, "www.")
 
 	t, err := h.tenantUC.ResolveTenantByDomain(r.Context(), domain)
 	if err != nil {
@@ -647,9 +661,10 @@ func (h *HTTPHandler) ResolveTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.respondJSON(w, http.StatusOK, map[string]any{
-		"tenant_id": t.ID,
-		"name":      t.Name,
-		"status":    t.Status,
+		"tenant_id":     t.ID,
+		"name":          t.Name,
+		"status":        t.Status,
+		"domain_suffix": t.DomainSuffix,
 	})
 }
 
