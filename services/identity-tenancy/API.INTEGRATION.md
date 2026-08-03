@@ -127,6 +127,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `GET /v1/sessions` | `user:session:read` |
 | `POST /v1/roles` | `tenant:auth:write` |
 | `GET /v1/roles` | `tenant:auth:read` |
+| `GET /v1/permissions` | `tenant:auth:read` |
 | `GET /v1/roles/{id}/permissions` | `tenant:auth:read` |
 | `PUT /v1/roles/{id}/permissions` | `tenant:policy:write` |
 | `POST /v1/roles/{id}/members` | `tenant:auth:write` |
@@ -163,6 +164,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
 | `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 `{role_id, name, created_at}` |
 | `GET /v1/roles` | ✅ | ✅ | – | 200 `{roles:[…]}` |
+| `GET /v1/permissions` | ✅ | ✅ | – | 200 `{permissions:[…]}` — full catalog (`{id, name, action, resource_pattern, group_label, description}`), global reference data, not tenant-scoped |
 | `GET /v1/roles/{id}/permissions` | ✅ | ✅ | – | 200 `{role_id, rules:[…]}` |
 | `PUT /v1/roles/{id}/permissions` | ✅ | ✅ | `{rules:[…]}` | 200 `{role_id, rules:[…]}` |
 | `POST /v1/roles/{id}/members` | ✅ | – | `{user_id}` | 200 `{role_id, user_id, status}` |

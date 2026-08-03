@@ -305,6 +305,38 @@ func (r *permissionRepository) GetByAction(ctx context.Context, action string) (
 	return &perm, nil
 }
 
+func (r *permissionRepository) List(ctx context.Context) ([]authorization.Permission, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		SELECT id, name, action, resource_pattern, group_label, description, created_at
+		FROM "authorization".permissions
+		ORDER BY group_label, action
+	`
+
+	rows, err := db.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list permissions: %w", err)
+	}
+	defer rows.Close()
+
+	var perms []authorization.Permission
+	for rows.Next() {
+		var perm authorization.Permission
+		var idUUID string
+		if err := rows.Scan(&idUUID, &perm.Name, &perm.Action, &perm.ResourcePattern, &perm.GroupLabel, &perm.Description, &perm.CreatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan permission row: %w", err)
+		}
+		perm.ID = idUUID
+		perms = append(perms, perm)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to iterate permission rows: %w", err)
+	}
+
+	return perms, nil
+}
+
 // AccessPolicyRepository Postgres Implementation
 type accessPolicyRepository struct {
 	pool *pgxpool.Pool

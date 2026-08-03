@@ -114,6 +114,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// 5. Authorization mappings
 	mux.Handle("POST /v1/roles", authTenantChain(http.HandlerFunc(handler.CreateRole), "tenant:auth:write"))
 	mux.Handle("GET /v1/roles", authTenantChain(http.HandlerFunc(handler.ListRoles), "tenant:auth:read"))
+	// Permission catalog — the full, human-readable list of actions the
+	// tenant-facing role/group permission picker lets an admin grant. Global
+	// reference data, not tenant-scoped, but gated behind the same
+	// "tenant:auth:read" scope as the role list it's rendered alongside.
+	mux.Handle("GET /v1/permissions", authTenantChain(http.HandlerFunc(handler.ListPermissions), "tenant:auth:read"))
 	mux.Handle("GET /v1/roles/{id}/permissions", authTenantChain(http.HandlerFunc(handler.GetRolePermissions), "tenant:auth:read"))
 	mux.Handle("PUT /v1/roles/{id}/permissions", authTenantChain(http.HandlerFunc(handler.SetRolePermissions), "tenant:policy:write"))
 	mux.Handle("POST /v1/roles/{id}/members", authTenantChain(http.HandlerFunc(handler.AssignRoleMember), "tenant:auth:write"))

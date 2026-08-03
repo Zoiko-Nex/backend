@@ -78,10 +78,23 @@ VALUES (
   'tenant_admin', 'Full administrative access within the tenant', 1)
 ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO "authorization".permissions (id, name, action, resource_pattern)
-VALUES (
-  'e1111111-1111-4111-8111-111111111111',
-  'Read Billing', 'billing:read', '*')
+-- Full permission catalog: every action actually enforced by this service's
+-- RequireScope checks (see internal/delivery/http/server.go route table),
+-- with group_label/description added by migration 000014 so GET /v1/permissions
+-- can render a real, grouped, human-readable picker instead of raw wildcard strings.
+INSERT INTO "authorization".permissions (id, name, action, resource_pattern, group_label, description)
+VALUES
+  ('e1111111-1111-4111-8111-111111111111', 'Manage Tenants', 'platform:admin:write', '*', 'platform', 'Create/update tenants, provision tenant admins'),
+  ('e2222222-2222-4222-8222-222222222222', 'View Tenants', 'platform:admin:read', '*', 'platform', 'List all tenants'),
+  ('e3333333-3333-4333-8333-333333333333', 'Create Users', 'tenant:user:create', '*', 'tenant', 'Create/invite users'),
+  ('e4444444-4444-4444-8444-444444444444', 'View Users', 'tenant:user:read', '*', 'tenant', 'List users'),
+  ('e5555555-5555-4555-8555-555555555555', 'View Sessions', 'user:session:read', '*', 'user', 'List sessions'),
+  ('e6666666-6666-4666-8666-666666666666', 'Manage Roles', 'tenant:auth:write', '*', 'tenant', 'Create roles, manage role membership'),
+  ('e7777777-7777-4777-8777-777777777777', 'View Roles', 'tenant:auth:read', '*', 'tenant', 'List roles, view role permissions/members'),
+  ('e8888888-8888-4888-8888-888888888888', 'Manage Permissions', 'tenant:policy:write', '*', 'tenant', 'Set role/group permissions, create policies'),
+  ('e9999999-9999-4999-8999-999999999999', 'Manage Groups', 'tenant:group:write', '*', 'tenant', 'Create groups, manage group membership'),
+  ('e0000000-0000-4000-8000-000000000000', 'View Groups', 'tenant:group:read', '*', 'tenant', 'List groups, view group permissions/members'),
+  ('eaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'View Audit Trail', 'tenant:audit:read', '*', 'tenant', 'Read audit trail')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO "authorization".access_policies (id, tenant_id, name, subject_type, subject_id, rules_json, signature, version)

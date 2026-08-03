@@ -1158,6 +1158,16 @@ func (h *HTTPHandler) ListRoles(w http.ResponseWriter, r *http.Request) {
 	h.respondJSON(w, http.StatusOK, map[string]any{"roles": roles})
 }
 
+func (h *HTTPHandler) ListPermissions(w http.ResponseWriter, r *http.Request) {
+	perms, err := h.authzUC.ListPermissions(r.Context())
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list permissions: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"permissions": perms})
+}
+
 type setRolePermissionsRequest struct {
 	Rules []authorization.PolicyRule `json:"rules"`
 }

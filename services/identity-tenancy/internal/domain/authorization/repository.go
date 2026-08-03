@@ -19,6 +19,8 @@ type Permission struct {
 	Name            string    `json:"name"`
 	Action          string    `json:"action"`
 	ResourcePattern string    `json:"resource_pattern"`
+	GroupLabel      string    `json:"group_label"`
+	Description     string    `json:"description"`
 	CreatedAt       time.Time `json:"created_at"`
 }
 
@@ -63,6 +65,7 @@ type RoleRepository interface {
 type PermissionRepository interface {
 	Create(ctx context.Context, perm *Permission) error
 	GetByAction(ctx context.Context, action string) (*Permission, error)
+	List(ctx context.Context) ([]Permission, error)
 }
 
 type AccessPolicyRepository interface {

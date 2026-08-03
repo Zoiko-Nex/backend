@@ -20,6 +20,11 @@ func newPolicyID() string {
 type AuthorizationUsecase interface {
 	CreateRole(ctx context.Context, id, tenantID, name, description string) error
 	CreatePermission(ctx context.Context, id, name, action, pattern string) error
+	// ListPermissions returns the full permission catalog (global reference
+	// data, not tenant-scoped) grouped/ordered by group_label — this is what
+	// powers the role-permission picker so an admin can grant real,
+	// fine-grained actions instead of hand-typed wildcard strings.
+	ListPermissions(ctx context.Context) ([]authorization.Permission, error)
 	CreatePolicy(ctx context.Context, id, tenantID, name, subjectType, subjectID string, rules []authorization.PolicyRule, hmacKey []byte) error
 	UpdatePolicy(ctx context.Context, id string, rules []authorization.PolicyRule, hmacKey []byte) error
 	// CreateGroup creates a new tenant-scoped group. Groups may only ever
@@ -182,6 +187,10 @@ func (u *authorizationUsecase) CreatePermission(ctx context.Context, id, name, a
 
 		return u.outboxRepo.Create(ctx, outboxMsg)
 	})
+}
+
+func (u *authorizationUsecase) ListPermissions(ctx context.Context) ([]authorization.Permission, error) {
+	return u.permRepo.List(ctx)
 }
 
 func (u *authorizationUsecase) CreatePolicy(

@@ -26,6 +26,9 @@ func (f *fakeAuthzUsecase) CreateRole(ctx context.Context, id, tenantID, name, d
 func (f *fakeAuthzUsecase) CreatePermission(ctx context.Context, id, name, action, pattern string) error {
 	return nil
 }
+func (f *fakeAuthzUsecase) ListPermissions(ctx context.Context) ([]authorization.Permission, error) {
+	return nil, nil
+}
 func (f *fakeAuthzUsecase) CreatePolicy(ctx context.Context, id, tenantID, name, subjectType, subjectID string, rules []authorization.PolicyRule, hmacKey []byte) error {
 	f.createPolicyCalls++
 	return f.createPolicyErr

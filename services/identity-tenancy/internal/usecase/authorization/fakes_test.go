@@ -142,6 +142,14 @@ func (f *fakePermissionRepo) GetByAction(ctx context.Context, action string) (*a
 	return &cp, nil
 }
 
+func (f *fakePermissionRepo) List(ctx context.Context) ([]authorization.Permission, error) {
+	perms := make([]authorization.Permission, 0, len(f.permsByAction))
+	for _, p := range f.permsByAction {
+		perms = append(perms, *p)
+	}
+	return perms, nil
+}
+
 // fakeAccessPolicyRepo is an in-memory stand-in for authorization.AccessPolicyRepository.
 type fakeAccessPolicyRepo struct {
 	policies    map[string]*authorization.AccessPolicy
