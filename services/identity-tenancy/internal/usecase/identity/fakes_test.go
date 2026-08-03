@@ -375,12 +375,34 @@ func (f *fakeSessionRepo) GetByRefreshToken(ctx context.Context, hash string) (*
 	return nil, nil
 }
 
+func (f *fakeSessionRepo) ConsumeByRefreshToken(ctx context.Context, hash string) (*session.Session, error) {
+	for _, s := range f.sessions {
+		if s.RefreshTokenHash == hash {
+			cp := *s
+			delete(f.sessions, s.ID)
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func (f *fakeSessionRepo) Delete(ctx context.Context, id string) error {
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}
 	delete(f.sessions, id)
 	return nil
+}
+
+func (f *fakeSessionRepo) ListByUserID(ctx context.Context, userID string) ([]*session.Session, error) {
+	var out []*session.Session
+	for _, s := range f.sessions {
+		if s.UserID == userID {
+			cp := *s
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeSessionRepo) DeleteByUserID(ctx context.Context, userID string) error {

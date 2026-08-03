@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"zoikonex/identity-tenancy/internal/domain/audit"
 )
@@ -52,6 +53,66 @@ func (r *auditTrailRepository) Create(ctx context.Context, log *audit.AuditTrail
 	}
 
 	return nil
+}
+
+func (r *auditTrailRepository) CreateChained(ctx context.Context, tenantID string, build func(precedingSig string) (*audit.AuditTrail, error)) (*audit.AuditTrail, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin audit chain transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }() // no-op once committed
+
+	// Serialize concurrent writers for this tenant only (hashtext(tenantID)
+	// keys the lock), for the duration of this transaction — auto-released
+	// on commit/rollback. Without this, two concurrent transactions could
+	// both read the same "current last row" below and both insert, forking
+	// the hash chain.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, tenantID); err != nil {
+		return nil, fmt.Errorf("failed to acquire audit chain lock: %w", err)
+	}
+
+	var precedingSig string
+	err = tx.QueryRow(ctx, `
+		SELECT row_signature FROM audit.audit_trails
+		WHERE tenant_id = $1::uuid
+		ORDER BY timestamp DESC, id DESC
+		LIMIT 1
+	`, tenantID).Scan(&precedingSig)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("failed to read preceding audit signature: %w", err)
+		}
+		// First audit row ever written for this tenant.
+		precedingSig = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	}
+
+	log, err := build(precedingSig)
+	if err != nil {
+		return nil, err
+	}
+
+	timestamp := log.Timestamp
+	if timestamp.IsZero() {
+		timestamp = time.Now().UTC()
+	}
+
+	err = tx.QueryRow(ctx, `
+		INSERT INTO audit.audit_trails (id, tenant_id, event_type, actor_id, actor_type, client_ip, user_agent, payload_json, row_signature, timestamp)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, $4::uuid, $5, $6, $7, $8::jsonb, $9, $10)
+		RETURNING id, timestamp
+	`,
+		log.ID, log.TenantID, log.EventType, log.ActorID, log.ActorType,
+		log.ClientIP, log.UserAgent, log.PayloadJSON, log.RowSignature, timestamp,
+	).Scan(&log.ID, &log.Timestamp)
+	if err != nil {
+		return nil, fmt.Errorf("failed to append audit log: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("failed to commit audit chain transaction: %w", err)
+	}
+
+	return log, nil
 }
 
 func (r *auditTrailRepository) List(

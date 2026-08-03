@@ -31,6 +31,16 @@ type Outbox struct {
 type AuditTrailRepository interface {
 	Create(ctx context.Context, log *AuditTrail) error
 	List(ctx context.Context, tenantID, actorID, eventType string, startTime, endTime time.Time, limit int, cursor string) ([]AuditTrail, string, error)
+	// CreateChained appends the next row in this tenant's evidence hash
+	// chain atomically: it serializes concurrent callers for the same
+	// tenant, reads the current last row's signature, calls build with it to
+	// construct the new row (whose own signature chains off that value), and
+	// inserts it — all within one transaction/lock. A plain "read last
+	// signature, then insert" with no lock between the two lets two
+	// concurrent writers read the same preceding signature and both insert,
+	// forking the chain (and permanently breaking VerifySignature for both
+	// branches). build returning an error aborts before any insert happens.
+	CreateChained(ctx context.Context, tenantID string, build func(precedingSig string) (*AuditTrail, error)) (*AuditTrail, error)
 }
 
 type OutboxRepository interface {

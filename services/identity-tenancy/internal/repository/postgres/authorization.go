@@ -346,6 +346,19 @@ func NewAccessPolicyRepository(pool *pgxpool.Pool) authorization.AccessPolicyRep
 	return &accessPolicyRepository{pool: pool}
 }
 
+// Lock must be called from within an active transaction (see
+// TxManager.WithinTransaction) — pg_advisory_xact_lock is auto-released on
+// commit/rollback, so calling it outside a transaction would leak the lock
+// for the remainder of the pooled connection's lifetime.
+func (r *accessPolicyRepository) Lock(ctx context.Context, tenantID, subjectType, subjectID string) error {
+	db := GetQueryer(ctx, r.pool)
+	key := tenantID + ":" + subjectType + ":" + subjectID
+	if _, err := db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, key); err != nil {
+		return fmt.Errorf("failed to acquire access policy lock: %w", err)
+	}
+	return nil
+}
+
 func (r *accessPolicyRepository) Create(ctx context.Context, policy *authorization.AccessPolicy) error {
 	db := GetQueryer(ctx, r.pool)
 

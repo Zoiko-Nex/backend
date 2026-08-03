@@ -163,6 +163,10 @@ func newFakeAccessPolicyRepo() *fakeAccessPolicyRepo {
 	return &fakeAccessPolicyRepo{policies: map[string]*authorization.AccessPolicy{}}
 }
 
+func (f *fakeAccessPolicyRepo) Lock(ctx context.Context, tenantID, subjectType, subjectID string) error {
+	return nil // no real concurrency in single-goroutine unit tests
+}
+
 func (f *fakeAccessPolicyRepo) Create(ctx context.Context, policy *authorization.AccessPolicy) error {
 	if f.createErr != nil {
 		return f.createErr

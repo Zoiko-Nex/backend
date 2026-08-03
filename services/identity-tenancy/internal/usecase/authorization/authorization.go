@@ -354,14 +354,24 @@ func (u *authorizationUsecase) GetRolePermissions(ctx context.Context, tenantID,
 }
 
 func (u *authorizationUsecase) SetRolePermissions(ctx context.Context, tenantID, roleID, roleName string, rules []authorization.PolicyRule, hmacKey []byte) error {
-	existing, err := u.policyRepo.GetBySubject(ctx, tenantID, "Role", roleID)
-	if err != nil {
-		return err
-	}
-	if len(existing) > 0 {
-		return u.UpdatePolicy(ctx, existing[0].ID, rules, hmacKey)
-	}
-	return u.CreatePolicy(ctx, newPolicyID(), tenantID, "Role-"+roleName, "Role", roleID, rules, hmacKey)
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		// Serializes concurrent callers for this exact role so the
+		// check-then-act below can't race: without this, two concurrent
+		// requests could both see "no policy yet" and both create one,
+		// silently duplicating rather than replacing the role's grant.
+		if err := u.policyRepo.Lock(ctx, tenantID, "Role", roleID); err != nil {
+			return err
+		}
+
+		existing, err := u.policyRepo.GetBySubject(ctx, tenantID, "Role", roleID)
+		if err != nil {
+			return err
+		}
+		if len(existing) > 0 {
+			return u.UpdatePolicy(ctx, existing[0].ID, rules, hmacKey)
+		}
+		return u.CreatePolicy(ctx, newPolicyID(), tenantID, "Role-"+roleName, "Role", roleID, rules, hmacKey)
+	})
 }
 
 func (u *authorizationUsecase) AssignRoleToUser(ctx context.Context, roleID, userID string) error {
@@ -623,12 +633,19 @@ func (u *authorizationUsecase) GetGroupPermissions(ctx context.Context, tenantID
 }
 
 func (u *authorizationUsecase) SetGroupPermissions(ctx context.Context, tenantID, groupID, groupName string, rules []authorization.PolicyRule, hmacKey []byte) error {
-	existing, err := u.policyRepo.GetBySubject(ctx, tenantID, "Group", groupID)
-	if err != nil {
-		return err
-	}
-	if len(existing) > 0 {
-		return u.UpdatePolicy(ctx, existing[0].ID, rules, hmacKey)
-	}
-	return u.CreatePolicy(ctx, newPolicyID(), tenantID, "Group-"+groupName, "Group", groupID, rules, hmacKey)
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		// See SetRolePermissions's doc comment — same race, same fix.
+		if err := u.policyRepo.Lock(ctx, tenantID, "Group", groupID); err != nil {
+			return err
+		}
+
+		existing, err := u.policyRepo.GetBySubject(ctx, tenantID, "Group", groupID)
+		if err != nil {
+			return err
+		}
+		if len(existing) > 0 {
+			return u.UpdatePolicy(ctx, existing[0].ID, rules, hmacKey)
+		}
+		return u.CreatePolicy(ctx, newPolicyID(), tenantID, "Group-"+groupName, "Group", groupID, rules, hmacKey)
+	})
 }

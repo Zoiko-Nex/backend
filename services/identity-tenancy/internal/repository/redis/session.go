@@ -82,6 +82,42 @@ func (r *sessionRepository) GetByRefreshToken(ctx context.Context, hash string) 
 	return r.GetByID(ctx, sessionID)
 }
 
+// ConsumeByRefreshToken atomically GETs-and-DELs the token->session-id lookup
+// key (Redis GETDEL is a single atomic command), so at most one concurrent
+// caller presenting the same refresh token hash ever gets the session back —
+// closing the "delete after get" race a separate GetByRefreshToken+Delete
+// pair would allow (two racing requests could both pass the GET before
+// either DEL landed, both minting a fresh session from the same input token).
+func (r *sessionRepository) ConsumeByRefreshToken(ctx context.Context, hash string) (*session.Session, error) {
+	sessionID, err := r.client.GetDel(ctx, fmt.Sprintf("session:token:%s", hash)).Result()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to consume session token in redis: %w", err)
+	}
+
+	s, err := r.GetByID(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, nil
+	}
+
+	// The token->id lookup key is already gone (GETDEL above); clean up the
+	// remaining session-data + user-set entries so the old session can't
+	// still be read/enumerated even though its refresh token no longer works.
+	pipe := r.client.TxPipeline()
+	pipe.Del(ctx, fmt.Sprintf("session:data:%s", s.ID))
+	pipe.SRem(ctx, fmt.Sprintf("session:user:%s", s.UserID), s.ID)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, fmt.Errorf("failed to clean up consumed session in redis: %w", err)
+	}
+
+	return s, nil
+}
+
 func (r *sessionRepository) Delete(ctx context.Context, id string) error {
 	s, err := r.GetByID(ctx, id)
 	if err != nil {
@@ -102,6 +138,27 @@ func (r *sessionRepository) Delete(ctx context.Context, id string) error {
 	}
 
 	return nil
+}
+
+func (r *sessionRepository) ListByUserID(ctx context.Context, userID string) ([]*session.Session, error) {
+	sessionIDs, err := r.client.SMembers(ctx, fmt.Sprintf("session:user:%s", userID)).Result()
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch user sessions: %w", err)
+	}
+
+	sessions := make([]*session.Session, 0, len(sessionIDs))
+	for _, id := range sessionIDs {
+		s, err := r.GetByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if s == nil {
+			continue // membership set entry outlived the (expired/evicted) session data key
+		}
+		sessions = append(sessions, s)
+	}
+
+	return sessions, nil
 }
 
 func (r *sessionRepository) DeleteByUserID(ctx context.Context, userID string) error {

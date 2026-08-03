@@ -36,6 +36,10 @@ func NewAccessPolicyCacheDecorator(
 	}
 }
 
+func (d *accessPolicyCacheDecorator) Lock(ctx context.Context, tenantID, subjectType, subjectID string) error {
+	return d.postgresStore.Lock(ctx, tenantID, subjectType, subjectID)
+}
+
 func (d *accessPolicyCacheDecorator) Create(ctx context.Context, policy *authorization.AccessPolicy) error {
 	err := d.postgresStore.Create(ctx, policy)
 	if err != nil {

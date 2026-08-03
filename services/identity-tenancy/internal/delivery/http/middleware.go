@@ -256,8 +256,36 @@ func AuthMiddleware(jwtManager *JWTManager) func(http.Handler) http.Handler {
 	}
 }
 
-// RequireScope asserts that the authenticated user possesses the required OAuth scope or role.
+// scopeMatches reports whether a granted action pattern (an exact action, a
+// "prefix:*" wildcard, or the full "*") satisfies requiredScope, anchored on
+// ":" segment boundaries. A plain strings.Contains here would let an
+// unrelated pattern that merely contains requiredScope as a substring (e.g.
+// "nontenant:auth:read" containing "tenant:auth:read") wrongly satisfy the
+// check — this requires either an exact match or a real prefix match up to a
+// wildcard segment boundary.
+func scopeMatches(granted, requiredScope string) bool {
+	granted = strings.ToLower(granted)
+	requiredScope = strings.ToLower(requiredScope)
+	if granted == "*" || granted == requiredScope {
+		return true
+	}
+	if prefix, ok := strings.CutSuffix(granted, ":*"); ok {
+		return requiredScope == prefix || strings.HasPrefix(requiredScope, prefix+":")
+	}
+	return false
+}
+
+// RequireScope asserts that the authenticated user possesses the required
+// OAuth scope or role. "platform:"-prefixed scopes (tenant provisioning,
+// cross-tenant listing, etc.) are inherently platform-wide operations — only
+// role_platform_admin/"Platform Owner" may satisfy them. role_tenant_admin
+// ("Tenant Admin") is deliberately excluded from that bypass: it is full
+// admin access, but only within the caller's OWN tenant (see
+// isPlatformLevelRole's doc comment) — letting it satisfy platform:* scopes
+// let any tenant's own admin create admin users in, or suspend/archive, any
+// OTHER tenant via the /v1/tenants* routes.
 func RequireScope(requiredScope string) func(http.Handler) http.Handler {
+	isPlatformScope := strings.HasPrefix(requiredScope, "platform:")
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims := GetClaims(r.Context())
@@ -268,21 +296,25 @@ func RequireScope(requiredScope string) func(http.Handler) http.Handler {
 
 			hasAccess := false
 			for _, role := range claims.Roles {
-				if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
+				if role == "role_platform_admin" || role == "Platform Owner" {
+					hasAccess = true
+					break
+				}
+				if !isPlatformScope && (role == "role_tenant_admin" || role == "Tenant Admin") {
 					hasAccess = true
 					break
 				}
 			}
 
 			if !hasAccess {
-				for _, r := range claims.Roles {
-					if strings.Contains(strings.ToLower(r), strings.ToLower(requiredScope)) {
+				for _, role := range claims.Roles {
+					if scopeMatches(role, requiredScope) {
 						hasAccess = true
 						break
 					}
 				}
 			}
-			
+
 			if !hasAccess {
 				respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required scope: %s", requiredScope))
 				return

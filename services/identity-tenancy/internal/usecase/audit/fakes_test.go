@@ -24,6 +24,25 @@ func (f *fakeAuditTrailRepo) Create(ctx context.Context, log *audit.AuditTrail) 
 	return nil
 }
 
+func (f *fakeAuditTrailRepo) CreateChained(ctx context.Context, tenantID string, build func(precedingSig string) (*audit.AuditTrail, error)) (*audit.AuditTrail, error) {
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	precedingSig := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	for _, tr := range f.trails { // f.trails is newest-first (see Create)
+		if tr.TenantID == tenantID {
+			precedingSig = tr.RowSignature
+			break
+		}
+	}
+	log, err := build(precedingSig)
+	if err != nil {
+		return nil, err
+	}
+	f.trails = append([]audit.AuditTrail{*log}, f.trails...)
+	return log, nil
+}
+
 func (f *fakeAuditTrailRepo) List(ctx context.Context, tenantID, actorID, eventType string, startTime, endTime time.Time, limit int, cursor string) ([]audit.AuditTrail, string, error) {
 	if f.listErr != nil {
 		return nil, "", f.listErr

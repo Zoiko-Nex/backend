@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -134,6 +135,49 @@ func (policy *AccessPolicy) Publish(key []byte) (*AuthorizationEvent, error) {
 		EventType:   "PolicyPublished",
 		Timestamp:   policy.CreatedAt,
 	}, nil
+}
+
+// MatchesPattern reports whether value satisfies pattern, where pattern is
+// either an exact string, "*" (matches everything), or a "prefix:*" wildcard
+// (matches value == prefix or value starting with "prefix:"). Comparison is
+// case-insensitive and anchored on ":" segment boundaries, so a pattern like
+// "billing:*" can never match "billing-fraud:read" the way a naive
+// strings.HasPrefix(value, "billing") would.
+func MatchesPattern(pattern, value string) bool {
+	pattern = strings.ToLower(pattern)
+	value = strings.ToLower(value)
+	if pattern == "*" || pattern == value {
+		return true
+	}
+	if prefix, ok := strings.CutSuffix(pattern, ":*"); ok {
+		return value == prefix || strings.HasPrefix(value, prefix+":")
+	}
+	return false
+}
+
+// Evaluate applies the standard allow/deny decision across every rule in
+// every supplied policy: a rule "matches" when both its action_pattern and
+// resource_pattern (via MatchesPattern) match the request, in which case it
+// casts an allow or deny vote per its Effect (case-insensitive). An explicit
+// deny always overrides any allow — a single matching deny rule anywhere
+// blocks access regardless of how many allow rules also matched.
+func Evaluate(policies []AccessPolicy, action, resource string) bool {
+	allowed := false
+	denied := false
+	for _, p := range policies {
+		for _, rule := range p.Rules {
+			if !MatchesPattern(rule.ActionPattern, action) || !MatchesPattern(rule.ResourcePattern, resource) {
+				continue
+			}
+			switch strings.ToLower(rule.Effect) {
+			case "allow":
+				allowed = true
+			case "deny":
+				denied = true
+			}
+		}
+	}
+	return allowed && !denied
 }
 
 // Group domain validation

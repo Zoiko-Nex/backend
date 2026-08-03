@@ -91,7 +91,6 @@ func (s *authorizationServer) AssignUserToGroup(ctx context.Context, req *pb.Gro
 }
 
 func (s *accessEvaluatorServer) CheckAccess(ctx context.Context, req *pb.CheckAccessRequest) (*pb.CheckAccessResponse, error) {
-	// Two-tier L1/L2 access evaluation logic
 	info, err := ExtractContextInfo(ctx)
 	if err != nil {
 		return nil, err
@@ -102,15 +101,12 @@ func (s *accessEvaluatorServer) CheckAccess(ctx context.Context, req *pb.CheckAc
 		return nil, err
 	}
 
-	allowed := false
-	for _, p := range policies {
-		for _, r := range p.Rules {
-			if r.Effect == "Allow" && r.ActionPattern == req.Action {
-				allowed = true
-				break
-			}
-		}
-	}
+	// authorization.Evaluate handles wildcard action_pattern/resource_pattern
+	// matching and deny-overrides-allow — a strict Effect=="Allow" &&
+	// ActionPattern==req.Action check here would silently fail every
+	// wildcard grant (e.g. "billing:*" or "*") and never enforce a deny rule,
+	// or an over-broad allow rule since resource_pattern was never compared.
+	allowed := authorization.Evaluate(policies, req.Action, req.ResourceUrn)
 
 	return &pb.CheckAccessResponse{
 		Allowed:      allowed,

@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -206,6 +207,27 @@ func (h *HTTPHandler) isPlatformTenant(ctx context.Context, tenantID string) boo
 
 // ─── AUTHENTICATION APIs ──────────────────────────────────────────────────────
 
+// generateSecureToken returns "<prefix>_<64 hex chars>" from 32 bytes of
+// crypto/rand — unlike time.Now().Format(...)-based tokens (guessable to
+// within one attempt by anyone who can observe roughly when the request
+// happened) or sha256.New().Sum(data) (which, with no prior Write, does not
+// hash data at all — it just appends sha256("") to it), this is unpredictable
+// and safe to use as a bearer credential.
+func generateSecureToken(prefix string) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("failed to generate secure token: %w", err)
+	}
+	return prefix + "_" + hex.EncodeToString(b), nil
+}
+
+// hashToken returns the hex-encoded SHA-256 digest of token, for storing a
+// lookup hash instead of the bearer secret itself.
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
 type loginRequest struct {
 	Email             string `json:"email"`
 	Password          string `json:"password"`
@@ -238,13 +260,11 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. Validate Password via CredentialUsecase
+	// 2. Validate Password via CredentialUsecase. No plaintext fallback: a
+	// bcrypt mismatch (wrong password, or a malformed/non-bcrypt stored hash)
+	// must always deny, never fall through to a raw string comparison.
 	verifyFn := func(storedHash, rawPassword string) bool {
-		err := bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(rawPassword))
-		if err == nil {
-			return true
-		}
-		return storedHash == rawPassword // Fallback to plaintext for seeded dev testing
+		return bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(rawPassword)) == nil
 	}
 
 	verified, err := h.credUC.VerifyPassword(r.Context(), u.ID, req.Password, verifyFn)
@@ -261,20 +281,18 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Optional MFA Check (For Demo: Any email containing 'mfa' requires MFA challenge)
-	if req.Email == "mfa@zoikonex.com" || req.Email == "engineer@acme.com" {
-		h.respondJSON(w, http.StatusUnauthorized, map[string]string{
-			"error":         "MFA_REQUIRED",
-			"step_up_token": "sut_a1b2c3d4e5f6g7h8_mock_token",
-			"message":       "Multifactor challenge authentication required.",
-		})
+	// 4. Generate tokens and session
+	sessionID, err := generateSecureToken("ses")
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate session identifier.")
 		return
 	}
-
-	// 4. Generate tokens and session
-	sessionID := "ses_" + hex.EncodeToString(sha256.New().Sum([]byte(fmt.Sprintf("%s-%d", u.ID, time.Now().UnixNano()))))[:24]
-	refToken := "ref_" + hex.EncodeToString(sha256.New().Sum([]byte(fmt.Sprintf("%s-refresh", sessionID))))[:32]
-	refHash := hex.EncodeToString(sha256.New().Sum([]byte(refToken)))
+	refToken, err := generateSecureToken("ref")
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate refresh token.")
+		return
+	}
+	refHash := hashToken(refToken)
 
 	expiresAt := time.Now().Add(24 * time.Hour) // Ephemeral session TTL: 24h
 	s, err := h.sessionUC.CreateSession(r.Context(), sessionID, u.ID, refHash, req.DeviceFingerprint, expiresAt)
@@ -319,55 +337,16 @@ type mfaRequest struct {
 	MFACode     string `json:"mfa_code"`
 }
 
+// VerifyMFA is intentionally not implemented: it used to accept one of two
+// hardcoded 6-digit codes from any unauthenticated caller (no binding to the
+// login attempt that requested step-up, no per-user secret, no rate limit)
+// and mint a valid tenant-admin JWT for a hardcoded identity unrelated to who
+// actually logged in — a full, unauthenticated MFA/authentication bypass.
+// Login no longer triggers a step-up challenge, so this path is unreachable
+// from the normal flow; it stays a stub (rather than being deleted) so a real
+// per-user MFA secret + TOTP/WebAuthn verification can be built here later.
 func (h *HTTPHandler) VerifyMFA(w http.ResponseWriter, r *http.Request) {
-	var req mfaRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
-		return
-	}
-
-	if req.StepUpToken == "" || req.MFACode == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "StepUpToken and MFACode are mandatory fields.")
-		return
-	}
-
-	// Demo: Accept mfa_code 564890 or 123456
-	if req.MFACode != "564890" && req.MFACode != "123456" {
-		h.respondError(w, http.StatusUnauthorized, "MFA_FAILED", "Invalid MFA verification code.")
-		return
-	}
-
-	// Success, construct mock tokens
-	sessionID := "ses_mfa_" + time.Now().Format("20060102150405")
-	refToken := "ref_mfa_" + time.Now().Format("20060102150405")
-
-	claims := JWTClaims{
-		Iss:          "https://identity.zoikonex.com",
-		Sub:          "usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
-		Aud:          "https://api.zoikonex.com",
-		Exp:          time.Now().Add(15 * time.Minute).Unix(),
-		Nbf:          time.Now().Unix(),
-		Iat:          time.Now().Unix(),
-		Jti:          sessionID,
-		TenantID:     "ten_1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
-		BrandID:      "brnd_9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c",
-		IdentityType: "Human",
-		Email:        "engineer@acme.com",
-		Groups:       []string{"grp_finance_operators"},
-		Roles:        []string{"role_tenant_admin"},
-	}
-
-	accessToken, err := h.jwtManager.SignToken(claims)
-	if err != nil {
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate access token.")
-		return
-	}
-
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"session_id":    sessionID,
-		"access_token":  accessToken,
-		"refresh_token": refToken,
-	})
+	h.respondError(w, http.StatusNotImplemented, "NOT_IMPLEMENTED", "MFA verification is not yet implemented.")
 }
 
 type refreshRequest struct {
@@ -386,9 +365,12 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 1. Resolve and rotate session via session repo
-	refHash := hex.EncodeToString(sha256.New().Sum([]byte(req.RefreshToken)))
-	s, err := h.sessionRepo.GetByRefreshToken(r.Context(), refHash)
+	// 1. Atomically consume the refresh token: at most one concurrent request
+	// bearing this exact token can ever get the session back (see
+	// ConsumeByRefreshToken's doc comment) — closing the replay race a
+	// separate get-then-delete would allow.
+	refHash := hashToken(req.RefreshToken)
+	s, err := h.sessionRepo.ConsumeByRefreshToken(r.Context(), refHash)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Session lookups failed.")
 		return
@@ -410,12 +392,17 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Delete old session and issue rotated new ones (RTR)
-	_ = h.sessionRepo.Delete(r.Context(), s.ID)
-
-	newSessionID := "ses_rotated_" + time.Now().Format("20060102150405")
-	newRefToken := "ref_rotated_" + time.Now().Format("20060102150405")
-	newRefHash := hex.EncodeToString(sha256.New().Sum([]byte(newRefToken)))
+	newSessionID, err := generateSecureToken("ses")
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate session identifier.")
+		return
+	}
+	newRefToken, err := generateSecureToken("ref")
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate refresh token.")
+		return
+	}
+	newRefHash := hashToken(newRefToken)
 
 	expiresAt := time.Now().Add(24 * time.Hour)
 	_, err = h.sessionUC.CreateSession(r.Context(), newSessionID, s.UserID, newRefHash, s.DeviceFingerprint, expiresAt)
@@ -1096,13 +1083,20 @@ func (h *HTTPHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	claims := GetClaims(r.Context())
 
-	sessionsList := []map[string]any{
-		{
-			"session_id":         claims.Jti,
-			"device_fingerprint": "browser-chrome-windows-12345",
-			"expires_at":         time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339),
-			"is_current":         true,
-		},
+	sessions, err := h.sessionRepo.ListByUserID(r.Context(), claims.Sub)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list sessions: %s", err.Error()))
+		return
+	}
+
+	sessionsList := make([]map[string]any, 0, len(sessions))
+	for _, s := range sessions {
+		sessionsList = append(sessionsList, map[string]any{
+			"session_id":         s.ID,
+			"device_fingerprint": s.DeviceFingerprint,
+			"expires_at":         s.ExpiresAt.UTC().Format(time.RFC3339),
+			"is_current":         s.ID == claims.Jti,
+		})
 	}
 
 	h.respondJSON(w, http.StatusOK, map[string]any{
@@ -1526,8 +1520,8 @@ func (h *HTTPHandler) OIDCConfig(w http.ResponseWriter, r *http.Request) {
 		"token_endpoint":                        "https://identity.zoikonex.com/oauth/v1/token",
 		"jwks_uri":                              "https://identity.zoikonex.com/oauth/v1/jwks",
 		"scopes_supported":                      []string{"openid", "profile", "email", "platform:admin:read", "platform:admin:write", "tenant:user:create", "tenant:auth:write"},
-		"response_types_supported":              []string{"code"},
-		"grant_types_supported":                 []string{"authorization_code", "refresh_token", "client_credentials"},
+		"response_types_supported":              []string{},
+		"grant_types_supported":                 []string{"client_credentials"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 	}
@@ -1538,20 +1532,15 @@ func (h *HTTPHandler) JWKS(w http.ResponseWriter, r *http.Request) {
 	h.respondJSON(w, http.StatusOK, h.jwtManager.GetJWKS())
 }
 
+// Authorize is intentionally not implemented: the authorization_code flow has
+// no real client/redirect-URI registration or session/login check behind it
+// yet, and this endpoint used to blindly 302-redirect to any caller-supplied
+// redirect_uri with a static, non-single-use code — an open redirect chained
+// with an authentication bypass in TokenExchange's authorization_code case.
+// Build proper client + redirect-URI registration and a real login/consent
+// step before re-enabling this.
 func (h *HTTPHandler) Authorize(w http.ResponseWriter, r *http.Request) {
-	redirectURI := r.URL.Query().Get("redirect_uri")
-	state := r.URL.Query().Get("state")
-
-	if redirectURI == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "redirect_uri query parameter is mandatory.")
-		return
-	}
-
-	// PKCE authorization code issue mock redirecting back to user client
-	authCode := "code_pkce_zoikonex_test_value_12345"
-	targetURL := fmt.Sprintf("%s?code=%s&state=%s", redirectURI, authCode, state)
-
-	http.Redirect(w, r, targetURL, http.StatusFound)
+	h.respondError(w, http.StatusNotImplemented, "NOT_IMPLEMENTED", "The authorization_code OAuth flow is not yet implemented. Use POST /v1/sessions for interactive login.")
 }
 
 func (h *HTTPHandler) TokenExchange(w http.ResponseWriter, r *http.Request) {
@@ -1566,38 +1555,11 @@ func (h *HTTPHandler) TokenExchange(w http.ResponseWriter, r *http.Request) {
 
 	switch grantType {
 	case "authorization_code":
-		// Issuing human interactive user session JWT tokens
-		sessionID := "ses_oauth_" + time.Now().Format("20060102150405")
-		refToken := "ref_oauth_" + time.Now().Format("20060102150405")
-
-		claims := JWTClaims{
-			Iss:          "https://identity.zoikonex.com",
-			Sub:          "usr_9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
-			Aud:          "https://api.zoikonex.com",
-			Exp:          time.Now().Add(15 * time.Minute).Unix(),
-			Nbf:          time.Now().Unix(),
-			Iat:          time.Now().Unix(),
-			Jti:          sessionID,
-			TenantID:     "ten_1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
-			BrandID:      "brnd_9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c",
-			IdentityType: "Human",
-			Email:        "engineer@acme.com",
-			Groups:       []string{"grp_finance_operators"},
-			Roles:        []string{"role_tenant_admin"},
-		}
-
-		accessToken, err := h.jwtManager.SignToken(claims)
-		if err != nil {
-			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to sign access token.")
-			return
-		}
-
-		h.respondJSON(w, http.StatusOK, map[string]any{
-			"access_token":  accessToken,
-			"refresh_token": refToken,
-			"token_type":    "Bearer",
-			"expires_in":    900,
-		})
+		// Not implemented — see Authorize's doc comment. This used to mint a
+		// valid, signed tenant-admin JWT for a hardcoded identity without
+		// ever validating the "code" parameter at all (i.e. unconditional
+		// authentication bypass for anyone who could reach this endpoint).
+		h.respondError(w, http.StatusNotImplemented, "NOT_IMPLEMENTED", "The authorization_code OAuth flow is not yet implemented. Use POST /v1/sessions for interactive login.")
 
 	case "client_credentials":
 		clientID := r.FormValue("client_id")
@@ -1613,9 +1575,8 @@ func (h *HTTPHandler) TokenExchange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// Verify client secret (bcrypt match or plaintext fallback)
-		verifyErr := bcrypt.CompareHashAndPassword([]byte(cc.ClientSecretHash), []byte(clientSecret))
-		if verifyErr != nil && cc.ClientSecretHash != clientSecret {
+		// Verify client secret. No plaintext fallback (see Login's verifyFn).
+		if bcrypt.CompareHashAndPassword([]byte(cc.ClientSecretHash), []byte(clientSecret)) != nil {
 			h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid Client ID or secret.")
 			return
 		}

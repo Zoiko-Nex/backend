@@ -73,6 +73,14 @@ type AccessPolicyRepository interface {
 	GetByID(ctx context.Context, id string) (*AccessPolicy, error)
 	GetBySubject(ctx context.Context, tenantID, subjectType, subjectID string) ([]AccessPolicy, error)
 	Update(ctx context.Context, policy *AccessPolicy) error
+	// Lock serializes concurrent callers for the same (tenantID, subjectType,
+	// subjectID) for the duration of the caller's transaction. Used by
+	// SetRolePermissions/SetGroupPermissions's "check if a policy already
+	// exists, update it, else create one" upsert: without a lock between the
+	// read and the write, two concurrent requests can both see "none exists"
+	// and both create a policy for the same role/group, silently duplicating
+	// (rather than replacing) its permission grant.
+	Lock(ctx context.Context, tenantID, subjectType, subjectID string) error
 }
 
 type GroupRepository interface {

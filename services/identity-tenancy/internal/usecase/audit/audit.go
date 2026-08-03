@@ -29,28 +29,16 @@ func (u *auditUsecase) CreateAuditTrail(
 	ctx context.Context,
 	id, tenantID, eventType, actorID, actorType, ip, ua, payload string,
 ) (*audit.AuditTrail, error) {
-	// Fetch the latest record for this tenant to acquire the preceding signature
-	var precedingSig string
-	lastLogs, _, err := u.repo.List(ctx, tenantID, "", "", time.Time{}, time.Time{}, 1, "")
-	if err == nil && len(lastLogs) > 0 {
-		precedingSig = lastLogs[0].RowSignature
-	} else {
-		// Use a fixed 32-byte cryptographic seed signature if this is the very first audit log for the tenant boundary
-		precedingSig = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-	}
-
-	var a audit.AuditTrail
-	err = a.Append(id, tenantID, eventType, actorID, actorType, ip, ua, payload, precedingSig)
-	if err != nil {
-		return nil, err
-	}
-
-	err = u.repo.Create(ctx, &a)
-	if err != nil {
-		return nil, err
-	}
-
-	return &a, nil
+	// CreateChained serializes concurrent writers for this tenant so the
+	// "read preceding signature, then append" hash-chain link can never fork
+	// under concurrent requests (see its doc comment).
+	return u.repo.CreateChained(ctx, tenantID, func(precedingSig string) (*audit.AuditTrail, error) {
+		var a audit.AuditTrail
+		if err := a.Append(id, tenantID, eventType, actorID, actorType, ip, ua, payload, precedingSig); err != nil {
+			return nil, err
+		}
+		return &a, nil
+	})
 }
 
 func (u *auditUsecase) ListAuditTrails(

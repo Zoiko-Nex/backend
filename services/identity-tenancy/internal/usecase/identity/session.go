@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"zoikonex/identity-tenancy/internal/domain/audit"
@@ -74,7 +75,11 @@ func (u *sessionUsecase) CreateSession(
 	})
 
 	if err != nil {
-		// Log error but proceed since session is active in memory/cache
+		// The session is still active in Redis (step 1 succeeded), so we
+		// don't fail the request over a lost audit event — but it must
+		// actually be logged, not silently dropped, since this is otherwise
+		// a SessionStarted evidence record disappearing with zero trace.
+		slog.Error("failed to write SessionStarted outbox event", "session_id", s.ID, "user_id", userID, "error", err)
 		return &s, nil
 	}
 
