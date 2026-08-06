@@ -164,7 +164,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
 | `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 `{role_id, name, created_at}` |
 | `GET /v1/roles` | ✅ | ✅ | – | 200 `{roles:[…]}` |
-| `GET /v1/permissions` | ✅ | ✅ | – | 200 `{permissions:[…]}` — full catalog (`{id, name, action, resource_pattern, group_label, description}`), global reference data, not tenant-scoped |
+| `GET /v1/permissions` | ✅ | ✅ | – | 200 `{permissions:[…]}` — catalog (`{id, name, action, resource_pattern, group_label, description}`), global reference data. **Response is caller-filtered**: entries with `group_label == "platform"` (tenant provisioning, cross-tenant listing) are omitted unless the caller holds `role_platform_admin`/"Platform Owner" — a tenant's own role editor must never see, let alone offer, platform-only actions. |
 | `GET /v1/roles/{id}/permissions` | ✅ | ✅ | – | 200 `{role_id, rules:[…]}` |
 | `PUT /v1/roles/{id}/permissions` | ✅ | ✅ | `{rules:[…]}` | 200 `{role_id, rules:[…]}` |
 | `POST /v1/roles/{id}/members` | ✅ | – | `{user_id}` | 200 `{role_id, user_id, status}` |

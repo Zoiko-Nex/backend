@@ -1159,6 +1159,25 @@ func (h *HTTPHandler) ListPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Platform-level actions (group_label "platform" -- tenant provisioning,
+	// cross-tenant listing) must never be offered to a tenant's own role
+	// editor: a tenant admin building a role for their own staff should never
+	// even SEE "list all tenants" / "create tenants" as an option, let alone
+	// be able to check it. RequireScope already blocks a non-platform-admin
+	// from actually exercising such a grant, but that's not a substitute for
+	// this filter -- the catalog itself must not leak platform-only actions
+	// into a tenant-scoped response in the first place.
+	claims := GetClaims(r.Context())
+	if claims == nil || !isPlatformLevelRole(claims.Roles) {
+		tenantScoped := make([]authorization.Permission, 0, len(perms))
+		for _, p := range perms {
+			if p.GroupLabel != "platform" {
+				tenantScoped = append(tenantScoped, p)
+			}
+		}
+		perms = tenantScoped
+	}
+
 	h.respondJSON(w, http.StatusOK, map[string]any{"permissions": perms})
 }
 
