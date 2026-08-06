@@ -29,4 +29,11 @@ type TenantRepository interface {
 	GetByDomain(ctx context.Context, domain string) (*Tenant, error)
 	Update(ctx context.Context, tenant *Tenant) error
 	List(ctx context.Context) ([]Tenant, error)
+	// CreateBrand inserts a single additional brand for an already-existing
+	// tenant. Deliberately NOT implemented via Update (which deletes and
+	// reinserts the tenant's entire brand set) -- that pattern is unsafe for
+	// an incremental add under concurrent writers. This is a plain, single
+	// INSERT that never touches existing brand rows.
+	CreateBrand(ctx context.Context, tenantID string, brand *Brand) error
+	ListBrands(ctx context.Context, tenantID string) ([]Brand, error)
 }

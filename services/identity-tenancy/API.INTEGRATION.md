@@ -121,6 +121,8 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `GET /v1/tenants` | `platform:admin:read` |
 | `PATCH /v1/tenants/{id}` | `platform:admin:write` |
 | `POST /v1/tenants/{id}/admin-user` | `platform:admin:write` |
+| `POST /v1/brands` | `tenant:brand:write` |
+| `GET /v1/brands` | `tenant:brand:read` |
 | `POST /v1/users` | `tenant:user:create` |
 | `POST /v1/users/invite` | `tenant:user:create` |
 | `GET /v1/users` | `tenant:user:read` |

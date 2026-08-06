@@ -692,6 +692,59 @@ func (h *HTTPHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type addBrandRequest struct {
+	Name     string `json:"name"`
+	CodeName string `json:"code_name"`
+}
+
+// AddBrand lets a tenant add an ADDITIONAL brand to their own tenant (e.g. a
+// multi-brand tenant like "VI Group" adding "Idea" alongside its existing
+// "Vodafone" brand). Deliberately tenant-scoped via X-Tenant-ID (like
+// /v1/roles, /v1/groups) rather than living under /v1/tenants/{id}/* --
+// that prefix is reserved for platform-admin-only operations.
+func (h *HTTPHandler) AddBrand(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	var req addBrandRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	if req.Name == "" || req.CodeName == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "name and code_name are mandatory.")
+		return
+	}
+
+	brand, err := h.tenantUC.AddBrand(r.Context(), tenantID, req.Name, req.CodeName)
+	if err != nil {
+		if errors.Is(err, tenant.ErrInactiveConfig) {
+			h.respondError(w, http.StatusConflict, "TENANT_NOT_ACTIVE", "Brands can only be added while the tenant is Active.")
+			return
+		}
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to add brand: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusCreated, map[string]any{
+		"brand_id":   brand.ID,
+		"name":       brand.Name,
+		"code_name":  brand.CodeName,
+		"created_at": brand.CreatedAt.Format(time.RFC3339),
+	})
+}
+
+func (h *HTTPHandler) ListBrands(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	brands, err := h.tenantUC.ListBrands(r.Context(), tenantID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list brands: %s", err.Error()))
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{"brands": brands})
+}
+
 // ─── USER APIs ────────────────────────────────────────────────────────────────
 
 type onboardUserRequest struct {

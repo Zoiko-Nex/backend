@@ -209,8 +209,9 @@ func (h *HTTPHandler) ListOrdersByCustomer(w http.ResponseWriter, r *http.Reques
 // platform console's cross-tenant Order Activity view.
 func (h *HTTPHandler) ListOrders(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
+	brandID := r.URL.Query().Get("brand_id")
 	limit, offset := parsePagination(r)
-	orders, err := h.orderUC.ListOrdersByTenant(r.Context(), tenantID, limit, offset)
+	orders, err := h.orderUC.ListOrdersByTenant(r.Context(), tenantID, brandID, limit, offset)
 	if err != nil {
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return

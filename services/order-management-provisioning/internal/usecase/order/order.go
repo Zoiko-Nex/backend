@@ -43,8 +43,10 @@ type OrderUsecase interface {
 	ListOrdersByCustomer(ctx context.Context, tenantID, customerID string, limit, offset int) ([]*order.Order, error)
 
 	// ListOrdersByTenant returns every order for a tenant, most recent first.
-	// Used by the platform-admin cross-tenant activity view.
-	ListOrdersByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*order.Order, error)
+	// Used by the platform-admin cross-tenant activity view, and by a
+	// multi-brand tenant's own order screen when brandID narrows it to one
+	// brand (empty brandID = every brand under the tenant).
+	ListOrdersByTenant(ctx context.Context, tenantID, brandID string, limit, offset int) ([]*order.Order, error)
 
 	AddOrderItem(ctx context.Context,
 		itemID, orderID, productID, offerID, catalogVersionID,
@@ -141,8 +143,8 @@ func (u *orderUsecase) ListOrdersByCustomer(ctx context.Context, tenantID, custo
 	return u.orderRepo.ListByCustomer(ctx, tenantID, customerID, limit, offset)
 }
 
-func (u *orderUsecase) ListOrdersByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*order.Order, error) {
-	return u.orderRepo.ListByTenant(ctx, tenantID, limit, offset)
+func (u *orderUsecase) ListOrdersByTenant(ctx context.Context, tenantID, brandID string, limit, offset int) ([]*order.Order, error) {
+	return u.orderRepo.ListByTenant(ctx, tenantID, brandID, limit, offset)
 }
 
 func (u *orderUsecase) AddOrderItem(ctx context.Context,

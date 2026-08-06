@@ -85,13 +85,13 @@ func (f *fakeOrderRepo) ListByCustomer(ctx context.Context, tenantID, customerID
 	return out, nil
 }
 
-func (f *fakeOrderRepo) ListByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*order.Order, error) {
+func (f *fakeOrderRepo) ListByTenant(ctx context.Context, tenantID, brandID string, limit, offset int) ([]*order.Order, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
 	var out []*order.Order
 	for _, o := range f.orders {
-		if o.TenantID == tenantID {
+		if o.TenantID == tenantID && (brandID == "" || o.BrandID == brandID) {
 			cp := *o
 			out = append(out, &cp)
 		}

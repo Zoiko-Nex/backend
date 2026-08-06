@@ -481,12 +481,27 @@ func TestOrderUsecase_ListOrdersByTenant(t *testing.T) {
 	repo.orders["ord_3"] = &order.Order{OrderID: "ord_3", TenantID: "tn_2", CustomerID: "cust_3"}
 	uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
 
-	got, err := uc.ListOrdersByTenant(context.Background(), "tn_1", 10, 0)
+	got, err := uc.ListOrdersByTenant(context.Background(), "tn_1", "", 10, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(got) != 2 {
 		t.Fatalf("expected 2 orders for tn_1 regardless of customer/account, got %d", len(got))
+	}
+}
+
+func TestOrderUsecase_ListOrdersByTenant_FilteredByBrand(t *testing.T) {
+	repo := newFakeOrderRepo()
+	repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", BrandID: "brand_vodafone", CustomerID: "cust_1"}
+	repo.orders["ord_2"] = &order.Order{OrderID: "ord_2", TenantID: "tn_1", BrandID: "brand_idea", CustomerID: "cust_2"}
+	uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+
+	got, err := uc.ListOrdersByTenant(context.Background(), "tn_1", "brand_vodafone", 10, 0)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].OrderID != "ord_1" {
+		t.Fatalf("expected only ord_1 (brand_vodafone), got %v", got)
 	}
 }
 

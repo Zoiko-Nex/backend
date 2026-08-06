@@ -100,6 +100,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/tenants/{id}/admin-user", authChain(http.HandlerFunc(handler.CreateTenantAdmin), "platform:admin:write"))
 	mux.Handle("GET /v1/tenants/resolve", standardChain(http.HandlerFunc(handler.ResolveTenant)))
 
+	// 2a. Brands -- tenant-scoped (own tenant only, via X-Tenant-ID), NOT
+	// under /v1/tenants/{id}/* which is reserved for platform-admin-only ops.
+	// Lets a multi-brand tenant (e.g. "VI Group") add brands like "Idea"
+	// alongside its existing "Vodafone" brand.
+	mux.Handle("POST /v1/brands", authTenantChain(http.HandlerFunc(handler.AddBrand), "tenant:brand:write"))
+	mux.Handle("GET /v1/brands", authTenantChain(http.HandlerFunc(handler.ListBrands), "tenant:brand:read"))
+
 	// 3. User operations
 	mux.Handle("POST /v1/users", authTenantChain(http.HandlerFunc(handler.OnboardUser), "tenant:user:create"))
 	mux.Handle("GET /v1/users", authTenantChain(http.HandlerFunc(handler.ListUsers), "tenant:user:read"))

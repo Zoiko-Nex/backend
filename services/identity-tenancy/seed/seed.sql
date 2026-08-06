@@ -94,7 +94,9 @@ VALUES
   ('e8888888-8888-4888-8888-888888888888', 'Manage Permissions', 'tenant:policy:write', '*', 'tenant', 'Set role/group permissions, create policies'),
   ('e9999999-9999-4999-8999-999999999999', 'Manage Groups', 'tenant:group:write', '*', 'tenant', 'Create groups, manage group membership'),
   ('e0000000-0000-4000-8000-000000000000', 'View Groups', 'tenant:group:read', '*', 'tenant', 'List groups, view group permissions/members'),
-  ('eaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'View Audit Trail', 'tenant:audit:read', '*', 'tenant', 'Read audit trail')
+  ('eaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'View Audit Trail', 'tenant:audit:read', '*', 'tenant', 'Read audit trail'),
+  ('ebbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'Manage Brands', 'tenant:brand:write', '*', 'tenant', 'Add brands to this tenant'),
+  ('eccccccc-cccc-4ccc-8ccc-cccccccccccc', 'View Brands', 'tenant:brand:read', '*', 'tenant', 'List this tenant''s brands')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO "authorization".access_policies (id, tenant_id, name, subject_type, subject_id, rules_json, signature, version)

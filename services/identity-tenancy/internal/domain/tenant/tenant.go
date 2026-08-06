@@ -28,6 +28,7 @@ type TenantEvent struct {
 	TenantID     string    `json:"tenant_id"`
 	EventType    string    `json:"event_type"`
 	DomainSuffix string    `json:"domain_suffix,omitempty"`
+	BrandID      string    `json:"brand_id,omitempty"`
 	Reason       string    `json:"reason,omitempty"`
 	Timestamp    time.Time `json:"timestamp"`
 }
@@ -152,6 +153,31 @@ func (t *Tenant) Archive() (*TenantEvent, error) {
 	return &TenantEvent{
 		TenantID:  t.ID,
 		EventType: "TenantArchived",
+		Timestamp: t.UpdatedAt,
+	}, nil
+}
+
+// AddBrand appends a new brand to an already-provisioned tenant (e.g. a
+// multi-brand tenant like "VI Group" adding "Idea" alongside its existing
+// "Vodafone" brand). Unlike Provision, this only validates and returns the
+// event for the ONE new brand -- it does not touch existing brands, and the
+// tenant must already be Active (mirrors EditConfiguration's rule: no
+// structural change while Suspended/Archived/Provisioned).
+func (t *Tenant) AddBrand(brand Brand) (*TenantEvent, error) {
+	if t.Status != StateActive {
+		return nil, ErrInactiveConfig
+	}
+	if err := brand.Validate(); err != nil {
+		return nil, err
+	}
+
+	t.Brands = append(t.Brands, brand)
+	t.UpdatedAt = time.Now().UTC()
+
+	return &TenantEvent{
+		TenantID:  t.ID,
+		EventType: "BrandAdded",
+		BrandID:   brand.ID,
 		Timestamp: t.UpdatedAt,
 	}, nil
 }

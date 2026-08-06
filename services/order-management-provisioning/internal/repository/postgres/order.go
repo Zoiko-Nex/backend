@@ -114,21 +114,39 @@ func (r *orderRepository) ListByCustomer(ctx context.Context, tenantID, customer
 	return r.list(ctx, tenantID, "customer_id", customerID, limit, offset)
 }
 
-func (r *orderRepository) ListByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*order.Order, error) {
+func (r *orderRepository) ListByTenant(ctx context.Context, tenantID, brandID string, limit, offset int) ([]*order.Order, error) {
 	db := GetQueryer(ctx, r.pool)
-	query := `
-		SELECT order_id, tenant_id, brand_id, customer_id, account_id,
-		       COALESCE(subscriber_id::text,''), order_type, status,
-		       catalog_version_id, policy_version_id,
-		       jurisdiction_code, country_code, currency_code,
-		       failure_reason, correlation_id, trace_id, evidence_id,
-		       created_at, updated_at
-		FROM ordering.orders
-		WHERE tenant_id=$1::uuid
-		ORDER BY created_at DESC LIMIT $2 OFFSET $3
-	`
 
-	rows, err := db.Query(ctx, query, tenantID, limit, offset)
+	// brandID is an optional filter -- e.g. a multi-brand tenant like
+	// "VI Group" viewing only "Vodafone"'s orders vs "Idea"'s. Empty means
+	// every brand under the tenant, preserving the existing behavior.
+	var rows pgx.Rows
+	var err error
+	if brandID == "" {
+		rows, err = db.Query(ctx, `
+			SELECT order_id, tenant_id, brand_id, customer_id, account_id,
+			       COALESCE(subscriber_id::text,''), order_type, status,
+			       catalog_version_id, policy_version_id,
+			       jurisdiction_code, country_code, currency_code,
+			       failure_reason, correlation_id, trace_id, evidence_id,
+			       created_at, updated_at
+			FROM ordering.orders
+			WHERE tenant_id=$1::uuid
+			ORDER BY created_at DESC LIMIT $2 OFFSET $3
+		`, tenantID, limit, offset)
+	} else {
+		rows, err = db.Query(ctx, `
+			SELECT order_id, tenant_id, brand_id, customer_id, account_id,
+			       COALESCE(subscriber_id::text,''), order_type, status,
+			       catalog_version_id, policy_version_id,
+			       jurisdiction_code, country_code, currency_code,
+			       failure_reason, correlation_id, trace_id, evidence_id,
+			       created_at, updated_at
+			FROM ordering.orders
+			WHERE tenant_id=$1::uuid AND brand_id=$2::uuid
+			ORDER BY created_at DESC LIMIT $3 OFFSET $4
+		`, tenantID, brandID, limit, offset)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("order list by tenant: %w", err)
 	}

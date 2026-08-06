@@ -81,6 +81,26 @@ func (f *fakeTenantRepo) List(ctx context.Context) ([]tenant.Tenant, error) {
 	return out, nil
 }
 
+func (f *fakeTenantRepo) CreateBrand(ctx context.Context, tenantID string, b *tenant.Brand) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	if b.ID == "" {
+		b.ID = "brand-" + tenantID + "-" + b.CodeName
+	}
+	if t, ok := f.tenants[tenantID]; ok {
+		t.Brands = append(t.Brands, *b)
+	}
+	return nil
+}
+
+func (f *fakeTenantRepo) ListBrands(ctx context.Context, tenantID string) ([]tenant.Brand, error) {
+	if t, ok := f.tenants[tenantID]; ok {
+		return t.Brands, nil
+	}
+	return nil, nil
+}
+
 // fakeOutboxRepo is an in-memory stand-in for audit.OutboxRepository.
 type fakeOutboxRepo struct {
 	messages  []*audit.Outbox

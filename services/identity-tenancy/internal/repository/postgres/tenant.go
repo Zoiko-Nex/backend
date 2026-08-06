@@ -87,6 +87,56 @@ func (r *tenantRepository) Create(ctx context.Context, t *tenant.Tenant) error {
 	return nil
 }
 
+func (r *tenantRepository) CreateBrand(ctx context.Context, tenantID string, b *tenant.Brand) error {
+	db := GetQueryer(ctx, r.pool)
+
+	createdAt := b.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+
+	query := `
+		INSERT INTO tenancy.brands (id, tenant_id, name, code_name, created_at)
+		VALUES (COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()), $2::uuid, $3, $4, $5)
+		RETURNING id, created_at
+	`
+	err := db.QueryRow(ctx, query, b.ID, tenantID, b.Name, b.CodeName, createdAt).Scan(&b.ID, &b.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("failed to create brand %q: %w", b.CodeName, err)
+	}
+	return nil
+}
+
+func (r *tenantRepository) ListBrands(ctx context.Context, tenantID string) ([]tenant.Brand, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	rows, err := db.Query(ctx, `
+		SELECT id, name, code_name, created_at
+		FROM tenancy.brands
+		WHERE tenant_id = $1::uuid
+		ORDER BY created_at
+	`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list brands: %w", err)
+	}
+	defer rows.Close()
+
+	var brands []tenant.Brand
+	for rows.Next() {
+		var b tenant.Brand
+		var idUUID string
+		if err := rows.Scan(&idUUID, &b.Name, &b.CodeName, &b.CreatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan brand row: %w", err)
+		}
+		b.ID = idUUID
+		brands = append(brands, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error during brand row iteration: %w", err)
+	}
+	return brands, nil
+}
+
 func (r *tenantRepository) GetByID(ctx context.Context, id string) (*tenant.Tenant, error) {
 	db := GetQueryer(ctx, r.pool)
 

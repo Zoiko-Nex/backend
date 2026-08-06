@@ -11,5 +11,6 @@ type OrderRepository interface {
 	// ListByTenant returns every order for a tenant regardless of account or
 	// customer, most recent first - used by the platform-admin cross-tenant
 	// activity view (see internal/delivery/http/handlers.go ListOrdersForTenant).
-	ListByTenant(ctx context.Context, tenantID string, limit, offset int) ([]*Order, error)
+	// brandID is an optional filter; empty means every brand under the tenant.
+	ListByTenant(ctx context.Context, tenantID, brandID string, limit, offset int) ([]*Order, error)
 }
