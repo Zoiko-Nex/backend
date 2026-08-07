@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
 )
@@ -102,6 +103,10 @@ func (r *tenantRepository) CreateBrand(ctx context.Context, tenantID string, b *
 	`
 	err := db.QueryRow(ctx, query, b.ID, tenantID, b.Name, b.CodeName, createdAt).Scan(&b.ID, &b.CreatedAt)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return tenant.ErrBrandCodeExists
+		}
 		return fmt.Errorf("failed to create brand %q: %w", b.CodeName, err)
 	}
 	return nil

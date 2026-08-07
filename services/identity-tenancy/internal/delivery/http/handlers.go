@@ -577,6 +577,14 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if ok, err := h.brandBelongsToTenant(r.Context(), tenantID, req.BrandID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to validate brand: %s", err.Error()))
+		return
+	} else if !ok {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "brand_id does not belong to this tenant.")
+		return
+	}
+
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to hash password.")
@@ -721,6 +729,10 @@ func (h *HTTPHandler) AddBrand(w http.ResponseWriter, r *http.Request) {
 			h.respondError(w, http.StatusConflict, "TENANT_NOT_ACTIVE", "Brands can only be added while the tenant is Active.")
 			return
 		}
+		if errors.Is(err, tenant.ErrBrandCodeExists) {
+			h.respondError(w, http.StatusConflict, "BRAND_CODE_EXISTS", "A brand with this code name already exists for this tenant.")
+			return
+		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to add brand: %s", err.Error()))
 		return
 	}
@@ -743,6 +755,25 @@ func (h *HTTPHandler) ListBrands(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.respondJSON(w, http.StatusOK, map[string]any{"brands": brands})
+}
+
+// brandBelongsToTenant guards every path that accepts a client-supplied
+// brand_id when creating/inviting a user. Without this, a caller could
+// target a brand_id belonging to a DIFFERENT tenant -- identity.users and
+// identity.user_invites have no DB-level FK from brand_id to
+// tenancy.brands(tenant_id), so that mismatch would persist silently
+// rather than fail loudly.
+func (h *HTTPHandler) brandBelongsToTenant(ctx context.Context, tenantID, brandID string) (bool, error) {
+	brands, err := h.tenantUC.ListBrands(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range brands {
+		if b.ID == brandID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ─── USER APIs ────────────────────────────────────────────────────────────────
@@ -776,6 +807,14 @@ func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Password) < 12 {
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Password must be at least 12 characters.")
+		return
+	}
+
+	if ok, err := h.brandBelongsToTenant(r.Context(), tenantID, req.BrandID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to validate brand: %s", err.Error()))
+		return
+	} else if !ok {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "brand_id does not belong to this tenant.")
 		return
 	}
 
@@ -847,6 +886,13 @@ func (h *HTTPHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	if brandID == "" {
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "brand_id is required (absent from token and body).")
+		return
+	}
+	if ok, err := h.brandBelongsToTenant(r.Context(), tenantID, brandID); err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to validate brand: %s", err.Error()))
+		return
+	} else if !ok {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "brand_id does not belong to this tenant.")
 		return
 	}
 

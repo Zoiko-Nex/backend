@@ -13,6 +13,7 @@ var (
 	ErrInvalidDomain      = errors.New("domain suffix must be a valid RFC 1035 hostname")
 	ErrImmutableTenantID  = errors.New("tenant ID is strictly immutable")
 	ErrInactiveConfig     = errors.New("configurations can only be edited when tenant is active")
+	ErrBrandCodeExists    = errors.New("a brand with this code name already exists for this tenant")
 )
 
 // Domain States
