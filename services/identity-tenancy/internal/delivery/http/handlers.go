@@ -1330,20 +1330,66 @@ func (h *HTTPHandler) SetRolePermissions(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// roleMembershipTarget validates the (roleID, userID) pair a membership change
+// is about: both must be UUIDs (authorization.role_members keys on UUID columns,
+// so anything else fails as a cast error rather than a clean 4xx), the role must
+// belong to the caller's tenant, and the user must exist inside it. Without the
+// tenant checks, knowing a bare UUID would be enough to bind a role across a
+// tenant boundary. Returns false once it has written the error response.
+func (h *HTTPHandler) roleMembershipTarget(w http.ResponseWriter, r *http.Request, roleID, userID string) bool {
+	if roleID == "" || userID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID and user ID are required.")
+		return false
+	}
+	if !isUUID(roleID) {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID must be a UUID.")
+		return false
+	}
+	if !isUUID(userID) {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "user_id must be a UUID.")
+		return false
+	}
+
+	tenantID := GetTenantID(r.Context())
+
+	roles, err := h.authzUC.ListRoles(r.Context(), tenantID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to load roles: %s", err.Error()))
+		return false
+	}
+	roleFound := false
+	for _, role := range roles {
+		if role.ID == roleID {
+			roleFound = true
+			break
+		}
+	}
+	if !roleFound {
+		h.respondError(w, http.StatusNotFound, "ROLE_NOT_FOUND", "No such role in this tenant.")
+		return false
+	}
+
+	u, err := h.userRepo.GetByID(r.Context(), userID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Database profile read failed.")
+		return false
+	}
+	if u == nil || u.TenantID != tenantID {
+		h.respondError(w, http.StatusNotFound, "USER_NOT_FOUND", "No such user in this tenant.")
+		return false
+	}
+	return true
+}
+
 func (h *HTTPHandler) AssignRoleMember(w http.ResponseWriter, r *http.Request) {
 	roleID := r.PathValue("id")
-	if roleID == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID path parameter is required.")
-		return
-	}
 
 	var req addGroupMemberRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
 		return
 	}
-	if req.UserID == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "user_id is a required JSON body parameter.")
+	if !h.roleMembershipTarget(w, r, roleID, req.UserID) {
 		return
 	}
 
@@ -1358,8 +1404,7 @@ func (h *HTTPHandler) AssignRoleMember(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) RemoveRoleMember(w http.ResponseWriter, r *http.Request) {
 	roleID := r.PathValue("id")
 	userID := r.PathValue("userId")
-	if roleID == "" || userID == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID and user ID path parameters are required.")
+	if !h.roleMembershipTarget(w, r, roleID, userID) {
 		return
 	}
 
