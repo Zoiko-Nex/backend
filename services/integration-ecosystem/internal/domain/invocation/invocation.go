@@ -1,0 +1,90 @@
+// Package invocation is the outbound call ledger: one record per attempt made
+// against a third-party provider through a connector.
+//
+// It exists so that "did ZoikoNex actually call the provider, when, and what did
+// it say" is answerable from the database rather than from log grepping. Bodies
+// are never recorded — provider payloads routinely carry PII and card-adjacent
+// data (P0-7, P1-14) — only sizes, status, timing and a truncated error string.
+package invocation
+
+import (
+	"context"
+	"time"
+)
+
+// Outcomes. These are deliberately coarser than HTTP status codes: the question
+// a support engineer asks is "whose fault was it", not "what number came back".
+const (
+	// OutcomeSuccess — provider returned a 2xx.
+	OutcomeSuccess = "SUCCESS"
+	// OutcomeProviderError — we reached the provider and it returned non-2xx.
+	OutcomeProviderError = "PROVIDER_ERROR"
+	// OutcomeTimeout — the connector's timeout elapsed with no response.
+	OutcomeTimeout = "TIMEOUT"
+	// OutcomeTransportError — DNS, TLS, connection reset: never reached the provider.
+	OutcomeTransportError = "TRANSPORT_ERROR"
+	// OutcomeRateLimited — our own per-connector limiter refused the call, so it
+	// never left the process. Distinct from a provider 429, which is a
+	// PROVIDER_ERROR, because the fix is different.
+	OutcomeRateLimited = "RATE_LIMITED"
+	// OutcomeRejected — refused before dialling: connector inactive, operation
+	// uncertified, missing credential, bad parameters.
+	OutcomeRejected = "REJECTED"
+)
+
+// maxErrorSummary bounds what we keep of a provider error.
+const maxErrorSummary = 500
+
+// Record is one outbound attempt sequence (including its retries).
+type Record struct {
+	InvocationID        string    `json:"invocation_id"`
+	ConnectorID         string    `json:"connector_id"`
+	TenantID            string    `json:"tenant_id"`
+	BrandID             string    `json:"brand_id"`
+	DataResidencyRegion string    `json:"data_residency_region"`
+	OperationName       string    `json:"operation_name"`
+	ProviderName        string    `json:"provider_name"`
+	HTTPMethod          string    `json:"http_method"`
+	RequestURL          string    `json:"request_url"`
+	RequestBytes        int       `json:"request_bytes"`
+	ResponseStatus      int       `json:"response_status,omitempty"`
+	ResponseBytes       int       `json:"response_bytes"`
+	Attempts            int       `json:"attempts"`
+	DurationMs          int       `json:"duration_ms"`
+	Outcome             string    `json:"outcome"`
+	ErrorSummary        string    `json:"error_summary,omitempty"`
+	DLQID               string    `json:"dlq_id,omitempty"`
+	IdempotencyKey      string    `json:"idempotency_key,omitempty"`
+	CorrelationID       string    `json:"correlation_id,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+}
+
+// ellipsis marks a truncated summary. It is multi-byte, so its own length has to
+// be reserved in the budget below.
+const ellipsis = "…"
+
+// TruncateError bounds an error string to what the column accepts, cutting on a
+// rune boundary so a multi-byte character is never split into invalid UTF-8.
+func TruncateError(s string) string {
+	if len(s) <= maxErrorSummary {
+		return s
+	}
+	budget := maxErrorSummary - len(ellipsis)
+	out := make([]rune, 0, len(s))
+	size := 0
+	for _, r := range s {
+		rl := len(string(r))
+		if size+rl > budget {
+			break
+		}
+		out = append(out, r)
+		size += rl
+	}
+	return string(out) + ellipsis
+}
+
+// Repository persists invocation records. Reads are tenant-scoped from context.
+type Repository interface {
+	Create(ctx context.Context, r *Record) error
+	List(ctx context.Context, connectorID string, limit int) ([]Record, error)
+}

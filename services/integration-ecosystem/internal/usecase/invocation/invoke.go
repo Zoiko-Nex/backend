@@ -1,0 +1,678 @@
+// Package invocation is the outbound gateway: the code that finally makes a
+// registered connector callable.
+//
+// This is the piece that lets a tenant integrate once with ZoikoNex instead of
+// separately with every provider. A caller names a connector and an OPERATION —
+// never a URL, never a provider payload shape — and this layer resolves the
+// credential, builds the request, enforces the connector's timeout and rate
+// limit, retries only what is safe to retry, records the attempt in the
+// invocation ledger, and hands terminal failures to the DLQ for replay.
+//
+// Deliberate constraints, each one load-bearing:
+//
+//   - Only ACTIVE connectors are callable. A DRAFT or SUSPENDED connector is
+//     configuration, not capability.
+//   - Only operations in the capability matrix are callable, and (when
+//     REQUIRE_CONNECTOR_CERTIFICATION is on) only certified ones — v2.2 §11.
+//   - Only operations flagged is_retryable are retried. Retrying a card charge
+//     after an ambiguous timeout double-charges a customer.
+//   - Credentials are resolved per call from the connector's vault path and never
+//     returned to the caller, logged, or persisted.
+package invocation
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"zoikonex/integration-ecosystem/internal/domain/capability"
+	"zoikonex/integration-ecosystem/internal/domain/connector"
+	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	"zoikonex/integration-ecosystem/internal/domain/invocation"
+	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+)
+
+var (
+	ErrConnectorNotFound = errors.New("connector not found")
+	ErrConnectorInactive = errors.New("connector is not ACTIVE")
+	ErrOperationNotFound = errors.New("operation is not registered for this connector — register it in the capability matrix first")
+	ErrNoBaseURL         = errors.New("connector has no base_url configured, so it cannot be invoked")
+	ErrRateLimited       = errors.New("connector rate limit exceeded")
+	ErrUnsupportedAuth   = errors.New("connector auth_type is not supported by the outbound gateway")
+)
+
+// maxResponseBytes caps what we read from a provider. Without it a
+// misbehaving or hostile endpoint could stream until the process runs out of
+// memory.
+const maxResponseBytes = 2 << 20 // 2 MiB
+
+// Request is what a caller asks for: an operation, not a URL.
+type Request struct {
+	ConnectorID string
+	Operation   string
+	// PathParams fill {placeholders} in the operation's path template.
+	PathParams map[string]string
+	// Query is appended to the resolved path.
+	Query map[string]string
+	// Body is sent verbatim for methods that carry one.
+	Body []byte
+	// Headers are caller-supplied additions. Hop-by-hop and auth headers are
+	// stripped — see sanitizeCallerHeaders.
+	Headers map[string]string
+	// IdempotencyKey is forwarded to the provider when set, and recorded on the
+	// ledger row either way.
+	IdempotencyKey string
+}
+
+// Result is the provider's answer, plus what we did to get it.
+type Result struct {
+	InvocationID string            `json:"invocation_id"`
+	Status       int               `json:"status"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Body         []byte            `json:"-"`
+	Attempts     int               `json:"attempts"`
+	DurationMs   int               `json:"duration_ms"`
+	Outcome      string            `json:"outcome"`
+	Provider     string            `json:"provider"`
+	DLQID        string            `json:"dlq_id,omitempty"`
+}
+
+// Usecase is the outbound gateway port.
+type Usecase interface {
+	Invoke(ctx context.Context, req Request) (*Result, error)
+	ListInvocations(ctx context.Context, connectorID string, limit int) ([]invocation.Record, error)
+}
+
+// Options tunes gateway behaviour from configuration.
+type Options struct {
+	// RequireCertification gates invocation on CERTIFIED operations (v2.2 §11).
+	// Off in development so an operator can exercise a connector before the
+	// sandbox signoff exists.
+	RequireCertification bool
+	// DefaultTimeout applies when neither operation nor connector sets one.
+	DefaultTimeout time.Duration
+	// MaxAttempts bounds retries regardless of the connector's retry policy, so a
+	// bad policy row cannot make one call hammer a provider indefinitely.
+	MaxAttempts int
+}
+
+type usecase struct {
+	connectors connector.ConnectorRepository
+	operations capability.OperationRepository
+	ledger     invocation.Repository
+	creds      domcred.Resolver
+	dlq        dlqUC.DLQUsecase
+	limiter    *RateLimiter
+	client     *http.Client
+	logger     *slog.Logger
+	opts       Options
+	newID      func() string
+}
+
+func NewUsecase(
+	connectors connector.ConnectorRepository,
+	operations capability.OperationRepository,
+	ledger invocation.Repository,
+	creds domcred.Resolver,
+	dlq dlqUC.DLQUsecase,
+	limiter *RateLimiter,
+	client *http.Client,
+	logger *slog.Logger,
+	opts Options,
+	newID func() string,
+) Usecase {
+	if opts.DefaultTimeout <= 0 {
+		opts.DefaultTimeout = 5 * time.Second
+	}
+	if opts.MaxAttempts <= 0 {
+		opts.MaxAttempts = 3
+	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	return &usecase{
+		connectors: connectors, operations: operations, ledger: ledger,
+		creds: creds, dlq: dlq, limiter: limiter, client: client,
+		logger: logger, opts: opts, newID: newID,
+	}
+}
+
+func (u *usecase) ListInvocations(ctx context.Context, connectorID string, limit int) ([]invocation.Record, error) {
+	return u.ledger.List(ctx, connectorID, limit)
+}
+
+func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
+	started := time.Now()
+
+	// ── Resolve what we are allowed to call ──────────────────────────────────
+	// Both lookups are tenant-scoped in the repository layer, so a caller cannot
+	// invoke another tenant's connector by guessing its id.
+	conn, err := u.connectors.GetByID(ctx, req.ConnectorID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, ErrConnectorNotFound
+	}
+	if conn.Status != connector.StatusActive {
+		return u.reject(ctx, conn, req, "", started, fmt.Errorf("%w (status %s)", ErrConnectorInactive, conn.Status))
+	}
+	if strings.TrimSpace(conn.BaseURL) == "" {
+		return u.reject(ctx, conn, req, "", started, ErrNoBaseURL)
+	}
+
+	op, err := u.operations.GetByName(ctx, req.ConnectorID, req.Operation)
+	if err != nil {
+		return nil, err
+	}
+	if op == nil {
+		return u.reject(ctx, conn, req, "", started, ErrOperationNotFound)
+	}
+	if err := op.IsInvocable(u.opts.RequireCertification); err != nil {
+		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
+	}
+
+	targetURL, err := u.buildURL(conn, op, req)
+	if err != nil {
+		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
+	}
+
+	// ── Rate limit before spending a credential lookup or a socket ───────────
+	if !u.limiter.Allow(conn.ConnectorID, conn.RateLimitPerMinute) {
+		res := u.record(ctx, conn, op, req, targetURL, started, 0, 0, 0, 1, invocation.OutcomeRateLimited,
+			fmt.Sprintf("local limiter refused: %d/min", conn.RateLimitPerMinute), "")
+		return res, ErrRateLimited
+	}
+
+	cred, err := u.creds.Resolve(ctx, conn.VaultCredentialPath)
+	if err != nil {
+		// Fail closed. An unauthenticated call would come back as a confusing
+		// provider 401 and look like the provider's fault.
+		return u.reject(ctx, conn, req, op.HTTPMethod, started,
+			fmt.Errorf("credential resolution failed for %s: %w", conn.ProviderName, err))
+	}
+
+	timeout := u.opts.DefaultTimeout
+	if conn.TimeoutMs > 0 {
+		timeout = time.Duration(conn.TimeoutMs) * time.Millisecond
+	}
+	if op.TimeoutMs > 0 {
+		timeout = time.Duration(op.TimeoutMs) * time.Millisecond
+	}
+
+	maxAttempts := 1
+	if op.IsRetryable {
+		maxAttempts = u.retryAttempts(conn)
+	}
+
+	var (
+		lastStatus   int
+		lastBody     []byte
+		lastHeaders  map[string]string
+		lastErr      error
+		attemptsMade int
+	)
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		attemptsMade = attempt
+
+		status, body, headers, err := u.doAttempt(ctx, conn, op, req, targetURL, cred, timeout)
+		lastStatus, lastBody, lastHeaders, lastErr = status, body, headers, err
+
+		if err == nil && status >= 200 && status < 300 {
+			res := u.record(ctx, conn, op, req, targetURL, started, status, len(req.Body), len(body),
+				attempt, invocation.OutcomeSuccess, "", "")
+			res.Body = body
+			res.Headers = headers
+			return res, nil
+		}
+
+		if attempt == maxAttempts || !u.shouldRetry(status, err) {
+			break
+		}
+
+		// Back off, but never past the caller's deadline.
+		delay := u.backoff(conn, attempt)
+		select {
+		case <-ctx.Done():
+			lastErr = ctx.Err()
+			goto finished
+		case <-time.After(delay):
+		}
+	}
+
+finished:
+	outcome, summary := classify(lastStatus, lastErr, lastBody)
+
+	// Terminal failure on a retryable operation is exactly what the DLQ is for:
+	// the work is not lost, and an operator can replay it once the provider is
+	// healthy. A non-retryable operation is not enqueued — replaying it is the
+	// double-charge we are trying to avoid.
+	dlqID := ""
+	if op.IsRetryable {
+		dlqID = u.enqueueDLQ(ctx, conn, op, req, summary)
+	}
+
+	res := u.record(ctx, conn, op, req, targetURL, started, lastStatus, len(req.Body), len(lastBody),
+		attemptsMade, outcome, summary, dlqID)
+	res.Body = lastBody
+	res.Headers = lastHeaders
+	if lastErr != nil {
+		return res, fmt.Errorf("%s %s failed after %d attempt(s): %w", conn.ProviderName, req.Operation, attemptsMade, lastErr)
+	}
+	// A provider error is not a gateway error: the caller gets the status and body
+	// and decides. Returning an error here would hide a meaningful 402/409 behind
+	// a generic failure.
+	return res, nil
+}
+
+// doAttempt performs one HTTP round trip.
+func (u *usecase) doAttempt(
+	ctx context.Context,
+	conn *connector.Connector,
+	op *capability.Operation,
+	req Request,
+	targetURL string,
+	cred *domcred.Credential,
+	timeout time.Duration,
+) (int, []byte, map[string]string, error) {
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var bodyReader io.Reader
+	if len(req.Body) > 0 && op.HTTPMethod != http.MethodGet {
+		bodyReader = bytes.NewReader(req.Body)
+	}
+
+	httpReq, err := http.NewRequestWithContext(attemptCtx, op.HTTPMethod, targetURL, bodyReader)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+
+	httpReq.Header.Set("Accept", "application/json")
+	if len(req.Body) > 0 {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range op.StaticHeaders {
+		httpReq.Header.Set(k, v)
+	}
+	for k, v := range sanitizeCallerHeaders(req.Headers) {
+		httpReq.Header.Set(k, v)
+	}
+	if req.IdempotencyKey != "" {
+		httpReq.Header.Set("Idempotency-Key", req.IdempotencyKey)
+	}
+	// Correlation propagates outward so a provider's support team can be given
+	// the same id that appears in our ledger.
+	if corr := correlationFrom(ctx); corr != "" {
+		httpReq.Header.Set("X-Correlation-ID", corr)
+	}
+
+	if err := applyAuth(httpReq, conn, cred, req.Body); err != nil {
+		return 0, nil, nil, err
+	}
+
+	resp, err := u.client.Do(httpReq)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if readErr != nil {
+		return resp.StatusCode, body, nil, readErr
+	}
+
+	// Only a conservative allow-list is passed back: provider Set-Cookie or
+	// auth-adjacent headers must not leak into our own response.
+	headers := map[string]string{}
+	for _, h := range []string{"Content-Type", "X-Request-Id", "X-Correlation-ID", "Retry-After", "RateLimit-Remaining"} {
+		if v := resp.Header.Get(h); v != "" {
+			headers[h] = v
+		}
+	}
+	return resp.StatusCode, body, headers, nil
+}
+
+// applyAuth attaches connector credentials to the outbound request.
+func applyAuth(httpReq *http.Request, conn *connector.Connector, cred *domcred.Credential, body []byte) error {
+	switch conn.AuthType {
+	case "API_KEY":
+		if cred.Value == "" {
+			return fmt.Errorf("API_KEY connector %s resolved an empty credential", conn.ConnectorID)
+		}
+		header := cred.HeaderName
+		if header == "" {
+			header = "Authorization"
+		}
+		value := cred.Value
+		if cred.Scheme != "" {
+			value = cred.Scheme + " " + value
+		} else if strings.EqualFold(header, "Authorization") {
+			// A bare key in an Authorization header is rejected by most providers.
+			value = "Bearer " + value
+		}
+		httpReq.Header.Set(header, value)
+		return nil
+
+	case "HMAC":
+		if cred.Value == "" {
+			return fmt.Errorf("HMAC connector %s resolved an empty signing secret", conn.ConnectorID)
+		}
+		// Same construction as our outbound webhooks: timestamp inside the signed
+		// material so a captured request cannot be replayed indefinitely.
+		ts := fmt.Sprintf("%d", time.Now().UTC().Unix())
+		mac := hmac.New(sha256.New, []byte(cred.Value))
+		mac.Write([]byte(ts))
+		mac.Write([]byte("."))
+		mac.Write(body)
+		httpReq.Header.Set("X-ZoikoNex-Timestamp", ts)
+		httpReq.Header.Set("X-ZoikoNex-Signature", "t="+ts+",v1="+hex.EncodeToString(mac.Sum(nil)))
+		return nil
+
+	case "OAUTH2_CLIENT_CREDENTIALS":
+		// Deliberately not implemented inline. A correct implementation needs a
+		// token cache keyed by connector with expiry and refresh, otherwise every
+		// call mints a new token and the provider rate-limits the token endpoint.
+		// Failing loudly here is better than a broken half-implementation that
+		// looks like it works in a smoke test.
+		return fmt.Errorf("%w: OAUTH2_CLIENT_CREDENTIALS requires the token-cache adapter (not yet wired)", ErrUnsupportedAuth)
+
+	case "MTLS":
+		// Needs a per-connector TLS client certificate, which means a per-connector
+		// http.Client rather than the shared one.
+		return fmt.Errorf("%w: MTLS requires a per-connector TLS client (not yet wired)", ErrUnsupportedAuth)
+
+	default:
+		return fmt.Errorf("%w: %s", ErrUnsupportedAuth, conn.AuthType)
+	}
+}
+
+// buildURL joins the connector base URL with the operation's resolved path.
+func (u *usecase) buildURL(conn *connector.Connector, op *capability.Operation, req Request) (string, error) {
+	path, err := op.ResolvePath(req.PathParams)
+	if err != nil {
+		return "", err
+	}
+
+	base, err := url.Parse(strings.TrimRight(conn.BaseURL, "/"))
+	if err != nil {
+		return "", fmt.Errorf("connector base_url is not a valid URL: %w", err)
+	}
+	if base.Host == "" {
+		return "", ErrNoBaseURL
+	}
+	if base.Scheme != "https" && base.Scheme != "http" {
+		return "", fmt.Errorf("connector base_url scheme %q is not allowed", base.Scheme)
+	}
+
+	target := *base
+	target.Path = base.Path + path
+
+	if len(req.Query) > 0 {
+		q := target.Query()
+		for k, v := range req.Query {
+			q.Set(k, v)
+		}
+		target.RawQuery = q.Encode()
+	}
+
+	// Final assertion: the resolved target must still be the registered host. If
+	// path resolution ever produced something host-changing, this catches it
+	// before a credential is attached.
+	if target.Host != base.Host {
+		return "", fmt.Errorf("resolved target host %q does not match the connector host %q", target.Host, base.Host)
+	}
+	return target.String(), nil
+}
+
+// sanitizeCallerHeaders drops anything a caller must not be able to set: auth
+// (would override the resolved credential), hop-by-hop headers, and framing
+// headers that would corrupt the request.
+func sanitizeCallerHeaders(in map[string]string) map[string]string {
+	blocked := map[string]bool{
+		"authorization": true, "proxy-authorization": true, "cookie": true,
+		"host": true, "content-length": true, "connection": true,
+		"transfer-encoding": true, "upgrade": true, "te": true, "trailer": true,
+		"keep-alive": true, "proxy-connection": true,
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if blocked[lk] || strings.HasPrefix(lk, "x-zoikonex-") {
+			continue
+		}
+		// Header injection guard: a newline in a value can inject a second header.
+		if strings.ContainsAny(v, "\r\n") {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// shouldRetry decides whether another attempt is worth making.
+func (u *usecase) shouldRetry(status int, err error) bool {
+	if err != nil {
+		// A deadline the caller cancelled is not retryable — the caller is gone.
+		if errors.Is(err, context.Canceled) {
+			return false
+		}
+		return true
+	}
+	switch {
+	case status == 408 || status == 425 || status == 429:
+		return true
+	case status >= 500:
+		return true
+	default:
+		// Every other 4xx is a request the provider understood and refused.
+		// Retrying an identical request produces an identical refusal.
+		return false
+	}
+}
+
+func (u *usecase) retryAttempts(conn *connector.Connector) int {
+	attempts := 1
+	if conn.RetryPolicy != nil && conn.RetryPolicy.MaxAttempts > 0 {
+		attempts = conn.RetryPolicy.MaxAttempts
+	}
+	if attempts > u.opts.MaxAttempts {
+		attempts = u.opts.MaxAttempts
+	}
+	if attempts < 1 {
+		attempts = 1
+	}
+	return attempts
+}
+
+func (u *usecase) backoff(conn *connector.Connector, attempt int) time.Duration {
+	base := 200 * time.Millisecond
+	if conn.RetryPolicy != nil && conn.RetryPolicy.BackoffSeconds > 0 {
+		base = time.Duration(conn.RetryPolicy.BackoffSeconds) * time.Second
+	}
+	if conn.RetryPolicy != nil && strings.EqualFold(conn.RetryPolicy.BackoffType, "EXPONENTIAL") {
+		d := base
+		for i := 1; i < attempt; i++ {
+			d *= 2
+			if d > 30*time.Second {
+				return 30 * time.Second
+			}
+		}
+		return d
+	}
+	return base
+}
+
+// classify turns a transport error or HTTP status into a ledger outcome.
+func classify(status int, err error, body []byte) (string, string) {
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return invocation.OutcomeTimeout, "provider did not respond before the connector timeout"
+		}
+		if errors.Is(err, context.Canceled) {
+			return invocation.OutcomeTransportError, "call cancelled by the caller"
+		}
+		if errors.Is(err, ErrUnsupportedAuth) {
+			return invocation.OutcomeRejected, invocation.TruncateError(err.Error())
+		}
+		return invocation.OutcomeTransportError, invocation.TruncateError(err.Error())
+	}
+	if status >= 200 && status < 300 {
+		return invocation.OutcomeSuccess, ""
+	}
+	summary := fmt.Sprintf("provider returned %d", status)
+	if len(body) > 0 {
+		summary += ": " + strings.TrimSpace(string(body))
+	}
+	return invocation.OutcomeProviderError, invocation.TruncateError(summary)
+}
+
+// reject records a call refused before it left the process.
+func (u *usecase) reject(ctx context.Context, conn *connector.Connector, req Request, method string, started time.Time, cause error) (*Result, error) {
+	if method == "" {
+		method = "-"
+	}
+	res := &Result{
+		InvocationID: u.newID(),
+		Attempts:     0,
+		DurationMs:   int(time.Since(started).Milliseconds()),
+		Outcome:      invocation.OutcomeRejected,
+		Provider:     conn.ProviderName,
+	}
+	rec := &invocation.Record{
+		InvocationID: res.InvocationID, ConnectorID: conn.ConnectorID, TenantID: conn.TenantID,
+		BrandID: conn.BrandID, DataResidencyRegion: conn.DataResidencyRegion,
+		OperationName: req.Operation, ProviderName: conn.ProviderName, HTTPMethod: method,
+		RequestURL: redactBaseURL(conn.BaseURL), RequestBytes: len(req.Body),
+		Attempts: 0, DurationMs: res.DurationMs, Outcome: invocation.OutcomeRejected,
+		ErrorSummary: invocation.TruncateError(cause.Error()),
+		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlationFrom(ctx),
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := u.ledger.Create(ctx, rec); err != nil {
+		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))
+	}
+	return res, cause
+}
+
+// record writes the ledger row for a completed attempt sequence.
+func (u *usecase) record(
+	ctx context.Context,
+	conn *connector.Connector,
+	op *capability.Operation,
+	req Request,
+	targetURL string,
+	started time.Time,
+	status, reqBytes, respBytes, attempts int,
+	outcome, summary, dlqID string,
+) *Result {
+	res := &Result{
+		InvocationID: u.newID(),
+		Status:       status,
+		Attempts:     attempts,
+		DurationMs:   int(time.Since(started).Milliseconds()),
+		Outcome:      outcome,
+		Provider:     conn.ProviderName,
+		DLQID:        dlqID,
+	}
+	rec := &invocation.Record{
+		InvocationID: res.InvocationID, ConnectorID: conn.ConnectorID, TenantID: conn.TenantID,
+		BrandID: conn.BrandID, DataResidencyRegion: conn.DataResidencyRegion,
+		OperationName: op.OperationName, ProviderName: conn.ProviderName, HTTPMethod: op.HTTPMethod,
+		RequestURL: redactURL(targetURL), RequestBytes: reqBytes,
+		ResponseStatus: status, ResponseBytes: respBytes,
+		Attempts: attempts, DurationMs: res.DurationMs,
+		Outcome: outcome, ErrorSummary: summary, DLQID: dlqID,
+		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlationFrom(ctx),
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := u.ledger.Create(ctx, rec); err != nil {
+		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))
+	}
+	return res
+}
+
+// enqueueDLQ hands a terminal failure to the dead-letter queue. Returns "" if
+// enqueueing itself failed — the invocation record still captures the failure, so
+// the event is never invisible even in that case.
+func (u *usecase) enqueueDLQ(ctx context.Context, conn *connector.Connector, op *capability.Operation, req Request, reason string) string {
+	id := u.newID()
+	payload := fmt.Sprintf(
+		`{"connector_id":%q,"operation":%q,"path_params":%s,"idempotency_key":%q}`,
+		conn.ConnectorID, op.OperationName, jsonMap(req.PathParams), req.IdempotencyKey,
+	)
+	err := u.dlq.EnqueueRecord(ctx, dlqUC.EnqueueRequest{
+		DLQID:               id,
+		ConnectorID:         conn.ConnectorID,
+		TenantID:            conn.TenantID,
+		DataResidencyRegion: conn.DataResidencyRegion,
+		EventType:           "ConnectorInvocationFailed",
+		PayloadJSON:         payload,
+		FailureReason:       reason,
+	})
+	if err != nil {
+		u.logger.ErrorContext(ctx, "failed to enqueue DLQ record for failed invocation",
+			slog.String("connector_id", conn.ConnectorID),
+			slog.String("operation", op.OperationName),
+			slog.String("error", err.Error()))
+		return ""
+	}
+	return id
+}
+
+// redactURL strips query values before persisting a URL: providers routinely
+// accept api_key or token as a query parameter.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		for k := range q {
+			q.Set(k, "REDACTED")
+		}
+		u.RawQuery = q.Encode()
+	}
+	u.User = nil
+	return u.String()
+}
+
+func redactBaseURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	u.User = nil
+	u.RawQuery = ""
+	return u.String()
+}
+
+func jsonMap(m map[string]string) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	var b strings.Builder
+	b.WriteByte('{')
+	first := true
+	for k, v := range m {
+		if !first {
+			b.WriteByte(',')
+		}
+		first = false
+		fmt.Fprintf(&b, "%q:%q", k, v)
+	}
+	b.WriteByte('}')
+	return b.String()
+}

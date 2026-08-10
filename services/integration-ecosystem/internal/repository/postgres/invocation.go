@@ -1,0 +1,100 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"zoikonex/integration-ecosystem/internal/domain/invocation"
+)
+
+type invocationRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewInvocationRepository(pool *pgxpool.Pool) invocation.Repository {
+	return &invocationRepository{pool: pool}
+}
+
+const invocationColumns = `
+	invocation_id, connector_id, tenant_id, brand_id, data_residency_region,
+	operation_name, provider_name, http_method, request_url, request_bytes,
+	COALESCE(response_status,0), response_bytes, attempts, duration_ms,
+	outcome, COALESCE(error_summary,''), COALESCE(dlq_id::text,''),
+	COALESCE(idempotency_key,''), COALESCE(correlation_id,''), created_at`
+
+// Create writes the ledger row. It runs on the pool rather than the ambient
+// transaction: the record must survive even when the surrounding unit of work
+// rolls back, because "we called the provider and it failed" is exactly the fact
+// worth keeping when the caller's transaction is abandoned.
+func (r *invocationRepository) Create(ctx context.Context, rec *invocation.Record) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO integration.connector_invocations (
+			invocation_id, connector_id, tenant_id, brand_id, data_residency_region,
+			operation_name, provider_name, http_method, request_url, request_bytes,
+			response_status, response_bytes, attempts, duration_ms,
+			outcome, error_summary, dlq_id, idempotency_key, correlation_id, created_at
+		) VALUES (
+			$1::uuid, $2::uuid, $3::uuid, COALESCE(NULLIF($4,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid), $5,
+			$6, $7, $8, $9, $10,
+			NULLIF($11,0), $12, $13, $14,
+			$15, NULLIF($16,''), NULLIF($17,'')::uuid, NULLIF($18,''), NULLIF($19,''), $20
+		)`,
+		rec.InvocationID, rec.ConnectorID, rec.TenantID, rec.BrandID, rec.DataResidencyRegion,
+		rec.OperationName, rec.ProviderName, rec.HTTPMethod, rec.RequestURL, rec.RequestBytes,
+		rec.ResponseStatus, rec.ResponseBytes, rec.Attempts, rec.DurationMs,
+		rec.Outcome, rec.ErrorSummary, rec.DLQID, rec.IdempotencyKey, rec.CorrelationID, rec.CreatedAt,
+	)
+	return err
+}
+
+func (r *invocationRepository) List(ctx context.Context, connectorID string, limit int) ([]invocation.Record, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+
+	query := `SELECT ` + invocationColumns + `
+		FROM integration.connector_invocations
+		WHERE tenant_id = $1::uuid`
+	args := []any{GetTenantID(ctx)}
+	if connectorID != "" {
+		query += ` AND connector_id = $2::uuid`
+		args = append(args, connectorID)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ` + itoa(limit)
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []invocation.Record
+	for rows.Next() {
+		rec, err := scanInvocation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *rec)
+	}
+	return out, rows.Err()
+}
+
+func scanInvocation(s scanner) (*invocation.Record, error) {
+	rec := &invocation.Record{}
+	err := s.Scan(
+		&rec.InvocationID, &rec.ConnectorID, &rec.TenantID, &rec.BrandID, &rec.DataResidencyRegion,
+		&rec.OperationName, &rec.ProviderName, &rec.HTTPMethod, &rec.RequestURL, &rec.RequestBytes,
+		&rec.ResponseStatus, &rec.ResponseBytes, &rec.Attempts, &rec.DurationMs,
+		&rec.Outcome, &rec.ErrorSummary, &rec.DLQID,
+		&rec.IdempotencyKey, &rec.CorrelationID, &rec.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return rec, nil
+}

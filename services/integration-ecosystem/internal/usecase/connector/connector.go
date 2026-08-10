@@ -21,6 +21,11 @@ type ConnectorUsecase interface {
 }
 
 // RegisterConnectorRequest carries the inputs for registering a new connector.
+//
+// The second block is what makes a connector callable. Those columns have existed
+// since migration 000001 but were never settable through the API, so every
+// connector was registered without a base_url — a catalogue entry that could never
+// be dialled.
 type RegisterConnectorRequest struct {
 	ConnectorID         string
 	TenantID            string
@@ -31,6 +36,14 @@ type RegisterConnectorRequest struct {
 	ProviderName        string
 	AuthType            string
 	VaultCredentialPath string
+
+	BaseURL            string
+	APIVersion         string
+	HealthCheckURL     string
+	ContractVersion    string
+	TimeoutMs          int
+	RateLimitPerMinute int
+	RetryPolicy        *connector.RetryPolicy
 }
 
 type connectorUsecase struct {
@@ -61,6 +74,15 @@ func (u *connectorUsecase) RegisterConnector(ctx context.Context, req RegisterCo
 			req.AuthType, req.VaultCredentialPath,
 		)
 		if err != nil {
+			return err
+		}
+
+		// Applied after Register so its defaults (TimeoutMs 5000) are in place and
+		// can be overridden, and so a bad base_url fails before anything is written.
+		if err := c.ApplyCallableConfig(
+			req.BaseURL, req.APIVersion, req.HealthCheckURL, req.ContractVersion,
+			req.TimeoutMs, req.RateLimitPerMinute, req.RetryPolicy,
+		); err != nil {
 			return err
 		}
 

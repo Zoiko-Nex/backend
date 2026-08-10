@@ -29,6 +29,15 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// ─── Routes ───────────────────────────────────────────────────────────────
 
+	// scoped wraps one handler in a scope check. Routes that merely read or manage
+	// a tenant's own configuration are left on tenant-admin access; routes that can
+	// spend platform credentials or change the production call surface carry an
+	// explicit scope so they can be granted to a service account without handing
+	// out tenant admin (see scope.go).
+	scoped := func(scope string, h http.HandlerFunc) http.Handler {
+		return RequireScope(scope)(h)
+	}
+
 	// Connectors
 	mux.HandleFunc("POST /v1/connectors", handler.RegisterConnector)
 	mux.HandleFunc("GET /v1/connectors", handler.ListConnectors)
@@ -36,6 +45,32 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("POST /v1/connectors/{id}/activate", handler.ActivateConnector)
 	mux.HandleFunc("POST /v1/connectors/{id}/suspend", handler.SuspendConnector)
 	mux.HandleFunc("POST /v1/connectors/{id}/retire", handler.RetireConnector)
+
+	// Capability matrix. Registering an operation is what turns a provider path
+	// into something the platform will call with real credentials, and certifying
+	// one is the §11 production gate — both are privileged.
+	mux.Handle("POST /v1/connectors/{id}/operations", scoped("integration:connector:write", handler.RegisterOperation))
+	mux.HandleFunc("GET /v1/connectors/{id}/operations", handler.ListOperations)
+	mux.Handle("POST /v1/operations/{id}/certify", scoped("integration:connector:certify", handler.CertifyOperation))
+	mux.Handle("DELETE /v1/operations/{id}", scoped("integration:connector:write", handler.DeleteOperation))
+
+	// Outbound invocation — the gateway to third-party providers.
+	mux.Handle("POST /v1/connectors/{id}/invoke", scoped("integration:connector:invoke", handler.InvokeConnector))
+	mux.HandleFunc("GET /v1/invocations", handler.ListInvocations)
+
+	// Outbound webhooks (TMF688-style hub). A tenant manages its own listeners, so
+	// these stay on ordinary tenant access.
+	mux.HandleFunc("POST /v1/hub", handler.RegisterHub)
+	mux.HandleFunc("GET /v1/hub", handler.ListHub)
+	mux.HandleFunc("GET /v1/hub/{id}", handler.GetHub)
+	mux.HandleFunc("PATCH /v1/hub/{id}", handler.SetHubStatus)
+	mux.HandleFunc("DELETE /v1/hub/{id}", handler.DeleteHub)
+	mux.HandleFunc("POST /v1/hub/{id}/rotate-secret", handler.RotateHubSecret)
+	mux.HandleFunc("GET /v1/webhooks/deliveries", handler.ListDeliveries)
+
+	// Event fan-out, called by other ZoikoNex domains. Publishing into a tenant's
+	// webhook stream is a platform capability, never self-service.
+	mux.Handle("POST /v1/events/publish", scoped("integration:events:publish", handler.PublishEvent))
 
 	// Dead Letter Queue
 	mux.HandleFunc("POST /v1/dlq", handler.EnqueueDLQ)

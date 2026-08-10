@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"net"
@@ -17,9 +18,15 @@ import (
 	"zoikonex/integration-ecosystem/internal/config"
 	grpcDelivery "zoikonex/integration-ecosystem/internal/delivery/grpc"
 	httpDelivery "zoikonex/integration-ecosystem/internal/delivery/http"
+	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
+	"zoikonex/integration-ecosystem/internal/repository/secretseal"
+	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
+	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
 
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
@@ -82,13 +89,88 @@ func main() {
 	connectorRepo := pgstore.NewConnectorRepository(pool)
 	dlqRepo := pgstore.NewDLQRepository(pool)
 	outboxRepo := pgstore.NewOutboxRepository(pool)
+	operationRepo := pgstore.NewOperationRepository(pool)
+	invocationRepo := pgstore.NewInvocationRepository(pool)
+	subscriptionRepo := pgstore.NewWebhookSubscriptionRepository(pool)
+	deliveryRepo := pgstore.NewWebhookDeliveryRepository(pool)
 
 	// ─── Idempotency Store ───────────────────────────────────────────────────
 	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
 
+	// ─── Secret sealing (outbound webhook signing) ────────────────────────────
+	// HMAC is symmetric, so the dispatcher must be able to recover the secret it
+	// signs with. Sealed under a key held outside the database.
+	//
+	// Absent key => webhooks disabled, service still serves registry + DLQ. A bad
+	// key is still fatal: that is misconfiguration, not absent configuration.
+	var sealer *secretseal.Sealer
+	if cfg.WebhooksEnabled() {
+		sealer, err = secretseal.New(cfg.WebhookSecretEncKey, cfg.WebhookSecretKeyID)
+		if err != nil {
+			logger.Error("failed to initialise webhook secret sealer", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		logger.Info("webhook secret sealer ready", slog.String("key_id", sealer.KeyID()))
+	} else {
+		logger.Warn("outbound webhooks DISABLED: WEBHOOK_SECRET_ENC_KEY is not set — /v1/hub, /v1/webhooks/* and /v1/events/publish will answer 503")
+	}
+
+	// ─── Credential resolver (connector vault paths) ──────────────────────────
+	var credResolver domcred.Resolver
+	if cfg.GatewayEnabled() {
+		credResolver, err = credstore.New(cfg.VaultAddr, cfg.VaultToken, cfg.AllowDevCredentials, nil)
+		if err != nil {
+			logger.Error("failed to initialise credential resolver", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		logger.Info("credential resolver ready", slog.String("backend", credResolver.Name()))
+	} else {
+		logger.Warn("outbound connector invocation DISABLED: neither VAULT_ADDR nor ALLOW_DEV_CREDENTIALS is set — /v1/connectors/{id}/invoke will answer 503")
+	}
+
+	// ─── Outbound HTTP client ─────────────────────────────────────────────────
+	// One shared client so connections are pooled across calls. Per-call deadlines
+	// come from the connector's timeout_ms via context, not from client.Timeout,
+	// so a slow provider cannot be capped by a global value it knows nothing about.
+	outboundClient := &http.Client{
+		Transport: &http.Transport{
+			MaxIdleConns:        100,
+			MaxIdleConnsPerHost: 10,
+			IdleConnTimeout:     90 * time.Second,
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+	}
+
 	// ─── Use Cases ────────────────────────────────────────────────────────────
 	connectorUsecase := connectorUC.NewConnectorUsecase(connectorRepo, outboxRepo, txManager)
 	dlqUsecase := dlqUC.NewDLQUsecase(dlqRepo, outboxRepo, txManager)
+	capabilityUsecase := capabilityUC.NewUsecase(operationRepo, connectorRepo, outboxRepo, txManager, newUUID)
+
+	// Each subsystem is left nil when its prerequisite secret is absent; the HTTP
+	// layer turns that into a 503 on those routes only.
+	var invocationUsecase invocationUC.Usecase
+	if cfg.GatewayEnabled() {
+		invocationUsecase = invocationUC.NewUsecase(
+			connectorRepo, operationRepo, invocationRepo, credResolver, dlqUsecase,
+			invocationUC.NewRateLimiter(), outboundClient, logger,
+			invocationUC.Options{
+				RequireCertification: cfg.RequireConnectorCertification,
+				DefaultTimeout:       cfg.ConnectorDefaultTimeout,
+				MaxAttempts:          cfg.ConnectorMaxAttempts,
+			},
+			newUUID,
+		)
+	}
+
+	var webhookUsecase webhookUC.SubscriptionUsecase
+	var fanoutUsecase webhookUC.FanoutUsecase
+	if cfg.WebhooksEnabled() {
+		webhookUsecase = webhookUC.NewSubscriptionUsecase(
+			subscriptionRepo, deliveryRepo, outboxRepo, txManager, sealer,
+			cfg.WebhookAllowInsecure, newUUID,
+		)
+		fanoutUsecase = webhookUC.NewFanoutUsecase(subscriptionRepo, deliveryRepo, logger, newUUID)
+	}
 
 	// ─── JWT Verifier ─────────────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -98,7 +180,10 @@ func main() {
 	}
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
-	httpHandler := httpDelivery.NewHTTPHandler(logger, connectorUsecase, dlqUsecase)
+	httpHandler := httpDelivery.NewHTTPHandler(
+		logger, connectorUsecase, dlqUsecase,
+		capabilityUsecase, invocationUsecase, webhookUsecase, fanoutUsecase,
+	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("integration-ecosystem").
@@ -150,6 +235,28 @@ func main() {
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
 
+	// ─── Webhook Dispatcher ───────────────────────────────────────────────────
+	// Separate from the outbox relay on purpose: the relay publishes ZoikoNex's own
+	// events to Kafka, this delivers them outward to tenant HTTP endpoints. A slow
+	// tenant endpoint must never be able to stall internal event publication.
+	dispatcherCtx, cancelDispatcher := context.WithCancel(context.Background())
+	defer cancelDispatcher()
+	if cfg.WebhooksEnabled() {
+		dispatcher := webhookUC.NewDispatcher(
+			subscriptionRepo, deliveryRepo, dlqUsecase, sealer, outboundClient, logger,
+			webhookUC.DispatcherConfig{
+				PollInterval:       cfg.WebhookPollInterval,
+				BatchSize:          cfg.WebhookBatchSize,
+				Concurrency:        cfg.WebhookConcurrency,
+				RequestTimeout:     cfg.WebhookRequestTimeout,
+				PauseAfterFailures: cfg.WebhookPauseAfter,
+				StaleInFlightAfter: 5 * time.Minute,
+			},
+			newUUID,
+		)
+		go dispatcher.Start(dispatcherCtx)
+	}
+
 	// ─── Net Listener ─────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
@@ -180,6 +287,11 @@ func main() {
 	sig := <-quit
 	logger.Info("shutdown signal received", slog.String("signal", sig.String()))
 
+	// Stop taking new deliveries before the HTTP server drains. Anything already
+	// claimed is requeued by the dispatcher rather than attempted with a dying
+	// context, and ReleaseStale recovers anything caught mid-flight.
+	cancelDispatcher()
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
 	defer cancel()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
@@ -189,6 +301,21 @@ func main() {
 
 	grpcServer.GracefulStop()
 	logger.Info("gRPC server stopped gracefully")
+}
+
+// newUUID mints identifiers for the aggregates created outside a request context
+// (invocation records, DLQ rows raised by the dispatcher). Matches the v4 layout
+// the delivery layer already uses.
+func newUUID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand failing is not recoverable and must not silently degrade to a
+		// predictable id — these end up as primary keys and DLQ handles.
+		panic("crypto/rand unavailable: " + err.Error())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 // outboxRelayAdapter adapts the service's outbox repository to the platform outbox relay.

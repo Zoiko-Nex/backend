@@ -6,26 +6,42 @@ import (
 	"net/http"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
+	"zoikonex/integration-ecosystem/internal/domain/connector"
+	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
+	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
 )
 
 // HTTPHandler holds all usecase dependencies for the HTTP delivery layer.
 type HTTPHandler struct {
-	logger           *slog.Logger
-	connectorUsecase connectorUC.ConnectorUsecase
-	dlqUsecase       dlqUC.DLQUsecase
+	logger            *slog.Logger
+	connectorUsecase  connectorUC.ConnectorUsecase
+	dlqUsecase        dlqUC.DLQUsecase
+	capabilityUsecase capabilityUC.Usecase
+	invocationUsecase invocationUC.Usecase
+	webhookUsecase    webhookUC.SubscriptionUsecase
+	fanoutUsecase     webhookUC.FanoutUsecase
 }
 
 func NewHTTPHandler(
 	logger *slog.Logger,
 	connectorUsecase connectorUC.ConnectorUsecase,
 	dlqUsecase dlqUC.DLQUsecase,
+	capabilityUsecase capabilityUC.Usecase,
+	invocationUsecase invocationUC.Usecase,
+	webhookUsecase webhookUC.SubscriptionUsecase,
+	fanoutUsecase webhookUC.FanoutUsecase,
 ) *HTTPHandler {
 	return &HTTPHandler{
-		logger:           logger,
-		connectorUsecase: connectorUsecase,
-		dlqUsecase:       dlqUsecase,
+		logger:            logger,
+		connectorUsecase:  connectorUsecase,
+		dlqUsecase:        dlqUsecase,
+		capabilityUsecase: capabilityUsecase,
+		invocationUsecase: invocationUsecase,
+		webhookUsecase:    webhookUsecase,
+		fanoutUsecase:     fanoutUsecase,
 	}
 }
 
@@ -63,6 +79,20 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 		ProviderName        string `json:"provider_name"`
 		AuthType            string `json:"auth_type"`
 		VaultCredentialPath string `json:"vault_credential_path"`
+
+		// Callable configuration. Without base_url the connector can be registered
+		// but never invoked, which is how every existing connector ended up.
+		BaseURL            string `json:"base_url"`
+		APIVersion         string `json:"api_version"`
+		HealthCheckURL     string `json:"health_check_url"`
+		ContractVersion    string `json:"contract_version"`
+		TimeoutMs          int    `json:"timeout_ms"`
+		RateLimitPerMinute int    `json:"rate_limit_per_minute"`
+		RetryPolicy        *struct {
+			MaxAttempts    int    `json:"max_attempts"`
+			BackoffSeconds int    `json:"backoff_seconds"`
+			BackoffType    string `json:"backoff_type"`
+		} `json:"retry_policy"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
@@ -71,6 +101,15 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 
 	if req.ConnectorID == "" {
 		req.ConnectorID = newUUID()
+	}
+
+	var retry *connector.RetryPolicy
+	if req.RetryPolicy != nil {
+		retry = &connector.RetryPolicy{
+			MaxAttempts:    req.RetryPolicy.MaxAttempts,
+			BackoffSeconds: req.RetryPolicy.BackoffSeconds,
+			BackoffType:    req.RetryPolicy.BackoffType,
+		}
 	}
 
 	tenantID := GetTenantID(r.Context())
@@ -84,6 +123,13 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 		ProviderName:        req.ProviderName,
 		AuthType:            req.AuthType,
 		VaultCredentialPath: req.VaultCredentialPath,
+		BaseURL:             req.BaseURL,
+		APIVersion:          req.APIVersion,
+		HealthCheckURL:      req.HealthCheckURL,
+		ContractVersion:     req.ContractVersion,
+		TimeoutMs:           req.TimeoutMs,
+		RateLimitPerMinute:  req.RateLimitPerMinute,
+		RetryPolicy:         retry,
 	})
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "RegisterConnector failed", slog.String("error", err.Error()))

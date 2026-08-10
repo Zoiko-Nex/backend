@@ -44,6 +44,12 @@ tags:
     description: External provider connector registry & lifecycle
   - name: DLQ
     description: Dead-letter queue for failed external deliveries
+  - name: Capability
+    description: Partner capability matrix — the allow-list of callable operations
+  - name: Invocation
+    description: Outbound gateway — call a provider through a connector
+  - name: Webhooks
+    description: Outbound event delivery to tenant endpoints (TMF688 hub)
 
 security:
   - BearerAuth: []
@@ -259,6 +265,352 @@ paths:
               schema: { type: object, properties: { status: { type: string, example: WRITTEN_OFF } } }
         "422": { $ref: "#/components/responses/BusinessError" }
 
+  # ─── Capability matrix ──────────────────────────────────────────────────────
+  /v1/connectors/{id}/operations:
+    post:
+      summary: Register a callable operation (allow-list entry)
+      description: |
+        Adds an operation to the connector's capability matrix. Callers name an
+        operation, never a URL or HTTP method — so nothing can be invoked that has
+        not been registered here. Requires the `integration:connector:write` scope.
+
+        Set `is_retryable: false` for anything unsafe to repeat (charge a card,
+        activate a SIM): the gateway then attempts it exactly once and does not
+        queue it for DLQ replay.
+      operationId: registerOperation
+      tags: [Capability]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { $ref: "#/components/parameters/XCorrelationID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterOperationRequest" }
+      responses:
+        "201":
+          description: Operation registered (UNCERTIFIED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Operation" }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/BusinessError" }
+    get:
+      summary: List a connector's registered operations
+      operationId: listOperations
+      tags: [Capability]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Operation list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  operations:
+                    type: array
+                    items: { $ref: "#/components/schemas/Operation" }
+
+  /v1/operations/{id}/certify:
+    post:
+      summary: Advance an operation's certification state (v2.2 §11 gate)
+      description: |
+        `UNCERTIFIED` → `SANDBOX_PASSED` → `CERTIFIED`; `REVOKED` from any state.
+        While `REQUIRE_CONNECTOR_CERTIFICATION=true` only `CERTIFIED` operations
+        may be invoked — `SANDBOX_PASSED` is deliberately not sufficient.
+        Requires the `integration:connector:certify` scope.
+      operationId: certifyOperation
+      tags: [Capability]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: "#/components/schemas/CertificationStatus" }
+      responses:
+        "200":
+          description: Certification updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Operation" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/operations/{id}:
+    delete:
+      summary: Remove an operation from the capability matrix
+      operationId: deleteOperation
+      tags: [Capability]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "204": { description: Operation removed }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ─── Outbound invocation ────────────────────────────────────────────────────
+  /v1/connectors/{id}/invoke:
+    post:
+      summary: Call a third-party provider through a connector
+      description: |
+        The single entry point that lets a caller reach an external provider
+        without integrating with it directly. The credential is resolved
+        server-side from the connector's Vault path and never appears in the
+        request or the response.
+
+        Note what the body does not contain: no URL, no host, no HTTP method.
+        Those come from the registered operation. Requires the
+        `integration:connector:invoke` scope.
+
+        `Authorization`, `Cookie`, `Host`, framing headers and any
+        `X-ZoikoNex-*` header passed in `headers` are stripped.
+      operationId: invokeConnector
+      tags: [Invocation]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { $ref: "#/components/parameters/XCorrelationID" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InvokeRequest" }
+      responses:
+        "200":
+          description: Provider responded 2xx
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvokeResult" }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Connector is not ACTIVE, or has no base_url
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "429":
+          description: Refused by the connector's own rate limit, before dialling
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "501":
+          description: Connector auth_type not yet supported (OAUTH2_CLIENT_CREDENTIALS, MTLS)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "502":
+          description: Provider returned non-2xx, timed out, or was unreachable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvokeResult" }
+
+  /v1/invocations:
+    get:
+      summary: Outbound call ledger
+      description: |
+        One row per attempt sequence, with correlation id, latency, attempt count
+        and outcome. Request and response bodies are never stored — only sizes,
+        status and a truncated error (P0-7).
+      operationId: listInvocations
+      tags: [Invocation]
+      parameters:
+        - name: connector_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 500 }
+      responses:
+        "200":
+          description: Invocation list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invocations:
+                    type: array
+                    items: { $ref: "#/components/schemas/Invocation" }
+
+  # ─── Outbound webhooks (TMF688 hub) ─────────────────────────────────────────
+  /v1/hub:
+    post:
+      summary: Register a webhook listener (TMF688 hub)
+      description: |
+        ZoikoNex → tenant delivery, so the tenant is told when something happens
+        instead of polling. The `signing_secret` in the response is shown **once**
+        and is not retrievable afterwards.
+
+        Inbound provider webhooks are a different mechanism and live in the
+        payments service.
+      operationId: registerHub
+      tags: [Webhooks]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterHubRequest" }
+      responses:
+        "201":
+          description: Subscription registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HubRegistration" }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+    get:
+      summary: List this tenant's webhook subscriptions
+      operationId: listHub
+      tags: [Webhooks]
+      parameters:
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/SubscriptionStatus" }
+      responses:
+        "200":
+          description: Subscription list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscriptions:
+                    type: array
+                    items: { $ref: "#/components/schemas/Subscription" }
+
+  /v1/hub/{id}:
+    get:
+      summary: Get a webhook subscription
+      operationId: getHub
+      tags: [Webhooks]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Subscription
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      summary: Pause or resume a subscription
+      description: |
+        Resuming resets the consecutive-failure counter and releases the held
+        backlog, so an endpoint the tenant has just fixed is not immediately
+        re-paused by history.
+      operationId: setHubStatus
+      tags: [Webhooks]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACTIVE, PAUSED] }
+      responses:
+        "200":
+          description: Subscription updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Delete a subscription
+      operationId: deleteHub
+      tags: [Webhooks]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "204": { description: Subscription deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/hub/{id}/rotate-secret:
+    post:
+      summary: Issue a new signing secret
+      description: The previous secret stops working immediately — there is no overlap window.
+      operationId: rotateHubSecret
+      tags: [Webhooks]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: New signing secret (shown once)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription_id: { type: string, format: uuid }
+                  signing_secret: { type: string, example: whsec_9f2c… }
+                  secret_rotated_at: { type: string, format: date-time }
+                  note: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/webhooks/deliveries:
+    get:
+      summary: Delivery log
+      description: |
+        Answers "did you send it, and what did the endpoint say" — the question
+        support gets whenever a tenant reports a missing webhook.
+      operationId: listDeliveries
+      tags: [Webhooks]
+      parameters:
+        - name: subscription_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/DeliveryStatus" }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 500 }
+      responses:
+        "200":
+          description: Delivery list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deliveries:
+                    type: array
+                    items: { $ref: "#/components/schemas/Delivery" }
+
+  /v1/events/publish:
+    post:
+      summary: Fan an event out to matching subscriptions
+      description: |
+        Called by other ZoikoNex domains (billing on invoice issue, payments on
+        capture). Queues one delivery per matching subscription and returns
+        immediately — a slow tenant endpoint can never slow down the domain
+        operation that produced the event.
+
+        Idempotent on `event_id`: replaying the same event cannot queue a
+        duplicate delivery. Requires the `integration:events:publish` scope.
+      operationId: publishEvent
+      tags: [Webhooks]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlatformEvent" }
+      responses:
+        "202":
+          description: Queued for delivery
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FanoutResult" }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
 components:
   parameters:
     PathID:
@@ -291,6 +643,11 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
     BusinessError:
       description: Business rule or lifecycle transition violation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Forbidden:
+      description: Caller lacks the required scope, or the operation is not certified
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -374,6 +731,289 @@ components:
           type: string
           enum: [PENDING, REPROCESSED, WRITTEN_OFF]
         CreatedAt: { type: string, format: date-time }
+
+    # ─── Capability matrix ────────────────────────────────────────────────────
+    CertificationStatus:
+      type: string
+      enum: [UNCERTIFIED, SANDBOX_PASSED, CERTIFIED, REVOKED]
+      description: |
+        Only CERTIFIED may be invoked while REQUIRE_CONNECTOR_CERTIFICATION is on.
+        SANDBOX_PASSED is deliberately not enough — v2.2 §11.1 puts production
+        readiness approval after sandbox signoff.
+
+    RegisterOperationRequest:
+      type: object
+      required: [operation_name, http_method, path_template]
+      properties:
+        operation_name:
+          type: string
+          example: calculate_tax
+          description: |
+            Provider-neutral by convention, so the operation survives swapping the
+            provider underneath it.
+        http_method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE] }
+        path_template:
+          type: string
+          example: /v1/tax/calculate
+          description: |
+            Appended to the connector's base_url. May contain {placeholders}
+            filled from the caller's path_params. Must be rooted at '/'; values
+            containing '..', '//', a scheme or a backslash are rejected.
+        static_headers:
+          type: object
+          additionalProperties: { type: string }
+          description: |
+            Merged into every call. Authorization/Cookie/Proxy-Authorization are
+            rejected — credentials are resolved from the connector's vault path.
+        timeout_ms: { type: integer, description: Overrides the connector default }
+        is_retryable:
+          type: boolean
+          default: false
+          description: |
+            Leave false for anything unsafe to repeat (charge a card, activate a
+            SIM). Retrying after an ambiguous timeout would double-charge.
+        description: { type: string }
+
+    Operation:
+      type: object
+      properties:
+        operation_id: { type: string, format: uuid }
+        connector_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        operation_name: { type: string }
+        http_method: { type: string }
+        path_template: { type: string }
+        static_headers:
+          type: object
+          additionalProperties: { type: string }
+        timeout_ms: { type: integer }
+        is_retryable: { type: boolean }
+        certification_status: { $ref: "#/components/schemas/CertificationStatus" }
+        certified_at: { type: string, format: date-time }
+        certified_by: { type: string }
+        description: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        version: { type: integer }
+
+    # ─── Invocation ───────────────────────────────────────────────────────────
+    InvokeRequest:
+      type: object
+      required: [operation]
+      properties:
+        operation:
+          type: string
+          example: calculate_tax
+          description: Must exist in this connector's capability matrix.
+        path_params:
+          type: object
+          additionalProperties: { type: string }
+          description: Fills {placeholders}; each value must be one safe path segment.
+        query:
+          type: object
+          additionalProperties: { type: string }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+          description: |
+            Auth, hop-by-hop, framing and X-ZoikoNex-* headers are stripped.
+        payload:
+          description: Sent to the provider verbatim for methods that carry a body.
+
+    InvokeResult:
+      type: object
+      properties:
+        invocation_id: { type: string, format: uuid }
+        provider: { type: string, example: suretax }
+        status: { type: integer, description: The provider's HTTP status }
+        outcome: { $ref: "#/components/schemas/InvocationOutcome" }
+        attempts: { type: integer }
+        duration_ms: { type: integer }
+        dlq_id:
+          type: string
+          format: uuid
+          description: Present when a terminal failure was queued for replay.
+        response: { description: The provider's body, when it was valid JSON }
+        response_text: { type: string, description: The provider's body, when it was not JSON }
+        response_headers:
+          type: object
+          additionalProperties: { type: string }
+
+    InvocationOutcome:
+      type: string
+      enum: [SUCCESS, PROVIDER_ERROR, TIMEOUT, TRANSPORT_ERROR, RATE_LIMITED, REJECTED]
+      description: |
+        RATE_LIMITED is our own limiter refusing before the call left the process —
+        distinct from a provider 429, which is a PROVIDER_ERROR, because the fix
+        differs. REJECTED means refused before dialling (inactive connector,
+        uncertified operation, unresolvable credential, bad parameters).
+
+    Invocation:
+      type: object
+      properties:
+        invocation_id: { type: string, format: uuid }
+        connector_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        operation_name: { type: string }
+        provider_name: { type: string }
+        http_method: { type: string }
+        request_url: { type: string, description: Query values redacted }
+        request_bytes: { type: integer }
+        response_status: { type: integer }
+        response_bytes: { type: integer }
+        attempts: { type: integer }
+        duration_ms: { type: integer }
+        outcome: { $ref: "#/components/schemas/InvocationOutcome" }
+        error_summary: { type: string }
+        dlq_id: { type: string, format: uuid }
+        idempotency_key: { type: string }
+        correlation_id: { type: string }
+        created_at: { type: string, format: date-time }
+
+    # ─── Webhooks ─────────────────────────────────────────────────────────────
+    SubscriptionStatus:
+      type: string
+      enum: [ACTIVE, PAUSED, DISABLED]
+
+    DeliveryStatus:
+      type: string
+      enum: [PENDING, IN_FLIGHT, DELIVERED, FAILED, DEAD_LETTERED]
+
+    RegisterHubRequest:
+      type: object
+      properties:
+        callback_url:
+          type: string
+          format: uri
+          example: https://gomobile.example.com/hooks/zoikonex
+          description: Must be https, with no embedded credentials.
+        callback:
+          type: string
+          format: uri
+          description: TMF688 spelling of callback_url. Either is accepted.
+        event_types:
+          type: array
+          items: { type: string }
+          example: [billing.invoice.generated.v1, "payment.*"]
+          description: |
+            Exact matches, or a trailing '*' for a prefix match. Omit to receive
+            every event type (the TMF688 default for a hub with no query).
+        query:
+          type: string
+          example: eventType=billing.invoice.generated.v1
+          description: TMF688 filter form; parsed into event_types when that is absent.
+        description: { type: string }
+
+    HubRegistration:
+      type: object
+      properties:
+        subscription_id: { type: string, format: uuid }
+        callback_url: { type: string, format: uri }
+        event_types:
+          type: array
+          items: { type: string }
+        status: { $ref: "#/components/schemas/SubscriptionStatus" }
+        signing_secret:
+          type: string
+          example: whsec_9f2c…
+          description: |
+            Shown once, here, and never retrievable again. Store it before closing
+            this response.
+        signature_header:
+          type: object
+          properties:
+            name: { type: string, example: X-ZoikoNex-Signature }
+            format: { type: string, example: "t=<unix>,v1=<hex hmac-sha256 of \"<t>.<raw body>\">" }
+            note: { type: string }
+        created_at: { type: string, format: date-time }
+
+    Subscription:
+      type: object
+      description: The signing secret is never included in any response after registration.
+      properties:
+        subscription_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        callback_url: { type: string, format: uri }
+        event_types:
+          type: array
+          items: { type: string }
+        description: { type: string }
+        status: { $ref: "#/components/schemas/SubscriptionStatus" }
+        consecutive_failures:
+          type: integer
+          description: Auto-pauses the subscription once it reaches the configured threshold.
+        last_success_at: { type: string, format: date-time }
+        last_failure_at: { type: string, format: date-time }
+        last_failure_reason: { type: string }
+        secret_rotated_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        version: { type: integer }
+
+    Delivery:
+      type: object
+      properties:
+        delivery_id: { type: string, format: uuid }
+        subscription_id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        event_id: { type: string }
+        event_type: { type: string }
+        payload_json: { type: string }
+        status: { $ref: "#/components/schemas/DeliveryStatus" }
+        attempts: { type: integer }
+        max_attempts: { type: integer, default: 6 }
+        next_attempt_at: { type: string, format: date-time }
+        last_attempt_at: { type: string, format: date-time }
+        response_status: { type: integer }
+        response_summary: { type: string, description: Truncated }
+        dlq_id: { type: string, format: uuid }
+        correlation_id: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    PlatformEvent:
+      type: object
+      required: [event_type]
+      description: The platform event envelope (Gap Analysis pack Appendix A).
+      properties:
+        event_id:
+          type: string
+          description: |
+            Generated when omitted. Receivers dedupe on it, and it is the
+            uniqueness key that makes fan-out itself idempotent.
+        event_type: { type: string, example: billing.invoice.generated.v1 }
+        event_version: { type: string }
+        occurred_at: { type: string, format: date-time }
+        published_at: { type: string, format: date-time, readOnly: true }
+        producer_service: { type: string, example: invoice-composition-service }
+        tenant_id:
+          type: string
+          format: uuid
+          description: |
+            Defaults to the caller's tenant. Publishing into another tenant
+            requires role_platform_admin.
+        brand_id: { type: string, format: uuid }
+        jurisdiction_code: { type: string }
+        correlation_id: { type: string }
+        causation_id: { type: string }
+        trace_id: { type: string }
+        schema_version: { type: string }
+        evidence_id: { type: string }
+        payload: { type: object }
+
+    FanoutResult:
+      type: object
+      properties:
+        event_id: { type: string }
+        matched_subscriptions: { type: integer }
+        queued_deliveries: { type: integer }
+        already_queued:
+          type: integer
+          description: Deliveries that existed already, i.e. this event was replayed.
+        delivery_ids:
+          type: array
+          items: { type: string, format: uuid }
 
   securitySchemes:
     BearerAuth:

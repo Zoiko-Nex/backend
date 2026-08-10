@@ -225,6 +225,13 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			brandID := normalizeID(claims.BrandID)
 			ctx := context.WithValue(r.Context(), postgres.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
+			// Claims are needed downstream by RequireScope (scope.go) and to
+			// attribute certification decisions to a real identity (rule 13:
+			// every material action attributable to a human or service identity).
+			ctx = context.WithValue(ctx, claimsCtxKey, claims)
+			if crw, ok := w.(*customResponseWriter); ok {
+				crw.ctx = ctx
+			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

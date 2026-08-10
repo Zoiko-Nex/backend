@@ -784,6 +784,24 @@ services:
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
+      # ── Outbound integration gateway + webhooks ──────────────────────────────
+      # Both are OPT-IN. Left unset, the service still serves the connector
+      # registry and the DLQ, and only the new routes answer 503
+      # (GATEWAY_NOT_CONFIGURED / WEBHOOKS_NOT_CONFIGURED). Set them when the
+      # secrets have been provisioned on the VM — see the Secrets note below.
+      #
+      # Resolves each connector's vault_credential_path into real credentials.
+      # Without it, POST /v1/connectors/{id}/invoke is disabled.
+      VAULT_ADDR:  ${VAULT_ADDR:-}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
+      # Seals webhook signing secrets at rest (32 bytes, hex or base64:
+      # `openssl rand -hex 32`). Without it, /v1/hub, /v1/webhooks/* and
+      # /v1/events/publish are disabled and the dispatcher does not start.
+      WEBHOOK_SECRET_ENC_KEY: ${WEBHOOK_SECRET_ENC_KEY:-}
+      WEBHOOK_SECRET_KEY_ID:  ${WEBHOOK_SECRET_KEY_ID:-k1}
+      # Sandbox certification gate: only CERTIFIED operations may be invoked.
+      REQUIRE_CONNECTOR_CERTIFICATION: "true"
+      APP_ENV: production
     ports:
       - "8097:8097"
     depends_on:

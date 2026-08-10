@@ -1,0 +1,567 @@
+package http
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
+	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
+	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
+	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
+)
+
+// maxInvokeBody bounds a caller-supplied provider payload.
+const maxInvokeBody = 1 << 20 // 1 MiB
+
+// The outbound gateway and the webhook subsystem each depend on a secret
+// (VAULT_ADDR / WEBHOOK_SECRET_ENC_KEY) that predates neither. When one is absent
+// its usecase is left nil at wiring time and only its own routes answer 503 —
+// the connector registry and the DLQ, which have been in production for months,
+// keep working. Refusing to boot instead would turn a missing feature into an
+// outage.
+
+func (h *HTTPHandler) gatewayReady(w http.ResponseWriter, r *http.Request) bool {
+	if h.invocationUsecase == nil {
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "GATEWAY_NOT_CONFIGURED",
+			"Outbound connector invocation is not configured on this deployment: set VAULT_ADDR (or ALLOW_DEV_CREDENTIALS for local development).")
+		return false
+	}
+	return true
+}
+
+func (h *HTTPHandler) webhooksReady(w http.ResponseWriter, r *http.Request) bool {
+	if h.webhookUsecase == nil || h.fanoutUsecase == nil {
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "WEBHOOKS_NOT_CONFIGURED",
+			"Outbound webhooks are not configured on this deployment: set WEBHOOK_SECRET_ENC_KEY (32 bytes, hex or base64).")
+		return false
+	}
+	return true
+}
+
+// ─── Capability matrix ────────────────────────────────────────────────────────
+
+// RegisterOperation godoc
+// POST /v1/connectors/{id}/operations
+func (h *HTTPHandler) RegisterOperation(w http.ResponseWriter, r *http.Request) {
+	connectorID := r.PathValue("id")
+	if connectorID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Connector ID is required.")
+		return
+	}
+
+	var req struct {
+		OperationName string            `json:"operation_name"`
+		HTTPMethod    string            `json:"http_method"`
+		PathTemplate  string            `json:"path_template"`
+		StaticHeaders map[string]string `json:"static_headers"`
+		TimeoutMs     int               `json:"timeout_ms"`
+		IsRetryable   bool              `json:"is_retryable"`
+		Description   string            `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+
+	op, err := h.capabilityUsecase.Register(r.Context(), capabilityUC.RegisterRequest{
+		ConnectorID:   connectorID,
+		OperationName: req.OperationName,
+		HTTPMethod:    req.HTTPMethod,
+		PathTemplate:  req.PathTemplate,
+		StaticHeaders: req.StaticHeaders,
+		TimeoutMs:     req.TimeoutMs,
+		IsRetryable:   req.IsRetryable,
+		Description:   req.Description,
+		CorrelationID: GetCorrelationID(r.Context()),
+	})
+	if err != nil {
+		h.writeCapabilityError(w, r, "RegisterOperation", err)
+		return
+	}
+	respond(w, http.StatusCreated, op)
+}
+
+// ListOperations godoc
+// GET /v1/connectors/{id}/operations
+func (h *HTTPHandler) ListOperations(w http.ResponseWriter, r *http.Request) {
+	connectorID := r.PathValue("id")
+	if connectorID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Connector ID is required.")
+		return
+	}
+	ops, err := h.capabilityUsecase.List(r.Context(), connectorID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListOperations failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list operations.")
+		return
+	}
+	if ops == nil {
+		ops = []domcap.Operation{}
+	}
+	respond(w, http.StatusOK, map[string]any{"operations": ops})
+}
+
+// CertifyOperation godoc
+// POST /v1/operations/{id}/certify
+func (h *HTTPHandler) CertifyOperation(w http.ResponseWriter, r *http.Request) {
+	operationID := r.PathValue("id")
+	if operationID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Operation ID is required.")
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+
+	op, err := h.capabilityUsecase.Certify(r.Context(), operationID, req.Status, ActorFromContext(r.Context()))
+	if err != nil {
+		h.writeCapabilityError(w, r, "CertifyOperation", err)
+		return
+	}
+	respond(w, http.StatusOK, op)
+}
+
+// DeleteOperation godoc
+// DELETE /v1/operations/{id}
+func (h *HTTPHandler) DeleteOperation(w http.ResponseWriter, r *http.Request) {
+	operationID := r.PathValue("id")
+	if operationID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Operation ID is required.")
+		return
+	}
+	if err := h.capabilityUsecase.Delete(r.Context(), operationID); err != nil {
+		h.writeCapabilityError(w, r, "DeleteOperation", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *HTTPHandler) writeCapabilityError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	switch {
+	case errors.Is(err, capabilityUC.ErrConnectorNotFound), errors.Is(err, capabilityUC.ErrOperationNotFound):
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, domcap.ErrInvalidPathTemplate), errors.Is(err, domcap.ErrInvalidHTTPMethod),
+		errors.Is(err, domcap.ErrOperationNameRequired):
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	default:
+		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+	}
+}
+
+// ─── Outbound invocation ──────────────────────────────────────────────────────
+
+// InvokeConnector godoc
+// POST /v1/connectors/{id}/invoke
+//
+// The single entry point that lets a caller reach a third-party provider through
+// ZoikoNex. Note what the request body does NOT contain: no URL, no host, no
+// method. Those come from the registered operation, which is why this cannot be
+// used as an open proxy.
+func (h *HTTPHandler) InvokeConnector(w http.ResponseWriter, r *http.Request) {
+	if !h.gatewayReady(w, r) {
+		return
+	}
+	connectorID := r.PathValue("id")
+	if connectorID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Connector ID is required.")
+		return
+	}
+
+	var req struct {
+		Operation  string            `json:"operation"`
+		PathParams map[string]string `json:"path_params"`
+		Query      map[string]string `json:"query"`
+		Headers    map[string]string `json:"headers"`
+		Payload    json.RawMessage   `json:"payload"`
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxInvokeBody))
+	if err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Could not read request body.")
+		return
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	if req.Operation == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "operation is required.")
+		return
+	}
+
+	result, err := h.invocationUsecase.Invoke(r.Context(), invocationUC.Request{
+		ConnectorID:    connectorID,
+		Operation:      req.Operation,
+		PathParams:     req.PathParams,
+		Query:          req.Query,
+		Headers:        req.Headers,
+		Body:           req.Payload,
+		IdempotencyKey: r.Header.Get("Idempotency-Key"),
+	})
+	if err != nil {
+		h.writeInvokeError(w, r, result, err)
+		return
+	}
+
+	// The provider's body is returned verbatim when it is JSON, so a caller is not
+	// forced to double-decode a string. Non-JSON is passed through as a string.
+	out := map[string]any{
+		"invocation_id": result.InvocationID,
+		"provider":      result.Provider,
+		"status":        result.Status,
+		"outcome":       result.Outcome,
+		"attempts":      result.Attempts,
+		"duration_ms":   result.DurationMs,
+	}
+	if result.DLQID != "" {
+		out["dlq_id"] = result.DLQID
+	}
+	if len(result.Body) > 0 {
+		if json.Valid(result.Body) {
+			out["response"] = json.RawMessage(result.Body)
+		} else {
+			out["response_text"] = string(result.Body)
+		}
+	}
+	if len(result.Headers) > 0 {
+		out["response_headers"] = result.Headers
+	}
+
+	// A provider error is reported with its own status so the caller can react,
+	// but as a 502 at our boundary: the call reached us fine, the upstream failed.
+	statusCode := http.StatusOK
+	if result.Status == 0 || result.Status >= 400 {
+		statusCode = http.StatusBadGateway
+	}
+	respond(w, statusCode, out)
+}
+
+func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, result *invocationUC.Result, err error) {
+	invocationID := ""
+	if result != nil {
+		invocationID = result.InvocationID
+	}
+	logArgs := []any{slog.String("error", err.Error()), slog.String("invocation_id", invocationID)}
+
+	switch {
+	case errors.Is(err, invocationUC.ErrConnectorNotFound):
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+	case errors.Is(err, invocationUC.ErrOperationNotFound):
+		respondHTTPError(w, r, http.StatusNotFound, "OPERATION_NOT_REGISTERED", err.Error())
+	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL):
+		respondHTTPError(w, r, http.StatusConflict, "CONNECTOR_NOT_INVOCABLE", err.Error())
+	case errors.Is(err, domcap.ErrNotCertified), errors.Is(err, domcap.ErrOperationRevoked):
+		respondHTTPError(w, r, http.StatusForbidden, "NOT_CERTIFIED", err.Error())
+	case errors.Is(err, domcap.ErrUnknownPlaceholder), errors.Is(err, domcap.ErrInvalidPathParam):
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, invocationUC.ErrRateLimited):
+		w.Header().Set("Retry-After", "1")
+		respondHTTPError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", err.Error())
+	case errors.Is(err, invocationUC.ErrUnsupportedAuth):
+		h.logger.ErrorContext(r.Context(), "InvokeConnector unsupported auth", logArgs...)
+		respondHTTPError(w, r, http.StatusNotImplemented, "UNSUPPORTED_AUTH", err.Error())
+	default:
+		h.logger.ErrorContext(r.Context(), "InvokeConnector failed", logArgs...)
+		respondHTTPError(w, r, http.StatusBadGateway, "PROVIDER_UNREACHABLE", err.Error())
+	}
+}
+
+// ListInvocations godoc
+// GET /v1/invocations?connector_id=&limit=
+func (h *HTTPHandler) ListInvocations(w http.ResponseWriter, r *http.Request) {
+	if !h.gatewayReady(w, r) {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	records, err := h.invocationUsecase.ListInvocations(r.Context(), r.URL.Query().Get("connector_id"), limit)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListInvocations failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list invocations.")
+		return
+	}
+	respond(w, http.StatusOK, map[string]any{"invocations": records})
+}
+
+// ─── Webhook hub (TMF688-style) ───────────────────────────────────────────────
+
+// RegisterHub godoc
+// POST /v1/hub
+func (h *HTTPHandler) RegisterHub(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	var req struct {
+		// TMF688 names these callback/query. Both spellings are accepted so a
+		// TMF-conformant client and a plain REST client can both register.
+		Callback    string   `json:"callback"`
+		CallbackURL string   `json:"callback_url"`
+		Query       string   `json:"query"`
+		EventTypes  []string `json:"event_types"`
+		Description string   `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+
+	callback := req.CallbackURL
+	if callback == "" {
+		callback = req.Callback
+	}
+	eventTypes := req.EventTypes
+	if len(eventTypes) == 0 && req.Query != "" {
+		eventTypes = parseTMFQuery(req.Query)
+	}
+
+	reg, err := h.webhookUsecase.Register(r.Context(), webhookUC.RegisterRequest{
+		TenantID:      GetTenantID(r.Context()),
+		BrandID:       GetBrandID(r.Context()),
+		CallbackURL:   callback,
+		EventTypes:    eventTypes,
+		Description:   req.Description,
+		CorrelationID: GetCorrelationID(r.Context()),
+	})
+	if err != nil {
+		h.writeWebhookError(w, r, "RegisterHub", err)
+		return
+	}
+
+	// The plaintext secret appears here and nowhere else, ever.
+	respond(w, http.StatusCreated, map[string]any{
+		"subscription_id": reg.Subscription.SubscriptionID,
+		"callback_url":    reg.Subscription.CallbackURL,
+		"event_types":     reg.Subscription.EventTypes,
+		"status":          reg.Subscription.Status,
+		"signing_secret":  reg.Secret,
+		"signature_header": map[string]string{
+			"name":   "X-ZoikoNex-Signature",
+			"format": "t=<unix>,v1=<hex hmac-sha256 of \"<t>.<raw body>\">",
+			"note":   "Store this secret now — it is not retrievable later. Verify the timestamp is recent before comparing the digest.",
+		},
+		"created_at": reg.Subscription.CreatedAt,
+	})
+}
+
+// ListHub godoc
+// GET /v1/hub
+func (h *HTTPHandler) ListHub(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	subs, err := h.webhookUsecase.List(r.Context(), r.URL.Query().Get("status"))
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListHub failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list subscriptions.")
+		return
+	}
+	respond(w, http.StatusOK, map[string]any{"subscriptions": subs})
+}
+
+// GetHub godoc
+// GET /v1/hub/{id}
+func (h *HTTPHandler) GetHub(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	sub, err := h.webhookUsecase.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "GetHub failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve subscription.")
+		return
+	}
+	if sub == nil {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Subscription not found.")
+		return
+	}
+	respond(w, http.StatusOK, sub)
+}
+
+// RotateHubSecret godoc
+// POST /v1/hub/{id}/rotate-secret
+func (h *HTTPHandler) RotateHubSecret(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	reg, err := h.webhookUsecase.RotateSecret(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.writeWebhookError(w, r, "RotateHubSecret", err)
+		return
+	}
+	respond(w, http.StatusOK, map[string]any{
+		"subscription_id":   reg.Subscription.SubscriptionID,
+		"signing_secret":    reg.Secret,
+		"secret_rotated_at": reg.Subscription.SecretRotatedAt,
+		"note":              "The previous secret stops working immediately.",
+	})
+}
+
+// SetHubStatus godoc
+// PATCH /v1/hub/{id}
+func (h *HTTPHandler) SetHubStatus(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	sub, err := h.webhookUsecase.SetStatus(r.Context(), r.PathValue("id"), req.Status)
+	if err != nil {
+		h.writeWebhookError(w, r, "SetHubStatus", err)
+		return
+	}
+	respond(w, http.StatusOK, sub)
+}
+
+// DeleteHub godoc
+// DELETE /v1/hub/{id}
+func (h *HTTPHandler) DeleteHub(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	if err := h.webhookUsecase.Delete(r.Context(), r.PathValue("id")); err != nil {
+		h.writeWebhookError(w, r, "DeleteHub", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ListDeliveries godoc
+// GET /v1/webhooks/deliveries?subscription_id=&status=&limit=
+//
+// The delivery log. This is what makes "did you send it, and what did they say"
+// answerable — the question support gets every time a tenant says a webhook
+// never arrived.
+func (h *HTTPHandler) ListDeliveries(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	deliveries, err := h.webhookUsecase.ListDeliveries(r.Context(),
+		r.URL.Query().Get("subscription_id"), r.URL.Query().Get("status"), limit)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListDeliveries failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list deliveries.")
+		return
+	}
+	respond(w, http.StatusOK, map[string]any{"deliveries": deliveries})
+}
+
+// PublishEvent godoc
+// POST /v1/events/publish
+//
+// Fan-out entry point for other ZoikoNex domains: billing calls this when an
+// invoice is issued, payments when a capture settles. Scope-gated, because being
+// able to publish an arbitrary event into a tenant's webhook stream is a
+// platform-level capability, not something a tenant does to itself.
+func (h *HTTPHandler) PublishEvent(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	var ev webhookUC.Event
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxInvokeBody)).Decode(&ev); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	// A publisher may only fan out inside its own tenant unless it is a platform
+	// admin, in which case the body's tenant_id is honoured.
+	callerTenant := GetTenantID(r.Context())
+	if ev.TenantID == "" {
+		ev.TenantID = callerTenant
+	} else if ev.TenantID != callerTenant && !isPlatformCaller(r) {
+		respondHTTPError(w, r, http.StatusForbidden, "FORBIDDEN", "Cannot publish events for another tenant.")
+		return
+	}
+
+	result, err := h.fanoutUsecase.Publish(r.Context(), ev)
+	if err != nil {
+		if errors.Is(err, webhookUC.ErrEventIncomplete) {
+			respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+			return
+		}
+		h.logger.ErrorContext(r.Context(), "PublishEvent failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to queue event for delivery.")
+		return
+	}
+	respond(w, http.StatusAccepted, result)
+}
+
+func (h *HTTPHandler) writeWebhookError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	switch {
+	case errors.Is(err, webhookUC.ErrSubscriptionNotFound):
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Subscription not found.")
+	case errors.Is(err, webhookUC.ErrInvalidStatus):
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	default:
+		// Callback validation failures are the caller's fault, so they are a 400
+		// rather than the generic 422 — the message names the exact rule broken.
+		h.logger.WarnContext(r.Context(), op+" rejected", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	}
+}
+
+func isPlatformCaller(r *http.Request) bool {
+	claims := GetClaims(r.Context())
+	if claims == nil {
+		return false
+	}
+	for _, role := range claims.Roles {
+		if role == "role_platform_admin" || role == "Platform Owner" {
+			return true
+		}
+	}
+	return false
+}
+
+// parseTMFQuery reads a TMF688 hub query string into an event-type filter.
+// TMF clients send eventType=a,b; anything else is ignored rather than rejected,
+// which keeps a conformant client working without us implementing the full
+// TMF filter grammar.
+func parseTMFQuery(q string) []string {
+	const key = "eventType="
+	for _, clause := range splitAny(q, "&;") {
+		if len(clause) > len(key) && clause[:len(key)] == key {
+			return splitAny(clause[len(key):], ",")
+		}
+	}
+	return nil
+}
+
+func splitAny(s, seps string) []string {
+	var out []string
+	cur := ""
+	for _, r := range s {
+		if containsRune(seps, r) {
+			if cur != "" {
+				out = append(out, cur)
+			}
+			cur = ""
+			continue
+		}
+		cur += string(r)
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
+}
+
+func containsRune(s string, r rune) bool {
+	for _, c := range s {
+		if c == r {
+			return true
+		}
+	}
+	return false
+}
