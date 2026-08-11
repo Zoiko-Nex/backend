@@ -13,6 +13,7 @@
 package credential
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -125,6 +126,123 @@ func (v *vaultResolver) Resolve(ctx context.Context, vaultPath string) (*domcred
 	v.cache[vaultPath] = cacheEntry{cred: cred, at: time.Now()}
 	v.mu.Unlock()
 	return cred, nil
+}
+
+// ─── Vault writes (ED-2026-08 §4.4) ───────────────────────────────────────────
+
+// NewWriter returns a credential Writer, or nil when no Vault backend is
+// configured.
+//
+// Deliberately Vault-only: §4.4 says TENANT_MANAGED credentials "must use the
+// locked v3.0 secrets/KMS/HSM architecture" and that this directive "does not
+// create a competing key hierarchy". Falling back to storing submitted secrets in
+// Postgres — even sealed — would be exactly that competing hierarchy, so without
+// Vault the submission endpoint reports 503 instead.
+func NewWriter(vaultAddr, vaultToken string, httpClient *http.Client) domcred.Writer {
+	if vaultAddr == "" || vaultToken == "" {
+		return nil
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 5 * time.Second}
+	}
+	return &vaultResolver{
+		addr:   strings.TrimRight(vaultAddr, "/"),
+		token:  vaultToken,
+		client: httpClient,
+		cache:  make(map[string]cacheEntry),
+		ttl:    5 * time.Minute,
+	}
+}
+
+// Write stores material at a KV v2 path.
+func (v *vaultResolver) Write(ctx context.Context, vaultPath string, c *domcred.Credential) error {
+	mount, rest, found := strings.Cut(strings.TrimLeft(vaultPath, "/"), "/")
+	if !found {
+		return fmt.Errorf("vault path %q must be <mount>/<path>", vaultPath)
+	}
+
+	body := map[string]any{"data": credToMap(c)}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+
+	url := fmt.Sprintf("%s/v1/%s/data/%s", v.addr, mount, rest)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Vault-Token", v.token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := v.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("vault write %s: %w", vaultPath, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		// The response body may echo the request, so it is not included in the
+		// error — that would put the secret in a log line.
+		return fmt.Errorf("vault write %s returned status %d", vaultPath, resp.StatusCode)
+	}
+
+	// A stale cached read would otherwise keep serving the previous secret for up
+	// to the TTL after a rotation.
+	v.mu.Lock()
+	delete(v.cache, vaultPath)
+	v.mu.Unlock()
+	return nil
+}
+
+// Delete removes material, for revocation. KV v2 metadata deletion removes all
+// versions — a soft "delete latest version" would leave the secret recoverable,
+// which is not revocation.
+func (v *vaultResolver) Delete(ctx context.Context, vaultPath string) error {
+	mount, rest, found := strings.Cut(strings.TrimLeft(vaultPath, "/"), "/")
+	if !found {
+		return fmt.Errorf("vault path %q must be <mount>/<path>", vaultPath)
+	}
+	url := fmt.Sprintf("%s/v1/%s/metadata/%s", v.addr, mount, rest)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Vault-Token", v.token)
+
+	resp, err := v.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("vault delete %s: %w", vaultPath, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK &&
+		resp.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("vault delete %s returned status %d", vaultPath, resp.StatusCode)
+	}
+
+	v.mu.Lock()
+	delete(v.cache, vaultPath)
+	v.mu.Unlock()
+	return nil
+}
+
+// credToMap is the inverse of credFromMap, so the two stay symmetrical.
+func credToMap(c *domcred.Credential) map[string]string {
+	out := map[string]string{}
+	set := func(k, val string) {
+		if val != "" {
+			out[k] = val
+		}
+	}
+	set("value", c.Value)
+	set("header_name", c.HeaderName)
+	set("scheme", c.Scheme)
+	set("client_id", c.ClientID)
+	set("client_secret", c.ClientSecret)
+	set("token_url", c.TokenURL)
+	set("scope", c.Scope)
+	set("client_cert", c.ClientCert)
+	set("client_key", c.ClientKey)
+	return out
 }
 
 // ─── Environment (dev only) ───────────────────────────────────────────────────

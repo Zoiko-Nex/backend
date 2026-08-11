@@ -44,6 +44,18 @@ type RegisterConnectorRequest struct {
 	TimeoutMs          int
 	RateLimitPerMinute int
 	RetryPolicy        *connector.RetryPolicy
+
+	// ED-2026-08 §4.1 topology. Independent governed attributes — none is derived
+	// from tenancy_mode (AC-11).
+	TenancyMode         string
+	ContractingEntity   string
+	CredentialScope     string
+	FundsFlowMode       string
+	MerchantOrPayeeRole string
+	RegulatedRole       string
+	DataProcessingRole  string
+	RevenuePresentation string
+	ArrangementVersion  string
 }
 
 type connectorUsecase struct {
@@ -82,6 +94,14 @@ func (u *connectorUsecase) RegisterConnector(ctx context.Context, req RegisterCo
 		if err := c.ApplyCallableConfig(
 			req.BaseURL, req.APIVersion, req.HealthCheckURL, req.ContractVersion,
 			req.TimeoutMs, req.RateLimitPerMinute, req.RetryPolicy,
+		); err != nil {
+			return err
+		}
+
+		if err := c.ApplyTopology(
+			req.TenancyMode, req.ContractingEntity, req.CredentialScope, req.FundsFlowMode,
+			req.MerchantOrPayeeRole, req.RegulatedRole, req.DataProcessingRole,
+			req.RevenuePresentation, req.ArrangementVersion,
 		); err != nil {
 			return err
 		}

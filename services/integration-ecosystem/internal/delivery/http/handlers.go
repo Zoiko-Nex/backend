@@ -12,6 +12,7 @@ import (
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
+	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
 	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
 )
 
@@ -28,6 +29,10 @@ type HTTPHandler struct {
 	// history, so the handler reads the repository directly rather than adding a
 	// usecase that would only forward the call.
 	attemptRepo domwh.AttemptRepository
+	// onboardingUsecase backs credential submission (§4.4) and maker-checker
+	// activation (§10). Nil when Vault is not configured, in which case those
+	// routes answer 503 rather than the service refusing to boot.
+	onboardingUsecase onboardingUC.Usecase
 }
 
 func NewHTTPHandler(
@@ -39,6 +44,7 @@ func NewHTTPHandler(
 	webhookUsecase webhookUC.SubscriptionUsecase,
 	fanoutUsecase webhookUC.FanoutUsecase,
 	attemptRepo domwh.AttemptRepository,
+	onboardingUsecase onboardingUC.Usecase,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -49,6 +55,7 @@ func NewHTTPHandler(
 		webhookUsecase:    webhookUsecase,
 		fanoutUsecase:     fanoutUsecase,
 		attemptRepo:       attemptRepo,
+		onboardingUsecase: onboardingUsecase,
 	}
 }
 
@@ -100,6 +107,17 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 			BackoffSeconds int    `json:"backoff_seconds"`
 			BackoffType    string `json:"backoff_type"`
 		} `json:"retry_policy"`
+
+		// ED-2026-08 §4.1 topology.
+		TenancyMode         string `json:"tenancy_mode"`
+		ContractingEntity   string `json:"contracting_entity"`
+		CredentialScope     string `json:"credential_scope"`
+		FundsFlowMode       string `json:"funds_flow_mode"`
+		MerchantOrPayeeRole string `json:"merchant_or_payee_role"`
+		RegulatedRole       string `json:"regulated_role"`
+		DataProcessingRole  string `json:"data_processing_role"`
+		RevenuePresentation string `json:"revenue_presentation"`
+		ArrangementVersion  string `json:"arrangement_version"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
@@ -137,6 +155,15 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 		TimeoutMs:           req.TimeoutMs,
 		RateLimitPerMinute:  req.RateLimitPerMinute,
 		RetryPolicy:         retry,
+		TenancyMode:         req.TenancyMode,
+		ContractingEntity:   req.ContractingEntity,
+		CredentialScope:     req.CredentialScope,
+		FundsFlowMode:       req.FundsFlowMode,
+		MerchantOrPayeeRole: req.MerchantOrPayeeRole,
+		RegulatedRole:       req.RegulatedRole,
+		DataProcessingRole:  req.DataProcessingRole,
+		RevenuePresentation: req.RevenuePresentation,
+		ArrangementVersion:  req.ArrangementVersion,
 	})
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "RegisterConnector failed", slog.String("error", err.Error()))

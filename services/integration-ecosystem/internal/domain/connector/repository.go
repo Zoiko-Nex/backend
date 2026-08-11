@@ -34,8 +34,24 @@ type Connector struct {
 	HealthCheckURL         string       `json:"health_check_url,omitempty"`
 	WebhookSecretVaultPath string       `json:"webhook_secret_vault_path,omitempty"`
 	ContractVersion        string       `json:"contract_version,omitempty"`
-	EvidenceID             string       `json:"evidence_id,omitempty"`
-	CorrelationID          string       `json:"correlation_id,omitempty"`
+
+	// ─── ED-2026-08 §4.1 provider tenancy and commercial / regulatory topology ──
+	// tenancy_mode is carried as DATA, never as branching. Critically, AC-11: it is
+	// NOT a proxy for legal entity, funds flow, merchant status, processing role or
+	// revenue presentation — each of those is separately governed and versioned, so
+	// none of them may be derived from tenancy_mode.
+	TenancyMode         string `json:"tenancy_mode,omitempty"`
+	ContractingEntity   string `json:"contracting_entity,omitempty"`
+	CredentialScope     string `json:"credential_scope,omitempty"`
+	FundsFlowMode       string `json:"funds_flow_mode,omitempty"`
+	MerchantOrPayeeRole string `json:"merchant_or_payee_role,omitempty"`
+	RegulatedRole       string `json:"regulated_role,omitempty"`
+	DataProcessingRole  string `json:"data_processing_role,omitempty"`
+	RevenuePresentation string `json:"revenue_presentation,omitempty"`
+	ArrangementVersion  string `json:"arrangement_version,omitempty"`
+
+	EvidenceID    string `json:"evidence_id,omitempty"`
+	CorrelationID string `json:"correlation_id,omitempty"`
 	CreatedAt              time.Time    `json:"created_at"`
 	UpdatedAt              time.Time    `json:"updated_at"`
 	Version                int          `json:"version"`

@@ -28,6 +28,9 @@ type Config struct {
 	// stored vault path into usable secret material.
 	VaultAddr  string
 	VaultToken string
+	// VaultMount is the KV v2 mount credentials are written under. Paths are
+	// derived from tenant + connector + environment, never caller-supplied.
+	VaultMount string
 	// AllowDevCredentials permits the environment-variable credential resolver.
 	// Local development only — there is no insecure default.
 	AllowDevCredentials bool
@@ -86,6 +89,7 @@ func Load() Config {
 		GracefulShutdownTimeout: 15 * time.Second,
 
 		VaultAddr:           os.Getenv("VAULT_ADDR"),
+		VaultMount:          envOrDefault("VAULT_MOUNT", "zoikonex"),
 		VaultToken:          os.Getenv("VAULT_TOKEN"),
 		AllowDevCredentials: os.Getenv("ALLOW_DEV_CREDENTIALS") == "true",
 		// Opt-out rather than opt-in: forgetting to set a variable must not quietly

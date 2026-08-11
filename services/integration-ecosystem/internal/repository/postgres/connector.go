@@ -40,7 +40,10 @@ func (r *connectorRepository) Create(ctx context.Context, c *connector.Connector
 			sandbox_vault_path, rate_limit_per_minute, timeout_ms, retry_policy,
 			health_check_url, webhook_secret_vault_path,
 			contract_version, evidence_id, correlation_id,
-			created_at, updated_at, version
+			created_at, updated_at, version,
+			tenancy_mode, contracting_entity, credential_scope,
+			funds_flow_mode, merchant_or_payee_role, regulated_role,
+			data_processing_role, revenue_presentation, arrangement_version
 		) VALUES (
 			$1::uuid, $2::uuid, $3::uuid, $4,
 			$5, $6, $7, $8,
@@ -48,7 +51,10 @@ func (r *connectorRepository) Create(ctx context.Context, c *connector.Connector
 			NULLIF($13,''), NULLIF($14,0), $15, $16::jsonb,
 			NULLIF($17,''), NULLIF($18,''),
 			NULLIF($19,''), NULLIF($20,''), NULLIF($21,''),
-			$22, $23, $24
+			$22, $23, $24,
+			NULLIF($25,''), NULLIF($26,''), NULLIF($27,''),
+			NULLIF($28,''), NULLIF($29,''), NULLIF($30,''),
+			NULLIF($31,''), NULLIF($32,''), NULLIF($33,'')
 		)`,
 		c.ConnectorID, c.TenantID, c.BrandID, c.DataResidencyRegion,
 		c.ConnectorName, c.ConnectorType, c.ProviderName, c.Status,
@@ -57,6 +63,9 @@ func (r *connectorRepository) Create(ctx context.Context, c *connector.Connector
 		c.HealthCheckURL, c.WebhookSecretVaultPath,
 		c.ContractVersion, c.EvidenceID, c.CorrelationID,
 		c.CreatedAt, c.UpdatedAt, c.Version,
+		c.TenancyMode, c.ContractingEntity, c.CredentialScope,
+		c.FundsFlowMode, c.MerchantOrPayeeRole, c.RegulatedRole,
+		c.DataProcessingRole, c.RevenuePresentation, c.ArrangementVersion,
 	)
 	return err
 }
@@ -73,7 +82,11 @@ func (r *connectorRepository) GetByID(ctx context.Context, id string) (*connecto
 			retry_policy,
 			COALESCE(health_check_url,''), COALESCE(webhook_secret_vault_path,''),
 			COALESCE(contract_version,''), COALESCE(evidence_id,''), COALESCE(correlation_id,''),
-			created_at, updated_at, version
+			created_at, updated_at, version,
+			COALESCE(tenancy_mode,''), COALESCE(contracting_entity,''), COALESCE(credential_scope,''),
+			COALESCE(funds_flow_mode,''), COALESCE(merchant_or_payee_role,''),
+			COALESCE(regulated_role,''), COALESCE(data_processing_role,''),
+			COALESCE(revenue_presentation,''), COALESCE(arrangement_version,'')
 		FROM integration.connectors
 		WHERE connector_id = $1::uuid AND tenant_id = $2::uuid
 	`, id, GetTenantID(ctx))
@@ -93,7 +106,11 @@ func (r *connectorRepository) ListByTenant(ctx context.Context, tenantID, connTy
 			retry_policy,
 			COALESCE(health_check_url,''), COALESCE(webhook_secret_vault_path,''),
 			COALESCE(contract_version,''), COALESCE(evidence_id,''), COALESCE(correlation_id,''),
-			created_at, updated_at, version
+			created_at, updated_at, version,
+			COALESCE(tenancy_mode,''), COALESCE(contracting_entity,''), COALESCE(credential_scope,''),
+			COALESCE(funds_flow_mode,''), COALESCE(merchant_or_payee_role,''),
+			COALESCE(regulated_role,''), COALESCE(data_processing_role,''),
+			COALESCE(revenue_presentation,''), COALESCE(arrangement_version,'')
 		FROM integration.connectors
 		WHERE tenant_id = $1::uuid
 	`
@@ -152,6 +169,15 @@ func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector
 			health_check_url        = NULLIF($8,''),
 			contract_version        = NULLIF($9,''),
 			updated_at              = $10,
+			tenancy_mode            = NULLIF($14,''),
+			contracting_entity      = NULLIF($15,''),
+			credential_scope        = NULLIF($16,''),
+			funds_flow_mode         = NULLIF($17,''),
+			merchant_or_payee_role  = NULLIF($18,''),
+			regulated_role          = NULLIF($19,''),
+			data_processing_role    = NULLIF($20,''),
+			revenue_presentation    = NULLIF($21,''),
+			arrangement_version     = NULLIF($22,''),
 			version                 = version + 1
 		WHERE connector_id = $11::uuid AND tenant_id = $12::uuid AND version = $13
 	`,
@@ -161,6 +187,9 @@ func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector
 		c.HealthCheckURL, c.ContractVersion,
 		time.Now().UTC(),
 		c.ConnectorID, c.TenantID, c.Version,
+		c.TenancyMode, c.ContractingEntity, c.CredentialScope,
+		c.FundsFlowMode, c.MerchantOrPayeeRole, c.RegulatedRole,
+		c.DataProcessingRole, c.RevenuePresentation, c.ArrangementVersion,
 	)
 	if err != nil {
 		return err
@@ -189,6 +218,9 @@ func scanConnector(s scanner) (*connector.Connector, error) {
 		&c.HealthCheckURL, &c.WebhookSecretVaultPath,
 		&c.ContractVersion, &c.EvidenceID, &c.CorrelationID,
 		&c.CreatedAt, &c.UpdatedAt, &c.Version,
+		&c.TenancyMode, &c.ContractingEntity, &c.CredentialScope,
+		&c.FundsFlowMode, &c.MerchantOrPayeeRole, &c.RegulatedRole,
+		&c.DataProcessingRole, &c.RevenuePresentation, &c.ArrangementVersion,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

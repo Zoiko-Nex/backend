@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -169,6 +170,99 @@ func (c *Connector) ApplyCallableConfig(baseURL, apiVersion, healthCheckURL, con
 			return ErrInvalidBackoffType
 		}
 		c.RetryPolicy = retry
+	}
+	return nil
+}
+
+// Valid values for the ED-2026-08 §4.1 topology attributes.
+var (
+	validTenancyModes = map[string]bool{
+		"ZOIKO_MANAGED": true, "TENANT_MANAGED": true, "PROVIDER_SUBACCOUNT": true,
+	}
+	validRevenuePresentations = map[string]bool{
+		"GROSS": true, "NET": true, "N-A": true, "UNDER_REVIEW": true,
+	}
+	validCredentialScopes = map[string]bool{
+		"PLATFORM": true, "TENANT": true, "PROVIDER_SUBACCOUNT": true,
+	}
+	validProcessingRoles = map[string]bool{
+		"CONTROLLER": true, "PROCESSOR": true, "SUBPROCESSOR": true, "INDEPENDENT_CONTROLLER": true,
+	}
+	validPayeeRoles = map[string]bool{
+		"TENANT": true, "ZOIKO": true, "PROVIDER": true, "N-A": true,
+	}
+)
+
+var (
+	ErrInvalidTenancyMode        = errors.New("tenancy_mode must be ZOIKO_MANAGED, TENANT_MANAGED or PROVIDER_SUBACCOUNT")
+	ErrInvalidRevenuePresent     = errors.New("revenue_presentation must be GROSS, NET, N-A or UNDER_REVIEW")
+	ErrInvalidCredentialScope    = errors.New("credential_scope must be PLATFORM, TENANT or PROVIDER_SUBACCOUNT")
+	ErrInvalidProcessingRole     = errors.New("data_processing_role must be CONTROLLER, PROCESSOR, SUBPROCESSOR or INDEPENDENT_CONTROLLER")
+	ErrInvalidPayeeRole          = errors.New("merchant_or_payee_role must be TENANT, ZOIKO, PROVIDER or N-A")
+	ErrPooledTenantReceipts      = errors.New("a payment connector may not be ZOIKO_MANAGED with Zoiko as merchant/payee: ED-2026-08 §4.2 forbids pooling tenant receipts or acquiring a payfac posture by configuration")
+)
+
+// ApplyTopology sets the §4.1 commercial and regulatory attributes.
+//
+// These are deliberately independent inputs, not derived from one another (AC-11).
+// The one cross-field rule enforced here is §4.2's: a payment connector must not
+// end up with Zoiko as merchant/payee under a Zoiko-managed credential, because
+// that is how a platform accidentally starts pooling tenant receipts and acquires
+// a payment-facilitator posture without anyone deciding to.
+func (c *Connector) ApplyTopology(tenancyMode, contractingEntity, credentialScope, fundsFlowMode,
+	merchantOrPayeeRole, regulatedRole, dataProcessingRole, revenuePresentation, arrangementVersion string) error {
+
+	norm := func(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
+
+	if v := norm(tenancyMode); v != "" {
+		if !validTenancyModes[v] {
+			return ErrInvalidTenancyMode
+		}
+		c.TenancyMode = v
+	}
+	if v := norm(credentialScope); v != "" {
+		if !validCredentialScopes[v] {
+			return ErrInvalidCredentialScope
+		}
+		c.CredentialScope = v
+	}
+	if v := norm(merchantOrPayeeRole); v != "" {
+		if !validPayeeRoles[v] {
+			return ErrInvalidPayeeRole
+		}
+		c.MerchantOrPayeeRole = v
+	}
+	if v := norm(dataProcessingRole); v != "" {
+		if !validProcessingRoles[v] {
+			return ErrInvalidProcessingRole
+		}
+		c.DataProcessingRole = v
+	}
+	if v := norm(revenuePresentation); v != "" {
+		if !validRevenuePresentations[v] {
+			return ErrInvalidRevenuePresent
+		}
+		c.RevenuePresentation = v
+	}
+
+	// Free text, but classified by Legal/Compliance rather than by this service —
+	// so it is stored as given and never inferred.
+	if s := strings.TrimSpace(contractingEntity); s != "" {
+		c.ContractingEntity = s
+	}
+	if s := strings.TrimSpace(fundsFlowMode); s != "" {
+		c.FundsFlowMode = s
+	}
+	if s := strings.TrimSpace(regulatedRole); s != "" {
+		c.RegulatedRole = s
+	}
+	if s := strings.TrimSpace(arrangementVersion); s != "" {
+		c.ArrangementVersion = s
+	}
+
+	isPaymentLike := c.ConnectorType == "PAYMENT_GATEWAY" || c.ConnectorType == "MOBILE_MONEY"
+	if isPaymentLike && c.TenancyMode == "ZOIKO_MANAGED" && c.MerchantOrPayeeRole == "ZOIKO" {
+		return ErrPooledTenantReceipts
 	}
 	return nil
 }

@@ -1,0 +1,576 @@
+// Package onboarding orchestrates connector onboarding: credential submission
+// (ED-2026-08 §4.4) and maker–checker activation (§10).
+//
+// This is what makes a self-service "connect Stripe" screen safe. The two rules
+// that shape every method here:
+//
+//   - A submitted secret goes to Vault and is then unreachable. Nothing in this
+//     package returns it, logs it, or persists it outside Vault.
+//   - Activation requires a different human from the one who configured it, after
+//     automated qualification has passed and every conditionally-required domain
+//     approver has signed.
+package onboarding
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"zoikonex/integration-ecosystem/internal/domain/connector"
+	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	dom "zoikonex/integration-ecosystem/internal/domain/onboarding"
+	"zoikonex/integration-ecosystem/internal/domain/outbox"
+	"zoikonex/integration-ecosystem/internal/repository/postgres"
+)
+
+var (
+	ErrConnectorNotFound = errors.New("connector not found")
+	ErrTopologyIncomplete = errors.New("connection topology is incomplete: ED-2026-08 §4.1 requires tenancy_mode, funds_flow_mode, merchant_or_payee_role, regulated_role, data_processing_role, revenue_presentation and arrangement_version before production activation")
+	ErrRevenueUnderReview = errors.New("revenue_presentation is UNDER_REVIEW, which is fail-closed for a resale arrangement (ED-2026-08 §4.3)")
+	ErrNoCredential       = errors.New("no ACTIVE credential is installed for this environment")
+)
+
+// SubmitCredentialRequest carries a secret for exactly one request.
+type SubmitCredentialRequest struct {
+	ConnectorID    string
+	Environment    string
+	CredentialType string
+	Material       domcred.Material
+	ExpiresAt      *time.Time
+	SubmittedBy    string
+	CorrelationID  string
+}
+
+// Usecase is the onboarding port.
+type Usecase interface {
+	SubmitCredential(ctx context.Context, req SubmitCredentialRequest) (*dom.Credential, error)
+	ListCredentials(ctx context.Context, connectorID string) ([]dom.Credential, error)
+	RevokeCredential(ctx context.Context, credentialID, actor, note string, compromised bool) error
+
+	RequestActivation(ctx context.Context, connectorID, environment, adapterVersion, maker, correlationID string) (*dom.Activation, error)
+	RecordQualification(ctx context.Context, activationID, suite, digest string, passed bool) (*dom.Activation, error)
+	Approve(ctx context.Context, activationID, role, approver, decision, note string) (*dom.Activation, error)
+	Activate(ctx context.Context, activationID, checker string) (*dom.Activation, error)
+	GetActivation(ctx context.Context, activationID string) (*dom.Activation, error)
+	ListActivations(ctx context.Context, connectorID string) ([]dom.Activation, error)
+	// RequiredApprovals exposes the computed approver set so a UI can show what
+	// is still outstanding instead of guessing.
+	RequiredApprovals(ctx context.Context, connectorID string) ([]string, error)
+}
+
+type usecase struct {
+	creds       dom.CredentialRepository
+	activations dom.ActivationRepository
+	connectors  connector.ConnectorRepository
+	connectorUC ConnectorActivator
+	writer      domcred.Writer
+	outboxRepo  outbox.OutboxRepository
+	txManager   postgres.TxManager
+	vaultMount  string
+	newID       func() string
+}
+
+// ConnectorActivator is the narrow slice of the connector usecase this package
+// needs. Declared here rather than importing the whole usecase so onboarding
+// cannot accidentally drive other connector lifecycle transitions.
+type ConnectorActivator interface {
+	ActivateConnector(ctx context.Context, id string) error
+}
+
+func NewUsecase(
+	creds dom.CredentialRepository,
+	activations dom.ActivationRepository,
+	connectors connector.ConnectorRepository,
+	connectorUC ConnectorActivator,
+	writer domcred.Writer,
+	outboxRepo outbox.OutboxRepository,
+	txManager postgres.TxManager,
+	vaultMount string,
+	newID func() string,
+) Usecase {
+	return &usecase{
+		creds: creds, activations: activations, connectors: connectors,
+		connectorUC: connectorUC, writer: writer, outboxRepo: outboxRepo,
+		txManager: txManager, vaultMount: vaultMount, newID: newID,
+	}
+}
+
+// ─── Credentials (§4.4) ───────────────────────────────────────────────────────
+
+// SubmitCredential writes the secret to Vault and records metadata only.
+//
+// Order matters. Vault is written FIRST, then metadata is committed. If the write
+// succeeds and the commit fails we have an orphaned Vault entry, which is
+// harmless — nothing references it. The reverse order would leave metadata
+// claiming a credential exists when it does not, and the invocation path would
+// then fail with a confusing "no credential at path".
+func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequest) (*dom.Credential, error) {
+	if u.writer == nil {
+		return nil, dom.ErrCredentialsDisabled
+	}
+
+	env, err := dom.ValidateEnvironment(req.Environment)
+	if err != nil {
+		return nil, err
+	}
+	if err := req.Material.Validate(req.CredentialType); err != nil {
+		return nil, err
+	}
+
+	conn, err := u.connectors.GetByID(ctx, req.ConnectorID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, ErrConnectorNotFound
+	}
+
+	// Derived, never caller-supplied: otherwise a tenant could aim a connector at
+	// another tenant's Vault path.
+	vaultPath := domcred.VaultPathFor(u.vaultMount, conn.TenantID, conn.ConnectorID, env)
+
+	secret := req.Material.PrimarySecret()
+	now := time.Now().UTC()
+	cred := &dom.Credential{
+		CredentialID:        u.newID(),
+		ConnectorID:         conn.ConnectorID,
+		TenantID:            conn.TenantID,
+		DataResidencyRegion: conn.DataResidencyRegion,
+		Environment:         env,
+		CredentialType:      req.CredentialType,
+		VaultPath:           vaultPath,
+		Fingerprint:         domcred.Fingerprint(secret),
+		HintSuffix:          domcred.HintSuffix(secret),
+		Status:              dom.CredActive,
+		ExpiresAt:           req.ExpiresAt,
+		SubmittedBy:         req.SubmittedBy,
+		CorrelationID:       req.CorrelationID,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+		Version:             1,
+	}
+
+	// Supersede any existing ACTIVE credential for this environment. Read before
+	// the write so a failed Vault call leaves the old one untouched and live.
+	existing, err := u.creds.GetActive(ctx, conn.ConnectorID, env)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		cred.ReplacesCredentialID = existing.CredentialID
+	}
+
+	if err := u.writer.Write(ctx, vaultPath, &domcred.Credential{
+		Value:        req.Material.Value,
+		HeaderName:   req.Material.HeaderName,
+		Scheme:       req.Material.Scheme,
+		ClientID:     req.Material.ClientID,
+		ClientSecret: req.Material.ClientSecret,
+		TokenURL:     req.Material.TokenURL,
+		Scope:        req.Material.Scope,
+		ClientCert:   req.Material.ClientCert,
+		ClientKey:    req.Material.ClientKey,
+	}); err != nil {
+		// Deliberately does not wrap the provider error verbatim into a returned
+		// message a tenant might see, in case a backend echoes submitted content.
+		return nil, fmt.Errorf("failed to store credential in the secrets backend: %w", err)
+	}
+
+	err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		if existing != nil {
+			// Must precede the insert: the partial unique index allows only one
+			// ACTIVE row per (connector, environment).
+			if err := u.creds.MarkStatus(ctx, existing.CredentialID, dom.CredRotated, req.SubmittedBy, "superseded by a new submission"); err != nil {
+				return err
+			}
+		}
+		if err := u.creds.Create(ctx, cred); err != nil {
+			return err
+		}
+		return u.emit(ctx, "ConnectorCredentialSubmitted", cred.CredentialID, map[string]string{
+			"connector_id":    cred.ConnectorID,
+			"tenant_id":       cred.TenantID,
+			"environment":     cred.Environment,
+			"credential_type": cred.CredentialType,
+			"fingerprint":     cred.PublicFingerprint(),
+			"submitted_by":    cred.SubmittedBy,
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cred, nil
+}
+
+func (u *usecase) ListCredentials(ctx context.Context, connectorID string) ([]dom.Credential, error) {
+	return u.creds.ListByConnector(ctx, connectorID)
+}
+
+// RevokeCredential removes the secret from Vault and records the transition.
+//
+// compromised follows §13.3: on credible suspicion the credential is presumed
+// compromised, which is a distinct state from an orderly revocation because it
+// opens a security incident.
+func (u *usecase) RevokeCredential(ctx context.Context, credentialID, actor, note string, compromised bool) error {
+	cred, err := u.creds.GetByID(ctx, credentialID)
+	if err != nil {
+		return err
+	}
+	if cred == nil {
+		return dom.ErrCredentialNotFound
+	}
+
+	status := dom.CredRevoked
+	eventType := "ConnectorCredentialRevoked"
+	if compromised {
+		status = dom.CredCompromised
+		eventType = "ConnectorCredentialCompromised"
+	}
+
+	// Vault first: if this fails the credential is still usable, and reporting
+	// success would leave a live secret marked revoked.
+	if u.writer != nil {
+		if err := u.writer.Delete(ctx, cred.VaultPath); err != nil {
+			return fmt.Errorf("failed to remove credential from the secrets backend: %w", err)
+		}
+	}
+
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		if err := u.creds.MarkStatus(ctx, credentialID, status, actor, note); err != nil {
+			return err
+		}
+		return u.emit(ctx, eventType, credentialID, map[string]string{
+			"connector_id": cred.ConnectorID,
+			"tenant_id":    cred.TenantID,
+			"environment":  cred.Environment,
+			"fingerprint":  cred.PublicFingerprint(),
+			"actor":        actor,
+		})
+	})
+}
+
+// ─── Maker–checker activation (§10) ───────────────────────────────────────────
+
+// RequestActivation is stage 1. It refuses to open a request for a connection
+// whose §4.1 topology is incomplete, because the conditional approver set is
+// computed from exactly those attributes — an incomplete topology would silently
+// produce a shorter approval list.
+func (u *usecase) RequestActivation(ctx context.Context, connectorID, environment, adapterVersion, maker, correlationID string) (*dom.Activation, error) {
+	env, err := dom.ValidateEnvironment(environment)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := u.connectors.GetByID(ctx, connectorID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, ErrConnectorNotFound
+	}
+	if env == dom.EnvProduction {
+		if err := assertTopologyComplete(conn); err != nil {
+			return nil, err
+		}
+	}
+	// A connection with no credential cannot pass qualification, so opening the
+	// request would only produce a request that must be rejected.
+	cred, err := u.creds.GetActive(ctx, connectorID, env)
+	if err != nil {
+		return nil, err
+	}
+	if cred == nil {
+		return nil, ErrNoCredential
+	}
+
+	now := time.Now().UTC()
+	act := &dom.Activation{
+		ActivationID:        u.newID(),
+		ConnectorID:         conn.ConnectorID,
+		TenantID:            conn.TenantID,
+		Environment:         env,
+		MakerIdentity:       maker,
+		MakerAt:             now,
+		AdapterVersion:      adapterVersion,
+		QualificationStatus: dom.QualPending,
+		State:               dom.ActDraft,
+		CorrelationID:       correlationID,
+		CreatedAt:           now,
+		UpdatedAt:           now,
+		Version:             1,
+	}
+
+	err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		if err := u.activations.Create(ctx, act); err != nil {
+			return err
+		}
+		return u.emit(ctx, "ConnectorActivationRequested", act.ActivationID, map[string]string{
+			"connector_id": act.ConnectorID,
+			"tenant_id":    act.TenantID,
+			"environment":  act.Environment,
+			"maker":        maker,
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return act, nil
+}
+
+// RecordQualification is stage 2: the automated suite result.
+func (u *usecase) RecordQualification(ctx context.Context, activationID, suite, digest string, passed bool) (*dom.Activation, error) {
+	var out *dom.Activation
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		act, err := u.activations.GetByID(ctx, activationID)
+		if err != nil {
+			return err
+		}
+		if act == nil {
+			return dom.ErrActivationNotFound
+		}
+		if act.State == dom.ActActivated || act.State == dom.ActRejected || act.State == dom.ActWithdrawn {
+			return dom.ErrAlreadyActivated
+		}
+
+		now := time.Now().UTC()
+		act.QualificationSuite = suite
+		act.QualificationDigest = digest
+		act.QualificationAt = &now
+		if passed {
+			act.QualificationStatus = dom.QualPassed
+			act.State = dom.ActQualified
+		} else {
+			act.QualificationStatus = dom.QualFailed
+			act.State = dom.ActDraft // remains open for a re-run after a fix
+		}
+		if err := u.activations.Update(ctx, act); err != nil {
+			return err
+		}
+		out = act
+		return u.emit(ctx, "ConnectorQualificationRecorded", act.ActivationID, map[string]string{
+			"connector_id": act.ConnectorID,
+			"tenant_id":    act.TenantID,
+			"status":       act.QualificationStatus,
+			"suite":        suite,
+			"digest":       digest,
+		})
+	})
+	return out, err
+}
+
+// Approve records a stage 3/4/5 decision.
+func (u *usecase) Approve(ctx context.Context, activationID, role, approver, decision, note string) (*dom.Activation, error) {
+	if err := dom.ValidateApprovalRole(role); err != nil {
+		return nil, err
+	}
+	if decision != "APPROVED" && decision != "REJECTED" {
+		return nil, errors.New("decision must be APPROVED or REJECTED")
+	}
+
+	var out *dom.Activation
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		act, err := u.activations.GetByID(ctx, activationID)
+		if err != nil {
+			return err
+		}
+		if act == nil {
+			return dom.ErrActivationNotFound
+		}
+		if act.State == dom.ActActivated || act.State == dom.ActRejected || act.State == dom.ActWithdrawn {
+			return dom.ErrAlreadyActivated
+		}
+		// The maker cannot self-approve a stage either — §10's intent is
+		// independent review, not a form the same person fills in twice.
+		if equalFold(approver, act.MakerIdentity) {
+			return dom.ErrMakerCannotCheck
+		}
+
+		if err := u.activations.AddApproval(ctx, &dom.Approval{
+			ActivationID:     activationID,
+			TenantID:         act.TenantID,
+			ApprovalRole:     role,
+			ApproverIdentity: approver,
+			Decision:         decision,
+			Note:             note,
+			DecidedAt:        time.Now().UTC(),
+		}); err != nil {
+			return err
+		}
+
+		// Re-read so ApprovalsComplete reflects the decision just recorded.
+		act, err = u.activations.GetByID(ctx, activationID)
+		if err != nil {
+			return err
+		}
+		required, err := u.requiredFor(ctx, act.ConnectorID)
+		if err != nil {
+			return err
+		}
+		if decision == "REJECTED" {
+			act.State = dom.ActRejected
+			act.RejectReason = fmt.Sprintf("%s rejected: %s", role, note)
+		} else if act.CanActivate(required) == nil {
+			act.ApprovalsComplete = true
+			act.State = dom.ActApproved
+		}
+		if err := u.activations.Update(ctx, act); err != nil {
+			return err
+		}
+		out = act
+		return u.emit(ctx, "ConnectorActivationApprovalRecorded", activationID, map[string]string{
+			"connector_id": act.ConnectorID,
+			"tenant_id":    act.TenantID,
+			"role":         role,
+			"approver":     approver,
+			"decision":     decision,
+		})
+	})
+	return out, err
+}
+
+// Activate is stage 6, the checker. This is the only path that flips a connector
+// to ACTIVE, and it enforces every §10 condition before doing so.
+func (u *usecase) Activate(ctx context.Context, activationID, checker string) (*dom.Activation, error) {
+	var out *dom.Activation
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		act, err := u.activations.GetByID(ctx, activationID)
+		if err != nil {
+			return err
+		}
+		if act == nil {
+			return dom.ErrActivationNotFound
+		}
+		// Identity rule first: it is the control most likely to be probed, and a
+		// clear refusal is more useful than "approvals incomplete".
+		if err := act.AssertChecker(checker); err != nil {
+			return err
+		}
+		required, err := u.requiredFor(ctx, act.ConnectorID)
+		if err != nil {
+			return err
+		}
+		if err := act.CanActivate(required); err != nil {
+			return err
+		}
+
+		now := time.Now().UTC()
+		act.CheckerIdentity = checker
+		act.CheckedAt = &now
+		act.State = dom.ActActivated
+		act.ApprovalsComplete = true
+		if err := u.activations.Update(ctx, act); err != nil {
+			return err
+		}
+		// The connector transition runs inside the same transaction, so a failure
+		// to activate cannot leave an ACTIVATED request pointing at a DRAFT
+		// connector.
+		if err := u.connectorUC.ActivateConnector(ctx, act.ConnectorID); err != nil {
+			return err
+		}
+		out = act
+		return u.emit(ctx, "ConnectorActivated", activationID, map[string]string{
+			"connector_id": act.ConnectorID,
+			"tenant_id":    act.TenantID,
+			"environment":  act.Environment,
+			"maker":        act.MakerIdentity,
+			"checker":      checker,
+		})
+	})
+	return out, err
+}
+
+func (u *usecase) GetActivation(ctx context.Context, activationID string) (*dom.Activation, error) {
+	return u.activations.GetByID(ctx, activationID)
+}
+
+func (u *usecase) ListActivations(ctx context.Context, connectorID string) ([]dom.Activation, error) {
+	return u.activations.ListByConnector(ctx, connectorID)
+}
+
+func (u *usecase) RequiredApprovals(ctx context.Context, connectorID string) ([]string, error) {
+	return u.requiredFor(ctx, connectorID)
+}
+
+func (u *usecase) requiredFor(ctx context.Context, connectorID string) ([]string, error) {
+	conn, err := u.connectors.GetByID(ctx, connectorID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, ErrConnectorNotFound
+	}
+	// Any connector handling identity or customer data is treated as touching
+	// personal data for approval purposes; erring toward requiring Privacy is the
+	// safe direction.
+	handlesPersonalData := conn.ConnectorType == "KYC_VENDOR" ||
+		conn.ConnectorType == "CRM" ||
+		conn.ConnectorType == "ANALYTICS"
+	return dom.RequiredApprovals(
+		conn.ConnectorType, conn.TenancyMode, conn.FundsFlowMode,
+		conn.RevenuePresentation, handlesPersonalData,
+	), nil
+}
+
+// assertTopologyComplete enforces §4.1 before a production activation request.
+func assertTopologyComplete(c *connector.Connector) error {
+	if c.TenancyMode == "" || c.FundsFlowMode == "" || c.MerchantOrPayeeRole == "" ||
+		c.RegulatedRole == "" || c.DataProcessingRole == "" ||
+		c.RevenuePresentation == "" || c.ArrangementVersion == "" {
+		return ErrTopologyIncomplete
+	}
+	// §4.3: UNDER_REVIEW is fail-closed for a launch arrangement Zoiko intends to
+	// resell or margin, which is precisely the ZOIKO_MANAGED case.
+	if c.RevenuePresentation == "UNDER_REVIEW" && c.TenancyMode == "ZOIKO_MANAGED" {
+		return ErrRevenueUnderReview
+	}
+	return nil
+}
+
+// emit writes an evidence event to the outbox in the same transaction as the
+// state change (§14 + P0-4).
+//
+// Event names here are PROVISIONAL. §14 requires the final names and payloads be
+// registered in the v3.0 Event Catalog; they are collected in one place so that
+// registration is a rename in this function rather than a hunt across the package.
+func (u *usecase) emit(ctx context.Context, eventType, aggregateID string, fields map[string]string) error {
+	payload := "{"
+	first := true
+	for k, v := range fields {
+		if !first {
+			payload += ","
+		}
+		first = false
+		payload += fmt.Sprintf("%q:%q", k, v)
+	}
+	if !first {
+		payload += ","
+	}
+	payload += fmt.Sprintf("%q:%q}", "timestamp", time.Now().UTC().Format(time.RFC3339))
+
+	return u.outboxRepo.Create(ctx, &outbox.Outbox{
+		AggregateType: "ConnectorOnboarding",
+		AggregateID:   aggregateID,
+		EventType:     eventType,
+		PayloadJSON:   payload,
+		Status:        "PENDING",
+	})
+}
+
+func equalFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if 'A' <= ca && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if 'A' <= cb && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}

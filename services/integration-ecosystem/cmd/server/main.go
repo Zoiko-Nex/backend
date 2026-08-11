@@ -27,6 +27,7 @@ import (
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
+	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
 	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
 
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
@@ -95,6 +96,8 @@ func main() {
 	subscriptionRepo := pgstore.NewWebhookSubscriptionRepository(pool)
 	deliveryRepo := pgstore.NewWebhookDeliveryRepository(pool)
 	attemptRepo := pgstore.NewWebhookAttemptRepository(pool)
+	credentialRepo := pgstore.NewCredentialRepository(pool)
+	activationRepo := pgstore.NewActivationRepository(pool)
 
 	// ─── Idempotency Store ───────────────────────────────────────────────────
 	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
@@ -173,6 +176,20 @@ func main() {
 		)
 	}
 
+	// Onboarding: credential submission (§4.4) + maker-checker activation (§10).
+	// Requires a Vault WRITER — §4.4 forbids a competing key hierarchy, so without
+	// Vault the routes answer 503 rather than storing secrets somewhere else.
+	var onboardingUsecase onboardingUC.Usecase
+	if credWriter := credstore.NewWriter(cfg.VaultAddr, cfg.VaultToken, nil); credWriter != nil {
+		onboardingUsecase = onboardingUC.NewUsecase(
+			credentialRepo, activationRepo, connectorRepo, connectorUsecase,
+			credWriter, outboxRepo, txManager, cfg.VaultMount, newUUID,
+		)
+		logger.Info("connector onboarding ready", slog.String("vault_mount", cfg.VaultMount))
+	} else {
+		logger.Warn("connector onboarding DISABLED: VAULT_ADDR/VAULT_TOKEN not set — credential submission and maker-checker activation will answer 503")
+	}
+
 	var webhookUsecase webhookUC.SubscriptionUsecase
 	var fanoutUsecase webhookUC.FanoutUsecase
 	if cfg.WebhooksEnabled() {
@@ -194,7 +211,7 @@ func main() {
 	httpHandler := httpDelivery.NewHTTPHandler(
 		logger, connectorUsecase, dlqUsecase,
 		capabilityUsecase, invocationUsecase, webhookUsecase, fanoutUsecase,
-		attemptRepo,
+		attemptRepo, onboardingUsecase,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

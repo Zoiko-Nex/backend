@@ -54,6 +54,20 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/operations/{id}/certify", scoped("integration:connector:certify", handler.CertifyOperation))
 	mux.Handle("DELETE /v1/operations/{id}", scoped("integration:connector:write", handler.DeleteOperation))
 
+	// Connector onboarding — ED-2026-08 §4.4 credentials and §10 maker-checker.
+	// A tenant admin configures and submits (maker); a different identity holding
+	// the checker scope activates. The scopes are separate precisely so one person
+	// cannot hold both.
+	mux.Handle("POST /v1/connectors/{id}/credentials", scoped("integration:credential:write", handler.SubmitCredential))
+	mux.HandleFunc("GET /v1/connectors/{id}/credentials", handler.ListCredentials)
+	mux.Handle("DELETE /v1/credentials/{id}", scoped("integration:credential:write", handler.RevokeCredential))
+
+	mux.Handle("POST /v1/connectors/{id}/activation-requests", scoped("integration:connector:write", handler.RequestActivation))
+	mux.HandleFunc("GET /v1/connectors/{id}/activation-requests", handler.ListActivations)
+	mux.Handle("POST /v1/activations/{id}/qualification", scoped("integration:connector:qualify", handler.RecordQualification))
+	mux.Handle("POST /v1/activations/{id}/approvals", scoped("integration:connector:approve", handler.ApproveActivation))
+	mux.Handle("POST /v1/activations/{id}/activate", scoped("integration:connector:activate", handler.ActivateConnection))
+
 	// Outbound invocation — the gateway to third-party providers.
 	mux.Handle("POST /v1/connectors/{id}/invoke", scoped("integration:connector:invoke", handler.InvokeConnector))
 	mux.HandleFunc("GET /v1/invocations", handler.ListInvocations)

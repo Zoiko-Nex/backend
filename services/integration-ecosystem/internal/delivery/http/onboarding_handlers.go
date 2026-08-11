@@ -1,0 +1,352 @@
+package http
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	domonb "zoikonex/integration-ecosystem/internal/domain/onboarding"
+	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
+)
+
+// Connector onboarding endpoints — the API behind a self-service "connect Stripe"
+// screen.
+//
+// Two ED-2026-08 controls shape every handler here:
+//
+//	§4.4 A credential is submitted once through this audited API and is never
+//	     readable again. No response in this file contains secret material, and
+//	     the request body is never logged.
+//	§10  Activation is maker–checker: the identity that configures a connection
+//	     cannot qualify, approve or activate it.
+
+func (h *HTTPHandler) onboardingReady(w http.ResponseWriter, r *http.Request) bool {
+	if h.onboardingUsecase == nil {
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "ONBOARDING_NOT_CONFIGURED",
+			"Connector onboarding is not configured on this deployment: VAULT_ADDR is required, because ED-2026-08 §4.4 forbids storing submitted credentials outside the platform secrets architecture.")
+		return false
+	}
+	return true
+}
+
+// ─── Credentials (§4.4) ───────────────────────────────────────────────────────
+
+// SubmitCredential godoc
+// POST /v1/connectors/{id}/credentials
+//
+// The only lawful way to give ZoikoNex a provider secret. The value goes straight
+// to Vault; what comes back is metadata — fingerprint, hint suffix, status — and
+// never the secret.
+func (h *HTTPHandler) SubmitCredential(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	connectorID := r.PathValue("id")
+	if connectorID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Connector ID is required.")
+		return
+	}
+
+	var req struct {
+		Environment    string `json:"environment"`
+		CredentialType string `json:"credential_type"`
+		// API_KEY / HMAC
+		Value      string `json:"value"`
+		HeaderName string `json:"header_name"`
+		Scheme     string `json:"scheme"`
+		// OAUTH2_CLIENT_CREDENTIALS
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+		TokenURL     string `json:"token_url"`
+		Scope        string `json:"scope"`
+		// MTLS
+		ClientCert string `json:"client_cert"`
+		ClientKey  string `json:"client_key"`
+
+		ExpiresAt *time.Time `json:"expires_at"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		// The decode error is not echoed: a malformed body can contain a partial
+		// secret, and Go's decoder quotes offending input.
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+
+	cred, err := h.onboardingUsecase.SubmitCredential(r.Context(), onboardingUC.SubmitCredentialRequest{
+		ConnectorID:    connectorID,
+		Environment:    req.Environment,
+		CredentialType: req.CredentialType,
+		Material: domcred.Material{
+			Value:        req.Value,
+			HeaderName:   req.HeaderName,
+			Scheme:       req.Scheme,
+			ClientID:     req.ClientID,
+			ClientSecret: req.ClientSecret,
+			TokenURL:     req.TokenURL,
+			Scope:        req.Scope,
+			ClientCert:   req.ClientCert,
+			ClientKey:    req.ClientKey,
+		},
+		ExpiresAt:     req.ExpiresAt,
+		SubmittedBy:   ActorFromContext(r.Context()),
+		CorrelationID: GetCorrelationID(r.Context()),
+	})
+	if err != nil {
+		h.writeOnboardingError(w, r, "SubmitCredential", err)
+		return
+	}
+	respond(w, http.StatusCreated, credentialView(cred))
+}
+
+// ListCredentials godoc
+// GET /v1/connectors/{id}/credentials
+func (h *HTTPHandler) ListCredentials(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	creds, err := h.onboardingUsecase.ListCredentials(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListCredentials failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list credentials.")
+		return
+	}
+	out := make([]map[string]any, 0, len(creds))
+	for i := range creds {
+		out = append(out, credentialView(&creds[i]))
+	}
+	respond(w, http.StatusOK, map[string]any{"credentials": out})
+}
+
+// RevokeCredential godoc
+// DELETE /v1/credentials/{id}?compromised=true
+//
+// Removes the secret from Vault and records the transition. `compromised=true`
+// follows §13.3: on credible suspicion the credential is presumed compromised,
+// which is a distinct state from an orderly revocation because it opens an
+// incident that must be closed with evidence.
+func (h *HTTPHandler) RevokeCredential(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	credentialID := r.PathValue("id")
+	if credentialID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Credential ID is required.")
+		return
+	}
+	var req struct {
+		Note string `json:"note"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	compromised := r.URL.Query().Get("compromised") == "true"
+	if err := h.onboardingUsecase.RevokeCredential(r.Context(), credentialID,
+		ActorFromContext(r.Context()), req.Note, compromised); err != nil {
+		h.writeOnboardingError(w, r, "RevokeCredential", err)
+		return
+	}
+	status := domonb.CredRevoked
+	if compromised {
+		status = domonb.CredCompromised
+	}
+	respond(w, http.StatusOK, map[string]string{"credential_id": credentialID, "status": status})
+}
+
+// credentialView is the §4.4 metadata projection. Constructed explicitly rather
+// than marshalling the struct, so a future field cannot leak by being added to the
+// domain type.
+func credentialView(c *domonb.Credential) map[string]any {
+	view := map[string]any{
+		"credential_id":   c.CredentialID,
+		"connector_id":    c.ConnectorID,
+		"environment":     c.Environment,
+		"credential_type": c.CredentialType,
+		"fingerprint":     c.PublicFingerprint(),
+		"status":          c.Status,
+		"submitted_by":    c.SubmittedBy,
+		"created_at":      c.CreatedAt,
+	}
+	if c.HintSuffix != "" {
+		// The convention every provider console uses, so a human can match this
+		// against the key shown in Stripe's own dashboard.
+		view["hint"] = "••••" + c.HintSuffix
+	}
+	if c.ExpiresAt != nil {
+		view["expires_at"] = c.ExpiresAt
+	}
+	if c.LastUsedAt != nil {
+		view["last_used_at"] = c.LastUsedAt
+	}
+	if c.RotatedAt != nil {
+		view["rotated_at"] = c.RotatedAt
+	}
+	if c.Status == domonb.CredCompromised {
+		view["compromised_at"] = c.CompromisedAt
+		view["compromise_note"] = c.CompromiseNote
+	}
+	return view
+}
+
+// ─── Maker–checker activation (§10) ───────────────────────────────────────────
+
+// RequestActivation godoc
+// POST /v1/connectors/{id}/activation-requests
+//
+// Stage 1, the maker. Refuses a production request whose §4.1 topology is
+// incomplete, because the conditional approver set is computed from those exact
+// attributes — an incomplete topology would silently shorten the approval list.
+func (h *HTTPHandler) RequestActivation(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	connectorID := r.PathValue("id")
+	if connectorID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Connector ID is required.")
+		return
+	}
+	var req struct {
+		Environment    string `json:"environment"`
+		AdapterVersion string `json:"adapter_version"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	act, err := h.onboardingUsecase.RequestActivation(r.Context(), connectorID,
+		req.Environment, req.AdapterVersion,
+		ActorFromContext(r.Context()), GetCorrelationID(r.Context()))
+	if err != nil {
+		h.writeOnboardingError(w, r, "RequestActivation", err)
+		return
+	}
+	required, _ := h.onboardingUsecase.RequiredApprovals(r.Context(), connectorID)
+	respond(w, http.StatusCreated, map[string]any{
+		"activation":         act,
+		"required_approvals": required,
+	})
+}
+
+// RecordQualification godoc
+// POST /v1/activations/{id}/qualification
+//
+// Stage 2. Scope-gated to the qualification service rather than a human, because
+// §10 makes this an automated gate — a person asserting "tests passed" is the
+// thing it exists to replace.
+func (h *HTTPHandler) RecordQualification(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	var req struct {
+		Suite  string `json:"suite"`
+		Digest string `json:"digest"`
+		Passed bool   `json:"passed"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	act, err := h.onboardingUsecase.RecordQualification(r.Context(), r.PathValue("id"),
+		req.Suite, req.Digest, req.Passed)
+	if err != nil {
+		h.writeOnboardingError(w, r, "RecordQualification", err)
+		return
+	}
+	respond(w, http.StatusOK, act)
+}
+
+// ApproveActivation godoc
+// POST /v1/activations/{id}/approvals
+//
+// Stages 3 to 5. One decision per role; a resubmission for the same role replaces
+// it, so the latest decision is authoritative.
+func (h *HTTPHandler) ApproveActivation(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	var req struct {
+		Role     string `json:"role"`
+		Decision string `json:"decision"`
+		Note     string `json:"note"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	if req.Decision == "" {
+		req.Decision = "APPROVED"
+	}
+	act, err := h.onboardingUsecase.Approve(r.Context(), r.PathValue("id"),
+		req.Role, ActorFromContext(r.Context()), req.Decision, req.Note)
+	if err != nil {
+		h.writeOnboardingError(w, r, "ApproveActivation", err)
+		return
+	}
+	respond(w, http.StatusOK, act)
+}
+
+// ActivateConnection godoc
+// POST /v1/activations/{id}/activate
+//
+// Stage 6, the checker — the only path that flips a connector to ACTIVE. Refuses
+// if the caller is the maker or any approver, if qualification has not passed, or
+// if a mandatory approval is missing.
+func (h *HTTPHandler) ActivateConnection(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	act, err := h.onboardingUsecase.Activate(r.Context(), r.PathValue("id"), ActorFromContext(r.Context()))
+	if err != nil {
+		h.writeOnboardingError(w, r, "ActivateConnection", err)
+		return
+	}
+	respond(w, http.StatusOK, act)
+}
+
+// ListActivations godoc
+// GET /v1/connectors/{id}/activation-requests
+func (h *HTTPHandler) ListActivations(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	connectorID := r.PathValue("id")
+	acts, err := h.onboardingUsecase.ListActivations(r.Context(), connectorID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListActivations failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list activation requests.")
+		return
+	}
+	required, _ := h.onboardingUsecase.RequiredApprovals(r.Context(), connectorID)
+	respond(w, http.StatusOK, map[string]any{
+		"activations":        acts,
+		"required_approvals": required,
+	})
+}
+
+func (h *HTTPHandler) writeOnboardingError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	switch {
+	case errors.Is(err, domonb.ErrCredentialsDisabled):
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "ONBOARDING_NOT_CONFIGURED", err.Error())
+	case errors.Is(err, onboardingUC.ErrConnectorNotFound),
+		errors.Is(err, domonb.ErrCredentialNotFound),
+		errors.Is(err, domonb.ErrActivationNotFound):
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, domonb.ErrMakerCannotCheck):
+		// 409 rather than 403: the caller may well be authorised in general — this
+		// specific request needs a different person.
+		respondHTTPError(w, r, http.StatusConflict, "MAKER_CANNOT_CHECK", err.Error())
+	case errors.Is(err, domonb.ErrQualificationNeeded),
+		errors.Is(err, domonb.ErrApprovalsIncomplete),
+		errors.Is(err, domonb.ErrAlreadyActivated):
+		respondHTTPError(w, r, http.StatusConflict, "ACTIVATION_NOT_READY", err.Error())
+	case errors.Is(err, onboardingUC.ErrTopologyIncomplete),
+		errors.Is(err, onboardingUC.ErrRevenueUnderReview),
+		errors.Is(err, onboardingUC.ErrNoCredential),
+		errors.Is(err, domonb.ErrInvalidEnvironment),
+		errors.Is(err, domonb.ErrInvalidApprovalRole):
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+	default:
+		// Logged without the request body, which may have carried a secret.
+		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+	}
+}

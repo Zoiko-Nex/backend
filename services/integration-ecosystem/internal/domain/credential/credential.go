@@ -10,7 +10,11 @@ package credential
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"strings"
 )
 
 var (
@@ -53,4 +57,130 @@ type Resolver interface {
 	Resolve(ctx context.Context, vaultPath string) (*Credential, error)
 	// Name identifies the backend in logs and health output.
 	Name() string
+}
+
+// Writer stores credential material. Separate from Resolver on purpose: the
+// invocation path needs read access and must never be able to overwrite a
+// secret, so it is given only a Resolver.
+//
+// ED-2026-08 §4.4 requires credential entry through an authenticated, authorized,
+// audited API. This is the port behind that endpoint. There is deliberately no
+// method to read a secret back out — the service writes it and forgets it, and
+// only metadata is ever exposed afterwards.
+type Writer interface {
+	// Write stores material at vaultPath, replacing whatever is there.
+	Write(ctx context.Context, vaultPath string, c *Credential) error
+	// Delete removes material, for revocation.
+	Delete(ctx context.Context, vaultPath string) error
+	Name() string
+}
+
+// Material is the caller-supplied secret for one submission. It exists only for
+// the lifetime of the request: it is written to the Writer and then discarded,
+// never persisted by this service and never logged.
+//
+// Field use by credential type mirrors Credential:
+//
+//	API_KEY                   — Value (+ optional HeaderName, Scheme)
+//	OAUTH2_CLIENT_CREDENTIALS — ClientID, ClientSecret, TokenURL, Scope
+//	HMAC                      — Value (shared signing secret)
+//	MTLS                      — ClientCert, ClientKey
+type Material struct {
+	Value        string
+	HeaderName   string
+	Scheme       string
+	ClientID     string
+	ClientSecret string
+	TokenURL     string
+	Scope        string
+	ClientCert   string
+	ClientKey    string
+}
+
+// PrimarySecret returns the field that identifies this credential, for
+// fingerprinting and for the display hint. Never returned to a caller.
+func (m Material) PrimarySecret() string {
+	if m.Value != "" {
+		return m.Value
+	}
+	if m.ClientSecret != "" {
+		return m.ClientSecret
+	}
+	return m.ClientKey
+}
+
+// Validate checks that the fields required by credentialType are present, so a
+// half-supplied credential is refused at submission rather than surfacing later
+// as a confusing provider 401.
+func (m Material) Validate(credentialType string) error {
+	switch credentialType {
+	case "API_KEY", "HMAC":
+		if m.Value == "" {
+			return errors.New("value is required for API_KEY and HMAC credentials")
+		}
+	case "OAUTH2_CLIENT_CREDENTIALS":
+		if m.ClientID == "" || m.ClientSecret == "" {
+			return errors.New("client_id and client_secret are required for OAUTH2_CLIENT_CREDENTIALS")
+		}
+		if m.TokenURL == "" {
+			return errors.New("token_url is required for OAUTH2_CLIENT_CREDENTIALS")
+		}
+	case "MTLS":
+		if m.ClientCert == "" || m.ClientKey == "" {
+			return errors.New("client_cert and client_key are required for MTLS")
+		}
+	default:
+		return fmt.Errorf("unsupported credential type %q", credentialType)
+	}
+	return nil
+}
+
+// ToMap renders the material in the key names both backends understand. Called
+// once, at write time.
+func (m Material) ToMap() map[string]string {
+	out := map[string]string{}
+	set := func(k, v string) {
+		if v != "" {
+			out[k] = v
+		}
+	}
+	set("value", m.Value)
+	set("header_name", m.HeaderName)
+	set("scheme", m.Scheme)
+	set("client_id", m.ClientID)
+	set("client_secret", m.ClientSecret)
+	set("token_url", m.TokenURL)
+	set("scope", m.Scope)
+	set("client_cert", m.ClientCert)
+	set("client_key", m.ClientKey)
+	return out
+}
+
+// Fingerprint is the non-reversible identifier stored as metadata (§4.4). It
+// lets an operator confirm which credential is installed without being able to
+// reconstruct it.
+func Fingerprint(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])
+}
+
+// HintSuffix is the last four characters, the convention provider consoles use so
+// a human can match a key against the provider's own UI. Short secrets yield no
+// hint rather than leaking most of themselves.
+func HintSuffix(secret string) string {
+	if len(secret) < 12 {
+		return ""
+	}
+	return secret[len(secret)-4:]
+}
+
+// VaultPathFor derives where a credential is stored. Derived, never accepted from
+// the caller — otherwise a tenant could point a connector at another tenant's
+// path and read a credential it does not own.
+func VaultPathFor(mount, tenantID, connectorID, environment string) string {
+	if mount == "" {
+		mount = "zoikonex"
+	}
+	return fmt.Sprintf("%s/tenants/%s/connectors/%s/%s",
+		mount, tenantID, connectorID, strings.ToLower(environment))
 }
