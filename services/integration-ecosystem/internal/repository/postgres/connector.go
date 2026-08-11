@@ -169,6 +169,10 @@ func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector
 			health_check_url        = NULLIF($8,''),
 			contract_version        = NULLIF($9,''),
 			updated_at              = $10,
+			-- Credential submission repoints these once the secret is stored, so
+			-- the invocation layer resolves from where it actually landed.
+			vault_credential_path   = $23,
+			sandbox_vault_path      = NULLIF($24,''),
 			tenancy_mode            = NULLIF($14,''),
 			contracting_entity      = NULLIF($15,''),
 			credential_scope        = NULLIF($16,''),
@@ -190,6 +194,7 @@ func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector
 		c.TenancyMode, c.ContractingEntity, c.CredentialScope,
 		c.FundsFlowMode, c.MerchantOrPayeeRole, c.RegulatedRole,
 		c.DataProcessingRole, c.RevenuePresentation, c.ArrangementVersion,
+		c.VaultCredentialPath, c.SandboxVaultPath,
 	)
 	if err != nil {
 		return err

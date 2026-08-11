@@ -188,6 +188,28 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 		if err := u.creds.Create(ctx, cred); err != nil {
 			return err
 		}
+
+		// Point the connector at where the secret actually landed.
+		//
+		// Without this the two halves disagree: submission writes to the derived
+		// path while the invocation layer reads connectors.vault_credential_path,
+		// which at registration time is only a placeholder. The call would then
+		// fail with "no credential found at the configured vault path" — correct
+		// behaviour, but for an invisible reason.
+		//
+		// Production and sandbox occupy different columns because §4.4 keeps them
+		// separately scoped; a production credential must not become reachable by
+		// pointing a sandbox call at it.
+		switch env {
+		case dom.EnvProduction:
+			conn.VaultCredentialPath = vaultPath
+		case dom.EnvSandbox:
+			conn.SandboxVaultPath = vaultPath
+		}
+		if err := u.connectors.Update(ctx, conn); err != nil {
+			return err
+		}
+
 		return u.emit(ctx, "ConnectorCredentialSubmitted", cred.CredentialID, map[string]string{
 			"connector_id":    cred.ConnectorID,
 			"tenant_id":       cred.TenantID,
