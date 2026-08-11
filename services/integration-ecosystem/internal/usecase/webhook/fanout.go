@@ -6,35 +6,39 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 )
 
-var ErrEventIncomplete = errors.New("event_type and tenant_id are required")
+var (
+	ErrEventIncomplete = errors.New("event_id, event_type and tenant_id are required in the canonical envelope")
+	ErrEventNotObject  = errors.New("canonical event must be a JSON object")
+)
 
-// Event is the platform event envelope from the Gap Analysis pack Appendix A.
+// Event is a ROUTING VIEW over the canonical envelope — not a definition of it.
 //
-// EventID is the field that makes the whole chain safe: our retry may cross a
-// receiver's slow success, so they dedupe on it (P1-4). It is also the uniqueness
-// key on webhook_deliveries, which makes fan-out itself idempotent — replaying
-// the same event cannot queue a second delivery.
+// ED-2026-08 §7 and DEF-02 are emphatic here: the canonical event body is the
+// locked v1.0 15-field envelope from v3.0 and its schema registry, and this
+// directive "intentionally does not restate those fifteen fields, preventing an
+// accidental schema fork."
+//
+// So this layer does not declare envelope fields. It keeps the publisher's exact
+// bytes in Canonical and reads only the three values it needs to route and
+// deduplicate. Whatever v3.0 defines is what is transmitted, unchanged, byte for
+// byte, on the first attempt and on every retry.
+//
+// An earlier implementation declared its own 15-field struct here. That was a
+// fork: it silently dropped idempotency_key, and any future v3.0 field would have
+// been erased on the way out.
 type Event struct {
-	EventID       string          `json:"event_id"`
-	EventType     string          `json:"event_type"`
-	EventVersion  string          `json:"event_version,omitempty"`
-	OccurredAt    time.Time       `json:"occurred_at"`
-	PublishedAt   time.Time       `json:"published_at"`
-	Producer      string          `json:"producer_service,omitempty"`
-	TenantID      string          `json:"tenant_id"`
-	BrandID       string          `json:"brand_id,omitempty"`
-	Jurisdiction  string          `json:"jurisdiction_code,omitempty"`
-	CorrelationID string          `json:"correlation_id,omitempty"`
-	CausationID   string          `json:"causation_id,omitempty"`
-	TraceID       string          `json:"trace_id,omitempty"`
-	SchemaVersion string          `json:"schema_version,omitempty"`
-	EvidenceID    string          `json:"evidence_id,omitempty"`
-	Payload       json.RawMessage `json:"payload"`
+	// Canonical is the envelope exactly as the publishing domain produced it.
+	Canonical json.RawMessage
+
+	// Routing fields, read from Canonical — never authored here.
+	EventID       string
+	EventType     string
+	TenantID      string
+	CorrelationID string
 }
 
 // FanoutResult reports what queuing an event produced.
@@ -46,45 +50,79 @@ type FanoutResult struct {
 	DeliveryIDs   []string `json:"delivery_ids,omitempty"`
 }
 
-// FanoutUsecase turns a platform event into per-subscription deliveries.
+// FanoutUsecase turns a canonical platform event into per-subscription deliveries.
 type FanoutUsecase interface {
-	Publish(ctx context.Context, ev Event) (*FanoutResult, error)
+	// Publish queues an event for delivery. raw is the canonical envelope.
+	Publish(ctx context.Context, raw json.RawMessage, callerTenantID string, allowCrossTenant bool) (*FanoutResult, error)
 }
 
 type fanoutUsecase struct {
 	subs       domwh.SubscriptionRepository
 	deliveries domwh.DeliveryRepository
 	logger     *slog.Logger
-	newID      func() string
 }
 
 func NewFanoutUsecase(
 	subs domwh.SubscriptionRepository,
 	deliveries domwh.DeliveryRepository,
 	logger *slog.Logger,
-	newID func() string,
 ) FanoutUsecase {
-	return &fanoutUsecase{subs: subs, deliveries: deliveries, logger: logger, newID: newID}
+	return &fanoutUsecase{subs: subs, deliveries: deliveries, logger: logger}
 }
 
-// Publish queues the event for every matching subscription in the event's tenant.
+// ParseEvent extracts the routing view without reshaping the envelope.
 //
-// Note what it does NOT do: send anything. Queuing and sending are separated so a
-// slow or dead tenant endpoint can never slow down, or fail, the domain operation
-// that produced the event. The dispatcher picks the rows up asynchronously.
-func (u *fanoutUsecase) Publish(ctx context.Context, ev Event) (*FanoutResult, error) {
-	if ev.EventType == "" || ev.TenantID == "" {
-		return nil, ErrEventIncomplete
+// It reads event_id / event_type / tenant_id and tolerates the two spellings the
+// platform documents use for the type — CLAUDE.md §10 shows `event_name`, the Gap
+// Pack Appendix A shows `event_type`. Reading both avoids guessing which one v3.0
+// locked, and neither is rewritten in the transmitted body.
+func ParseEvent(raw json.RawMessage) (Event, error) {
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return Event{}, ErrEventNotObject
 	}
-	if ev.EventID == "" {
-		ev.EventID = "evt_" + u.newID()
+
+	str := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := probe[k]; ok {
+				var s string
+				if err := json.Unmarshal(v, &s); err == nil && s != "" {
+					return s
+				}
+			}
+		}
+		return ""
 	}
-	if ev.OccurredAt.IsZero() {
-		ev.OccurredAt = time.Now().UTC()
+
+	ev := Event{
+		Canonical:     raw,
+		EventID:       str("event_id"),
+		EventType:     str("event_type", "event_name"),
+		TenantID:      str("tenant_id"),
+		CorrelationID: str("correlation_id"),
 	}
-	ev.PublishedAt = time.Now().UTC()
-	if len(ev.Payload) == 0 {
-		ev.Payload = json.RawMessage(`{}`)
+	if ev.EventID == "" || ev.EventType == "" || ev.TenantID == "" {
+		return ev, ErrEventIncomplete
+	}
+	return ev, nil
+}
+
+// Publish queues the event for every matching subscription in its tenant.
+//
+// Note what it does NOT do: send anything, or generate any missing envelope
+// field. Queuing and sending are separated so a slow tenant endpoint can never
+// delay the domain operation that produced the event (§7.4), and a missing
+// event_id is an error rather than something this layer invents — the canonical
+// identifier is the publisher's responsibility and consumers dedupe on it (§7.1).
+func (u *fanoutUsecase) Publish(ctx context.Context, raw json.RawMessage, callerTenantID string, allowCrossTenant bool) (*FanoutResult, error) {
+	ev, err := ParseEvent(raw)
+	if err != nil {
+		return nil, err
+	}
+	// A publisher may only fan out inside its own tenant unless it holds
+	// platform authority.
+	if ev.TenantID != callerTenantID && !allowCrossTenant {
+		return nil, fmt.Errorf("cannot publish events for another tenant")
 	}
 
 	subs, err := u.subs.ListActiveForEvent(ctx, ev.TenantID, ev.EventType)
@@ -97,24 +135,24 @@ func (u *fanoutUsecase) Publish(ctx context.Context, ev Event) (*FanoutResult, e
 		return result, nil
 	}
 
-	// The body is serialised once and stored per delivery. Storing the rendered
-	// envelope rather than re-rendering at send time means a retry six attempts
-	// later transmits byte-identical content — which matters, because the HMAC is
-	// computed over these exact bytes.
-	body, err := json.Marshal(ev)
-	if err != nil {
-		return nil, fmt.Errorf("failed to render event envelope: %w", err)
-	}
+	// The publisher's exact bytes are stored per delivery, so a retry twenty
+	// hours later transmits byte-identical content. That matters twice over: the
+	// HMAC is computed over these bytes, and §7.1 requires the event body be
+	// immutable across retries.
+	body := string(ev.Canonical)
 
 	for i := range subs {
 		sub := subs[i]
-		d := domwh.NewDelivery(sub.SubscriptionID, sub.TenantID, sub.DataResidencyRegion,
-			ev.EventID, ev.EventType, string(body), ev.CorrelationID)
+		d := domwh.NewDelivery(
+			sub.SubscriptionID, sub.TenantID, sub.DataResidencyRegion,
+			ev.EventID, ev.EventType, body, ev.CorrelationID,
+			sub.EndpointVersion, sub.ReplayRetentionDays,
+		)
 
 		created, err := u.deliveries.Create(ctx, d)
 		if err != nil {
-			// One bad subscription must not sink the whole fan-out: the others are
-			// still queued and this one is logged for follow-up.
+			// One bad subscription must not sink the fan-out; the rest are still
+			// queued and this one is logged for follow-up.
 			u.logger.ErrorContext(ctx, "failed to queue webhook delivery",
 				slog.String("subscription_id", sub.SubscriptionID),
 				slog.String("event_id", ev.EventID),
@@ -122,6 +160,8 @@ func (u *fanoutUsecase) Publish(ctx context.Context, ev Event) (*FanoutResult, e
 			continue
 		}
 		if !created {
+			// Uniqueness on (subscription_id, event_id) makes fan-out itself
+			// idempotent: replaying the same event cannot queue a duplicate.
 			result.AlreadyQueued++
 			continue
 		}

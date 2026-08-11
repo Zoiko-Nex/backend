@@ -67,6 +67,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("DELETE /v1/hub/{id}", handler.DeleteHub)
 	mux.HandleFunc("POST /v1/hub/{id}/rotate-secret", handler.RotateHubSecret)
 	mux.HandleFunc("GET /v1/webhooks/deliveries", handler.ListDeliveries)
+	// ED-2026-08 §7.2 attempt history: outcome class, breaker state, latency and a
+	// bounded response fingerprint per attempt.
+	mux.HandleFunc("GET /v1/webhooks/deliveries/{id}/attempts", handler.ListDeliveryAttempts)
 
 	// Event fan-out, called by other ZoikoNex domains. Publishing into a tenant's
 	// webhook stream is a platform capability, never self-service.

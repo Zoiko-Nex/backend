@@ -47,7 +47,20 @@ type Config struct {
 	WebhookBatchSize      int
 	WebhookConcurrency    int
 	WebhookRequestTimeout time.Duration
-	WebhookPauseAfter     int
+	// §8.2 bulkheads. The breaker thresholds and the 24-hour recovery window are
+	// deliberately NOT configurable — they are directive constants in
+	// domain/webhook, so no environment can weaken a P0 control by config.
+	WebhookPerEndpointConcurrency int
+	WebhookPerTenantConcurrency   int
+
+	// ─── Egress / SSRF policy (§9.1) ─────────────────────────────────────────
+	// EgressAllowPrivate permits otherwise-blocked address ranges. Test and local
+	// development only: an httptest server listens on 127.0.0.1.
+	EgressAllowPrivate bool
+	// EgressBlockedCIDRs are the Zoiko internal service/DNS ranges §9.1 requires
+	// be refused. Supplied by platform egress policy rather than hardcoded, so
+	// the application list and the firewall list can be kept in step.
+	EgressBlockedCIDRs []string
 }
 
 // Load reads Config from environment variables, applying defaults where needed.
@@ -88,7 +101,12 @@ func Load() Config {
 		WebhookBatchSize:      envInt("WEBHOOK_BATCH_SIZE", 25),
 		WebhookConcurrency:    envInt("WEBHOOK_CONCURRENCY", 8),
 		WebhookRequestTimeout: envDuration("WEBHOOK_REQUEST_TIMEOUT_MS", 10000),
-		WebhookPauseAfter:     envInt("WEBHOOK_PAUSE_AFTER_FAILURES", 20),
+		// §8.2 default: 10 in-flight per endpoint.
+		WebhookPerEndpointConcurrency: envInt("WEBHOOK_PER_ENDPOINT_CONCURRENCY", 10),
+		WebhookPerTenantConcurrency:   envInt("WEBHOOK_PER_TENANT_CONCURRENCY", 50),
+
+		EgressAllowPrivate: os.Getenv("EGRESS_ALLOW_PRIVATE_ADDRESSES") == "true",
+		EgressBlockedCIDRs: splitNonEmpty(os.Getenv("EGRESS_BLOCKED_CIDRS")),
 	}
 }
 
@@ -97,6 +115,22 @@ func envOrDefault(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// splitNonEmpty parses a comma-separated list, dropping blanks so a trailing
+// comma or an empty variable yields no entries rather than an empty-string entry.
+func splitNonEmpty(v string) []string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func envInt(key string, def int) int {

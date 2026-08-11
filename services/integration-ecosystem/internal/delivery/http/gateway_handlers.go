@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
@@ -469,32 +470,59 @@ func (h *HTTPHandler) PublishEvent(w http.ResponseWriter, r *http.Request) {
 	if !h.webhooksReady(w, r) {
 		return
 	}
-	var ev webhookUC.Event
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxInvokeBody)).Decode(&ev); err != nil {
+	// The body IS the canonical v3.0 envelope and is forwarded to tenants byte
+	// for byte. This handler does not unmarshal it into a local struct, because
+	// doing so would silently drop any field this service does not know about —
+	// exactly the fork ED-2026-08 DEF-02 was raised for.
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxInvokeBody))
+	if err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Could not read request body.")
+		return
+	}
+	if !json.Valid(raw) {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
 		return
 	}
-	// A publisher may only fan out inside its own tenant unless it is a platform
-	// admin, in which case the body's tenant_id is honoured.
-	callerTenant := GetTenantID(r.Context())
-	if ev.TenantID == "" {
-		ev.TenantID = callerTenant
-	} else if ev.TenantID != callerTenant && !isPlatformCaller(r) {
-		respondHTTPError(w, r, http.StatusForbidden, "FORBIDDEN", "Cannot publish events for another tenant.")
-		return
-	}
 
-	result, err := h.fanoutUsecase.Publish(r.Context(), ev)
+	result, err := h.fanoutUsecase.Publish(r.Context(), raw, GetTenantID(r.Context()), isPlatformCaller(r))
 	if err != nil {
-		if errors.Is(err, webhookUC.ErrEventIncomplete) {
+		switch {
+		case errors.Is(err, webhookUC.ErrEventIncomplete), errors.Is(err, webhookUC.ErrEventNotObject):
 			respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
-			return
+		case strings.Contains(err.Error(), "another tenant"):
+			respondHTTPError(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
+		default:
+			h.logger.ErrorContext(r.Context(), "PublishEvent failed", slog.String("error", err.Error()))
+			respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to queue event for delivery.")
 		}
-		h.logger.ErrorContext(r.Context(), "PublishEvent failed", slog.String("error", err.Error()))
-		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to queue event for delivery.")
 		return
 	}
 	respond(w, http.StatusAccepted, result)
+}
+
+// ListDeliveryAttempts godoc
+// GET /v1/webhooks/deliveries/{id}/attempts
+//
+// The ED-2026-08 §7.2 attempt history for one delivery: outcome class, breaker
+// state, latency and a bounded response fingerprint per attempt. This is the
+// record that answers "what exactly did we send, when, and what came back"
+// without keeping response bodies.
+func (h *HTTPHandler) ListDeliveryAttempts(w http.ResponseWriter, r *http.Request) {
+	if !h.webhooksReady(w, r) {
+		return
+	}
+	deliveryID := r.PathValue("id")
+	if deliveryID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Delivery ID is required.")
+		return
+	}
+	attempts, err := h.attemptRepo.ListByDelivery(r.Context(), deliveryID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListDeliveryAttempts failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list delivery attempts.")
+		return
+	}
+	respond(w, http.StatusOK, map[string]any{"attempts": attempts})
 }
 
 func (h *HTTPHandler) writeWebhookError(w http.ResponseWriter, r *http.Request, op string, err error) {

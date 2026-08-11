@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
@@ -22,6 +24,24 @@ var (
 	ErrSubscriptionNotFound = errors.New("subscription not found")
 	ErrInvalidStatus        = errors.New("status must be ACTIVE or PAUSED")
 )
+
+// SecretOverlapWindow is how long a rotated-out signing secret remains valid on
+// the consumer side (ED-2026-08 §9.2). 24 hours matches the delivery recovery
+// window, so an in-flight delivery cannot outlive the key it was signed under.
+const SecretOverlapWindow = 24 * time.Hour
+
+// nextSigningKeyID advances the versioned key label sent in
+// X-ZoikoNex-Signing-Key-Id (§9.2), so a consumer holding two secrets knows which
+// one produced a given signature. Falls back to a timestamp-free bump when the
+// existing label is not the expected vN form.
+func nextSigningKeyID(current string) string {
+	if strings.HasPrefix(current, "v") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(current, "v")); err == nil && n > 0 {
+			return "v" + strconv.Itoa(n+1)
+		}
+	}
+	return "v2"
+}
 
 // RegisterRequest is the hub registration input (TMF688 listener + query).
 type RegisterRequest struct {
@@ -113,6 +133,10 @@ func (u *subscriptionUsecase) Register(ctx context.Context, req RegisterRequest)
 		Description:         req.Description,
 		SecretHash:          hash,
 		SecretCiphertext:    sealed,
+		// §9.2 versioned key label, §7.2 endpoint version, §8.4 retention.
+		SigningKeyID:        "v1",
+		EndpointVersion:     1,
+		ReplayRetentionDays: domwh.DefaultReplayRetentionDays,
 		Status:              domwh.StatusActive,
 		CorrelationID:       req.CorrelationID,
 		CreatedAt:           now,
@@ -140,10 +164,17 @@ func (u *subscriptionUsecase) Get(ctx context.Context, id string) (*domwh.Subscr
 	return u.subs.GetByID(ctx, id)
 }
 
-// RotateSecret issues a new signing secret. The old one stops working
-// immediately: overlapping secrets would need a second hash column, and silently
-// accepting a compromised secret for a grace period is the wrong default for a
-// credential a tenant is rotating because it leaked.
+// RotateSecret issues a new signing secret with an OVERLAP window.
+//
+// ED-2026-08 §9.2 requires "overlapping validity / versioned signatures so
+// tenants can migrate without verification downtime". The previous
+// implementation invalidated the old secret instantly, which forced a tenant to
+// swap it in a single deploy or drop deliveries — that was recorded as a known
+// limitation and the directive makes overlap mandatory.
+//
+// We sign with the NEW key immediately and advertise it via
+// X-ZoikoNex-Signing-Key-Id. The old secret stays verifiable on the tenant's side
+// for OverlapWindow, so a consumer that accepts either key never has a gap.
 func (u *subscriptionUsecase) RotateSecret(ctx context.Context, id string) (*Registration, error) {
 	secret, hash, err := domwh.NewSecret()
 	if err != nil {
@@ -164,6 +195,14 @@ func (u *subscriptionUsecase) RotateSecret(ctx context.Context, id string) (*Reg
 			return ErrSubscriptionNotFound
 		}
 		now := time.Now().UTC()
+		// Retain the outgoing secret for the overlap window.
+		expiry := now.Add(SecretOverlapWindow)
+		sub.PrevSecretHash = sub.SecretHash
+		sub.PrevSecretCiphertext = sub.SecretCiphertext
+		sub.PrevSigningKeyID = sub.SigningKeyID
+		sub.PrevSecretExpiresAt = &expiry
+
+		sub.SigningKeyID = nextSigningKeyID(sub.SigningKeyID)
 		sub.SecretHash = hash
 		sub.SecretCiphertext = sealed
 		sub.SecretRotatedAt = &now

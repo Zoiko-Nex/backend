@@ -179,6 +179,7 @@ in the payments service.
 | `DELETE /v1/hub/{id}` | tenant | — | `204` |
 | `POST /v1/hub/{id}/rotate-secret` | tenant | — | `200 {signing_secret}` |
 | `GET /v1/webhooks/deliveries` | tenant | `?subscription_id&status&limit` | `200 {deliveries}` |
+| `GET /v1/webhooks/deliveries/{id}/attempts` | tenant | - | `200 {attempts}` - s7.2 attempt history |
 | `POST /v1/events/publish` | `integration:events:publish` | platform event envelope | `202 {queued_deliveries, …}` |
 
 `event_types` is an exact-match list; a trailing `*` gives a prefix match
@@ -186,13 +187,18 @@ in the payments service.
 with no embedded credentials.
 
 **The `signing_secret` is returned once, at registration or rotation, and is not
-retrievable afterwards.** Rotation invalidates the previous secret immediately.
+retrievable afterwards.** Rotation has a **24-hour overlap window** (ED-2026-08 s9.2): we sign with the new
+key immediately and advertise it in `X-ZoikoNex-Signing-Key-Id`, while the
+previous secret stays valid on your side so you can migrate without verification
+downtime. Accept either key during the overlap and key off that header.
 
 **Verifying a delivery.** Each POST carries:
 
 | Header | Meaning |
 |---|---|
 | `X-ZoikoNex-Signature` | `t=<unix>,v1=<hex hmac-sha256>` over `"<t>.<raw body>"` |
+| `X-ZoikoNex-Timestamp` | The signed timestamp, also sent explicitly (ED-2026-08 s9.2) |
+| `X-ZoikoNex-Signing-Key-Id` | Which key produced the signature - matters during a rotation overlap |
 | `X-ZoikoNex-Event-Id` | Dedupe on this — retries may cross a slow success |
 | `X-ZoikoNex-Event-Type` | Route without parsing the body |
 | `X-ZoikoNex-Delivery-Id` | Matches a row in `GET /v1/webhooks/deliveries` |
@@ -202,12 +208,71 @@ Check that `t` is recent (5 minutes is the reference tolerance) **before**
 comparing the digest, and compare in constant time. The timestamp is inside the
 signed material precisely so a captured delivery cannot be replayed indefinitely.
 
-**Delivery guarantees.** At-least-once. Six attempts on a fixed backoff schedule
-(30s, 2m, 5m, 15m, 30m), then `DEAD_LETTERED` and handed to the DLQ where
-`POST /v1/dlq/{id}/reprocess` can replay it. A 4xx that is not `408`/`425`/`429`
-terminates immediately — it will not succeed on retry. A subscription is
-auto-paused after 20 consecutive failures; resuming it with
-`PATCH /v1/hub/{id}` resets the counter and releases the held backlog.
+**Delivery guarantees — ED-2026-08 §8.** At-least-once, with a **24-hour
+automated recovery window** from the first failed attempt. No exactly-once
+promise: dedupe on `X-ZoikoNex-Event-Id`, and tolerate out-of-order arrival —
+there is no global ordering guarantee unless an event-family contract in v3.0
+provides one.
+
+Backoff is a single algorithm, full jitter:
+
+```
+max_delay  = min(2h, 30s × 2^(retry_index - 1))
+next_delay = Uniform(0, max_delay)
+deadline   = first_failed_at + 24h
+```
+
+If the next delay would overshoot, exactly one final attempt is made **at** the
+deadline rather than abandoning early. An internal attempt ceiling curbs
+scheduler churn but never shortens the 24-hour entitlement.
+
+**Outcome taxonomy (§8.3).** Every attempt is classified, and the class decides
+what happens next:
+
+| Response | `outcome_class` | Action |
+|---|---|---|
+| 2xx | `SUCCESS` | Done |
+| 3xx | `CONFIGURATION` | **Never followed.** Alerts; treated as endpoint policy violation / SSRF risk |
+| 400, 405, 413, 415, 422, 409 | `CONTRACT` | Parked after one attempt — the receiver will repeat the refusal |
+| 401, 403 | `CONFIGURATION` | Alerts immediately, retries sparsely |
+| 404 | `CONFIGURATION` | Retries, parks at deadline |
+| 408, 425, 429 | `TRANSIENT` | Retries, honours `Retry-After` |
+| 5xx | `TRANSIENT` | Retries; honours `Retry-After` on 503 |
+| 410 ×3 consecutive | `TERMINAL` | Endpoint suspended, tenant reconfirmation required |
+| TLS / egress refusal | `SECURITY` | Alerts. No insecure fallback |
+
+Terminal outcomes are handed to the DLQ, where `POST /v1/dlq/{id}/reprocess`
+replays them. Nothing is ever silently discarded.
+
+**Isolation (§8.2).** A circuit breaker opens at ≥50% failure over the most
+recent 20 attempts (minimum 10 observations), half-opens after 60s with a single
+probe, closes after three consecutive successful probes, and re-opens with a
+doubling cooldown up to 15 minutes on a failed probe. Concurrency is capped at 10
+in-flight per endpoint and per-tenant overall. A breaker refusal **defers** a
+delivery — it never consumes an attempt, moves the deadline, or deletes an event.
+
+**Attempt history (§7.2).** `GET /v1/webhooks/deliveries/{id}/attempts` returns
+one record per attempt: `attempt_no`, `outcome_class`, `http_status`,
+`latency_ms`, `network_error_class`, `breaker_state`, `endpoint_version`,
+`signing_key_id` and a bounded `response_fingerprint`. Response bodies are never
+stored.
+
+**Retention and erasure (§8.4).** Replay is available for 30 days by default,
+subject to the controlling retention class, tenant policy, jurisdiction or legal
+hold — 30 days is a ceiling, not authority to retain personal data unlawfully.
+Once a payload has been erased, replay is refused with
+`PAYLOAD_UNAVAILABLE_ERASURE`; the platform never fabricates an empty business
+event to send in its place.
+
+**Egress hardening (§9.1).** Callback URLs are validated at registration **and
+again before every attempt**. Every resolved IP is checked, and the connection is
+re-validated at dial time — so a DNS answer that changes after validation cannot
+be reached. Loopback, private, link-local, CGNAT, multicast, reserved and cloud
+metadata ranges are refused, along with any additional internal ranges supplied
+by platform egress policy. Redirects are never followed. TLS certificate and
+hostname validation are mandatory with no insecure mode. The platform egress
+firewall is the independent second barrier; this application check is never the
+only one.
 
 ### DLQ
 | Method & Path | Body | Success |

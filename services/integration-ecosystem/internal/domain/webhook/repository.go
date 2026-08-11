@@ -53,4 +53,21 @@ type DeliveryRepository interface {
 
 	// ReleaseStale re-queues deliveries left IN_FLIGHT by a crashed replica.
 	ReleaseStale(ctx context.Context, olderThan time.Duration) (int, error)
+
+	// ErasePayloads clears canonical bodies whose retention window has closed
+	// (ED-2026-08 §8.4). The delivery record survives — only the payload goes —
+	// so the delivery history remains auditable while replay is refused with
+	// PAYLOAD_UNAVAILABLE_ERASURE.
+	ErasePayloads(ctx context.Context, now time.Time, limit int) (int, error)
+}
+
+// AttemptRepository persists the ED-2026-08 §7.2 DeliveryAttempt records.
+//
+// Separate from DeliveryRepository because attempts are append-only history: one
+// row per attempt, never updated after completion.
+type AttemptRepository interface {
+	Create(ctx context.Context, a *DeliveryAttempt) error
+	Complete(ctx context.Context, a *DeliveryAttempt) error
+	ListByDelivery(ctx context.Context, deliveryID string) ([]DeliveryAttempt, error)
+	ListByTenant(ctx context.Context, outcomeClass string, limit int) ([]DeliveryAttempt, error)
 }

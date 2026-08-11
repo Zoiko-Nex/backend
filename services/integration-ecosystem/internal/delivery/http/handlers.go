@@ -7,6 +7,7 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
+	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
@@ -23,6 +24,10 @@ type HTTPHandler struct {
 	invocationUsecase invocationUC.Usecase
 	webhookUsecase    webhookUC.SubscriptionUsecase
 	fanoutUsecase     webhookUC.FanoutUsecase
+	// attemptRepo backs the ED-2026-08 §7.2 attempt-history endpoint. Read-only
+	// history, so the handler reads the repository directly rather than adding a
+	// usecase that would only forward the call.
+	attemptRepo domwh.AttemptRepository
 }
 
 func NewHTTPHandler(
@@ -33,6 +38,7 @@ func NewHTTPHandler(
 	invocationUsecase invocationUC.Usecase,
 	webhookUsecase webhookUC.SubscriptionUsecase,
 	fanoutUsecase webhookUC.FanoutUsecase,
+	attemptRepo domwh.AttemptRepository,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -42,6 +48,7 @@ func NewHTTPHandler(
 		invocationUsecase: invocationUsecase,
 		webhookUsecase:    webhookUsecase,
 		fanoutUsecase:     fanoutUsecase,
+		attemptRepo:       attemptRepo,
 	}
 }
 

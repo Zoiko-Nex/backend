@@ -20,6 +20,7 @@ import (
 	httpDelivery "zoikonex/integration-ecosystem/internal/delivery/http"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
+	"zoikonex/integration-ecosystem/internal/repository/egress"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	"zoikonex/integration-ecosystem/internal/repository/secretseal"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
@@ -93,6 +94,7 @@ func main() {
 	invocationRepo := pgstore.NewInvocationRepository(pool)
 	subscriptionRepo := pgstore.NewWebhookSubscriptionRepository(pool)
 	deliveryRepo := pgstore.NewWebhookDeliveryRepository(pool)
+	attemptRepo := pgstore.NewWebhookAttemptRepository(pool)
 
 	// ─── Idempotency Store ───────────────────────────────────────────────────
 	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
@@ -128,18 +130,27 @@ func main() {
 		logger.Warn("outbound connector invocation DISABLED: neither VAULT_ADDR nor ALLOW_DEV_CREDENTIALS is set — /v1/connectors/{id}/invoke will answer 503")
 	}
 
-	// ─── Outbound HTTP client ─────────────────────────────────────────────────
-	// One shared client so connections are pooled across calls. Per-call deadlines
-	// come from the connector's timeout_ms via context, not from client.Timeout,
-	// so a slow provider cannot be capped by a global value it knows nothing about.
-	outboundClient := &http.Client{
-		Transport: &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 10,
-			IdleConnTimeout:     90 * time.Second,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
-	}
+	// ─── Egress guard + outbound HTTP clients ─────────────────────────────────
+	// ED-2026-08 §9.1: tenant-supplied URLs are untrusted input into a privileged
+	// outbound path. The guard refuses blocked address ranges, re-validates the
+	// address the transport is about to dial (closing the DNS-rebinding window)
+	// and never follows a 3xx (§8.3). Application-level control only — platform
+	// egress firewall policy is the independent second barrier.
+	egressGuard := egress.NewGuard(egress.Policy{
+		AllowInsecureHTTP:     cfg.WebhookAllowInsecure,
+		AllowPrivateAddresses: cfg.EgressAllowPrivate,
+		ExtraBlockedCIDRs:     cfg.EgressBlockedCIDRs,
+	})
+
+	// Webhook egress: hardened, timeout per attempt.
+	webhookClient := egressGuard.NewClient(cfg.WebhookRequestTimeout)
+
+	// Provider egress: pooled, no client-level timeout because per-call deadlines
+	// come from the connector's timeout_ms via context. Redirects are refused here
+	// too — a provider redirect is equally capable of relocating a credentialled
+	// request.
+	outboundClient := egressGuard.NewClient(0)
+	_ = http.DefaultClient
 
 	// ─── Use Cases ────────────────────────────────────────────────────────────
 	connectorUsecase := connectorUC.NewConnectorUsecase(connectorRepo, outboxRepo, txManager)
@@ -169,7 +180,7 @@ func main() {
 			subscriptionRepo, deliveryRepo, outboxRepo, txManager, sealer,
 			cfg.WebhookAllowInsecure, newUUID,
 		)
-		fanoutUsecase = webhookUC.NewFanoutUsecase(subscriptionRepo, deliveryRepo, logger, newUUID)
+		fanoutUsecase = webhookUC.NewFanoutUsecase(subscriptionRepo, deliveryRepo, logger)
 	}
 
 	// ─── JWT Verifier ─────────────────────────────────────────────────────────
@@ -183,6 +194,7 @@ func main() {
 	httpHandler := httpDelivery.NewHTTPHandler(
 		logger, connectorUsecase, dlqUsecase,
 		capabilityUsecase, invocationUsecase, webhookUsecase, fanoutUsecase,
+		attemptRepo,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
@@ -243,14 +255,20 @@ func main() {
 	defer cancelDispatcher()
 	if cfg.WebhooksEnabled() {
 		dispatcher := webhookUC.NewDispatcher(
-			subscriptionRepo, deliveryRepo, dlqUsecase, sealer, outboundClient, logger,
+			subscriptionRepo, deliveryRepo, attemptRepo, dlqUsecase, sealer,
+			egressGuard, webhookClient, logger,
 			webhookUC.DispatcherConfig{
-				PollInterval:       cfg.WebhookPollInterval,
-				BatchSize:          cfg.WebhookBatchSize,
-				Concurrency:        cfg.WebhookConcurrency,
-				RequestTimeout:     cfg.WebhookRequestTimeout,
-				PauseAfterFailures: cfg.WebhookPauseAfter,
-				StaleInFlightAfter: 5 * time.Minute,
+				PollInterval:   cfg.WebhookPollInterval,
+				BatchSize:      cfg.WebhookBatchSize,
+				Concurrency:    cfg.WebhookConcurrency,
+				RequestTimeout: cfg.WebhookRequestTimeout,
+				// §8.2 bulkheads. Delivery semantics (24h window, backoff curve,
+				// breaker thresholds) are directive constants, deliberately not
+				// configurable, so config cannot weaken a P0 control.
+				PerEndpointConcurrency: cfg.WebhookPerEndpointConcurrency,
+				PerTenantConcurrency:   cfg.WebhookPerTenantConcurrency,
+				StaleInFlightAfter:     5 * time.Minute,
+				RetentionSweepInterval: time.Hour,
 			},
 			newUUID,
 		)

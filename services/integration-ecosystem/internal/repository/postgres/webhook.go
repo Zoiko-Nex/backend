@@ -25,7 +25,11 @@ const subscriptionColumns = `
 	event_types, COALESCE(description,''), secret_hash, secret_ciphertext, secret_rotated_at,
 	status, consecutive_failures, last_success_at, last_failure_at,
 	COALESCE(last_failure_reason,''), COALESCE(correlation_id,''),
-	created_at, updated_at, version`
+	created_at, updated_at, version,
+	COALESCE(signing_key_id,'v1'), COALESCE(prev_secret_hash,''), COALESCE(prev_secret_ciphertext,''),
+	COALESCE(prev_signing_key_id,''), prev_secret_expires_at,
+	COALESCE(endpoint_version,1), COALESCE(consecutive_410,0),
+	COALESCE(replay_retention_days,30), COALESCE(suspended_reason,'')`
 
 func (r *webhookSubscriptionRepository) Create(ctx context.Context, s *webhook.Subscription) error {
 	db := GetQueryer(ctx, r.pool)
@@ -33,15 +37,18 @@ func (r *webhookSubscriptionRepository) Create(ctx context.Context, s *webhook.S
 		INSERT INTO integration.webhook_subscriptions (
 			subscription_id, tenant_id, brand_id, data_residency_region, callback_url,
 			event_types, description, secret_hash, secret_ciphertext, status,
-			correlation_id, created_at, updated_at, version
+			correlation_id, created_at, updated_at, version,
+			signing_key_id, endpoint_version, replay_retention_days
 		) VALUES (
 			$1::uuid, $2::uuid,
 			COALESCE(NULLIF($3,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid),
-			$4, $5, $6, NULLIF($7,''), $8, $9, $10, NULLIF($11,''), $12, $13, $14
+			$4, $5, $6, NULLIF($7,''), $8, $9, $10, NULLIF($11,''), $12, $13, $14,
+			$15, $16, $17
 		)`,
 		s.SubscriptionID, s.TenantID, s.BrandID, s.DataResidencyRegion, s.CallbackURL,
 		s.EventTypes, s.Description, s.SecretHash, s.SecretCiphertext, s.Status,
 		s.CorrelationID, s.CreatedAt, s.UpdatedAt, s.Version,
+		s.SigningKeyID, s.EndpointVersion, s.ReplayRetentionDays,
 	)
 	return err
 }
@@ -137,11 +144,23 @@ func (r *webhookSubscriptionRepository) Update(ctx context.Context, s *webhook.S
 			secret_rotated_at = $6,
 			status            = $7,
 			updated_at        = $8,
+			signing_key_id         = $12,
+			prev_secret_hash       = NULLIF($13,''),
+			prev_secret_ciphertext = NULLIF($14,''),
+			prev_signing_key_id    = NULLIF($15,''),
+			prev_secret_expires_at = $16,
+			endpoint_version       = $17,
+			consecutive_410        = $18,
+			replay_retention_days  = $19,
+			suspended_reason       = NULLIF($20,''),
 			version           = version + 1
 		WHERE subscription_id = $9::uuid AND tenant_id = $10::uuid AND version = $11
 	`,
 		s.CallbackURL, s.EventTypes, s.Description, s.SecretHash, s.SecretCiphertext, s.SecretRotatedAt,
 		s.Status, time.Now().UTC(), s.SubscriptionID, s.TenantID, s.Version,
+		s.SigningKeyID, s.PrevSecretHash, s.PrevSecretCiphertext, s.PrevSigningKeyID,
+		s.PrevSecretExpiresAt, s.EndpointVersion, s.Consecutive410,
+		s.ReplayRetentionDays, s.SuspendedReason,
 	)
 	if err != nil {
 		return err
@@ -205,13 +224,17 @@ func (r *webhookSubscriptionRepository) RecordOutcome(ctx context.Context, id st
 
 func scanSubscription(s scanner) (*webhook.Subscription, error) {
 	sub := &webhook.Subscription{}
-	var rotatedAt, lastSuccess, lastFailure *time.Time
+	var rotatedAt, lastSuccess, lastFailure, prevSecretExpires *time.Time
 	err := s.Scan(
 		&sub.SubscriptionID, &sub.TenantID, &sub.BrandID, &sub.DataResidencyRegion, &sub.CallbackURL,
 		&sub.EventTypes, &sub.Description, &sub.SecretHash, &sub.SecretCiphertext, &rotatedAt,
 		&sub.Status, &sub.ConsecutiveFailures, &lastSuccess, &lastFailure,
 		&sub.LastFailureReason, &sub.CorrelationID,
 		&sub.CreatedAt, &sub.UpdatedAt, &sub.Version,
+		&sub.SigningKeyID, &sub.PrevSecretHash, &sub.PrevSecretCiphertext,
+		&sub.PrevSigningKeyID, &prevSecretExpires,
+		&sub.EndpointVersion, &sub.Consecutive410,
+		&sub.ReplayRetentionDays, &sub.SuspendedReason,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -220,6 +243,7 @@ func scanSubscription(s scanner) (*webhook.Subscription, error) {
 		return nil, err
 	}
 	sub.SecretRotatedAt = rotatedAt
+	sub.PrevSecretExpiresAt = prevSecretExpires
 	sub.LastSuccessAt = lastSuccess
 	sub.LastFailureAt = lastFailure
 	return sub, nil
@@ -240,7 +264,11 @@ const deliveryColumns = `
 	event_id, event_type, payload_json::text, status, attempts, max_attempts,
 	next_attempt_at, last_attempt_at, COALESCE(response_status,0),
 	COALESCE(response_summary,''), COALESCE(dlq_id::text,''),
-	COALESCE(correlation_id,''), created_at, updated_at`
+	COALESCE(correlation_id,''), created_at, updated_at,
+	first_failed_at, deadline_at, COALESCE(outcome_class,''), COALESCE(parked_reason,''),
+	COALESCE(final_attempt_made,false), COALESCE(consecutive_410,0),
+	COALESCE(payload_erased,false), payload_erased_at, retention_expires_at,
+	COALESCE(endpoint_version,1)`
 
 // Create is idempotent on (subscription_id, event_id): replaying the same event
 // through fan-out must not queue a second delivery. created=false means the row
@@ -253,9 +281,10 @@ func (r *webhookDeliveryRepository) Create(ctx context.Context, d *webhook.Deliv
 			subscription_id, tenant_id, data_residency_region,
 			event_id, event_type, payload_json, status,
 			attempts, max_attempts, next_attempt_at, correlation_id,
-			created_at, updated_at
+			created_at, updated_at, endpoint_version, retention_expires_at
 		) VALUES (
-			$1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, NULLIF($11,''), $12, $13
+			$1::uuid, $2::uuid, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, NULLIF($11,''), $12, $13,
+			$14, $15
 		)
 		ON CONFLICT (subscription_id, event_id) DO NOTHING
 		RETURNING delivery_id::text
@@ -263,7 +292,7 @@ func (r *webhookDeliveryRepository) Create(ctx context.Context, d *webhook.Deliv
 		d.SubscriptionID, d.TenantID, d.DataResidencyRegion,
 		d.EventID, d.EventType, d.PayloadJSON, d.Status,
 		d.Attempts, d.MaxAttempts, d.NextAttemptAt, d.CorrelationID,
-		d.CreatedAt, d.UpdatedAt,
+		d.CreatedAt, d.UpdatedAt, d.EndpointVersion, d.RetentionExpiresAt,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -323,18 +352,28 @@ func (r *webhookDeliveryRepository) ListByTenant(ctx context.Context, subscripti
 func (r *webhookDeliveryRepository) Update(ctx context.Context, d *webhook.Delivery) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE integration.webhook_deliveries SET
-			status           = $1,
-			attempts         = $2,
-			next_attempt_at  = $3,
-			last_attempt_at  = $4,
-			response_status  = NULLIF($5,0),
-			response_summary = NULLIF($6,''),
-			dlq_id           = NULLIF($7,'')::uuid,
-			updated_at       = NOW()
+			status             = $1,
+			attempts           = $2,
+			next_attempt_at    = $3,
+			last_attempt_at    = $4,
+			response_status    = NULLIF($5,0),
+			response_summary   = NULLIF($6,''),
+			dlq_id             = NULLIF($7,'')::uuid,
+			first_failed_at    = $9,
+			deadline_at        = $10,
+			outcome_class      = NULLIF($11,''),
+			parked_reason      = NULLIF($12,''),
+			final_attempt_made = $13,
+			consecutive_410    = $14,
+			payload_erased     = $15,
+			payload_erased_at  = $16,
+			updated_at         = NOW()
 		WHERE delivery_id = $8::uuid
 	`,
 		d.Status, d.Attempts, d.NextAttemptAt, d.LastAttemptAt,
 		d.ResponseStatus, d.ResponseSummary, d.DLQID, d.DeliveryID,
+		d.FirstFailedAt, d.DeadlineAt, d.OutcomeClass, d.ParkedReason,
+		d.FinalAttemptMade, d.Consecutive410, d.PayloadErased, d.PayloadErasedAt,
 	)
 	return err
 }
@@ -411,17 +450,25 @@ func deliveryPrefixed(alias string) string {
 		alias + `.max_attempts, ` + alias + `.next_attempt_at, ` + alias + `.last_attempt_at, ` +
 		`COALESCE(` + alias + `.response_status,0), COALESCE(` + alias + `.response_summary,''), ` +
 		`COALESCE(` + alias + `.dlq_id::text,''), COALESCE(` + alias + `.correlation_id,''), ` +
-		alias + `.created_at, ` + alias + `.updated_at`
+		alias + `.created_at, ` + alias + `.updated_at, ` +
+		alias + `.first_failed_at, ` + alias + `.deadline_at, ` +
+		`COALESCE(` + alias + `.outcome_class,''), COALESCE(` + alias + `.parked_reason,''), ` +
+		`COALESCE(` + alias + `.final_attempt_made,false), COALESCE(` + alias + `.consecutive_410,0), ` +
+		`COALESCE(` + alias + `.payload_erased,false), ` + alias + `.payload_erased_at, ` +
+		alias + `.retention_expires_at, COALESCE(` + alias + `.endpoint_version,1)`
 }
 
 func scanDelivery(s scanner) (*webhook.Delivery, error) {
 	d := &webhook.Delivery{}
-	var lastAttempt *time.Time
+	var lastAttempt, firstFailed, deadline, erasedAt, retentionExpires *time.Time
 	err := s.Scan(
 		&d.DeliveryID, &d.SubscriptionID, &d.TenantID, &d.DataResidencyRegion,
 		&d.EventID, &d.EventType, &d.PayloadJSON, &d.Status, &d.Attempts, &d.MaxAttempts,
 		&d.NextAttemptAt, &lastAttempt, &d.ResponseStatus,
 		&d.ResponseSummary, &d.DLQID, &d.CorrelationID, &d.CreatedAt, &d.UpdatedAt,
+		&firstFailed, &deadline, &d.OutcomeClass, &d.ParkedReason,
+		&d.FinalAttemptMade, &d.Consecutive410,
+		&d.PayloadErased, &erasedAt, &retentionExpires, &d.EndpointVersion,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -430,5 +477,9 @@ func scanDelivery(s scanner) (*webhook.Delivery, error) {
 		return nil, err
 	}
 	d.LastAttemptAt = lastAttempt
+	d.FirstFailedAt = firstFailed
+	d.DeadlineAt = deadline
+	d.PayloadErasedAt = erasedAt
+	d.RetentionExpiresAt = retentionExpires
 	return d, nil
 }

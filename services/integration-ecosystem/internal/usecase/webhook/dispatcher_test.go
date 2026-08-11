@@ -2,10 +2,13 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +16,7 @@ import (
 
 	dlqdom "zoikonex/integration-ecosystem/internal/domain/dlq"
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
+	"zoikonex/integration-ecosystem/internal/repository/egress"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 )
 
@@ -23,9 +27,7 @@ type fakeSubRepo struct {
 	sub      *domwh.Subscription
 	outcomes []bool
 	reasons  []string
-	paused   bool
-	pauseAt  int
-	failures int
+	updates  int
 }
 
 func (f *fakeSubRepo) Create(context.Context, *domwh.Subscription) error { return nil }
@@ -44,23 +46,19 @@ func (f *fakeSubRepo) ListActiveForEvent(context.Context, string, string) ([]dom
 	}
 	return []domwh.Subscription{*f.sub}, nil
 }
-func (f *fakeSubRepo) Update(context.Context, *domwh.Subscription) error { return nil }
-func (f *fakeSubRepo) Delete(context.Context, string) error             { return nil }
-func (f *fakeSubRepo) RecordOutcome(_ context.Context, _ string, success bool, reason string, pauseThreshold int) (bool, error) {
+func (f *fakeSubRepo) Update(_ context.Context, s *domwh.Subscription) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updates++
+	f.sub = s
+	return nil
+}
+func (f *fakeSubRepo) Delete(context.Context, string) error { return nil }
+func (f *fakeSubRepo) RecordOutcome(_ context.Context, _ string, success bool, reason string, _ int) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.outcomes = append(f.outcomes, success)
 	f.reasons = append(f.reasons, reason)
-	if success {
-		f.failures = 0
-		return false, nil
-	}
-	f.failures++
-	if pauseThreshold > 0 && f.failures >= pauseThreshold {
-		f.paused = true
-		f.pauseAt = f.failures
-		return true, nil
-	}
 	return false, nil
 }
 
@@ -68,18 +66,20 @@ type fakeDeliveryRepo struct {
 	mu      sync.Mutex
 	queue   []domwh.Delivery
 	updates []domwh.Delivery
-	requeue []string
+	created []domwh.Delivery
+	erased  int
 }
 
 func (f *fakeDeliveryRepo) Create(_ context.Context, d *domwh.Delivery) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, existing := range f.queue {
+	for _, existing := range f.created {
 		if existing.SubscriptionID == d.SubscriptionID && existing.EventID == d.EventID {
 			return false, nil
 		}
 	}
 	d.DeliveryID = "del_" + d.EventID
+	f.created = append(f.created, *d)
 	f.queue = append(f.queue, *d)
 	return true, nil
 }
@@ -87,7 +87,7 @@ func (f *fakeDeliveryRepo) GetByID(context.Context, string) (*domwh.Delivery, er
 	return nil, nil
 }
 func (f *fakeDeliveryRepo) ListByTenant(context.Context, string, string, int) ([]domwh.Delivery, error) {
-	return f.queue, nil
+	return f.created, nil
 }
 func (f *fakeDeliveryRepo) Update(_ context.Context, d *domwh.Delivery) error {
 	f.mu.Lock()
@@ -108,14 +108,61 @@ func (f *fakeDeliveryRepo) ClaimDue(_ context.Context, limit int, _ time.Time) (
 	f.queue = f.queue[limit:]
 	return claimed, nil
 }
-func (f *fakeDeliveryRepo) Requeue(_ context.Context, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.requeue = append(f.requeue, id)
-	return nil
-}
+func (f *fakeDeliveryRepo) Requeue(context.Context, string) error { return nil }
 func (f *fakeDeliveryRepo) ReleaseStale(context.Context, time.Duration) (int, error) {
 	return 0, nil
+}
+func (f *fakeDeliveryRepo) ErasePayloads(_ context.Context, _ time.Time, _ int) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.erased++
+	return 0, nil
+}
+
+func (f *fakeDeliveryRepo) lastUpdate(t *testing.T) domwh.Delivery {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.updates) == 0 {
+		t.Fatal("no delivery update was persisted")
+	}
+	return f.updates[len(f.updates)-1]
+}
+
+type fakeAttemptRepo struct {
+	mu        sync.Mutex
+	created   []domwh.DeliveryAttempt
+	completed []domwh.DeliveryAttempt
+}
+
+func (f *fakeAttemptRepo) Create(_ context.Context, a *domwh.DeliveryAttempt) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a.AttemptID = "att_1"
+	f.created = append(f.created, *a)
+	return nil
+}
+func (f *fakeAttemptRepo) Complete(_ context.Context, a *domwh.DeliveryAttempt) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.completed = append(f.completed, *a)
+	return nil
+}
+func (f *fakeAttemptRepo) ListByDelivery(context.Context, string) ([]domwh.DeliveryAttempt, error) {
+	return f.completed, nil
+}
+func (f *fakeAttemptRepo) ListByTenant(context.Context, string, int) ([]domwh.DeliveryAttempt, error) {
+	return f.completed, nil
+}
+
+func (f *fakeAttemptRepo) lastCompleted(t *testing.T) domwh.DeliveryAttempt {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.completed) == 0 {
+		t.Fatal("no delivery attempt was completed")
+	}
+	return f.completed[len(f.completed)-1]
 }
 
 type fakeDLQ struct {
@@ -138,13 +185,26 @@ func (f *fakeDLQ) ListPending(context.Context, string, int) ([]dlqdom.DLQRecord,
 	return nil, nil
 }
 
-// plainOpener returns the "sealed" value unchanged, so a test needs no key.
+// plainOpener returns the sealed value unchanged so tests need no encryption key.
 type plainOpener struct{}
 
 func (plainOpener) Open(sealed string) (string, error) { return sealed, nil }
 
+const testSecret = "whsec_plain_for_test"
+
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+}
+
+// testGuard permits loopback because httptest listens on 127.0.0.1. Everything
+// else about the guard — no redirects, per-attempt revalidation — stays live.
+func testGuard() *egress.Guard {
+	return egress.NewGuard(egress.Policy{AllowInsecureHTTP: true, AllowPrivateAddresses: true})
+}
+
+// strictGuard is the production posture: private ranges blocked.
+func strictGuard() *egress.Guard {
+	return egress.NewGuard(egress.Policy{AllowInsecureHTTP: true})
 }
 
 func activeSub(callbackURL string) *domwh.Subscription {
@@ -154,146 +214,318 @@ func activeSub(callbackURL string) *domwh.Subscription {
 		DataResidencyRegion: "us-east-1",
 		CallbackURL:         callbackURL,
 		Status:              domwh.StatusActive,
-		SecretCiphertext:    "whsec_plain_for_test",
+		SecretCiphertext:    testSecret,
+		SigningKeyID:        "v1",
+		EndpointVersion:     3,
+		ReplayRetentionDays: 30,
 	}
 }
 
 func queuedDelivery() domwh.Delivery {
 	d := domwh.NewDelivery("sub-1", "tenant-1", "us-east-1", "evt_1",
-		"billing.invoice.generated.v1", `{"event_id":"evt_1"}`, "corr-1")
+		"billing.invoice.generated.v1", `{"event_id":"evt_1"}`, "corr-1", 3, 30)
 	d.DeliveryID = "del_1"
 	return *d
 }
 
-// ─── Tests ────────────────────────────────────────────────────────────────────
+type harness struct {
+	d          *Dispatcher
+	subs       *fakeSubRepo
+	deliveries *fakeDeliveryRepo
+	attempts   *fakeAttemptRepo
+	dlq        *fakeDLQ
+}
 
-func TestDispatcher_SignsAndDelivers(t *testing.T) {
-	var gotSig, gotEventID, gotAttempt string
+func newHarness(sub *domwh.Subscription, queue []domwh.Delivery, guard *egress.Guard) *harness {
+	subs := &fakeSubRepo{sub: sub}
+	deliveries := &fakeDeliveryRepo{queue: queue}
+	attempts := &fakeAttemptRepo{}
+	dlq := &fakeDLQ{}
+	cfg := DefaultDispatcherConfig()
+	d := NewDispatcher(subs, deliveries, attempts, dlq, plainOpener{}, guard,
+		guard.NewClient(cfg.RequestTimeout), testLogger(), cfg,
+		func() string { return "dlq-1" })
+	return &harness{d: d, subs: subs, deliveries: deliveries, attempts: attempts, dlq: dlq}
+}
+
+// ─── §9.2 signing and transport headers ──────────────────────────────────────
+
+func TestDispatcher_SignsWithVersionedHeaders(t *testing.T) {
+	var gotSig, gotTS, gotKeyID, gotEventID, gotAttempt string
 	var body []byte
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotSig = r.Header.Get(domwh.SignatureHeader)
+		gotTS = r.Header.Get(domwh.TimestampHeader)
+		gotKeyID = r.Header.Get(domwh.SigningKeyHeader)
 		gotEventID = r.Header.Get(domwh.EventIDHeader)
 		gotAttempt = r.Header.Get("X-ZoikoNex-Attempt")
-		body, _ = readAll(r)
+		body, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
 
-	subs := &fakeSubRepo{sub: activeSub(srv.URL)}
-	deliveries := &fakeDeliveryRepo{queue: []domwh.Delivery{queuedDelivery()}}
-	d := NewDispatcher(subs, deliveries, &fakeDLQ{}, plainOpener{}, srv.Client(), testLogger(),
-		DefaultDispatcherConfig(), func() string { return "dlq-1" })
-
-	if _, err := d.RunOnce(context.Background()); err != nil {
+	h := newHarness(activeSub(srv.URL), []domwh.Delivery{queuedDelivery()}, testGuard())
+	if _, err := h.d.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}
 
-	if gotSig == "" {
-		t.Fatal("no signature header was sent")
+	// §9.2 requires all three: signature, explicit timestamp, key id.
+	if gotSig == "" || gotTS == "" || gotKeyID == "" {
+		t.Fatalf("missing §9.2 headers: sig=%q ts=%q keyid=%q", gotSig, gotTS, gotKeyID)
 	}
-	// The receiver must be able to verify with the same code we publish to them.
-	if err := domwh.Verify("whsec_plain_for_test", body, gotSig, time.Now(), domwh.DefaultSignatureTolerance); err != nil {
+	if gotKeyID != "v1" {
+		t.Errorf("signing key id = %q, want v1", gotKeyID)
+	}
+	// The signature we send must verify with the code we publish to tenants.
+	if err := domwh.Verify(testSecret, body, gotSig, time.Now(), domwh.DefaultSignatureTolerance); err != nil {
 		t.Fatalf("the signature we sent does not verify: %v", err)
 	}
-	if gotEventID != "evt_1" {
-		t.Errorf("event id header = %q", gotEventID)
-	}
-	if gotAttempt != "1" {
-		t.Errorf("attempt header = %q, want 1", gotAttempt)
+	if gotEventID != "evt_1" || gotAttempt != "1" {
+		t.Errorf("event id = %q, attempt = %q", gotEventID, gotAttempt)
 	}
 
-	if len(deliveries.updates) != 1 || deliveries.updates[0].Status != domwh.DeliveryDelivered {
-		t.Fatalf("expected the delivery to be marked DELIVERED, got %+v", deliveries.updates)
-	}
-	if len(subs.outcomes) != 1 || !subs.outcomes[0] {
-		t.Error("success was not recorded against the subscription")
+	if got := h.deliveries.lastUpdate(t); got.Status != domwh.DeliveryDelivered {
+		t.Fatalf("expected DELIVERED, got %s", got.Status)
 	}
 }
 
-func TestDispatcher_RetriesThenDeadLetters(t *testing.T) {
+// ─── §7.2 DeliveryAttempt record ─────────────────────────────────────────────
+
+func TestDispatcher_RecordsDeliveryAttempt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	h := newHarness(activeSub(srv.URL), []domwh.Delivery{queuedDelivery()}, testGuard())
+	if _, err := h.d.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	att := h.attempts.lastCompleted(t)
+	if att.OutcomeClass != domwh.OutcomeSuccess {
+		t.Errorf("outcome_class = %s, want SUCCESS", att.OutcomeClass)
+	}
+	if att.AttemptNo != 1 {
+		t.Errorf("attempt_no = %d, want 1", att.AttemptNo)
+	}
+	if att.HTTPStatus != 200 {
+		t.Errorf("http_status = %d", att.HTTPStatus)
+	}
+	if att.BreakerState != domwh.BreakerClosed {
+		t.Errorf("breaker_state = %q, want CLOSED", att.BreakerState)
+	}
+	// §7.2: endpoint_version pins which configuration the attempt was made against.
+	if att.EndpointVersion != 3 {
+		t.Errorf("endpoint_version = %d, want 3", att.EndpointVersion)
+	}
+	if att.SigningKeyID != "v1" {
+		t.Errorf("signing_key_id = %q", att.SigningKeyID)
+	}
+	if att.CompletedAt == nil || att.StartedAt == nil {
+		t.Error("started_at/completed_at were not recorded")
+	}
+}
+
+// §7.2: a bounded fingerprint, never the full response body.
+func TestDispatcher_StoresFingerprintNotBody(t *testing.T) {
+	secretish := "SUPER-SECRET-RESPONSE-CONTENT"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(secretish))
+	}))
+	defer srv.Close()
+
+	h := newHarness(activeSub(srv.URL), []domwh.Delivery{queuedDelivery()}, testGuard())
+	_, _ = h.d.RunOnce(context.Background())
+
+	att := h.attempts.lastCompleted(t)
+	if att.ResponseFingerprint == "" {
+		t.Fatal("no response fingerprint was recorded")
+	}
+	if strings.Contains(att.ResponseFingerprint, secretish) {
+		t.Fatal("the fingerprint contains the raw response body")
+	}
+	if len(att.ResponseFingerprint) > 64 {
+		t.Errorf("fingerprint is not bounded: %d chars", len(att.ResponseFingerprint))
+	}
+}
+
+// ─── §8.3 / §9.1 security controls ───────────────────────────────────────────
+
+// A redirect from a validated host is how an SSRF escapes address validation, so
+// §8.3 forbids following one. This is the regression test for that.
+func TestDispatcher_NeverFollowsRedirects(t *testing.T) {
+	var target int32
+	internal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&target, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer internal.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Redirect(w, &http.Request{}, internal.URL, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	h := newHarness(activeSub(redirector.URL), []domwh.Delivery{queuedDelivery()}, testGuard())
+	if _, err := h.d.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	if n := atomic.LoadInt32(&target); n != 0 {
+		t.Fatalf("the redirect was followed: redirect target received %d requests", n)
+	}
+	got := h.deliveries.lastUpdate(t)
+	if got.Status == domwh.DeliveryDelivered {
+		t.Fatal("a redirect was treated as a successful delivery")
+	}
+}
+
+// §9.1: a destination in a blocked range must be refused before any request, and
+// classified SECURITY rather than retried blindly.
+func TestDispatcher_RefusesBlockedDestination(t *testing.T) {
+	var reached int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&reached, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Strict guard: the loopback address httptest uses is now blocked, which is
+	// exactly the posture production runs in.
+	h := newHarness(activeSub(srv.URL), []domwh.Delivery{queuedDelivery()}, strictGuard())
+	if _, err := h.d.RunOnce(context.Background()); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+
+	if n := atomic.LoadInt32(&reached); n != 0 {
+		t.Fatalf("a blocked destination was contacted %d times", n)
+	}
+	att := h.attempts.lastCompleted(t)
+	if att.OutcomeClass != domwh.OutcomeSecurity {
+		t.Errorf("outcome_class = %s, want SECURITY", att.OutcomeClass)
+	}
+	if att.NetworkErrorClass == "" {
+		t.Error("network_error_class was not classified")
+	}
+	got := h.deliveries.lastUpdate(t)
+	if got.Status != domwh.DeliveryParked {
+		t.Errorf("expected an egress refusal to PARK, got %s", got.Status)
+	}
+}
+
+// The cloud metadata service is the highest-value SSRF target.
+func TestEgressGuard_BlocksMetadataAndPrivateRanges(t *testing.T) {
+	g := strictGuard()
+	blocked := []string{
+		"https://169.254.169.254/latest/meta-data/",
+		"https://127.0.0.1/hooks",
+		"https://10.0.0.5/hooks",
+		"https://192.168.1.1/hooks",
+		"https://172.16.0.1/hooks",
+		"https://100.64.0.1/hooks",
+		"https://[::1]/hooks",
+		"https://[fd00::1]/hooks",
+		// IPv4-mapped IPv6 must not bypass the v4 list.
+		"https://[::ffff:169.254.169.254]/hooks",
+		// Decimal notation for 127.0.0.1.
+		"https://2130706433/hooks",
+	}
+	for _, raw := range blocked {
+		u, err := g.ValidateURL(raw)
+		if err != nil {
+			continue // refused at the URL stage, which is also correct
+		}
+		if _, err := g.ValidateDestination(context.Background(), u); err == nil {
+			t.Errorf("expected %s to be refused by egress policy", raw)
+		}
+	}
+}
+
+func TestEgressGuard_URLRules(t *testing.T) {
+	g := egress.NewGuard(egress.Policy{})
+	if _, err := g.ValidateURL("http://tenant.example.com/h"); err == nil {
+		t.Error("http must be refused when AllowInsecureHTTP is false (§9.1)")
+	}
+	if _, err := g.ValidateURL("https://user:pw@tenant.example.com/h"); err == nil {
+		t.Error("credentials in the URL must be refused (§9.1)")
+	}
+	if _, err := g.ValidateURL("https://tenant.example.com:8443/h"); err == nil {
+		t.Error("a non-443 port must be refused by default egress policy (§9.1)")
+	}
+	if _, err := g.ValidateURL("https://tenant.example.com/h"); err != nil {
+		t.Errorf("a plain https endpoint should be accepted: %v", err)
+	}
+}
+
+// ─── §8.1 / §8.3 delivery behaviour ──────────────────────────────────────────
+
+// A transient failure schedules another attempt inside the 24-hour window and
+// does not dead-letter.
+func TestDispatcher_TransientFailureStaysInWindow(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 
-	del := queuedDelivery()
-	del.MaxAttempts = 2
-
-	subs := &fakeSubRepo{sub: activeSub(srv.URL)}
-	deliveries := &fakeDeliveryRepo{queue: []domwh.Delivery{del}}
-	dlq := &fakeDLQ{}
-	d := NewDispatcher(subs, deliveries, dlq, plainOpener{}, srv.Client(), testLogger(),
-		DefaultDispatcherConfig(), func() string { return "dlq-1" })
-
-	// First attempt: fails, schedules a retry.
-	if _, err := d.RunOnce(context.Background()); err != nil {
+	h := newHarness(activeSub(srv.URL), []domwh.Delivery{queuedDelivery()}, testGuard())
+	if _, err := h.d.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}
-	if len(deliveries.updates) != 1 || deliveries.updates[0].Status != domwh.DeliveryFailed {
-		t.Fatalf("expected FAILED after attempt 1, got %+v", deliveries.updates)
-	}
-	if len(dlq.enqueued) != 0 {
-		t.Fatal("dead-lettered too early")
-	}
 
-	// Re-queue the failed row and run again to exhaust the budget.
-	failed := deliveries.updates[0]
-	deliveries.queue = append(deliveries.queue, failed)
-	if _, err := d.RunOnce(context.Background()); err != nil {
-		t.Fatalf("RunOnce 2: %v", err)
+	got := h.deliveries.lastUpdate(t)
+	if got.Status != domwh.DeliveryFailed {
+		t.Fatalf("expected FAILED (queued for retry), got %s", got.Status)
 	}
-
-	last := deliveries.updates[len(deliveries.updates)-1]
-	if last.Status != domwh.DeliveryDeadLettered {
-		t.Fatalf("expected DEAD_LETTERED, got %s", last.Status)
+	if got.DeadlineAt == nil || got.FirstFailedAt == nil {
+		t.Fatal("the recovery window was not opened")
 	}
-	if len(dlq.enqueued) != 1 {
-		t.Fatalf("expected one DLQ record, got %d", len(dlq.enqueued))
+	if got.DeadlineAt.Sub(*got.FirstFailedAt) != domwh.RecoveryWindow {
+		t.Errorf("expected a 24-hour window, got %v", got.DeadlineAt.Sub(*got.FirstFailedAt))
 	}
-	if dlq.enqueued[0].EventType != "WebhookDeliveryFailed" {
-		t.Errorf("unexpected DLQ event type %q", dlq.enqueued[0].EventType)
+	if len(h.dlq.enqueued) != 0 {
+		t.Error("a first transient failure must not dead-letter")
 	}
-	if last.DLQID != "dlq-1" {
-		t.Errorf("the DLQ id was not recorded on the delivery, got %q", last.DLQID)
+	if h.attempts.lastCompleted(t).OutcomeClass != domwh.OutcomeTransient {
+		t.Error("expected outcome_class TRANSIENT")
 	}
 }
 
-// A 4xx will not change on retry, so the remaining budget must not be spent.
-func TestDispatcher_NonRetryableStatusShortCircuits(t *testing.T) {
+// §8.3: a semantic 4xx parks after one attempt instead of hot-looping.
+func TestDispatcher_ContractFailureParksAfterOneAttempt(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt32(&calls, 1)
-		w.WriteHeader(http.StatusBadRequest)
+		w.WriteHeader(http.StatusUnprocessableEntity)
 	}))
 	defer srv.Close()
 
-	del := queuedDelivery()
-	del.MaxAttempts = 6
-
-	deliveries := &fakeDeliveryRepo{queue: []domwh.Delivery{del}}
-	dlq := &fakeDLQ{}
-	d := NewDispatcher(&fakeSubRepo{sub: activeSub(srv.URL)}, deliveries, dlq, plainOpener{},
-		srv.Client(), testLogger(), DefaultDispatcherConfig(), func() string { return "dlq-1" })
-
-	if _, err := d.RunOnce(context.Background()); err != nil {
+	h := newHarness(activeSub(srv.URL), []domwh.Delivery{queuedDelivery()}, testGuard())
+	if _, err := h.d.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}
-	if atomic.LoadInt32(&calls) != 1 {
-		t.Fatalf("expected exactly one attempt, got %d", calls)
+
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("expected exactly one attempt for a 422, got %d", n)
 	}
-	last := deliveries.updates[len(deliveries.updates)-1]
-	if last.Status != domwh.DeliveryDeadLettered {
-		t.Fatalf("a 400 should terminate immediately, got %s after %d attempts", last.Status, last.Attempts)
+	got := h.deliveries.lastUpdate(t)
+	if got.Status != domwh.DeliveryParked {
+		t.Fatalf("expected PARKED, got %s", got.Status)
 	}
-	if len(dlq.enqueued) != 1 {
-		t.Error("expected the terminated delivery to reach the DLQ for inspection")
+	if got.OutcomeClass != domwh.OutcomeContract {
+		t.Errorf("outcome_class = %s, want CONTRACT", got.OutcomeClass)
+	}
+	// Parked is terminal for automatic delivery, so it reaches the DLQ for
+	// controlled recovery — §7.4 forbids silent discard.
+	if len(h.dlq.enqueued) != 1 {
+		t.Errorf("expected the parked delivery to reach the DLQ, got %d records", len(h.dlq.enqueued))
 	}
 }
 
-// A paused subscription must hold its backlog rather than burning attempts, so
-// resuming it resumes delivery.
-func TestDispatcher_HoldsDeliveriesForPausedSubscription(t *testing.T) {
+// §8.2: a paused subscription holds its backlog without consuming an attempt.
+func TestDispatcher_HoldsBacklogForPausedSubscription(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt32(&calls, 1)
@@ -304,90 +536,128 @@ func TestDispatcher_HoldsDeliveriesForPausedSubscription(t *testing.T) {
 	sub := activeSub(srv.URL)
 	sub.Status = domwh.StatusPaused
 
-	deliveries := &fakeDeliveryRepo{queue: []domwh.Delivery{queuedDelivery()}}
-	d := NewDispatcher(&fakeSubRepo{sub: sub}, deliveries, &fakeDLQ{}, plainOpener{},
-		srv.Client(), testLogger(), DefaultDispatcherConfig(), func() string { return "dlq-1" })
-
-	if _, err := d.RunOnce(context.Background()); err != nil {
+	h := newHarness(sub, []domwh.Delivery{queuedDelivery()}, testGuard())
+	if _, err := h.d.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}
+
 	if atomic.LoadInt32(&calls) != 0 {
 		t.Fatal("a paused subscription still received a delivery")
 	}
-	last := deliveries.updates[len(deliveries.updates)-1]
-	if last.Status != domwh.DeliveryPending {
-		t.Fatalf("expected the delivery to be held PENDING, got %s", last.Status)
+	got := h.deliveries.lastUpdate(t)
+	if got.Status != domwh.DeliveryPending {
+		t.Fatalf("expected the delivery held PENDING, got %s", got.Status)
 	}
-	if last.Attempts != 0 {
-		t.Fatalf("holding a delivery must not consume an attempt, got %d", last.Attempts)
+	if got.Attempts != 0 {
+		t.Fatalf("holding must not consume an attempt, got %d", got.Attempts)
+	}
+	if len(h.attempts.created) != 0 {
+		t.Error("no attempt record should be created when nothing was attempted")
 	}
 }
 
-// One tenant's dead endpoint must not generate unbounded work forever.
-func TestDispatcher_AutoPausesAfterConsecutiveFailures(t *testing.T) {
+// §8.3: three consecutive 410s suspend the endpoint and require reconfirmation.
+func TestDispatcher_SuspendsEndpointAfterThree410s(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
+		w.WriteHeader(http.StatusGone)
 	}))
 	defer srv.Close()
 
-	subs := &fakeSubRepo{sub: activeSub(srv.URL)}
-	deliveries := &fakeDeliveryRepo{queue: []domwh.Delivery{queuedDelivery()}}
-	cfg := DefaultDispatcherConfig()
-	cfg.PauseAfterFailures = 1
+	del := queuedDelivery()
+	del.Consecutive410 = 2 // this attempt is the third
 
-	d := NewDispatcher(subs, deliveries, &fakeDLQ{}, plainOpener{}, srv.Client(), testLogger(),
-		cfg, func() string { return "dlq-1" })
-
-	if _, err := d.RunOnce(context.Background()); err != nil {
+	h := newHarness(activeSub(srv.URL), []domwh.Delivery{del}, testGuard())
+	if _, err := h.d.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}
-	if !subs.paused {
-		t.Fatal("expected the subscription to be auto-paused after reaching the failure threshold")
+
+	got := h.deliveries.lastUpdate(t)
+	if got.Status != domwh.DeliverySuspended {
+		t.Fatalf("expected SUSPENDED, got %s", got.Status)
+	}
+	h.subs.mu.Lock()
+	suspended := h.subs.sub.Status
+	h.subs.mu.Unlock()
+	if suspended != domwh.StatusPaused {
+		t.Errorf("expected the subscription to be taken out of service, got %s", suspended)
 	}
 }
 
-// A secret that cannot be opened (bad or rotated encryption key) must be recorded
-// as a failure, not crash the worker or silently drop the event.
-func TestDispatcher_HandlesUnopenableSecret(t *testing.T) {
-	deliveries := &fakeDeliveryRepo{queue: []domwh.Delivery{queuedDelivery()}}
+// ─── §7 fan-out and envelope integrity ───────────────────────────────────────
+
+// The DEF-02 regression test. The delivery layer must transmit the publisher's
+// envelope unchanged, including fields it knows nothing about.
+func TestFanout_PreservesCanonicalEnvelopeExactly(t *testing.T) {
 	subs := &fakeSubRepo{sub: activeSub("https://tenant.example.com/hooks")}
+	deliveries := &fakeDeliveryRepo{}
+	f := NewFanoutUsecase(subs, deliveries, testLogger())
 
-	d := NewDispatcher(subs, deliveries, &fakeDLQ{}, failingOpener{}, http.DefaultClient, testLogger(),
-		DefaultDispatcherConfig(), func() string { return "dlq-1" })
+	// idempotency_key and a hypothetical future field must both survive.
+	raw := json.RawMessage(`{"event_id":"evt_42","event_type":"billing.invoice.generated.v1","tenant_id":"tenant-1","idempotency_key":"idem-7","schema_version":"1.0","evidence_id":"evr_9","some_future_v3_field":{"nested":true},"payload":{"invoice_id":"inv_1"}}`)
 
-	if _, err := d.RunOnce(context.Background()); err != nil {
-		t.Fatalf("RunOnce: %v", err)
+	if _, err := f.Publish(context.Background(), raw, "tenant-1", false); err != nil {
+		t.Fatalf("Publish: %v", err)
 	}
-	if len(deliveries.updates) != 1 {
-		t.Fatalf("expected the failure to be persisted, got %d updates", len(deliveries.updates))
+	if len(deliveries.created) != 1 {
+		t.Fatalf("expected one delivery, got %d", len(deliveries.created))
 	}
-	if len(subs.reasons) != 1 || subs.reasons[0] == "" {
-		t.Error("expected a failure reason to be recorded on the subscription")
+
+	stored := deliveries.created[0].PayloadJSON
+	for _, field := range []string{"idempotency_key", "idem-7", "some_future_v3_field", "evidence_id", "schema_version"} {
+		if !strings.Contains(stored, field) {
+			t.Errorf("envelope field %q was dropped — this is the DEF-02 fork", field)
+		}
+	}
+	// Byte-for-byte, because the HMAC is computed over exactly these bytes and
+	// §7.1 requires the body be immutable across retries.
+	if stored != string(raw) {
+		t.Errorf("the stored body was reshaped.\n got: %s\nwant: %s", stored, raw)
 	}
 }
 
-type failingOpener struct{}
+func TestFanout_RequiresCanonicalIdentifiers(t *testing.T) {
+	f := NewFanoutUsecase(&fakeSubRepo{}, &fakeDeliveryRepo{}, testLogger())
 
-func (failingOpener) Open(string) (string, error) {
-	return "", errOpen
+	cases := []string{
+		`{"event_type":"x.y.v1","tenant_id":"tenant-1"}`,             // no event_id
+		`{"event_id":"e","tenant_id":"tenant-1"}`,                    // no event_type
+		`{"event_id":"e","event_type":"x.y.v1"}`,                     // no tenant_id
+	}
+	for _, raw := range cases {
+		if _, err := f.Publish(context.Background(), json.RawMessage(raw), "tenant-1", false); err == nil {
+			t.Errorf("expected %s to be rejected", raw)
+		}
+	}
+	if _, err := f.Publish(context.Background(), json.RawMessage(`[1,2,3]`), "tenant-1", false); err == nil {
+		t.Error("a non-object envelope must be rejected")
+	}
 }
 
-var errOpen = &openError{}
+// event_name is the CLAUDE.md §10 spelling; event_type is the Gap Pack spelling.
+// Reading both avoids guessing which one v3.0 locked, without rewriting the body.
+func TestFanout_AcceptsEitherTypeSpelling(t *testing.T) {
+	subs := &fakeSubRepo{sub: activeSub("https://tenant.example.com/hooks")}
+	deliveries := &fakeDeliveryRepo{}
+	f := NewFanoutUsecase(subs, deliveries, testLogger())
 
-type openError struct{}
-
-func (*openError) Error() string { return "cannot open sealed secret" }
-
-// ─── Fan-out ──────────────────────────────────────────────────────────────────
+	raw := json.RawMessage(`{"event_id":"evt_1","event_name":"billing.invoice.generated.v1","tenant_id":"tenant-1"}`)
+	res, err := f.Publish(context.Background(), raw, "tenant-1", false)
+	if err != nil {
+		t.Fatalf("Publish with event_name: %v", err)
+	}
+	if res.Queued != 1 {
+		t.Fatalf("expected one queued delivery, got %+v", res)
+	}
+}
 
 func TestFanout_IsIdempotentOnEventID(t *testing.T) {
 	subs := &fakeSubRepo{sub: activeSub("https://tenant.example.com/hooks")}
 	deliveries := &fakeDeliveryRepo{}
-	f := NewFanoutUsecase(subs, deliveries, testLogger(), func() string { return "id" })
+	f := NewFanoutUsecase(subs, deliveries, testLogger())
 
-	ev := Event{EventID: "evt_42", EventType: "billing.invoice.generated.v1", TenantID: "tenant-1"}
+	raw := json.RawMessage(`{"event_id":"evt_42","event_type":"billing.invoice.generated.v1","tenant_id":"tenant-1"}`)
 
-	first, err := f.Publish(context.Background(), ev)
+	first, err := f.Publish(context.Background(), raw, "tenant-1", false)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -395,8 +665,7 @@ func TestFanout_IsIdempotentOnEventID(t *testing.T) {
 		t.Fatalf("expected 1 matched and 1 queued, got %+v", first)
 	}
 
-	// Replaying the same event must not queue a second delivery.
-	second, err := f.Publish(context.Background(), ev)
+	second, err := f.Publish(context.Background(), raw, "tenant-1", false)
 	if err != nil {
 		t.Fatalf("Publish (replay): %v", err)
 	}
@@ -405,37 +674,38 @@ func TestFanout_IsIdempotentOnEventID(t *testing.T) {
 	}
 }
 
-func TestFanout_RequiresEventTypeAndTenant(t *testing.T) {
-	f := NewFanoutUsecase(&fakeSubRepo{}, &fakeDeliveryRepo{}, testLogger(), func() string { return "id" })
+// Cross-tenant publication requires platform authority.
+func TestFanout_RefusesCrossTenantWithoutPlatformAuthority(t *testing.T) {
+	subs := &fakeSubRepo{sub: activeSub("https://tenant.example.com/hooks")}
+	f := NewFanoutUsecase(subs, &fakeDeliveryRepo{}, testLogger())
+	raw := json.RawMessage(`{"event_id":"e","event_type":"x.y.v1","tenant_id":"tenant-OTHER"}`)
 
-	if _, err := f.Publish(context.Background(), Event{TenantID: "t"}); err == nil {
-		t.Error("expected a missing event_type to be rejected")
+	if _, err := f.Publish(context.Background(), raw, "tenant-1", false); err == nil {
+		t.Fatal("expected cross-tenant publication to be refused")
 	}
-	if _, err := f.Publish(context.Background(), Event{EventType: "x"}); err == nil {
-		t.Error("expected a missing tenant_id to be rejected")
+	if _, err := f.Publish(context.Background(), raw, "tenant-1", true); err != nil {
+		t.Fatalf("platform caller should be permitted: %v", err)
 	}
 }
 
-func TestFanout_NoSubscriptionsIsNotAnError(t *testing.T) {
-	f := NewFanoutUsecase(&fakeSubRepo{sub: nil}, &fakeDeliveryRepo{}, testLogger(), func() string { return "id" })
-	res, err := f.Publish(context.Background(), Event{EventType: "x.y.v1", TenantID: "tenant-1"})
-	if err != nil {
+// §8.4: the retention sweep runs and the delivery record survives erasure.
+func TestFanout_DeliveryCarriesRetentionWindow(t *testing.T) {
+	subs := &fakeSubRepo{sub: activeSub("https://tenant.example.com/hooks")}
+	deliveries := &fakeDeliveryRepo{}
+	f := NewFanoutUsecase(subs, deliveries, testLogger())
+
+	raw := json.RawMessage(`{"event_id":"evt_1","event_type":"x.y.v1","tenant_id":"tenant-1"}`)
+	if _, err := f.Publish(context.Background(), raw, "tenant-1", false); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
-	if res.Matched != 0 || res.Queued != 0 {
-		t.Fatalf("expected nothing queued, got %+v", res)
+	d := deliveries.created[0]
+	if d.RetentionExpiresAt == nil {
+		t.Fatal("no retention window was set on the delivery (§8.4)")
 	}
-}
-
-// readAll is a tiny helper so the test does not depend on io in several places.
-func readAll(r *http.Request) ([]byte, error) {
-	buf := make([]byte, r.ContentLength)
-	if r.ContentLength <= 0 {
-		return nil, nil
+	if days := d.RetentionExpiresAt.Sub(d.CreatedAt).Hours() / 24; days < 29 || days > 31 {
+		t.Errorf("expected ~30 days of retention, got %.1f", days)
 	}
-	n, err := r.Body.Read(buf)
-	if n > 0 {
-		return buf[:n], nil
+	if d.EndpointVersion != 3 {
+		t.Errorf("endpoint_version was not carried onto the delivery, got %d", d.EndpointVersion)
 	}
-	return nil, err
 }

@@ -44,19 +44,29 @@ const (
 	StatusDisabled = "DISABLED"
 )
 
-// Delivery statuses.
+// Delivery statuses. PARKED and SUSPENDED come from ED-2026-08 §8.3: a contract
+// failure or a retired endpoint stops automatic retries without discarding the
+// event, which is distinct from exhausting the recovery window.
 const (
 	DeliveryPending      = "PENDING"
 	DeliveryInFlight     = "IN_FLIGHT"
 	DeliveryDelivered    = "DELIVERED"
 	DeliveryFailed       = "FAILED"
 	DeliveryDeadLettered = "DEAD_LETTERED"
+	DeliveryParked       = "PARKED"
+	DeliverySuspended    = "SUSPENDED"
 )
 
-// SignatureHeader carries the HMAC. Named to match the inbound convention the
-// payments service already uses (X-ZoikoNex-Signature) so operators only have to
-// learn one header name.
+// Versioned transport headers per ED-2026-08 §9.2. The timestamp is sent
+// separately as well as inside the signed material, and the key id tells a
+// consumer which secret produced the signature during a rotation overlap.
 const SignatureHeader = "X-ZoikoNex-Signature"
+
+// TimestampHeader is the §9.2 explicit transport timestamp.
+const TimestampHeader = "X-ZoikoNex-Timestamp"
+
+// SigningKeyHeader identifies which signing key was used (§9.2).
+const SigningKeyHeader = "X-ZoikoNex-Signing-Key-Id"
 
 // EventIDHeader lets a receiver dedupe without parsing the body (P1-4: events
 // dedupe on event_id).
@@ -68,26 +78,13 @@ const EventTypeHeader = "X-ZoikoNex-Event-Type"
 // DeliveryHeader identifies this specific attempt sequence, for support triage.
 const DeliveryHeader = "X-ZoikoNex-Delivery-Id"
 
-// DefaultSignatureTolerance bounds replay of a captured request.
+// DefaultSignatureTolerance is the §9.2 consumer replay-tolerance window.
 const DefaultSignatureTolerance = 5 * time.Minute
 
-// defaultMaxAttempts and the backoff schedule below. Six attempts over roughly
-// half an hour: long enough to ride out a receiver restart, short enough that a
-// genuinely dead endpoint dead-letters the same day rather than retrying for a
-// week. None of the three architecture documents specified these numbers, so
-// they are set here and are configurable per delivery.
-const defaultMaxAttempts = 6
-
-// backoffSchedule is the delay before attempt N+1 (index = attempts already made).
-// Fixed table rather than a computed curve so the behaviour is obvious in review
-// and identical across restarts.
-var backoffSchedule = []time.Duration{
-	30 * time.Second,
-	2 * time.Minute,
-	5 * time.Minute,
-	15 * time.Minute,
-	30 * time.Minute,
-}
+// The retry schedule lives in policy.go. It was previously a fixed table of six
+// attempts over half an hour, invented here because no document specified one.
+// ED-2026-08 §8.1 replaced that with a 24-hour full-jitter algorithm, and AC-04
+// records why a fixed table and a jitter formula cannot both be normative.
 
 // Subscription is a tenant's registered listener.
 type Subscription struct {
@@ -104,6 +101,25 @@ type Subscription struct {
 	SecretHash       string     `json:"-"`
 	SecretCiphertext string     `json:"-"`
 	SecretRotatedAt  *time.Time `json:"secret_rotated_at,omitempty"`
+	// SigningKeyID is sent alongside the signature so a consumer knows which key
+	// produced it (§9.2 versioned transport headers).
+	SigningKeyID string `json:"signing_key_id"`
+	// Previous secret, retained for the §9.2 overlapping rotation window so a
+	// tenant can migrate without verification downtime.
+	PrevSecretHash       string     `json:"-"`
+	PrevSecretCiphertext string     `json:"-"`
+	PrevSigningKeyID     string     `json:"prev_signing_key_id,omitempty"`
+	PrevSecretExpiresAt  *time.Time `json:"prev_secret_expires_at,omitempty"`
+
+	// EndpointVersion increments on any material endpoint change, so a
+	// DeliveryAttempt records which configuration it was made against (§7.2).
+	EndpointVersion int `json:"endpoint_version"`
+	// Consecutive410 drives the §8.3 three-strike endpoint retirement.
+	Consecutive410 int `json:"consecutive_410"`
+	// ReplayRetentionDays is the §8.4 window, defaulting to 30 but overridable
+	// downward by retention class, tenant policy or jurisdiction.
+	ReplayRetentionDays int    `json:"replay_retention_days"`
+	SuspendedReason     string `json:"suspended_reason,omitempty"`
 	Status              string     `json:"status"`
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
@@ -115,7 +131,12 @@ type Subscription struct {
 	Version             int        `json:"version"`
 }
 
-// Delivery is one (event, subscription) pair and its attempt history.
+// Delivery is one (event, subscription) pair and its recovery state.
+//
+// Note what it does NOT contain: transport signature, transport timestamp, HTTP
+// response detail per attempt, latency, breaker state. ED-2026-08 §7.1 requires
+// those to live on DeliveryAttempt, not on the event or the delivery — that
+// separation is what structurally prevents the envelope fork DEF-02 describes.
 type Delivery struct {
 	DeliveryID          string     `json:"delivery_id"`
 	SubscriptionID      string     `json:"subscription_id"`
@@ -123,18 +144,64 @@ type Delivery struct {
 	DataResidencyRegion string     `json:"data_residency_region"`
 	EventID             string     `json:"event_id"`
 	EventType           string     `json:"event_type"`
-	PayloadJSON         string     `json:"payload_json"`
-	Status              string     `json:"status"`
-	Attempts            int        `json:"attempts"`
-	MaxAttempts         int        `json:"max_attempts"`
-	NextAttemptAt       time.Time  `json:"next_attempt_at"`
-	LastAttemptAt       *time.Time `json:"last_attempt_at,omitempty"`
-	ResponseStatus      int        `json:"response_status,omitempty"`
-	ResponseSummary     string     `json:"response_summary,omitempty"`
-	DLQID               string     `json:"dlq_id,omitempty"`
+	// PayloadJSON is the canonical event body, opaque to this layer. The
+	// delivery subsystem never parses or reshapes it — whatever the locked v3.0
+	// envelope defines is what is transmitted, byte for byte, on every attempt.
+	PayloadJSON     string     `json:"payload_json"`
+	Status          string     `json:"status"`
+	Attempts        int        `json:"attempts"`
+	MaxAttempts     int        `json:"max_attempts"`
+	EndpointVersion int        `json:"endpoint_version"`
+	NextAttemptAt   time.Time  `json:"next_attempt_at"`
+	LastAttemptAt   *time.Time `json:"last_attempt_at,omitempty"`
+	ResponseStatus  int        `json:"response_status,omitempty"`
+	ResponseSummary string     `json:"response_summary,omitempty"`
+
+	// §8.1 recovery entitlement. The 24-hour window is a deadline, not an
+	// attempt budget: an attempt ceiling may curb scheduler churn but must never
+	// shorten the entitlement.
+	FirstFailedAt    *time.Time `json:"first_failed_at,omitempty"`
+	DeadlineAt       *time.Time `json:"deadline_at,omitempty"`
+	FinalAttemptMade bool       `json:"final_attempt_made"`
+
+	// §7.2 / §8.3
+	OutcomeClass   string `json:"outcome_class,omitempty"`
+	ParkedReason   string `json:"parked_reason,omitempty"`
+	Consecutive410 int    `json:"consecutive_410"`
+
+	// §8.4 retention and erasure
+	PayloadErased      bool       `json:"payload_erased"`
+	PayloadErasedAt    *time.Time `json:"payload_erased_at,omitempty"`
+	RetentionExpiresAt *time.Time `json:"retention_expires_at,omitempty"`
+
+	DLQID         string    `json:"dlq_id,omitempty"`
+	CorrelationID string    `json:"correlation_id,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// DeliveryAttempt is the ED-2026-08 §7.2 minimum record: one row per attempt.
+type DeliveryAttempt struct {
+	AttemptID           string     `json:"attempt_id"`
+	DeliveryID          string     `json:"delivery_id"`
+	EventID             string     `json:"event_id"`
+	TenantID            string     `json:"tenant_id"`
+	SubscriptionID      string     `json:"subscription_id"`
+	EndpointVersion     int        `json:"endpoint_version"`
+	AttemptNo           int        `json:"attempt_no"`
+	ScheduledAt         time.Time  `json:"scheduled_at"`
+	StartedAt           *time.Time `json:"started_at,omitempty"`
+	CompletedAt         *time.Time `json:"completed_at,omitempty"`
+	OutcomeClass        string     `json:"outcome_class"`
+	HTTPStatus          int        `json:"http_status,omitempty"`
+	LatencyMs           int        `json:"latency_ms,omitempty"`
+	NetworkErrorClass   string     `json:"network_error_class,omitempty"`
+	BreakerState        string     `json:"breaker_state,omitempty"`
+	ResponseFingerprint string     `json:"response_fingerprint,omitempty"`
+	SigningKeyID        string     `json:"signing_key_id,omitempty"`
+	EvidenceRef         string     `json:"evidence_ref,omitempty"`
 	CorrelationID       string     `json:"correlation_id,omitempty"`
 	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 // ValidateCallbackURL enforces the transport rules for a listener endpoint.
@@ -287,8 +354,18 @@ func (s *Subscription) WantsEvent(eventType string) bool {
 }
 
 // NewDelivery builds a pending delivery for an event, due immediately.
-func NewDelivery(subscriptionID, tenantID, region, eventID, eventType, payloadJSON, correlationID string) *Delivery {
+//
+// retentionDays comes from the subscription (§8.4). endpointVersion pins which
+// endpoint configuration this delivery belongs to (§7.2).
+func NewDelivery(subscriptionID, tenantID, region, eventID, eventType, payloadJSON, correlationID string, endpointVersion, retentionDays int) *Delivery {
 	now := time.Now().UTC()
+	if retentionDays <= 0 {
+		retentionDays = DefaultReplayRetentionDays
+	}
+	if endpointVersion <= 0 {
+		endpointVersion = 1
+	}
+	retentionExpiry := now.AddDate(0, 0, retentionDays)
 	return &Delivery{
 		SubscriptionID:      subscriptionID,
 		TenantID:            tenantID,
@@ -298,75 +375,140 @@ func NewDelivery(subscriptionID, tenantID, region, eventID, eventType, payloadJS
 		PayloadJSON:         payloadJSON,
 		Status:              DeliveryPending,
 		Attempts:            0,
-		MaxAttempts:         defaultMaxAttempts,
-		NextAttemptAt:       now,
-		CorrelationID:       correlationID,
-		CreatedAt:           now,
-		UpdatedAt:           now,
+		// Churn guard only. §8.1 forbids it shortening the 24-hour entitlement.
+		MaxAttempts:        AttemptCeiling,
+		EndpointVersion:    endpointVersion,
+		NextAttemptAt:      now,
+		RetentionExpiresAt: &retentionExpiry,
+		CorrelationID:      correlationID,
+		CreatedAt:          now,
+		UpdatedAt:          now,
 	}
 }
 
-// RecordSuccess marks a delivery delivered.
-func (d *Delivery) RecordSuccess(status int, summary string) {
-	now := time.Now().UTC()
-	d.Attempts++
-	d.Status = DeliveryDelivered
-	d.ResponseStatus = status
-	d.ResponseSummary = summary
-	d.LastAttemptAt = &now
-	d.UpdatedAt = now
-}
-
-// RecordFailure marks an attempt failed and schedules the next one, or
-// dead-letters the delivery when the budget is exhausted.
+// ApplyOutcome folds an attempt's classification into the delivery and schedules
+// what happens next, per ED-2026-08 §8.1 and §8.3.
 //
-// Returns true when the delivery has been dead-lettered, which is the signal to
-// hand it to the DLQ for human replay.
-func (d *Delivery) RecordFailure(status int, summary string) (deadLettered bool) {
-	now := time.Now().UTC()
+// The rules it implements, in the order they bind:
+//
+//  1. Success is terminal for the delivery instance.
+//  2. The first failure starts the clock: deadline = first_failed_at + 24h.
+//  3. A CONTRACT or SECURITY-park outcome stops automatic retries immediately —
+//     retrying a 422 or a blocked destination repeats the same answer.
+//  4. Three consecutive 410s suspend the endpoint.
+//  5. Otherwise retry with full jitter, honouring Retry-After when the taxonomy
+//     permits, always capped by the deadline.
+//  6. If the next delay would cross the deadline, schedule exactly one final
+//     attempt AT the deadline rather than giving up early.
+//  7. The attempt ceiling parks until the deadline; it never dead-letters early.
+//
+// Returns terminal=true when the delivery has reached a state that should be
+// handed to the DLQ for human recovery.
+func (d *Delivery) ApplyOutcome(c Classification, status int, summary string, now time.Time, retryAfter time.Duration) (terminal bool) {
+	now = now.UTC()
 	d.Attempts++
 	d.ResponseStatus = status
 	d.ResponseSummary = summary
+	d.OutcomeClass = c.OutcomeClass
 	d.LastAttemptAt = &now
 	d.UpdatedAt = now
 
-	if d.Attempts >= d.MaxAttempts {
-		d.Status = DeliveryDeadLettered
+	if status == 410 {
+		d.Consecutive410++
+	} else if status != 0 {
+		d.Consecutive410 = 0
+	}
+
+	if c.Action == ActionSucceeded {
+		d.Status = DeliveryDelivered
+		return false
+	}
+
+	// Start the recovery entitlement on the first failure.
+	if d.FirstFailedAt == nil {
+		first := now
+		d.FirstFailedAt = &first
+		deadline := Deadline(first)
+		d.DeadlineAt = &deadline
+	}
+	deadline := now
+	if d.DeadlineAt != nil {
+		deadline = *d.DeadlineAt
+	}
+
+	switch c.Action {
+	case ActionSuspendEndpoint:
+		d.Status = DeliverySuspended
+		d.ParkedReason = c.Note
+		return true
+	case ActionPark:
+		d.Status = DeliveryParked
+		d.ParkedReason = c.Note
 		return true
 	}
+
+	// Past the deadline: one final attempt is owed, then dead-letter.
+	if !now.Before(deadline) {
+		if d.FinalAttemptMade {
+			d.Status = DeliveryDeadLettered
+			d.ParkedReason = "24-hour recovery window exhausted"
+			return true
+		}
+		d.FinalAttemptMade = true
+		d.Status = DeliveryFailed
+		d.NextAttemptAt = now
+		return false
+	}
+
+	delay := NextDelay(d.Attempts)
+	if c.Action == ActionRetrySparse {
+		delay = SparseDelay()
+	}
+	// Retry-After only where the taxonomy allows it, and never beyond the
+	// deadline (§8.3).
+	if c.HonorRetryAfter && retryAfter > 0 {
+		delay = retryAfter
+	}
+
+	// Churn guard: stop scheduling intermediate attempts but keep the
+	// entitlement — wait for the deadline and take the final attempt there.
+	if d.Attempts >= d.MaxAttempts {
+		d.Status = DeliveryFailed
+		d.NextAttemptAt = deadline
+		return false
+	}
+
+	next := now.Add(delay)
+	if !next.Before(deadline) {
+		// Would overshoot: land exactly on the deadline instead of abandoning.
+		d.Status = DeliveryFailed
+		d.NextAttemptAt = deadline
+		return false
+	}
+
 	d.Status = DeliveryFailed
-	d.NextAttemptAt = now.Add(BackoffFor(d.Attempts))
+	d.NextAttemptAt = next
 	return false
 }
 
-// BackoffFor returns the delay before the next attempt given the number already
-// made. Past the end of the schedule it holds at the final interval rather than
-// growing without bound.
-func BackoffFor(attemptsMade int) time.Duration {
-	if attemptsMade <= 0 {
-		return backoffSchedule[0]
-	}
-	if attemptsMade-1 < len(backoffSchedule) {
-		return backoffSchedule[attemptsMade-1]
-	}
-	return backoffSchedule[len(backoffSchedule)-1]
+// Defer re-queues a delivery without consuming an attempt or touching the
+// recovery deadline. Used when the circuit breaker is OPEN, a bulkhead is full,
+// or the subscription is paused — §8.2: "Breaker state never deletes events."
+func (d *Delivery) Defer(until time.Time, reason string) {
+	d.Status = DeliveryPending
+	d.NextAttemptAt = until.UTC()
+	d.ResponseSummary = reason
+	d.UpdatedAt = time.Now().UTC()
 }
 
-// IsRetryableStatus reports whether a receiver's HTTP status is worth retrying.
-//
-// 4xx means the receiver understood us and objected — retrying an identical
-// request will fail identically, so it burns our budget for nothing. The
-// exceptions are 408 (they asked us to try again), 425 (too early) and 429
-// (rate limited), which are all explicitly temporal.
-func IsRetryableStatus(status int) bool {
-	switch {
-	case status >= 200 && status < 300:
-		return false
-	case status == 408 || status == 425 || status == 429:
-		return true
-	case status >= 400 && status < 500:
-		return false
-	default:
-		return true
+// CanReplay reports whether a manual replay may transmit the retained canonical
+// body (§8.4). A replay of erased content must be refused, not fabricated.
+func (d *Delivery) CanReplay(now time.Time) error {
+	if d.PayloadErased || d.PayloadJSON == "" {
+		return ErrPayloadErased
 	}
+	if d.RetentionExpiresAt != nil && now.UTC().After(*d.RetentionExpiresAt) {
+		return ErrPayloadErased
+	}
+	return nil
 }
