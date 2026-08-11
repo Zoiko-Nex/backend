@@ -1,0 +1,431 @@
+# integration-ecosystem — Operations Runbook
+
+Domain 18 · Integration & Ecosystem
+
+Covers enabling the outbound gateway and outbound webhooks, connecting a first
+provider, and the incident procedures for this service. Written to satisfy
+ED-2026-08 §16 gate 12 (runbook tested) and v2.2 §17 (runbook completed).
+
+**Audience:** Platform/SRE for sections 1–4, Integration Engineering for 5,
+Security for 7.
+
+---
+
+## 0. Current state and what this unlocks
+
+The service has been running the **connector registry** and the **DLQ** in
+production for months. Three subsystems were added and are **opt-in**: absent
+their configuration the service still boots and serves the registry and DLQ, and
+only the new routes answer `503` with the missing variable named.
+
+| Subsystem | Enabled by | Routes affected while disabled |
+|---|---|---|
+| Outbound provider calls | `VAULT_ADDR` | `POST /v1/connectors/{id}/invoke`, `GET /v1/invocations` |
+| Credential submission + activation | `VAULT_ADDR` + `VAULT_TOKEN` | `/v1/connectors/{id}/credentials`, `/v1/activations/*` |
+| Outbound webhooks | `WEBHOOK_SECRET_ENC_KEY` | `/v1/hub*`, `/v1/webhooks/*`, `/v1/events/publish` |
+
+Nothing here changes existing behaviour. The order below matters: **schema before
+configuration**, because configuring a subsystem whose tables do not exist turns a
+clean `503` into a `500`.
+
+---
+
+## 1. Database change control (ED-2026-08 §12)
+
+Four migrations are pending: `000005` … `000008`.
+
+### 1.1 Safety classification
+
+All four are **`ONLINE_SAFE`**. They are EXPAND-phase only (§12.1): new tables,
+new nullable or defaulted columns, and `CHECK` constraints that are **widened, not
+narrowed**. Code running before them continues to operate, so there is no
+deploy-ordering dependency in the risky direction.
+
+Analysis behind that classification:
+
+| Change | Lock | Duration |
+|---|---|---|
+| `CREATE TABLE` (5 new tables) | none on existing tables | instant |
+| `ADD COLUMN` nullable / with constant default | `ACCESS EXCLUSIVE`, no rewrite on PG 11+ | milliseconds |
+| `CREATE INDEX` on the new tables | tables are empty | instant |
+| `CREATE INDEX` on `connectors` | blocks writes to `connectors` | milliseconds at current row count |
+| `DROP`/`ADD CONSTRAINT … CHECK` on `connectors`, `webhook_deliveries` | `ACCESS EXCLUSIVE` + full scan to validate | milliseconds at current row count |
+
+> **If `integration.connectors` has grown large by the time you run this**, the
+> `CHECK` constraint validation scan is the only part that would become slow.
+> Add it as `NOT VALID` then `VALIDATE CONSTRAINT` in a second statement, which
+> takes only a `SHARE UPDATE EXCLUSIVE` lock. Re-check row counts before
+> assuming the timings above still hold.
+
+### 1.2 Sequence
+
+Per §12.2. Do not skip step 7 — a migration runner exit code of 0 is not
+evidence that the schema is correct.
+
+```bash
+# 1 · Reproduce in development first
+psql "$DEV_DSN" -v ON_ERROR_STOP=1 \
+  -f migrations/000005_connector_operations_invocations.up.sql \
+  -f migrations/000006_webhook_subscriptions_deliveries.up.sql \
+  -f migrations/000007_ed_2026_08_compliance.up.sql \
+  -f migrations/000008_connector_credentials.up.sql
+
+# 2 · Confirm the service starts and its existing tests pass against it
+go build ./... && go test ./...
+
+# 3 · Apply to STAGING through the controlled deployment identity
+psql "$STAGING_DSN" -v ON_ERROR_STOP=1 -f migrations/000005_....up.sql   # etc.
+
+# 4 · Regression: API, domain, tenant isolation, and the exact GoLite path
+bash scripts/smoke_test.sh
+```
+
+**5 · Exercise recovery.** §12.2(5) is explicit that a destructive
+down-migration is **not** a rollback strategy — `000007.down.sql` and
+`000008.down.sql` discard DeliveryAttempt history and the credential audit
+trail, both of which are evidence. Rehearse **forward-fix** on staging: leave the
+schema in place, redeploy the previous application image, and confirm it still
+serves the registry and DLQ. It will, because every change is additive.
+
+**6 · Apply to production** through the controlled deployment identity, before
+enabling any dependent configuration.
+
+**7 · Verify the actual schema state**, not the runner's exit status:
+
+```sql
+-- Expect 5 rows
+SELECT table_name FROM information_schema.tables
+WHERE table_schema = 'integration'
+  AND table_name IN ('connector_operations','connector_invocations',
+                     'webhook_subscriptions','webhook_deliveries',
+                     'webhook_delivery_attempts');
+
+-- Expect 5 rows: the two credential/activation tables and their key columns
+SELECT table_name, column_name FROM information_schema.columns
+WHERE table_schema='integration'
+  AND (table_name,column_name) IN
+      (('connector_credentials','vault_path'),
+       ('connector_credentials','fingerprint'),
+       ('connector_activations','maker_identity'),
+       ('connector_activations','checker_identity'),
+       ('connectors','tenancy_mode'));
+
+-- The §10 hard rule must be present as a DB constraint, not only in code
+SELECT conname FROM pg_constraint WHERE conname = 'chk_maker_is_not_checker';
+```
+
+**8 · Deploy the application release**, run smoke tests, monitor.
+
+**9 · No backfill or contract phase applies.** Every column is additive and
+optional; nothing needs migrating and nothing is being removed yet.
+
+**10 · Record** migration id and checksum, release id, executor identity,
+start/end, verification output, and the evidence reference.
+
+---
+
+## 2. Provision the secrets
+
+### 2.1 Webhook signing-secret sealing key
+
+```bash
+openssl rand -hex 32
+```
+
+Set as `WEBHOOK_SECRET_ENC_KEY`. In production this should be delivered from
+KMS/HSM, not pasted into a file.
+
+Why it must be recoverable rather than hashed: webhook signatures are HMAC, which
+is symmetric, so the dispatcher has to reproduce the secret to sign with it. A
+one-way hash would make signing impossible. The key lives outside the database so
+a stolen dump alone cannot forge a signature.
+
+Leave `WEBHOOK_SECRET_KEY_ID=k1` and bump it only when the key is actually
+rotated — sealed values carry the id, so old values remain openable.
+
+### 2.2 Vault
+
+The service needs read **and** write on the credential mount. Write is required
+because ED-2026-08 §4.4 mandates that credentials arrive through an audited API
+and forbids storing them anywhere else — there is deliberately no Postgres
+fallback.
+
+```hcl
+# Least privilege: the service manages only its own derived paths.
+path "zoikonex/data/tenants/*" {
+  capabilities = ["create", "update", "read"]
+}
+path "zoikonex/metadata/tenants/*" {
+  capabilities = ["read", "delete"]   # delete = revocation removes all versions
+}
+```
+
+Use AppRole in production, not a root token. Set `VAULT_ADDR`, `VAULT_TOKEN`, and
+leave `VAULT_MOUNT=zoikonex` unless the mount differs.
+
+### 2.3 Egress policy
+
+`EGRESS_BLOCKED_CIDRS` must list your internal service and DNS ranges. Loopback,
+private, link-local, CGNAT, multicast, reserved and cloud-metadata ranges
+(including `169.254.169.254`) are blocked in code and cannot be re-enabled.
+
+§9.1 requires the network egress firewall to deny the same destinations
+independently — application validation must not be the only barrier. Confirm with
+Platform/SRE that the firewall rule exists before enabling webhooks.
+
+Never set `EGRESS_ALLOW_PRIVATE_ADDRESSES=true` outside tests.
+
+### 2.4 Confirm on startup
+
+```
+grep -E "sealer ready|resolver ready|onboarding ready|DISABLED" <service logs>
+```
+
+Three "ready" lines mean all subsystems are on. A `DISABLED` warning names the
+variable that is missing.
+
+---
+
+## 3. Grant the scopes — to different people
+
+§10's hard rule is that the identity which creates or materially changes a
+production connection cannot be its checker. That is enforced in three places
+(the usecase, the aggregate, and a DB `CHECK`), but it only produces the intended
+*control* if the scopes are held by different humans.
+
+| Scope | Held by | Purpose |
+|---|---|---|
+| `integration:connector:write` | Integration Engineer | register connections and operations, open activation requests (maker) |
+| `integration:credential:write` | Integration Engineer | submit and revoke credentials |
+| `integration:connector:certify` | Integration Engineer / QA | walk the sandbox certification gate |
+| `integration:connector:qualify` | CI service account | record the automated qualification result |
+| `integration:connector:approve` | QA/SRE, Product, and the conditional domain owners | stage 3–5 approvals |
+| `integration:connector:activate` | Production Release Authority | stage 6, the checker |
+| `integration:connector:invoke` | ZoikoNex domain service accounts | call a provider through a connector |
+| `integration:events:publish` | ZoikoNex domain service accounts | fan an event out to tenant webhooks |
+
+> **Do not grant `approve` and `activate` to the same person.** The code will
+> refuse them at the final step, and it will look like a bug rather than the
+> control working.
+
+`role_platform_admin` satisfies every scope, so it must not be the identity that
+performs day-to-day onboarding.
+
+---
+
+## 4. Smoke verification
+
+```bash
+BASE=https://integration.api.zoikonex.com
+TOKEN=<tenant admin JWT>
+
+# Registry still works (must be unaffected by everything above)
+curl -s "$BASE/v1/connectors" -H "Authorization: Bearer $TOKEN" | head -c 200
+
+# Subsystem availability. Before configuration these return 503 with a message
+# naming the missing variable; after it, 200/404 as appropriate.
+curl -s -o /dev/null -w '%{http_code}\n' "$BASE/v1/hub"          -H "Authorization: Bearer $TOKEN"
+curl -s -o /dev/null -w '%{http_code}\n' "$BASE/v1/invocations"  -H "Authorization: Bearer $TOKEN"
+```
+
+Webhook round trip, end to end:
+
+```bash
+# 1 · Register an endpoint. The signing secret is returned ONCE.
+curl -s -X POST "$BASE/v1/hub" -H "Authorization: Bearer $TOKEN" \
+  -d '{"callback_url":"https://your-test-endpoint.example.com/hooks"}'
+
+# 2 · Publish a test event (needs integration:events:publish).
+#     The body IS the canonical envelope and is forwarded byte for byte.
+curl -s -X POST "$BASE/v1/events/publish" -H "Authorization: Bearer $SVC_TOKEN" \
+  -d '{"event_id":"evt_smoke_1","event_type":"integration.smoke.v1","tenant_id":"'"$TENANT"'","payload":{}}'
+
+# 3 · Confirm delivery and inspect the attempt record.
+curl -s "$BASE/v1/webhooks/deliveries?limit=5" -H "Authorization: Bearer $TOKEN"
+curl -s "$BASE/v1/webhooks/deliveries/$DELIVERY_ID/attempts" -H "Authorization: Bearer $TOKEN"
+```
+
+Expect `outcome_class=SUCCESS`, `breaker_state=CLOSED`, a populated `latency_ms`,
+and a `response_fingerprint` — never a response body.
+
+**Adversarial checks (§9.1, gate 9).** Each must be refused:
+
+```bash
+for url in \
+  "http://tenant.example.com/hooks" \
+  "https://user:pw@tenant.example.com/hooks" \
+  "https://169.254.169.254/latest/meta-data/" \
+  "https://127.0.0.1/hooks" \
+  "https://2130706433/hooks" \
+  "https://[::ffff:169.254.169.254]/hooks"
+do
+  printf '%s → ' "$url"
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST "$BASE/v1/hub" \
+    -H "Authorization: Bearer $TOKEN" -d "{\"callback_url\":\"$url\"}"
+done
+```
+
+All should be `400`. A `201` for any of them is a **Critical** finding — stop and
+escalate to Security before proceeding.
+
+**Maker–checker negative test (gate 10).** With one identity holding both
+`approve` and `activate`, attempt to approve and then activate your own request.
+The activate call must return `409 MAKER_CANNOT_CHECK`. Record the output; gate 10
+requires this evidence.
+
+---
+
+## 5. Connect a provider (worked example: Stripe)
+
+Via the UI at **`/admin/integration` → Provider connections**, or the API below.
+Four steps, in this order — each is a gate, not a formality.
+
+```bash
+# 1 · Register the connection and declare the §4.1 topology.
+#     Payments default to TENANT_MANAGED: the tenant is merchant of record and
+#     funds settle to their account. Zoiko-managed card acquiring would make Zoiko
+#     a payment facilitator and needs written Legal/Compliance classification.
+curl -s -X POST "$BASE/v1/connectors" -H "Authorization: Bearer $TOKEN" -d '{
+  "connector_name":"Stripe — card acquiring",
+  "provider_name":"stripe",
+  "connector_type":"PAYMENT_GATEWAY",
+  "auth_type":"API_KEY",
+  "base_url":"https://api.stripe.com",
+  "timeout_ms":8000,
+  "rate_limit_per_minute":100,
+  "tenancy_mode":"TENANT_MANAGED",
+  "contracting_entity":"GoLite Mobile Inc",
+  "credential_scope":"TENANT",
+  "funds_flow_mode":"direct-to-tenant",
+  "merchant_or_payee_role":"TENANT",
+  "regulated_role":"none — tenant is merchant of record",
+  "data_processing_role":"PROCESSOR",
+  "revenue_presentation":"N-A",
+  "arrangement_version":"ARR-2026-014"
+}'
+# → {"connector_id":"..."}   status DRAFT
+
+# 2 · Submit the credential. Goes straight to Vault; the response contains a
+#     fingerprint and a last-four hint, never the key.
+curl -s -X POST "$BASE/v1/connectors/$CID/credentials" -H "Authorization: Bearer $TOKEN" -d '{
+  "environment":"PRODUCTION",
+  "credential_type":"API_KEY",
+  "value":"sk_live_REDACTED"
+}'
+
+# 3 · Register the operations Stripe may perform, then certify.
+#     is_retryable MUST be false for a charge: retrying after an ambiguous
+#     timeout would charge the customer twice.
+curl -s -X POST "$BASE/v1/connectors/$CID/operations" -H "Authorization: Bearer $TOKEN" -d '{
+  "operation_name":"charge_card",
+  "http_method":"POST",
+  "path_template":"/v1/payment_intents",
+  "is_retryable":false,
+  "description":"Create and confirm a payment intent"
+}'
+curl -s -X POST "$BASE/v1/operations/$OID/certify" -H "Authorization: Bearer $TOKEN" \
+  -d '{"status":"SANDBOX_PASSED"}'
+curl -s -X POST "$BASE/v1/operations/$OID/certify" -H "Authorization: Bearer $TOKEN" \
+  -d '{"status":"CERTIFIED"}'
+
+# 4 · Maker–checker. Three DIFFERENT identities.
+curl -s -X POST "$BASE/v1/connectors/$CID/activation-requests" \
+  -H "Authorization: Bearer $MAKER_TOKEN" -d '{"environment":"PRODUCTION"}'
+# → returns required_approvals, computed from the topology. For a payment
+#   connector: OPERATIONAL, BUSINESS, SECURITY, COMPLIANCE, LEGAL, FINANCE.
+
+curl -s -X POST "$BASE/v1/activations/$AID/qualification" \
+  -H "Authorization: Bearer $CI_TOKEN" -d '{"suite":"connector-qual-v1","digest":"...","passed":true}'
+
+# one call per required role, each by that role's owner
+curl -s -X POST "$BASE/v1/activations/$AID/approvals" \
+  -H "Authorization: Bearer $APPROVER_TOKEN" -d '{"role":"SECURITY","decision":"APPROVED"}'
+
+curl -s -X POST "$BASE/v1/activations/$AID/activate" \
+  -H "Authorization: Bearer $CHECKER_TOKEN"
+# → connector becomes ACTIVE
+```
+
+Then a ZoikoNex domain calls the provider without ever seeing a Stripe URL or key:
+
+```bash
+curl -s -X POST "$BASE/v1/connectors/$CID/invoke" \
+  -H "Authorization: Bearer $SVC_TOKEN" -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"operation":"charge_card","payload":{"amount":4999,"currency":"usd"}}'
+```
+
+> **Known limitation.** The `payload` is still provider-shaped, so a caller today
+> writes Stripe's field names. The §6/D-4 canonical provider contract that would
+> make this provider-agnostic is not built, so **changing gateway later will break
+> callers**. Track before promising portability to a tenant.
+
+---
+
+## 6. Monitoring
+
+| Signal | Where | Act when |
+|---|---|---|
+| Backlog age | oldest `PENDING`/`FAILED` `next_attempt_at` | rising steadily — a tenant endpoint or the dispatcher is stuck |
+| Park/DLQ rate | `webhook_deliveries` by `status`, split by `outcome_class` | `CONTRACT` climbing means tenants are rejecting our payload shape |
+| Breaker state | `webhook_delivery_attempts.breaker_state` | sustained `OPEN` per endpoint |
+| `SECURITY` outcomes | `outcome_class='SECURITY'` | **any** — an egress refusal or TLS failure needs a human |
+| Invocation failures | `connector_invocations` by `outcome` | `RATE_LIMITED` means our own limiter is throttling; `TIMEOUT` means the provider |
+| Credential expiry | `connector_credentials.expires_at` where `status='ACTIVE'` | within 14 days |
+| Uncertified invocation attempts | `403 NOT_CERTIFIED` in logs | someone is trying to use an ungated operation |
+
+SLI definitions are in ED-2026-08 §7.3. **Numeric SLO targets are not set here** —
+they come from the v3.0 NFR register, and §7.3 forbids publishing a contractual
+webhook SLA from the directive alone.
+
+---
+
+## 7. Incidents
+
+### 7.1 Suspected credential exposure (§13.3 — presume compromise)
+
+```bash
+curl -s -X DELETE "$BASE/v1/credentials/$CREDENTIAL_ID?compromised=true" \
+  -H "Authorization: Bearer $TOKEN" -d '{"note":"found in a CI log"}'
+```
+
+This removes all Vault versions and records `COMPROMISED`, which is a distinct
+state from an orderly revoke so the incident is tracked rather than implicit.
+Then work the §13.3 list: rotate at the provider, rotate every environment where
+reuse is suspected, search repositories / CI variables / config history / tickets
+/ logs / developer machines for copies, review the provider's own audit log for
+anomalous use during the exposure window, and close through the standing
+security-incident process with evidence linked.
+
+### 7.2 A tenant reports missing webhooks
+
+1. `GET /v1/hub` — is the subscription `PAUSED`? Check `last_failure_reason`.
+2. `GET /v1/webhooks/deliveries?subscription_id=…` — were deliveries queued?
+3. `GET /v1/webhooks/deliveries/{id}/attempts` — what did their endpoint return?
+   `outcome_class` names whose problem it is: `CONTRACT` and `CONFIGURATION` are
+   theirs, `TRANSIENT` and `SECURITY` are ours to investigate.
+4. Three consecutive `410`s suspend an endpoint by design — it needs tenant
+   reconfirmation, then `PATCH /v1/hub/{id}` with `{"status":"ACTIVE"}`, which
+   also releases the held backlog.
+5. Past 24 hours a delivery is `DEAD_LETTERED`; recover it with
+   `POST /v1/dlq/{id}/reprocess`.
+6. Past the retention window the payload is erased and replay is refused with
+   `PAYLOAD_UNAVAILABLE_ERASURE`. This is correct — the platform must not
+   fabricate an empty business event. Explain rather than work around it.
+
+### 7.3 Sealing-key problems
+
+`failed to open webhook signing secret` in the logs means
+`WEBHOOK_SECRET_ENC_KEY` has changed or been lost. Deliveries fail as `SECURITY`
+and are **not** discarded — they hold their 24-hour recovery window. Restore the
+correct key and they drain. If the key is genuinely lost, existing subscription
+secrets are unrecoverable: tenants must rotate via
+`POST /v1/hub/{id}/rotate-secret`, and the 24-hour overlap window means they can
+migrate without dropping deliveries.
+
+### 7.4 Rollback
+
+Forward-fix is the default. Every migration is additive, so the previous
+application image runs unchanged against the new schema — redeploy it and the new
+routes simply return `503`. Do **not** run the down migrations to "roll back":
+they discard DeliveryAttempt history and the credential audit trail, which §14
+requires as evidence.
