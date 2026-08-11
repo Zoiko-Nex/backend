@@ -1,0 +1,201 @@
+# ════════════════════════════════════════════════════════════════════════════
+#  Release schema-compatibility declaration
+#  ED-2026-08 §12.3 · GoLite production gate #4
+# ════════════════════════════════════════════════════════════════════════════
+#
+#  §12.3: "Every release that has schema dependencies must publish a
+#  machine-readable compatibility declaration (for example: required migration
+#  set or accepted schema range). The deployment pipeline refuses activation when
+#  production schema state is outside the declared compatibility."
+#
+#  This is that declaration. The deploy pipeline reads it, applies any pending
+#  migrations, then VERIFIES the actual schema state per service and refuses to
+#  activate the release if any service is short of what its code requires.
+#
+#  Verification is deliberately separate from application because §12.2 step 7 is
+#  explicit: a migration runner exiting 0 is not evidence that the schema is
+#  correct. A partially-applied or dirty migration exits non-zero on some paths
+#  and leaves state behind on others, so the outcome is checked directly.
+#
+#  ── Fields ─────────────────────────────────────────────────────────────────
+#
+#    dir              service directory under services/
+#    table            golang-migrate version table (x-migrations-table)
+#    dsn_var          variable in deployments/.env.production holding the DSN
+#    requires_schema  the release is REFUSED unless production is at least this
+#                     version. Set it to the lowest version the code can serve
+#                     correctly — not simply the newest migration.
+#    ships_schema     highest migration file present in the repo for this
+#                     service. CI validates this matches reality, so adding a
+#                     migration without updating this file fails the build.
+#
+#  ── Keeping it honest ──────────────────────────────────────────────────────
+#
+#  `ships_schema` is machine-checked against the migration files by
+#  scripts/ci/check-release-compatibility.sh, which runs in Architecture
+#  Enforcement. That is what stops this file quietly going stale.
+#
+#  `requires_schema` cannot be machine-derived — only the author of a change
+#  knows whether the new code still works against the previous schema. Under
+#  expand–migrate–contract (§12.1) the EXPAND release usually tolerates the older
+#  schema, so requires_schema may lag ships_schema by design. Raise it in the
+#  release where the code genuinely starts depending on the new shape.
+#
+#  ── Break-glass ────────────────────────────────────────────────────────────
+#
+#  Set repository variable BREAK_GLASS_SKIP_SCHEMA_GATE=true to deploy despite a
+#  failed check. It is logged as a warning on the run and must be justified
+#  through the standing break-glass process. It skips the GATE only — it does not
+#  and cannot undo a migration that has already been applied, so it is not a
+#  route around data-loss or security controls (§12.3).
+
+version: 1
+
+services:
+  # ── Domain 1 ──────────────────────────────────────────────────────────────
+  identity:
+    dir: identity-tenancy
+    table: identity_schema_migrations
+    dsn_var: IDENTITY_MIGRATE_DSN
+    requires_schema: 15
+    ships_schema: 15
+
+  # ── Domain 2 ──────────────────────────────────────────────────────────────
+  customer-account:
+    dir: customer-account
+    table: customer_schema_migrations
+    dsn_var: CUSTOMER_MIGRATE_DSN
+    requires_schema: 4
+    ships_schema: 4
+
+  # ── Domain 3 ──────────────────────────────────────────────────────────────
+  catalogue:
+    dir: product-catalogue-commercial
+    table: catalogue_schema_migrations
+    dsn_var: CATALOGUE_MIGRATE_DSN
+    requires_schema: 2
+    ships_schema: 2
+
+  # ── Domain 4 ──────────────────────────────────────────────────────────────
+  ordering:
+    dir: order-management-provisioning
+    table: ordering_schema_migrations
+    dsn_var: ORDERING_MIGRATE_DSN
+    requires_schema: 3
+    ships_schema: 3
+
+  # ── Domain 5 ──────────────────────────────────────────────────────────────
+  kyc:
+    dir: custmr-lfc-kyc
+    table: kyc_schema_migrations
+    dsn_var: KYC_MIGRATE_DSN
+    requires_schema: 2
+    ships_schema: 2
+
+  # ── Domain 6 ──────────────────────────────────────────────────────────────
+  usage:
+    dir: usage-ingestion-mediation
+    table: usage_schema_migrations
+    dsn_var: USAGE_MIGRATE_DSN
+    requires_schema: 4
+    ships_schema: 4
+
+  # ── Domain 7 ──────────────────────────────────────────────────────────────
+  rating:
+    dir: rating-charging
+    table: rating_schema_migrations
+    dsn_var: RATING_MIGRATE_DSN
+    requires_schema: 2
+    ships_schema: 2
+
+  # ── Domain 8 ──────────────────────────────────────────────────────────────
+  billing:
+    dir: billing-invoice
+    table: billing_schema_migrations
+    dsn_var: BILLING_MIGRATE_DSN
+    requires_schema: 3
+    ships_schema: 3
+
+  # ── Domain 9 ──────────────────────────────────────────────────────────────
+  payments:
+    dir: payments
+    table: payments_schema_migrations
+    dsn_var: PAYMENTS_MIGRATE_DSN
+    requires_schema: 3
+    ships_schema: 3
+
+  # ── Domain 10 ─────────────────────────────────────────────────────────────
+  tax:
+    dir: tax-jurisdiction
+    table: tax_schema_migrations
+    dsn_var: TAX_MIGRATE_DSN
+    requires_schema: 2
+    ships_schema: 2
+
+  # ── Domain 11 ─────────────────────────────────────────────────────────────
+  partner-settlement:
+    dir: partner-settlement
+    table: settlement_schema_migrations
+    dsn_var: SETTLEMENT_MIGRATE_DSN
+    requires_schema: 3
+    ships_schema: 3
+
+  # ── Domain 12 ─────────────────────────────────────────────────────────────
+  finance:
+    dir: finance-fabric-ledger
+    table: finance_schema_migrations
+    dsn_var: FINANCE_MIGRATE_DSN
+    requires_schema: 2
+    ships_schema: 2
+
+  # ── Domain 13 ─────────────────────────────────────────────────────────────
+  evidence:
+    dir: evidence-ledger
+    table: evidence_schema_migrations
+    dsn_var: EVIDENCE_MIGRATE_DSN
+    requires_schema: 2
+    ships_schema: 2
+
+  # ── Domain 14 ─────────────────────────────────────────────────────────────
+  assurance:
+    dir: revenue-assurance
+    table: assurance_schema_migrations
+    dsn_var: ASSURANCE_MIGRATE_DSN
+    requires_schema: 1
+    ships_schema: 1
+
+  # ── Domain 15 ─────────────────────────────────────────────────────────────
+  dunning:
+    dir: dunning-collections-disputes
+    table: dunning_schema_migrations
+    dsn_var: DUNNING_MIGRATE_DSN
+    requires_schema: 2
+    ships_schema: 2
+
+  # ── Domain 16 ─────────────────────────────────────────────────────────────
+  fraud:
+    dir: fraud-risk
+    table: fraud_schema_migrations
+    dsn_var: FRAUD_MIGRATE_DSN
+    requires_schema: 1
+    ships_schema: 1
+
+  # ── Domain 17 ─────────────────────────────────────────────────────────────
+  reporting:
+    dir: reporting-regulatory
+    table: reporting_schema_migrations
+    dsn_var: REPORTING_MIGRATE_DSN
+    requires_schema: 4
+    ships_schema: 4
+
+  # ── Domain 18 ─────────────────────────────────────────────────────────────
+  integration:
+    dir: integration-ecosystem
+    table: integration_schema_migrations
+    dsn_var: INTEGRATION_MIGRATE_DSN
+    # 000005–000008 add the outbound gateway, webhook delivery, provider tenancy
+    # and credential/activation tables. The routes are registered unconditionally
+    # and will error on missing tables, so the code genuinely requires 8 — it does
+    # not merely prefer it.
+    requires_schema: 8
+    ships_schema: 8

@@ -54,11 +54,28 @@ jobs:
       - name: Check cross-domain Go imports and SQL writes
         run: bash scripts/ci/check-cross-domain-ownership.sh
 
-  # ─── Job 4: Go Build & Test ──────────────────────────────────────────────────
+  # ─── Job 4: Release Schema Compatibility (ED-2026-08 §12.3) ─────────────────
+  # Validates deployments/release-compatibility.yaml against the repo and the
+  # production compose file. This is what stops the declaration going stale: add
+  # a migration without updating ships_schema and this job fails, so the
+  # deploy-time schema gate is never comparing against a manifest that lies.
+  release-compatibility:
+    name: "ED-2026-08 §12.3 · Release Compatibility Declaration"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make scripts executable
+        run: chmod +x scripts/ci/*.sh
+
+      - name: Validate schema-compatibility declaration
+        run: bash scripts/ci/check-release-compatibility.sh
+
+  # ─── Job 5: Go Build & Test ──────────────────────────────────────────────────
   go-build:
     name: "Go Build & Unit Tests"
     runs-on: ubuntu-latest
-    needs: [money-types, tenant-filter, domain-ownership]
+    needs: [money-types, tenant-filter, domain-ownership, release-compatibility]
     steps:
       - uses: actions/checkout@v4
 

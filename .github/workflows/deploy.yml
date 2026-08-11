@@ -108,12 +108,34 @@ jobs:
         run: echo "All 18 images built and pushed for ${{ github.event.workflow_run.head_sha }}."
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Detect pending migrations between the currently-deployed SHA and this one.
-  # Migrations are NOT auto-applied (auto-migrating a Class-A financial DB on
-  # every push is unsafe). Instead we surface them and BLOCK the rollout if any
-  # are pending, so a human applies them deliberately before app code that
-  # depends on the new schema goes live. Set ALLOW_PENDING_MIGRATIONS=true in
-  # the Environment to override for a known-safe deploy.
+  # Apply pending migrations, then VERIFY the resulting schema state and refuse
+  # to activate the release if any service is short of what its code requires.
+  #
+  # ED-2026-08 §12.3: "The deployment pipeline refuses activation when production
+  # schema state is outside the declared compatibility." The declaration is
+  # deployments/release-compatibility.yaml, machine-checked in CI so it cannot go
+  # stale.
+  #
+  # Applying and verifying are separate steps on purpose. §12.2 step 7 is
+  # explicit that a migration runner exiting 0 is not evidence the schema is
+  # correct: golang-migrate marks a version `dirty` when a migration fails
+  # part-way, and a dirty version blocks all further migration while leaving the
+  # database in an undefined shape. Only a direct read of version + dirty tells
+  # you where you actually are.
+  #
+  # "Cannot determine the version" is treated as failure, not as success — an
+  # unverifiable deploy is exactly what a fail-closed gate must refuse.
+  #
+  # Break-glass: repository variable BREAK_GLASS_SKIP_SCHEMA_GATE=true proceeds
+  # despite a failed check, logging a warning. It skips the GATE only; it cannot
+  # unwind a migration that already ran, so it is not a route around data-loss or
+  # security controls.
+  #
+  # NOTE (corrected 2026-08-10): an earlier version of this comment claimed
+  # migrations were NOT auto-applied and that the rollout would be blocked. The
+  # step below has always applied them, and the ALLOW_PENDING_MIGRATIONS variable
+  # it referenced was read into the environment and never used. Anyone reviewing
+  # this file was being told the opposite of what it does.
   # ─────────────────────────────────────────────────────────────────────────
   migration-gate:
     name: Migration gate
@@ -144,7 +166,6 @@ jobs:
         env:
           RAW_OUTPUT: ${{ steps.current.outputs.stdout }}
           TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
-          ALLOW_PENDING: ${{ vars.ALLOW_PENDING_MIGRATIONS }}
         run: |
           set -e
           DEPLOYED_SHA="$(printf '%s' "$RAW_OUTPUT" | grep -Eo '[0-9a-f]{40}' | head -n1)"
@@ -184,6 +205,126 @@ jobs:
               $COMPOSE up --no-build "${svc}-migrate"
             done
             echo "All migrations applied."
+
+      # ── ED-2026-08 §12.3 fail-closed schema gate ──────────────────────────
+      # Runs whether or not migrations were pending: the release must be verified
+      # against production reality every time, not only on the deploys that
+      # happen to ship a migration. A hand-applied or half-applied migration from
+      # any earlier intervention is caught here.
+      - name: Read the compatibility declaration
+        id: manifest
+        run: |
+          set -euo pipefail
+          # Flatten the manifest into ONE semicolon-delimited line. Deliberately
+          # not newline-separated: appleboy/ssh-action exports `envs` values into a
+          # remote shell, where a multiline value is easy to mangle. One line
+          # survives that reliably and is split remotely.
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re
+          services, current = {}, None
+          for raw in open("deployments/release-compatibility.yaml", encoding="utf-8"):
+              line = raw.rstrip("\n")
+              if not line.strip() or line.lstrip().startswith("#"):
+                  continue
+              m = re.match(r"^  ([a-z0-9-]+):\s*$", line)
+              if m:
+                  current = m.group(1); services[current] = {}; continue
+              m = re.match(r"^    ([a-z_]+):\s*(\S+)\s*$", line)
+              if m and current:
+                  services[current][m.group(1)] = m.group(2)
+          if not services:
+              raise SystemExit("release-compatibility.yaml parsed to nothing — refusing to emit an empty gate")
+          rows = [
+              f"{n}|{d['dir']}|{d['table']}|{d['dsn_var']}|{d['requires_schema']}"
+              for n, d in sorted(services.items())
+          ]
+          print("rows=" + ";".join(rows))
+          PY
+
+      - name: Verify production schema meets the declaration
+        id: verify
+        continue-on-error: true
+        uses: appleboy/ssh-action@v1.2.1
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          envs: SCHEMA_ROWS
+          command_timeout: 5m
+          script: |
+            set -uo pipefail
+            cd ~/backend
+            ENV_FILE=deployments/.env.production
+            FAILED=0
+            CHECKED=0
+
+            printf '%-22s %-10s %-10s %s\n' SERVICE REQUIRED ACTUAL RESULT
+            while IFS='|' read -r svc dir table dsn_var required; do
+              [ -z "${svc:-}" ] && continue
+              CHECKED=$((CHECKED + 1))
+
+              DSN=$(grep -E "^${dsn_var}=" "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
+              if [ -z "$DSN" ]; then
+                printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "-" "FAIL (no $dsn_var in $ENV_FILE)"
+                FAILED=1
+                continue
+              fi
+
+              # A direct read of golang-migrate's own version table. Tolerant of
+              # output formatting: take the first integer, and look for the word
+              # "dirty" anywhere in the combined output.
+              OUT=$(docker run --rm --network host \
+                      -v "$PWD/services/${dir}/migrations:/migrations:ro" \
+                      migrate/migrate:v4.18.1 \
+                      -path=/migrations \
+                      -database="${DSN}&x-migrations-table=${table}" \
+                      version 2>&1) || true
+
+              ACTUAL=$(printf '%s' "$OUT" | grep -oE '[0-9]+' | head -1)
+              if printf '%s' "$OUT" | grep -qi dirty; then
+                printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "${ACTUAL:-?}" "FAIL (DIRTY — migration failed part-way)"
+                FAILED=1
+                continue
+              fi
+              if [ -z "$ACTUAL" ]; then
+                # Unverifiable is not the same as fine.
+                printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "?" "FAIL (could not read version: $(printf '%s' "$OUT" | head -1))"
+                FAILED=1
+                continue
+              fi
+              if [ "$ACTUAL" -lt "$required" ]; then
+                printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "$ACTUAL" "FAIL (behind declaration)"
+                FAILED=1
+                continue
+              fi
+              printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "$ACTUAL" "ok"
+            done <<< "$(printf '%s' "$SCHEMA_ROWS" | tr ';' '\n')"
+
+            # An empty manifest would otherwise "pass" by checking nothing, which
+            # is the failure mode a fail-closed gate exists to prevent.
+            if [ "$CHECKED" -eq 0 ]; then
+              echo "Schema verification FAILED — no services were checked. The declaration did not reach this step."
+              exit 1
+            fi
+            if [ "$FAILED" -ne 0 ]; then
+              echo "Schema verification FAILED — production is outside the declared compatibility."
+              exit 1
+            fi
+            echo "Schema verification passed for all $CHECKED declared services."
+        env:
+          SCHEMA_ROWS: ${{ steps.manifest.outputs.rows }}
+
+      - name: Enforce the schema gate
+        if: steps.verify.outcome == 'failure'
+        env:
+          BREAK_GLASS: ${{ vars.BREAK_GLASS_SKIP_SCHEMA_GATE }}
+        run: |
+          if [ "${BREAK_GLASS:-}" = "true" ]; then
+            echo "::warning::Schema gate FAILED but BREAK_GLASS_SKIP_SCHEMA_GATE=true — proceeding. This must be justified through the standing break-glass process (ED-2026-08 §12.3). It does not unwind any migration that already ran."
+            exit 0
+          fi
+          echo "::error::Refusing to activate: production schema state is outside deployments/release-compatibility.yaml (ED-2026-08 §12.3). Review the verification table above. To override deliberately, set repository variable BREAK_GLASS_SKIP_SCHEMA_GATE=true."
+          exit 1
 
   # ─────────────────────────────────────────────────────────────────────────
   # Deploy: pin the tested SHA, pull by immutable tag, health-gate, auto-rollback.
