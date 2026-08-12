@@ -138,10 +138,18 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 	}
 
 	tenantID := GetTenantID(r.Context())
+	brandID := req.BrandID
+	if brandID == "" {
+		brandID = GetBrandID(r.Context())
+	}
+	if brandID == "" {
+		brandID = "00000000-0000-0000-0000-000000000000"
+	}
+
 	err := h.connectorUsecase.RegisterConnector(r.Context(), connectorUC.RegisterConnectorRequest{
 		ConnectorID:         req.ConnectorID,
 		TenantID:            tenantID,
-		BrandID:             req.BrandID,
+		BrandID:             brandID,
 		DataResidencyRegion: req.DataResidencyRegion,
 		ConnectorName:       req.ConnectorName,
 		ConnectorType:       req.ConnectorType,
