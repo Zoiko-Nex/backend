@@ -105,13 +105,14 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `GET /v1/customers/{id}/orders` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 | `POST /v1/provisioning` | ✅ | ✅ | `{order_id, customer_id, account_id, subscriber_id, product_id, network_identity, service_type, jurisdiction_code, trace_id}` | 201 provisioning record |
 | `GET /v1/provisioning/{id}` | ✅ | – | – | 200 provisioning record / 404 |
+| `GET /v1/orders/{id}/provisioning` | ✅ | – | – | 200 provisioning record / 404 when none started |
 | `PATCH /v1/provisioning/{id}` | ✅ | ✅ | `{action: START\|ACTIVATE\|SUSPEND\|REACTIVATE\|DEACTIVATE\|FAIL, provider_ref?, network_identity?, reason?}` | 200 `{id, status, updated_at, network_identity, provider_ref}` / 422 |
 | `POST /v1/sims` | ✅ | ✅ | `{iccid, eid, imsi, msisdn, sim_type, jurisdiction_code, trace_id}` | 201 SIM |
 | `GET /v1/sims/{id}` | ✅ | – | – | 200 SIM / 404 |
 | `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}` | 200 `{id, status, updated_at, msisdn}` / 422 |
 | `GET /v1/customers/{id}/sims` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 
-> `GET /health` is unauthenticated and not counted above (14 business routes total).
+> `GET /health` is unauthenticated and not counted above (16 business routes total).
 
 ## 7. Saga / orchestration
 

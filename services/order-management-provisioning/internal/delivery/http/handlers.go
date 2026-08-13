@@ -406,6 +406,51 @@ func (h *HTTPHandler) GetProvisioning(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// GetProvisioningByOrder resolves the network-side provisioning record for a
+// commercial order.
+//
+// Provisioning is one-to-one with an order but carries its own id, and that id is
+// returned only once — by POST /v1/provisioning. A caller that lost it (a page
+// reload, a second operator picking the order up) previously had no route back to
+// a record that plainly exists. A 404 here means no provisioning has been started
+// for the order, which is a legitimate state and not an error.
+func (h *HTTPHandler) GetProvisioningByOrder(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	orderID := r.PathValue("id")
+	p, err := h.provUC.GetProvisioningByOrder(r.Context(), tenantID, orderID)
+	if err != nil {
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	if p == nil {
+		respondError(w, r, http.StatusNotFound, "NOT_FOUND",
+			"No provisioning record has been created for this order yet.")
+		return
+	}
+
+	respondJSON(w, http.StatusOK, provisioningResponse{
+		baseResponse: baseResponse{
+			ID:            p.ProvisioningID,
+			TenantID:      p.TenantID,
+			BrandID:       p.BrandID,
+			Status:        p.Status,
+			CreatedAt:     &p.CreatedAt,
+			UpdatedAt:     &p.UpdatedAt,
+			CorrelationID: p.CorrelationID,
+			TraceID:       p.TraceID,
+		},
+		OrderID:          p.OrderID,
+		CustomerID:       p.CustomerID,
+		AccountID:        p.AccountID,
+		SubscriberID:     p.SubscriberID,
+		ProductID:        p.ProductID,
+		NetworkIdentity:  p.NetworkIdentity,
+		ServiceType:      p.ServiceType,
+		JurisdictionCode: p.JurisdictionCode,
+		ProviderRef:      p.ProviderRef,
+	})
+}
+
 func (h *HTTPHandler) UpdateProvisioning(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
 	id := r.PathValue("id")

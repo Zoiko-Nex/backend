@@ -64,6 +64,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/provisioning", idempotent(handler.CreateProvisioning))
 	mux.Handle("GET /v1/provisioning/{id}", tenant(http.HandlerFunc(handler.GetProvisioning)))
 	mux.Handle("PATCH /v1/provisioning/{id}", idempotent(handler.UpdateProvisioning))
+	// Provisioning is one-to-one with an order, and the provisioning id is not
+	// derivable from the order id. Without this route a caller that created a
+	// record and then lost the id (a page reload, a different operator) has no way
+	// back to it — the network-side state of an order would be unreachable even
+	// though it exists. GetProvisioningByOrder already existed and was tested; only
+	// the route was missing.
+	mux.Handle("GET /v1/orders/{id}/provisioning", tenant(http.HandlerFunc(handler.GetProvisioningByOrder)))
 
 	// SIMs
 	mux.Handle("POST /v1/sims", idempotent(handler.AddSIM))
