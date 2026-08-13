@@ -66,6 +66,10 @@ type Request struct {
 	Query map[string]string
 	// Body is sent verbatim for methods that carry one.
 	Body []byte
+	// ContentType overrides the default application/json. Needed because not every
+	// provider takes JSON — Stripe uses form encoding — and only the adapter that
+	// built the body knows how it was encoded.
+	ContentType string
 	// Headers are caller-supplied additions. Hop-by-hop and auth headers are
 	// stripped — see sanitizeCallerHeaders.
 	Headers map[string]string
@@ -301,7 +305,11 @@ func (u *usecase) doAttempt(
 
 	httpReq.Header.Set("Accept", "application/json")
 	if len(req.Body) > 0 {
-		httpReq.Header.Set("Content-Type", "application/json")
+		contentType := req.ContentType
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		httpReq.Header.Set("Content-Type", contentType)
 	}
 	for k, v := range op.StaticHeaders {
 		httpReq.Header.Set(k, v)

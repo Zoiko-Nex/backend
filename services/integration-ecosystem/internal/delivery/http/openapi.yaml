@@ -46,8 +46,14 @@ tags:
     description: Dead-letter queue for failed external deliveries
   - name: Capability
     description: Partner capability matrix — the allow-list of callable operations
+  - name: Providers
+    description: >-
+      Canonical provider contract — capability-addressed calls that never name a
+      supplier. The route a caller should prefer.
   - name: Invocation
-    description: Outbound gateway — call a provider through a connector
+    description: >-
+      Low-level passthrough — names a connector and carries a provider-shaped
+      payload. The stopgap for capabilities with no canonical operation yet.
   - name: Webhooks
     description: Outbound event delivery to tenant endpoints (TMF688 hub)
 
@@ -354,6 +360,143 @@ paths:
         "204": { description: Operation removed }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  # ─── Canonical provider contract (ED-2026-08 §6 / D-4) ──────────────────────
+  /v1/providers/payments/authorize:
+    post:
+      summary: Authorize a payment through whichever gateway is active
+      description: |
+        Canonical payment authorization. The caller sends canonical JSON and never
+        names a provider, a URL or a provider field, so the supplier behind the
+        PAYMENT_GATEWAY capability can be replaced without the caller changing.
+
+        The gateway resolves the tenant's single active payment connector,
+        translates the canonical request through that provider's adapter, resolves
+        the credential server-side, and translates the response back. Amounts are
+        integer minor units in both directions; an adapter may change the
+        representation a provider requires but never the economic amount.
+
+        Requires the `integration:provider:invoke` scope.
+
+        Prefer this over `POST /v1/connectors/{id}/invoke`, which carries a
+        provider-shaped payload and ties the caller to one supplier.
+      operationId: authorizePayment
+      tags: [Providers]
+      parameters:
+        - { $ref: "#/components/parameters/XCorrelationID" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PaymentAuthorizeRequest" }
+      responses:
+        "200":
+          description: >-
+            The provider reached a decision. Read `status` — AUTHORIZED, CAPTURED,
+            PENDING or REQUIRES_ACTION. A 200 is not by itself proof of payment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentAuthorizeResponse" }
+        "400":
+          description: The canonical request was malformed (code `INVALID_REQUEST`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "402":
+          description: >-
+            The provider refused on the merits (code `DECLINED`, `retryable:
+            false`). A business outcome, not a fault — never retry it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: >-
+            The provider recognised a replay of this idempotency key (code
+            `DUPLICATE_REQUEST`). The original request already took effect.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "429":
+          description: The provider throttled us (code `RATE_LIMITED`, retryable)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "501":
+          description: >-
+            No canonical adapter is registered for the active connector's provider
+            (code `UNSUPPORTED_OPERATION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "502":
+          description: >-
+            Provider-side fault, timeout, or a credential ZoikoNex holds that the
+            provider rejected (`PROVIDER_UNAVAILABLE`, `AUTHENTICATION_FAILED`,
+            `UNMAPPED_PROVIDER_ERROR`). `AUTHENTICATION_FAILED` is deliberately not
+            401: the caller's own auth was fine, so re-authenticating cannot help.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "503":
+          description: The canonical gateway is not configured on this deployment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /v1/providers/tax/calculate:
+    post:
+      summary: Calculate tax through whichever tax provider is active
+      description: |
+        Canonical tax calculation. The jurisdiction is an input, not something the
+        adapter resolves — Domain 10 (Tax & Jurisdiction) decides it before this
+        call, and the response carries the provider's decision reference and rule
+        version so the calculation stays reproducible (P1-7).
+
+        Requires the `integration:provider:invoke` scope.
+      operationId: calculateTax
+      tags: [Providers]
+      parameters:
+        - { $ref: "#/components/parameters/XCorrelationID" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaxCalculateRequest" }
+      responses:
+        "200":
+          description: Tax decision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaxCalculateResponse" }
+        "400":
+          description: The canonical request was malformed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429":
+          description: The provider throttled us
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "501":
+          description: No canonical adapter is registered for the active tax connector
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "502":
+          description: Provider-side fault, timeout, or rejected credential
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "503":
+          description: The canonical gateway is not configured on this deployment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   # ─── Outbound invocation ────────────────────────────────────────────────────
   /v1/connectors/{id}/invoke:
@@ -797,6 +940,153 @@ components:
         version: { type: integer }
 
     # ─── Invocation ───────────────────────────────────────────────────────────
+    # ── Canonical provider contract ───────────────────────────────────────────
+    Money:
+      type: object
+      description: >-
+        Integer minor units only. 4999 is 49.99 in a 2-exponent currency — but do
+        not assume 2: JPY has 0 minor digits and KWD has 3. A float here is a
+        money-standard violation.
+      required: [amount_minor_units, currency_code]
+      properties:
+        amount_minor_units:
+          type: integer
+          format: int64
+          example: 4999
+        currency_code:
+          type: string
+          description: ISO 4217, uppercase.
+          pattern: "^[A-Z]{3}$"
+          example: GBP
+        rounding_policy_id:
+          type: string
+          description: >-
+            The rounding policy applied upstream, carried so a reconciliation can
+            reproduce the arithmetic.
+          example: rp_half_up_2
+
+    CanonicalError:
+      type: object
+      description: >-
+        The canonical failure vocabulary. `code` is stable and safe to branch on;
+        `retryable` is derived from the code so two providers cannot disagree about
+        whether the same failure is worth retrying. Everything under `details` is
+        diagnostic for support only and must not be branched on.
+      properties:
+        code:
+          type: string
+          enum:
+            - DECLINED
+            - INVALID_REQUEST
+            - AUTHENTICATION_FAILED
+            - RATE_LIMITED
+            - PROVIDER_UNAVAILABLE
+            - DUPLICATE_REQUEST
+            - UNSUPPORTED_OPERATION
+            - UNMAPPED_PROVIDER_ERROR
+        message: { type: string }
+        retryable: { type: boolean }
+        details:
+          type: object
+          description: Unstable. Provider diagnostics, bounded in size.
+          properties:
+            provider_code: { type: string }
+            provider_message: { type: string }
+        correlation_id: { type: string }
+
+    PaymentAuthorizeRequest:
+      type: object
+      required: [idempotency_key, amount, payment_method_token]
+      properties:
+        idempotency_key:
+          type: string
+          description: >-
+            Mandatory. A payment authorization is not safe to repeat, so the
+            provider must be able to recognise a replay (P1-4). May also be sent as
+            the `Idempotency-Key` header.
+        amount: { $ref: "#/components/schemas/Money" }
+        payment_method_token:
+          type: string
+          description: >-
+            A handle previously vaulted by the provider. Raw card data never
+            crosses this boundary — it stays inside the PCI tokenization boundary
+            (P1-8).
+          example: pm_1PfakeCardVisa
+        capture:
+          type: boolean
+          description: true authorizes and captures in one step; false authorizes only.
+        reference:
+          type: string
+          description: Our own identifier, echoed to the provider for reconciliation.
+        description:
+          type: string
+          description: Appears on the customer's statement where the provider supports it.
+        customer_ref:
+          type: string
+          description: The tenant's customer identifier, not the provider's.
+        metadata:
+          type: object
+          additionalProperties: { type: string }
+
+    PaymentAuthorizeResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [AUTHORIZED, CAPTURED, PENDING, DECLINED, REQUIRES_ACTION]
+        provider_reference:
+          type: string
+          description: >-
+            The provider's own id for the authorization. Opaque to the caller, but
+            required for reconciliation and refunds.
+        amount: { $ref: "#/components/schemas/Money" }
+        authorized_at: { type: string, format: date-time }
+        next_action_url:
+          type: string
+          description: Set when status is REQUIRES_ACTION (3-D Secure or equivalent).
+        decline_reason:
+          type: string
+          description: Canonical wording, never the provider's own string.
+
+    TaxCalculateRequest:
+      type: object
+      required: [jurisdiction, line_items]
+      properties:
+        idempotency_key: { type: string }
+        jurisdiction:
+          type: string
+          description: >-
+            The resolved jurisdiction code. Domain 10 decides this before the call;
+            the adapter does not resolve jurisdiction.
+        transaction_type: { type: string }
+        customer_type: { type: string }
+        line_items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [sku, amount]
+            properties:
+              sku: { type: string }
+              amount: { $ref: "#/components/schemas/Money" }
+              quantity: { type: integer, format: int64, description: Defaults to 1. }
+
+    TaxCalculateResponse:
+      type: object
+      properties:
+        tax_decision_reference: { type: string }
+        rule_version:
+          type: string
+          description: The provider's rule version, so the decision stays reproducible (P1-7).
+        line_items:
+          type: array
+          items:
+            type: object
+            properties:
+              sku: { type: string }
+              tax_amount: { $ref: "#/components/schemas/Money" }
+        total_tax: { $ref: "#/components/schemas/Money" }
+
     InvokeRequest:
       type: object
       required: [operation]

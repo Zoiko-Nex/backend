@@ -15,10 +15,12 @@ import (
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
 
+	stripeadapter "zoikonex/integration-ecosystem/internal/adapter/stripe"
 	"zoikonex/integration-ecosystem/internal/config"
 	grpcDelivery "zoikonex/integration-ecosystem/internal/delivery/grpc"
 	httpDelivery "zoikonex/integration-ecosystem/internal/delivery/http"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	"zoikonex/integration-ecosystem/internal/domain/providercontract"
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
@@ -28,6 +30,7 @@ import (
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
+	providergatewayUC "zoikonex/integration-ecosystem/internal/usecase/providergateway"
 	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
 
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
@@ -190,6 +193,24 @@ func main() {
 		logger.Warn("connector onboarding DISABLED: VAULT_ADDR/VAULT_TOKEN not set — credential submission and maker-checker activation will answer 503")
 	}
 
+	// Adapter registry for the canonical provider contract (§6). Adapters are
+	// registered explicitly at startup: a duplicate registration is a hard error,
+	// so two adapters for one provider is caught here rather than by a mis-shaped
+	// request in production.
+	adapterRegistry := providercontract.NewRegistry()
+	if err := adapterRegistry.Register(stripeadapter.New()); err != nil {
+		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	logger.Info("provider adapters registered",
+		slog.String("contract_version", providercontract.ContractVersion),
+		slog.Any("payment_providers", adapterRegistry.Providers(providercontract.CapabilityPayment)))
+
+	var providerGateway providergatewayUC.Usecase
+	if invocationUsecase != nil {
+		providerGateway = providergatewayUC.NewUsecase(connectorRepo, adapterRegistry, invocationUsecase, logger)
+	}
+
 	var webhookUsecase webhookUC.SubscriptionUsecase
 	var fanoutUsecase webhookUC.FanoutUsecase
 	if cfg.WebhooksEnabled() {
@@ -211,7 +232,7 @@ func main() {
 	httpHandler := httpDelivery.NewHTTPHandler(
 		logger, connectorUsecase, dlqUsecase,
 		capabilityUsecase, invocationUsecase, webhookUsecase, fanoutUsecase,
-		attemptRepo, onboardingUsecase,
+		attemptRepo, onboardingUsecase, providerGateway,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

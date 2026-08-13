@@ -1,0 +1,16 @@
+{
+  "id": "pi_3Pfake3DSecure0004",
+  "object": "payment_intent",
+  "amount": 25000,
+  "created": 1723507380,
+  "currency": "eur",
+  "livemode": false,
+  "status": "requires_action",
+  "next_action": {
+    "type": "redirect_to_url",
+    "redirect_to_url": {
+      "return_url": "https://tenant.example.com/checkout/return",
+      "url": "https://hooks.stripe.com/redirect/authenticate/src_1PfakeAuth"
+    }
+  }
+}

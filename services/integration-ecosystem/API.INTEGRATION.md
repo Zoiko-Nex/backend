@@ -137,7 +137,62 @@ a card, activating a SIM. Retrying one of those after an ambiguous timeout
 double-charges a customer, so the gateway attempts it exactly once and does not
 queue it for DLQ replay.
 
-### Outbound invocation — call a provider through ZoikoNex
+### Canonical provider contract — the route you should use
+
+ED-2026-08 §6 (D-4). You send canonical JSON and never name a provider, a URL or a
+provider field, so the supplier behind a capability can be swapped without any
+change on your side.
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `POST /v1/providers/payments/authorize` | `integration:provider:invoke` | `{idempotency_key, amount{amount_minor_units,currency_code}, payment_method_token, capture, reference?, description?, customer_ref?, metadata?}` | `200 {status, provider_reference, amount, ...}` |
+| `POST /v1/providers/tax/calculate` | `integration:provider:invoke` | `{jurisdiction, transaction_type, line_items[{sku, amount}]}` | `200 {total_tax, line_items, rule_version}` |
+
+```bash
+curl -X POST "$BASE/v1/providers/payments/authorize" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"idempotency_key":"'"$(uuidgen)"'",
+       "amount":{"amount_minor_units":4999,"currency_code":"GBP"},
+       "payment_method_token":"pm_1PfakeCardVisa",
+       "capture":false,
+       "reference":"ord_7c1f"}'
+```
+
+Nothing in that request says "Stripe". ZoikoNex resolves the tenant's active
+`PAYMENT_GATEWAY` connector, translates through that provider's adapter, resolves
+the credential from Vault, and translates the reply back.
+
+**A `200` is not proof of payment.** Read `status`: `AUTHORIZED`, `CAPTURED`,
+`PENDING` or `REQUIRES_ACTION` (follow `next_action_url` for 3-D Secure).
+
+Failures carry a canonical `code`, and `retryable` is derived from that code — so
+you never branch on a provider's error string:
+
+| `code` | HTTP | Retryable | What it means |
+|---|---|---|---|
+| `DECLINED` | `402` | no | The provider refused on the merits. Never retry. |
+| `INVALID_REQUEST` | `400` | no | Your canonical request was malformed. |
+| `DUPLICATE_REQUEST` | `409` | no | A replay was recognised; the original took effect. |
+| `RATE_LIMITED` | `429` | yes | The provider throttled us. |
+| `AUTHENTICATION_FAILED` | `502` | no | *Our* credential was rejected — not yours. Operator action. |
+| `PROVIDER_UNAVAILABLE` | `502` | yes | Provider-side fault or timeout. |
+| `UNMAPPED_PROVIDER_ERROR` | `502` | no | The adapter could not classify the reply. Raise it with us. |
+| `UNSUPPORTED_OPERATION` | `501` | no | No canonical adapter for the active connector's provider. |
+
+`AUTHENTICATION_FAILED` is deliberately **not** `401`: your own auth was fine, so
+re-authenticating cannot help.
+
+Amounts are integer minor units in both directions (`4999` = 49.99 for a
+2-exponent currency; do not assume 2 — JPY is 0, KWD is 3). An adapter may change
+the representation a provider requires but never the economic amount, and the
+contract tests prove it.
+
+### Outbound invocation — the low-level passthrough
+
+Names a connector and carries a provider-shaped payload, which ties you to one
+supplier. §6.2 treats this as the stopgap for capabilities that have no canonical
+operation yet — prefer the canonical routes above where one exists.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|

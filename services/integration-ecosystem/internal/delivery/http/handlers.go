@@ -13,6 +13,7 @@ import (
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
+	providergatewayUC "zoikonex/integration-ecosystem/internal/usecase/providergateway"
 	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
 )
 
@@ -33,6 +34,9 @@ type HTTPHandler struct {
 	// activation (§10). Nil when Vault is not configured, in which case those
 	// routes answer 503 rather than the service refusing to boot.
 	onboardingUsecase onboardingUC.Usecase
+	// providerGateway serves the ED-2026-08 §6 canonical contract. Nil when the
+	// outbound gateway is unconfigured, in which case those routes answer 503.
+	providerGateway providergatewayUC.Usecase
 }
 
 func NewHTTPHandler(
@@ -45,6 +49,7 @@ func NewHTTPHandler(
 	fanoutUsecase webhookUC.FanoutUsecase,
 	attemptRepo domwh.AttemptRepository,
 	onboardingUsecase onboardingUC.Usecase,
+	providerGateway providergatewayUC.Usecase,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -56,6 +61,7 @@ func NewHTTPHandler(
 		fanoutUsecase:     fanoutUsecase,
 		attemptRepo:       attemptRepo,
 		onboardingUsecase: onboardingUsecase,
+		providerGateway:   providerGateway,
 	}
 }
 

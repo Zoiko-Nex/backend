@@ -1,0 +1,7 @@
+{
+  "error": {
+    "type": "invalid_request_error",
+    "code": "idempotency_key_in_use",
+    "message": "Keys for idempotent requests can only be used with the same parameters they were first used with."
+  }
+}

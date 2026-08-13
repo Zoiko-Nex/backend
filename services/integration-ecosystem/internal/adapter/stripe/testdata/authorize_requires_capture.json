@@ -1,0 +1,19 @@
+{
+  "id": "pi_3PfakeAuthOnly0001",
+  "object": "payment_intent",
+  "amount": 4999,
+  "amount_capturable": 4999,
+  "amount_received": 0,
+  "capture_method": "manual",
+  "confirmation_method": "automatic",
+  "created": 1723507200,
+  "currency": "gbp",
+  "livemode": false,
+  "payment_method": "pm_1PfakeCardVisa",
+  "payment_method_types": ["card"],
+  "status": "requires_capture",
+  "metadata": {
+    "zoikonex_reference": "ord_7c1f",
+    "zoikonex_customer_ref": "cust_9931"
+  }
+}

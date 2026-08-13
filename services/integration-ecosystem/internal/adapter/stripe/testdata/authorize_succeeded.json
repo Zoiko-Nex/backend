@@ -1,0 +1,12 @@
+{
+  "id": "pi_3PfakeCaptured0002",
+  "object": "payment_intent",
+  "amount": 4999,
+  "amount_received": 4999,
+  "capture_method": "automatic",
+  "created": 1723507260,
+  "currency": "gbp",
+  "livemode": false,
+  "payment_method": "pm_1PfakeCardVisa",
+  "status": "succeeded"
+}

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "type": "authentication_error",
+    "code": "api_key_expired",
+    "message": "Expired API Key provided: sk_test_***********************"
+  }
+}

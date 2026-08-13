@@ -1,0 +1,6 @@
+{
+  "error": {
+    "type": "api_error",
+    "message": "An unexpected error occurred on Stripe's end."
+  }
+}

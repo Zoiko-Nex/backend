@@ -1,0 +1,9 @@
+{
+  "id": "pi_3PfakeProcessing003",
+  "object": "payment_intent",
+  "amount": 120000,
+  "created": 1723507320,
+  "currency": "jpy",
+  "livemode": false,
+  "status": "processing"
+}

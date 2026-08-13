@@ -1,0 +1,8 @@
+{
+  "id": "pi_3PfakeFutureState006",
+  "object": "payment_intent",
+  "amount": 999,
+  "created": 1723507500,
+  "currency": "usd",
+  "status": "requires_settlement_confirmation_v2"
+}

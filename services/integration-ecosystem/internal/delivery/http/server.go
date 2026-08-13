@@ -68,7 +68,16 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/activations/{id}/approvals", scoped("integration:connector:approve", handler.ApproveActivation))
 	mux.Handle("POST /v1/activations/{id}/activate", scoped("integration:connector:activate", handler.ActivateConnection))
 
-	// Outbound invocation — the gateway to third-party providers.
+	// ── Canonical provider contract (ED-2026-08 §6 / D-4) ──────────────────────
+	// The route a caller should use: canonical JSON in, canonical JSON out, no
+	// provider named anywhere. The supplier behind a capability can be replaced
+	// without the caller changing. Contrast with /invoke below, which names a
+	// connector and carries a provider-shaped payload — §6.2's stopgap for
+	// capabilities that have no canonical operation yet.
+	mux.Handle("POST /v1/providers/payments/authorize", scoped("integration:provider:invoke", handler.AuthorizePayment))
+	mux.Handle("POST /v1/providers/tax/calculate", scoped("integration:provider:invoke", handler.CalculateTax))
+
+	// Outbound invocation — the low-level passthrough.
 	mux.Handle("POST /v1/connectors/{id}/invoke", scoped("integration:connector:invoke", handler.InvokeConnector))
 	mux.HandleFunc("GET /v1/invocations", handler.ListInvocations)
 

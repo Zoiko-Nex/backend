@@ -21,6 +21,7 @@ only the new routes answer `503` with the missing variable named.
 | Subsystem | Enabled by | Routes affected while disabled |
 |---|---|---|
 | Outbound provider calls | `VAULT_ADDR` | `POST /v1/connectors/{id}/invoke`, `GET /v1/invocations` |
+| Canonical provider contract | `VAULT_ADDR` (rides on the above) | `POST /v1/providers/payments/authorize`, `POST /v1/providers/tax/calculate` |
 | Credential submission + activation | `VAULT_ADDR` + `VAULT_TOKEN` | `/v1/connectors/{id}/credentials`, `/v1/activations/*` |
 | Outbound webhooks | `WEBHOOK_SECRET_ENC_KEY` | `/v1/hub*`, `/v1/webhooks/*`, `/v1/events/publish` |
 
@@ -201,7 +202,8 @@ production connection cannot be its checker. That is enforced in three places
 | `integration:connector:qualify` | CI service account | record the automated qualification result |
 | `integration:connector:approve` | QA/SRE, Product, and the conditional domain owners | stage 3–5 approvals |
 | `integration:connector:activate` | Production Release Authority | stage 6, the checker |
-| `integration:connector:invoke` | ZoikoNex domain service accounts | call a provider through a connector |
+| `integration:provider:invoke` | ZoikoNex domain service accounts | call a capability through the canonical contract, without naming a supplier |
+| `integration:connector:invoke` | ZoikoNex domain service accounts | the low-level passthrough — names a connector, carries a provider-shaped payload |
 | `integration:events:publish` | ZoikoNex domain service accounts | fan an event out to tenant webhooks |
 
 > **Do not grant `approve` and `activate` to the same person.** The code will
@@ -346,7 +348,25 @@ curl -s -X POST "$BASE/v1/activations/$AID/activate" \
 # → connector becomes ACTIVE
 ```
 
-Then a ZoikoNex domain calls the provider without ever seeing a Stripe URL or key:
+Then a ZoikoNex domain calls the capability — not Stripe:
+
+```bash
+curl -s -X POST "$BASE/v1/providers/payments/authorize" \
+  -H "Authorization: Bearer $SVC_TOKEN" -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"idempotency_key":"'"$(uuidgen)"'",
+       "amount":{"amount_minor_units":4999,"currency_code":"GBP"},
+       "payment_method_token":"pm_...","capture":false,"reference":"ord_7c1f"}'
+```
+
+Nothing in that request names Stripe. The gateway resolves the tenant's active
+`PAYMENT_GATEWAY` connector, translates through that provider's adapter, resolves
+the credential from Vault, and translates the reply back into canonical types —
+`{status, provider_reference, amount, ...}` with `status` one of `AUTHORIZED`,
+`CAPTURED`, `PENDING`, `REQUIRES_ACTION`. **A `200` is not proof of payment; read
+`status`.** Failures carry a canonical `code` and a `retryable` derived from it
+(see API.INTEGRATION.md).
+
+The older passthrough still exists and still works:
 
 ```bash
 curl -s -X POST "$BASE/v1/connectors/$CID/invoke" \
@@ -354,10 +374,37 @@ curl -s -X POST "$BASE/v1/connectors/$CID/invoke" \
   -d '{"operation":"charge_card","payload":{"amount":4999,"currency":"usd"}}'
 ```
 
-> **Known limitation.** The `payload` is still provider-shaped, so a caller today
-> writes Stripe's field names. The §6/D-4 canonical provider contract that would
-> make this provider-agnostic is not built, so **changing gateway later will break
-> callers**. Track before promising portability to a tenant.
+> Its `payload` is provider-shaped, so a caller using it writes Stripe's field
+> names and **changing gateway later will break that caller**. §6.2 treats it as
+> the stopgap for capabilities with no canonical operation yet. Point new callers
+> at `/v1/providers/...`; only promise a tenant provider portability on that route.
+
+### Adding a provider adapter
+
+1. Create `internal/adapter/<provider>/` implementing `providercontract.Adapter`.
+   `Build` returns a description of the call; `Parse` reads the response. **No HTTP
+   client** — the invocation layer performs the request so the credential, timeout,
+   rate limit, certification gate and ledger all still apply. An adapter with its
+   own transport would bypass every one of them.
+2. Pin the provider's API version as a constant and send it however the provider
+   expects (§6.1). A provider-side default change must not alter behaviour silently.
+3. Map every provider error onto the canonical `ErrorCode` set. Anything you cannot
+   classify goes to `UNMAPPED_PROVIDER_ERROR` — non-retryable and logged as a work
+   item. Do not coerce an unknown failure into a retryable class.
+4. Keep every provider-shaped Go type **unexported**. `TestNoStripeTypeIsReachableFromACanonicalResponse`
+   is the pattern: copy it, and it will catch a leak a review would not.
+5. Capture real response fixtures under `testdata/` and write contract tests against
+   them — §6.1 requires this, not merely recommends it. Include a decline, an auth
+   failure, a rate limit, a 5xx, and a status your mapping does not know.
+6. Register it in `cmd/server/main.go`. Duplicate registration for the same
+   `(capability, provider)` fails at startup on purpose.
+7. Register the operations the adapter names in the connector's capability matrix
+   and certify them. The matrix, not the adapter, is what authorises a real call.
+
+> **A second provider for the same capability is not yet supported.** The gateway
+> refuses rather than picking by list order — which provider takes a payment is a
+> commercial decision. §6.2 makes that second provider the trigger for building
+> routing and failover.
 
 ---
 
