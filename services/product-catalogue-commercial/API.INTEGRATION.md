@@ -93,6 +93,7 @@ example payloads see [`seed/SEED.md`](seed/SEED.md) §4.
 | `POST /v1/products` | ✅ | `catalog` | `{product_name, product_type, charging_model?, charge_structure?, currency_code, tax_category?, country_code?, jurisdiction_code?, catalog_version_id?, policy_version_id?}` | 201 `{id, status, created_at, updated_at, product_name, product_type, charging_model, charge_structure, currency_code, tax_category, effective_from}` |
 | `GET /v1/products` | ✅ | `catalog` | query `brand_id?, status?, limit?, offset?` | 200 `{products:[…ProductResponse], count}` |
 | `GET /v1/products/{id}` | ✅ | `catalog` | – | 200 ProductResponse / 404 |
+| `GET /v1/products/{id}/commercial-version` | ✅ | `catalog` | – | 200 `{product_id, catalog_version_id, policy_version_id, status, effective_from, effective_to}` / 404 / 422 when the product has no catalog version |
 | `PATCH /v1/products/{id}` | ✅ | `catalog` | `{action: SUBMIT_FOR_REVIEW\|ACTIVATE\|SUSPEND\|RETIRE, reason?}` | 200 `{product_id, action, updated_at}` / 422 on illegal transition |
 | `POST /v1/offers` | ✅ | `catalog` | `{product_id, offer_name, description?, eligibility_rules?, discount_rules?, contract_rules?, validity_days?, country_code?, jurisdiction_code?, catalog_version_id?, policy_version_id?}` | 201 `{id, status, created_at, updated_at, product_id, offer_name, description, eligibility_rules, discount_rules, contract_rules, validity_days, effective_from}` |
 | `GET /v1/offers/{id}` | ✅ | `catalog` | – | 200 OfferResponse / 404 |

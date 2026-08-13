@@ -9,18 +9,18 @@ import (
 	"strconv"
 	"time"
 
+	"zoikonex/product-catalogue-commercial/internal/delivery/http/dto"
 	"zoikonex/product-catalogue-commercial/internal/delivery/http/mapper"
 	offerUC "zoikonex/product-catalogue-commercial/internal/usecase/offer"
 	priceRuleUC "zoikonex/product-catalogue-commercial/internal/usecase/pricerule"
 	productUC "zoikonex/product-catalogue-commercial/internal/usecase/product"
 )
 
-
 type HTTPHandler struct {
-	logger        *slog.Logger
-	productUC     productUC.ProductUsecase
-	offerUC       offerUC.OfferUsecase
-	priceRuleUC   priceRuleUC.PriceRuleUsecase
+	logger      *slog.Logger
+	productUC   productUC.ProductUsecase
+	offerUC     offerUC.OfferUsecase
+	priceRuleUC priceRuleUC.PriceRuleUsecase
 }
 
 func NewHTTPHandler(
@@ -112,6 +112,55 @@ func (h *HTTPHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.respondJSON(w, http.StatusCreated, mapper.MapToProductResponse(p))
+}
+
+// GetProductCommercialVersion returns the catalog and policy version in force for
+// a product, so a caller that records a commercial decision can pin which catalog
+// priced it.
+//
+// The order service needs this: ordering.orders and ordering.order_items both
+// declare catalog_version_id NOT NULL, and the order domain documents it as
+// mandatory, but until now no API returned a truthful value — the admin console was
+// filling it with a hardcoded string, which is worse than leaving it empty because
+// it claims provenance that never existed.
+//
+// Deliberately its own resource rather than a field added to GetProduct: on a
+// product representation these versions are incidental plumbing that ZN-ADR-018
+// keeps off the wire, whereas here they are what the caller asked for.
+func (h *HTTPHandler) GetProductCommercialVersion(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+	productID := r.PathValue("id")
+
+	p, err := h.productUC.GetProduct(r.Context(), tenantID, productID)
+	if err != nil {
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	if p == nil {
+		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Product not found.")
+		return
+	}
+	// A product with no catalog version cannot be ordered in a traceable way. Saying
+	// so plainly beats returning an empty string that a caller may store as if it
+	// were provenance.
+	if p.CatalogVersionID == "" {
+		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION",
+			"This product has no catalog_version_id, so an order referencing it could not record which catalog priced it. Set a catalog version on the product first.")
+		return
+	}
+
+	resp := dto.CommercialVersionResponse{
+		ProductID:        p.ProductID,
+		CatalogVersionID: p.CatalogVersionID,
+		PolicyVersionID:  p.PolicyVersionID,
+		Status:           p.Status,
+	}
+	if !p.EffectiveFrom.IsZero() {
+		resp.EffectiveFrom = &p.EffectiveFrom
+	}
+	resp.EffectiveTo = p.EffectiveTo
+
+	h.respondJSON(w, http.StatusOK, resp)
 }
 
 func (h *HTTPHandler) GetProduct(w http.ResponseWriter, r *http.Request) {

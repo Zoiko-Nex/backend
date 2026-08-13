@@ -6,9 +6,10 @@ import (
 )
 
 var (
-	ErrMissingOrderID   = errors.New("order ID is required")
-	ErrMissingProductID = errors.New("product ID is required")
-	ErrInvalidQuantity  = errors.New("quantity must be at least 1")
+	ErrMissingOrderID        = errors.New("order ID is required")
+	ErrMissingProductID      = errors.New("product ID is required")
+	ErrInvalidQuantity       = errors.New("quantity must be at least 1")
+	ErrMissingCatalogVersion = errors.New("catalog_version_id is required: billing and rating must be able to reference the catalog version active at order time")
 )
 
 // OrderItem is a line on an Order referencing a versioned Product/Offer.
@@ -48,6 +49,12 @@ func (i *OrderItem) Validate() error {
 	}
 	if i.Quantity < 1 {
 		return ErrInvalidQuantity
+	}
+	// The struct comment above has always declared this mandatory and the column is
+	// NOT NULL, but nothing enforced it and an empty string satisfies the constraint.
+	// A line with no catalog version cannot be re-rated or defended later.
+	if i.CatalogVersionID == "" {
+		return ErrMissingCatalogVersion
 	}
 	return nil
 }

@@ -12,6 +12,7 @@ var (
 	ErrMissingTenantID            = errors.New("tenant ID is required")
 	ErrMissingCustomerID          = errors.New("customer ID is required")
 	ErrMissingAccountID           = errors.New("account ID is required")
+	ErrMissingCatalogVersion      = errors.New("catalog_version_id is required: without it there is no record of which catalog version priced the order")
 	ErrVersionConflict            = errors.New("optimistic lock conflict: version mismatch (ZN-ADR-004)")
 )
 
@@ -139,6 +140,14 @@ func (o *Order) Validate() error {
 	}
 	if o.DataResidencyRegion == "" {
 		return errors.New("data_residency_region is required (ZN-ADR-007)")
+	}
+	// ordering.orders declares catalog_version_id NOT NULL, but an empty string
+	// satisfies that constraint in Postgres, so the column was accepting values that
+	// prove nothing. Without a catalog version there is no way to establish later
+	// which catalog priced the order, which breaks the money trace from product rule
+	// to evidence (CLAUDE.md §17).
+	if o.CatalogVersionID == "" {
+		return ErrMissingCatalogVersion
 	}
 	return nil
 }

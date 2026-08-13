@@ -12,13 +12,13 @@ type CatalogBaseResponse struct {
 
 type ProductResponse struct {
 	CatalogBaseResponse
-	ProductName      string     `json:"product_name,omitempty"`
-	ProductType      string     `json:"product_type,omitempty"`
-	ChargingModel    string     `json:"charging_model,omitempty"`
-	ChargeStructure  string     `json:"charge_structure,omitempty"`
-	CurrencyCode     string     `json:"currency_code,omitempty"`
-	TaxCategory      string     `json:"tax_category,omitempty"`
-	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
+	ProductName     string     `json:"product_name,omitempty"`
+	ProductType     string     `json:"product_type,omitempty"`
+	ChargingModel   string     `json:"charging_model,omitempty"`
+	ChargeStructure string     `json:"charge_structure,omitempty"`
+	CurrencyCode    string     `json:"currency_code,omitempty"`
+	TaxCategory     string     `json:"tax_category,omitempty"`
+	EffectiveFrom   *time.Time `json:"effective_from,omitempty"`
 }
 
 type OfferResponse struct {
@@ -42,4 +42,27 @@ type PriceRuleResponse struct {
 	ChargeStructure  string     `json:"charge_structure,omitempty"`
 	BillingPeriod    string     `json:"billing_period,omitempty"`
 	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
+}
+
+// CommercialVersionResponse is the pinning provenance an order needs to quote a
+// product: which catalog version and policy version were in force when the price
+// was agreed.
+//
+// It is a deliberately separate type from ProductResponse. ZN-ADR-018 keeps
+// catalog_version_id and policy_version_id off the product/offer/price-rule
+// representations, and that stays true — those are resource representations where
+// the fields would be incidental plumbing. Here they are the entire point of the
+// resource, requested explicitly by a caller that needs to record provenance.
+//
+// Why this exists at all: ordering.orders and ordering.order_items both declare
+// catalog_version_id NOT NULL and the order domain documents it as mandatory, but
+// no API exposed a truthful value. The gap was being filled with a hardcoded
+// version string in the admin console, which claimed provenance that did not exist.
+type CommercialVersionResponse struct {
+	ProductID        string     `json:"product_id"`
+	CatalogVersionID string     `json:"catalog_version_id"`
+	PolicyVersionID  string     `json:"policy_version_id,omitempty"`
+	Status           string     `json:"status,omitempty"`
+	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
+	EffectiveTo      *time.Time `json:"effective_to,omitempty"`
 }

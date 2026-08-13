@@ -37,6 +37,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/products", tenant(http.HandlerFunc(handler.CreateProduct)))
 	mux.Handle("GET /v1/products", tenant(http.HandlerFunc(handler.ListProducts)))
 	mux.Handle("GET /v1/products/{id}", tenant(http.HandlerFunc(handler.GetProduct)))
+	// The catalog/policy version in force for a product. A caller recording a
+	// commercial decision (an order line) must pin which catalog priced it, and no
+	// other endpoint returns that truthfully.
+	mux.Handle("GET /v1/products/{id}/commercial-version", tenant(http.HandlerFunc(handler.GetProductCommercialVersion)))
 	mux.Handle("PATCH /v1/products/{id}", tenant(http.HandlerFunc(handler.UpdateProduct)))
 
 	// Offers — top-level and nested under product
