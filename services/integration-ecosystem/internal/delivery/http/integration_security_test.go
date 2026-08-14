@@ -14,14 +14,14 @@ import (
 func TestIntegrationDenylist(t *testing.T) {
 	// 1. Audit Connector Redlining (Secret Paths)
 	c := &connector.Connector{
-		ConnectorID:         "conn_123",
-		TenantID:            "forbidden_tenant",
-		BrandID:             "forbidden_brand",
-		VaultCredentialPath: "forbidden_vault_path",
-		SandboxVaultPath:    "forbidden_sandbox_path",
+		ConnectorID:            "conn_123",
+		TenantID:               "forbidden_tenant",
+		BrandID:                "forbidden_brand",
+		VaultCredentialPath:    "forbidden_vault_path",
+		SandboxVaultPath:       "forbidden_sandbox_path",
 		WebhookSecretVaultPath: "forbidden_webhook_secret_path",
-		CorrelationID:       "forbidden_correlation",
-		CreatedAt:           time.Now(),
+		CorrelationID:          "forbidden_correlation",
+		CreatedAt:              time.Now(),
 	}
 
 	connectorWire, _ := json.Marshal(mapper.MapToConnectorResponse(c))

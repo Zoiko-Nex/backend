@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
+	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
 )
 

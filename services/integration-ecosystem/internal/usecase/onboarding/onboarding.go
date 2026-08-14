@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	ErrConnectorNotFound = errors.New("connector not found")
+	ErrConnectorNotFound  = errors.New("connector not found")
 	ErrTopologyIncomplete = errors.New("connection topology is incomplete: ED-2026-08 §4.1 requires tenancy_mode, funds_flow_mode, merchant_or_payee_role, regulated_role, data_processing_role, revenue_presentation and arrangement_version before production activation")
 	ErrRevenueUnderReview = errors.New("revenue_presentation is UNDER_REVIEW, which is fail-closed for a resale arrangement (ED-2026-08 §4.3)")
 	ErrNoCredential       = errors.New("no ACTIVE credential is installed for this environment")

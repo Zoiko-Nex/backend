@@ -3,24 +3,24 @@ package dto
 import "time"
 
 type ConnectorResponse struct {
-	ConnectorID          string    `json:"connector_id"`
-	ConnectorName        string    `json:"connector_name"`
-	ConnectorType        string    `json:"connector_type"`
-	ProviderName         string    `json:"provider_name"`
-	Status               string    `json:"status"`
-	BaseURL              string    `json:"base_url,omitempty"`
-	AuthType             string    `json:"auth_type"`
-	TenancyMode          string    `json:"tenancy_mode,omitempty"`
-	ContractingEntity    string    `json:"contracting_entity,omitempty"`
-	CredentialScope      string    `json:"credential_scope,omitempty"`
-	FundsFlowMode        string    `json:"funds_flow_mode,omitempty"`
-	MerchantOrPayeeRole  string    `json:"merchant_or_payee_role,omitempty"`
-	RegulatedRole        string    `json:"regulated_role,omitempty"`
-	DataProcessingRole   string    `json:"data_processing_role,omitempty"`
-	RevenuePresentation  string    `json:"revenue_presentation,omitempty"`
-	ArrangementVersion   string    `json:"arrangement_version,omitempty"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	ConnectorID         string    `json:"connector_id"`
+	ConnectorName       string    `json:"connector_name"`
+	ConnectorType       string    `json:"connector_type"`
+	ProviderName        string    `json:"provider_name"`
+	Status              string    `json:"status"`
+	BaseURL             string    `json:"base_url,omitempty"`
+	AuthType            string    `json:"auth_type"`
+	TenancyMode         string    `json:"tenancy_mode,omitempty"`
+	ContractingEntity   string    `json:"contracting_entity,omitempty"`
+	CredentialScope     string    `json:"credential_scope,omitempty"`
+	FundsFlowMode       string    `json:"funds_flow_mode,omitempty"`
+	MerchantOrPayeeRole string    `json:"merchant_or_payee_role,omitempty"`
+	RegulatedRole       string    `json:"regulated_role,omitempty"`
+	DataProcessingRole  string    `json:"data_processing_role,omitempty"`
+	RevenuePresentation string    `json:"revenue_presentation,omitempty"`
+	ArrangementVersion  string    `json:"arrangement_version,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 type DLQRecordResponse struct {

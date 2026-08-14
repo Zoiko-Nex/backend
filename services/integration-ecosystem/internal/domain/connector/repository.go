@@ -50,11 +50,11 @@ type Connector struct {
 	RevenuePresentation string `json:"revenue_presentation,omitempty"`
 	ArrangementVersion  string `json:"arrangement_version,omitempty"`
 
-	EvidenceID    string `json:"evidence_id,omitempty"`
-	CorrelationID string `json:"correlation_id,omitempty"`
-	CreatedAt              time.Time    `json:"created_at"`
-	UpdatedAt              time.Time    `json:"updated_at"`
-	Version                int          `json:"version"`
+	EvidenceID    string    `json:"evidence_id,omitempty"`
+	CorrelationID string    `json:"correlation_id,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	Version       int       `json:"version"`
 }
 
 // ConnectorRepository is the persistence contract for the Connector aggregate.

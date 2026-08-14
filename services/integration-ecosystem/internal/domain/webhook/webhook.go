@@ -88,13 +88,13 @@ const DefaultSignatureTolerance = 5 * time.Minute
 
 // Subscription is a tenant's registered listener.
 type Subscription struct {
-	SubscriptionID      string     `json:"subscription_id"`
-	TenantID            string     `json:"tenant_id"`
-	BrandID             string     `json:"brand_id"`
-	DataResidencyRegion string     `json:"data_residency_region"`
-	CallbackURL         string     `json:"callback_url"`
-	EventTypes          []string   `json:"event_types"`
-	Description         string     `json:"description,omitempty"`
+	SubscriptionID      string   `json:"subscription_id"`
+	TenantID            string   `json:"tenant_id"`
+	BrandID             string   `json:"brand_id"`
+	DataResidencyRegion string   `json:"data_residency_region"`
+	CallbackURL         string   `json:"callback_url"`
+	EventTypes          []string `json:"event_types"`
+	Description         string   `json:"description,omitempty"`
 	// SecretHash identifies the secret; SecretCiphertext is the sealed material the
 	// dispatcher opens to sign with. Both are json:"-" — neither ever leaves the
 	// service in a response body.
@@ -118,8 +118,8 @@ type Subscription struct {
 	Consecutive410 int `json:"consecutive_410"`
 	// ReplayRetentionDays is the §8.4 window, defaulting to 30 but overridable
 	// downward by retention class, tenant policy or jurisdiction.
-	ReplayRetentionDays int    `json:"replay_retention_days"`
-	SuspendedReason     string `json:"suspended_reason,omitempty"`
+	ReplayRetentionDays int        `json:"replay_retention_days"`
+	SuspendedReason     string     `json:"suspended_reason,omitempty"`
 	Status              string     `json:"status"`
 	ConsecutiveFailures int        `json:"consecutive_failures"`
 	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
@@ -138,12 +138,12 @@ type Subscription struct {
 // those to live on DeliveryAttempt, not on the event or the delivery — that
 // separation is what structurally prevents the envelope fork DEF-02 describes.
 type Delivery struct {
-	DeliveryID          string     `json:"delivery_id"`
-	SubscriptionID      string     `json:"subscription_id"`
-	TenantID            string     `json:"tenant_id"`
-	DataResidencyRegion string     `json:"data_residency_region"`
-	EventID             string     `json:"event_id"`
-	EventType           string     `json:"event_type"`
+	DeliveryID          string `json:"delivery_id"`
+	SubscriptionID      string `json:"subscription_id"`
+	TenantID            string `json:"tenant_id"`
+	DataResidencyRegion string `json:"data_residency_region"`
+	EventID             string `json:"event_id"`
+	EventType           string `json:"event_type"`
 	// PayloadJSON is the canonical event body, opaque to this layer. The
 	// delivery subsystem never parses or reshapes it — whatever the locked v3.0
 	// envelope defines is what is transmitted, byte for byte, on every attempt.

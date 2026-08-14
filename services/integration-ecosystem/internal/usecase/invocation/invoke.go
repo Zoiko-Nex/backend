@@ -564,7 +564,7 @@ func (u *usecase) reject(ctx context.Context, conn *connector.Connector, req Req
 		OperationName: req.Operation, ProviderName: conn.ProviderName, HTTPMethod: method,
 		RequestURL: redactBaseURL(conn.BaseURL), RequestBytes: len(req.Body),
 		Attempts: 0, DurationMs: res.DurationMs, Outcome: invocation.OutcomeRejected,
-		ErrorSummary: invocation.TruncateError(cause.Error()),
+		ErrorSummary:   invocation.TruncateError(cause.Error()),
 		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlationFrom(ctx),
 		CreatedAt: time.Now().UTC(),
 	}

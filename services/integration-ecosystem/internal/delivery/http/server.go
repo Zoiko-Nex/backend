@@ -98,12 +98,54 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// webhook stream is a platform capability, never self-service.
 	mux.Handle("POST /v1/events/publish", scoped("integration:events:publish", handler.PublishEvent))
 
-	// Dead Letter Queue
+	// Dead Letter Queue & Quarantine
 	mux.HandleFunc("POST /v1/dlq", handler.EnqueueDLQ)
 	mux.HandleFunc("GET /v1/dlq", handler.ListDLQ)
 	mux.HandleFunc("GET /v1/dlq/{id}", handler.GetDLQRecord)
 	mux.HandleFunc("POST /v1/dlq/{id}/reprocess", handler.ReprocessDLQ)
 	mux.HandleFunc("POST /v1/dlq/{id}/write-off", handler.WriteOffDLQ)
+	mux.HandleFunc("GET /v1/quarantine", handler.ListQuarantineRecords)
+
+	// Managed File Transfer (MFT) & Reconciliation (§19, §28)
+	mux.HandleFunc("GET /v1/mft/profiles", handler.ListMFTProfiles)
+	mux.HandleFunc("GET /v1/mft/transfers", handler.ListMFTTransfers)
+	mux.HandleFunc("GET /v1/reconciliation/profiles", handler.ListReconciliationProfiles)
+	mux.HandleFunc("GET /v1/reconciliation/runs", handler.ListReconciliationRuns)
+	mux.HandleFunc("POST /v1/egress/validate", handler.ValidateEgressTarget)
+
+	// §36 — Connections & Interfaces (INT-ARC-003: kill-switch required)
+	mux.HandleFunc("GET /v1/connections", handler.ListConnections)
+	mux.Handle("POST /v1/connections", scoped("integration:connector:write", handler.CreateConnection))
+	mux.Handle("POST /v1/connections/{id}/kill-switch", scoped("integration:connector:write", handler.KillSwitchConnection))
+	mux.HandleFunc("GET /v1/connections/{id}/interfaces", handler.ListInterfaces)
+	mux.HandleFunc("GET /v1/connections/{id}/health", handler.GetConnectionHealth)
+
+	// §36 — Schema & Mapping Version Registry (INT-API-006, INT-ARC-012)
+	mux.HandleFunc("GET /v1/schema-versions", handler.ListSchemaVersions)
+	mux.HandleFunc("GET /v1/mapping-versions", handler.ListMappingVersions)
+
+	// §36 — SLA & Rate Limit Profiles (INT-API-018)
+	mux.HandleFunc("GET /v1/sla-profiles", handler.ListSLAProfiles)
+	mux.HandleFunc("GET /v1/rate-limit-profiles", handler.ListRateLimitProfiles)
+
+	// §22 — Telecom Gateways (SMPP, SIP, eSIM RSP, Roaming, Number Portability)
+	mux.HandleFunc("GET /v1/telecom/gateways", handler.ListTelecomGateways)
+	mux.HandleFunc("GET /v1/telecom/gateways/{id}/sessions", handler.GetTelecomGatewaySession)
+	mux.HandleFunc("GET /v1/telecom/roaming/batches", handler.ListRoamingBatches)
+	mux.HandleFunc("GET /v1/telecom/esim/profiles", handler.ListESIMProfiles)
+	mux.HandleFunc("GET /v1/telecom/portability/requests", handler.ListPortabilityRequests)
+
+	// §20 — AS2 / B2B (INT-B2B-001/002/003)
+	mux.HandleFunc("GET /v1/b2b/as2/partners", handler.ListAS2Partners)
+	mux.HandleFunc("GET /v1/b2b/as2/exchanges", handler.ListAS2Exchanges)
+	mux.HandleFunc("GET /v1/b2b/as2/certificates", handler.ListAS2Certificates)
+
+	// §23 — mTLS Security Profiles (ADR-013, INT-SEC-005/006)
+	mux.HandleFunc("GET /v1/security/mtls-profiles", handler.ListMTLSProfiles)
+	mux.Handle("POST /v1/security/mtls-profiles", scoped("integration:connector:write", handler.CreateMTLSProfile))
+
+	// §11 — IDD (Integration Design Document) Registry
+	mux.HandleFunc("GET /v1/idds", handler.ListIDDs)
 
 	// ── Middleware Chain ────────────────────────────────────────────────────────
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).

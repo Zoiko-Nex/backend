@@ -53,7 +53,7 @@ const (
 // ─── Fake Vault: one map, shared by the writer and the resolver ───────────────
 
 type fakeVault struct {
-	mu    sync.Mutex
+	mu     sync.Mutex
 	byPath map[string]*domcred.Credential
 }
 
@@ -107,7 +107,7 @@ func (m *memOutbox) Create(_ context.Context, o *outbox.Outbox) error {
 	return nil
 }
 func (m *memOutbox) GetPending(context.Context, int) ([]outbox.Outbox, error) { return nil, nil }
-func (m *memOutbox) MarkProcessed(context.Context, string) error             { return nil }
+func (m *memOutbox) MarkProcessed(context.Context, string) error              { return nil }
 
 func (m *memOutbox) types() []string {
 	m.mu.Lock()
@@ -158,9 +158,9 @@ func (m *memConnectors) Update(_ context.Context, c *domconn.Connector) error {
 }
 
 type memOperations struct {
-	mu       sync.Mutex
-	byID     map[string]*capability.Operation
-	byName   map[string]string // connectorID|name -> id
+	mu     sync.Mutex
+	byID   map[string]*capability.Operation
+	byName map[string]string // connectorID|name -> id
 }
 
 func (m *memOperations) Create(_ context.Context, o *capability.Operation) error {

@@ -1,0 +1,10 @@
+DROP TABLE IF EXISTS integration.mtls_profiles CASCADE;
+DROP TABLE IF EXISTS integration.as2_partners CASCADE;
+DROP TABLE IF EXISTS integration.telecom_gateways CASCADE;
+DROP TABLE IF EXISTS integration.integration_health_snapshots CASCADE;
+DROP TABLE IF EXISTS integration.integration_rate_limit_profiles CASCADE;
+DROP TABLE IF EXISTS integration.integration_sla_profiles CASCADE;
+DROP TABLE IF EXISTS integration.integration_mapping_versions CASCADE;
+DROP TABLE IF EXISTS integration.integration_schema_versions CASCADE;
+DROP TABLE IF EXISTS integration.integration_interfaces CASCADE;
+DROP TABLE IF EXISTS integration.integration_connections CASCADE;

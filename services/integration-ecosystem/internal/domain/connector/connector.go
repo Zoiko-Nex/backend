@@ -194,12 +194,12 @@ var (
 )
 
 var (
-	ErrInvalidTenancyMode        = errors.New("tenancy_mode must be ZOIKO_MANAGED, TENANT_MANAGED or PROVIDER_SUBACCOUNT")
-	ErrInvalidRevenuePresent     = errors.New("revenue_presentation must be GROSS, NET, N-A or UNDER_REVIEW")
-	ErrInvalidCredentialScope    = errors.New("credential_scope must be PLATFORM, TENANT or PROVIDER_SUBACCOUNT")
-	ErrInvalidProcessingRole     = errors.New("data_processing_role must be CONTROLLER, PROCESSOR, SUBPROCESSOR or INDEPENDENT_CONTROLLER")
-	ErrInvalidPayeeRole          = errors.New("merchant_or_payee_role must be TENANT, ZOIKO, PROVIDER or N-A")
-	ErrPooledTenantReceipts      = errors.New("a payment connector may not be ZOIKO_MANAGED with Zoiko as merchant/payee: ED-2026-08 §4.2 forbids pooling tenant receipts or acquiring a payfac posture by configuration")
+	ErrInvalidTenancyMode     = errors.New("tenancy_mode must be ZOIKO_MANAGED, TENANT_MANAGED or PROVIDER_SUBACCOUNT")
+	ErrInvalidRevenuePresent  = errors.New("revenue_presentation must be GROSS, NET, N-A or UNDER_REVIEW")
+	ErrInvalidCredentialScope = errors.New("credential_scope must be PLATFORM, TENANT or PROVIDER_SUBACCOUNT")
+	ErrInvalidProcessingRole  = errors.New("data_processing_role must be CONTROLLER, PROCESSOR, SUBPROCESSOR or INDEPENDENT_CONTROLLER")
+	ErrInvalidPayeeRole       = errors.New("merchant_or_payee_role must be TENANT, ZOIKO, PROVIDER or N-A")
+	ErrPooledTenantReceipts   = errors.New("a payment connector may not be ZOIKO_MANAGED with Zoiko as merchant/payee: ED-2026-08 §4.2 forbids pooling tenant receipts or acquiring a payfac posture by configuration")
 )
 
 // ApplyTopology sets the §4.1 commercial and regulatory attributes.

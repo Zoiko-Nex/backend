@@ -16,9 +16,9 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	dlqdom "zoikonex/integration-ecosystem/internal/domain/dlq"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
-	dlqdom "zoikonex/integration-ecosystem/internal/domain/dlq"
 )
 
 // ─── Fakes ────────────────────────────────────────────────────────────────────
@@ -51,7 +51,7 @@ func (f *fakeOperationRepo) ListByConnector(context.Context, string) ([]capabili
 	return nil, nil
 }
 func (f *fakeOperationRepo) Update(context.Context, *capability.Operation) error { return nil }
-func (f *fakeOperationRepo) Delete(context.Context, string) error               { return nil }
+func (f *fakeOperationRepo) Delete(context.Context, string) error                { return nil }
 
 type fakeLedger struct {
 	records []invocation.Record

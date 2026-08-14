@@ -39,9 +39,9 @@ type endpointBreaker struct {
 	openedAt time.Time
 	cooldown time.Duration
 	// probeInFlight ensures HALF_OPEN admits exactly one probe at a time.
-	probeInFlight   bool
-	probeSuccesses  int
-	lastTransition  time.Time
+	probeInFlight  bool
+	probeSuccesses int
+	lastTransition time.Time
 }
 
 // BreakerRegistry holds breaker state for every endpoint, plus the §8.2
@@ -52,7 +52,7 @@ type endpointBreaker struct {
 // a shared store is the horizontal-scaling follow-up. Recorded as a known
 // limitation rather than left implicit.
 type BreakerRegistry struct {
-	mu       sync.Mutex
+	mu         sync.Mutex
 	byEndpoint map[string]*endpointBreaker
 
 	// perEndpointLimit is the §8.2 default of 10 in-flight requests.

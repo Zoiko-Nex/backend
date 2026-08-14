@@ -619,9 +619,9 @@ func TestFanout_RequiresCanonicalIdentifiers(t *testing.T) {
 	f := NewFanoutUsecase(&fakeSubRepo{}, &fakeDeliveryRepo{}, testLogger())
 
 	cases := []string{
-		`{"event_type":"x.y.v1","tenant_id":"tenant-1"}`,             // no event_id
-		`{"event_id":"e","tenant_id":"tenant-1"}`,                    // no event_type
-		`{"event_id":"e","event_type":"x.y.v1"}`,                     // no tenant_id
+		`{"event_type":"x.y.v1","tenant_id":"tenant-1"}`, // no event_id
+		`{"event_id":"e","tenant_id":"tenant-1"}`,        // no event_type
+		`{"event_id":"e","event_type":"x.y.v1"}`,         // no tenant_id
 	}
 	for _, raw := range cases {
 		if _, err := f.Publish(context.Background(), json.RawMessage(raw), "tenant-1", false); err == nil {
