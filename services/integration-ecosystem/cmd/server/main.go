@@ -39,6 +39,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
+	"zoikonex/integration-ecosystem/internal/scheduler"
 )
 
 func main() {
@@ -228,11 +229,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	// ─── Reconciliation Scheduler ─────────────────────────────────────────────
+	recRunner := scheduler.NewReconciliationRunner(15 * time.Minute)
+	recRunner.RegisterProfile(scheduler.ProfileDef{
+		ProfileID:     "rec-prof-001",
+		TenantID:      "00000000-0000-0000-0000-000000000000",
+		DomainName:    "Payments",
+		PartnerName:   "Stripe Gateway",
+		IntervalHours: 24,
+	})
+
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	httpHandler := httpDelivery.NewHTTPHandler(
 		logger, connectorUsecase, dlqUsecase,
 		capabilityUsecase, invocationUsecase, webhookUsecase, fanoutUsecase,
 		attemptRepo, onboardingUsecase, providerGateway,
+		recRunner,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
@@ -284,6 +296,11 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+
+	// ─── Reconciliation Runner ────────────────────────────────────────────────
+	reconciliationCtx, cancelReconciliation := context.WithCancel(context.Background())
+	defer cancelReconciliation()
+	go recRunner.Start(reconciliationCtx)
 
 	// ─── Webhook Dispatcher ───────────────────────────────────────────────────
 	// Separate from the outbox relay on purpose: the relay publishes ZoikoNex's own
@@ -347,6 +364,7 @@ func main() {
 	// claimed is requeued by the dispatcher rather than attempted with a dying
 	// context, and ReleaseStale recovers anything caught mid-flight.
 	cancelDispatcher()
+	cancelReconciliation()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulShutdownTimeout)
 	defer cancel()

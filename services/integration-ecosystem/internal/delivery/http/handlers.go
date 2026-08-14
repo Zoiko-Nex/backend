@@ -8,6 +8,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
+	"zoikonex/integration-ecosystem/internal/scheduler"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
@@ -37,6 +38,7 @@ type HTTPHandler struct {
 	// providerGateway serves the ED-2026-08 §6 canonical contract. Nil when the
 	// outbound gateway is unconfigured, in which case those routes answer 503.
 	providerGateway providergatewayUC.Usecase
+	recRunner       *scheduler.ReconciliationRunner
 }
 
 func NewHTTPHandler(
@@ -50,6 +52,7 @@ func NewHTTPHandler(
 	attemptRepo domwh.AttemptRepository,
 	onboardingUsecase onboardingUC.Usecase,
 	providerGateway providergatewayUC.Usecase,
+	recRunner *scheduler.ReconciliationRunner,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -62,6 +65,7 @@ func NewHTTPHandler(
 		attemptRepo:       attemptRepo,
 		onboardingUsecase: onboardingUsecase,
 		providerGateway:   providerGateway,
+		recRunner:         recRunner,
 	}
 }
 
