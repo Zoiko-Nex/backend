@@ -55,6 +55,10 @@ func NewServer(
 	// ── Suspense Queue ─────────────────────────────────────────────────────────
 	mux.HandleFunc("GET /v1/usage/suspense", h.ListSuspense)
 	mux.HandleFunc("GET /v1/usage/suspense/{id}", h.GetSuspense)
+	// Remediation. These two were exercised by the service's own tests but had
+	// never been registered, so every call fell through to a 404.
+	mux.HandleFunc("POST /v1/usage/suspense/{id}/review", h.ReviewSuspense)
+	mux.HandleFunc("POST /v1/usage/suspense/{id}/write-off", h.WriteOffSuspense)
 
 	// ── Middleware Chain ────────────────────────────────────────────────────────
 	// Sequence: Security -> CorrelationID -> Gzip -> Auth -> TenantGuard -> Handler

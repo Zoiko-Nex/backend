@@ -20,6 +20,14 @@ type RatingUsecase interface {
 	// ExpireStaleReservations releases funds held by reservations whose window has
 	// passed (OCS reservation timeout). Returns the number expired. Run periodically.
 	ExpireStaleReservations(ctx context.Context, limit int) (int, error)
+
+	// Reads. The service was write-only over HTTP: an operator could open a
+	// balance account and debit it but had no way to see the result, which made
+	// every charging action unverifiable from outside the database. Both are
+	// lookups by a known identifier rather than list queries — OCS balances are
+	// per-subscriber by nature and there is no supporting index for a scan.
+	GetBalanceAccount(ctx context.Context, tenantID, subscriberID string) (*rating.BalanceAccount, error)
+	GetReservation(ctx context.Context, tenantID, reservationID string) (*rating.OCSReservation, error)
 }
 
 type RatePostpaidInput struct {
@@ -406,4 +414,23 @@ func (u *ratingUsecase) RatePostpaidUsage(ctx context.Context, req *RatePostpaid
 	})
 
 	return ratedCharge, err
+}
+
+// GetBalanceAccount returns a subscriber's prepaid balance, or nil when the
+// subscriber has none. A missing account is not an error here — the handler
+// decides that a lookup miss is a 404.
+func (u *ratingUsecase) GetBalanceAccount(ctx context.Context, tenantID, subscriberID string) (*rating.BalanceAccount, error) {
+	if tenantID == "" || subscriberID == "" {
+		return nil, fmt.Errorf("%w: tenant_id and subscriber_id are required", ErrInvalidInput)
+	}
+	return u.repo.GetBalanceAccount(ctx, tenantID, subscriberID)
+}
+
+// GetReservation returns one OCS reservation so the outcome of a reserve/debit
+// cycle can be inspected.
+func (u *ratingUsecase) GetReservation(ctx context.Context, tenantID, reservationID string) (*rating.OCSReservation, error) {
+	if tenantID == "" || reservationID == "" {
+		return nil, fmt.Errorf("%w: tenant_id and reservation_id are required", ErrInvalidInput)
+	}
+	return u.repo.GetOCSReservation(ctx, tenantID, reservationID)
 }

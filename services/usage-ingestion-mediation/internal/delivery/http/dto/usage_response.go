@@ -78,6 +78,13 @@ type RejectedEventDetail struct {
 // Payload target: ~320 bytes per record (down from ~1.2KB raw model JSON).
 // At 1,000 records: ~320KB uncompressed → ~12KB after Gzip L5 (vs 1.2MB → 45KB).
 type NormalisedUsageResponse struct {
+	// ID is the record's own resource identifier. It has to be here: rating a
+	// record is POST /v1/usage/normalised/{id}/rate, so without it the rate
+	// action is unreachable from the list that shows what needs rating. This is
+	// a public resource key, not internal metadata — the anti-leakage rule
+	// targets TenantID, TraceID and CorrelationID, which remain absent.
+	ID string `json:"id"`
+
 	// SubscriberID identifies the end user. Legal-Mandatory for billing.
 	SubscriberID string `json:"subscriber_id"`
 
@@ -209,4 +216,56 @@ type ErrorDetail struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
 	Code    string `json:"code"` // e.g. "REQUIRED", "MAX_LENGTH", "INVALID_FORMAT"
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Rated Usage (GET /v1/usage/rated)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// RatedUsageResponse is the external view of a rated CDR.
+//
+// Same anti-leakage rule as NormalisedUsageResponse: TenantID, BrandID,
+// RawRecordID, CorrelationID and RatedBy are internal audit identifiers and are
+// absent from the wire by construction, not by omitempty. Money stays in
+// integer minor units (ZN-ADR-011) — a JSON float would lose exactness.
+type RatedUsageResponse struct {
+	ID           string `json:"id"`
+	NormalisedID string `json:"normalised_id"`
+	UsageType    string `json:"usage_type"`
+
+	IsBillable        bool   `json:"is_billable"`
+	NonBillableReason string `json:"non_billable_reason,omitempty"`
+
+	ProductID        string `json:"product_id,omitempty"`
+	CatalogVersionID string `json:"catalog_version_id,omitempty"`
+	ChargeCode       string `json:"charge_code,omitempty"`
+
+	AllowanceID       string  `json:"allowance_id,omitempty"`
+	AllowanceConsumed float64 `json:"allowance_consumed,omitempty"`
+	AllowanceUnit     string  `json:"allowance_unit,omitempty"`
+
+	RatePerUnit            int64   `json:"rate_per_unit"`
+	QuantityRated          float64 `json:"quantity_rated"`
+	ChargeAmountMinorUnits int64   `json:"charge_amount_minor_units"`
+	CurrencyCode           string  `json:"currency_code"`
+
+	TaxCategory         string `json:"tax_category,omitempty"`
+	TaxRateBps          int    `json:"tax_rate_bps"`
+	TaxAmountMinorUnits int64  `json:"tax_amount_minor_units"`
+
+	PartnerCostMinorUnits int64  `json:"partner_cost_minor_units,omitempty"`
+	PartnerCurrencyCode   string `json:"partner_currency_code,omitempty"`
+	PartnerID             string `json:"partner_id,omitempty"`
+
+	JurisdictionCode string    `json:"jurisdiction_code,omitempty"`
+	EvidenceID       string    `json:"evidence_id,omitempty"`
+	RatedAt          time.Time `json:"rated_at"`
+	Version          int       `json:"version"`
+}
+
+// RatedUsageListResponse is the paginated envelope for GET /v1/usage/rated.
+type RatedUsageListResponse struct {
+	Data       []RatedUsageResponse `json:"data"`
+	Pagination PaginationMeta       `json:"pagination"`
+	Meta       ResponseMeta         `json:"meta"`
 }

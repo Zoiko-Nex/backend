@@ -186,3 +186,49 @@ func (h *HTTPHandler) respondError(w http.ResponseWriter, r *http.Request, statu
 		TraceRef: getCorrelationID(r.Context()),
 	})
 }
+
+// GetBalanceAccount handles GET /v1/balance-accounts/{subscriberID}.
+//
+// The prepaid balance is keyed by subscriber, not by an account id an operator
+// would have to look up first — this is the identifier an OCS caller already
+// holds.
+func (h *HTTPHandler) GetBalanceAccount(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantID(r.Context())
+
+	ba, err := h.usecase.GetBalanceAccount(r.Context(), tenantID, r.PathValue("subscriberID"))
+	if err != nil {
+		if errors.Is(err, ratingUC.ErrInvalidInput) {
+			h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+			return
+		}
+		h.respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to fetch balance account.")
+		return
+	}
+	if ba == nil {
+		h.respondError(w, r, http.StatusNotFound, "NOT_FOUND", "No balance account for this subscriber.")
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, mapper.ToBalanceAccountResponse(ba))
+}
+
+// GetReservation handles GET /v1/prepaid/reservations/{id}.
+func (h *HTTPHandler) GetReservation(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantID(r.Context())
+
+	res, err := h.usecase.GetReservation(r.Context(), tenantID, r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, ratingUC.ErrInvalidInput) {
+			h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+			return
+		}
+		h.respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to fetch reservation.")
+		return
+	}
+	if res == nil {
+		h.respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Reservation not found.")
+		return
+	}
+
+	h.respondJSON(w, http.StatusOK, mapper.ToOCSReservationResponse(res, getCorrelationID(r.Context())))
+}
