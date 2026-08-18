@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -1122,15 +1123,15 @@ func (h *HTTPHandler) ListAuditTrails(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(logs))
 	for _, l := range logs {
 		out = append(out, map[string]any{
-			"id":          l.ID,
-			"tenant_id":   l.TenantID,
-			"event_type":  l.EventType,
-			"actor_id":    l.ActorID,
-			"actor_type":  l.ActorType,
-			"client_ip":   l.ClientIP,
-			"user_agent":  l.UserAgent,
-			"payload":     l.PayloadJSON,
-			"timestamp":   l.Timestamp.UTC().Format(time.RFC3339),
+			"id":         l.ID,
+			"tenant_id":  l.TenantID,
+			"event_type": l.EventType,
+			"actor_id":   l.ActorID,
+			"actor_type": l.ActorType,
+			"client_ip":  l.ClientIP,
+			"user_agent": l.UserAgent,
+			"payload":    l.PayloadJSON,
+			"timestamp":  l.Timestamp.UTC().Format(time.RFC3339),
 		})
 	}
 
@@ -1676,19 +1677,31 @@ func (h *HTTPHandler) RemoveGroupMemberHandler(w http.ResponseWriter, r *http.Re
 
 // ─── OAUTH2 / OIDC PROVIDER APIs ──────────────────────────────────────────────
 
+// OIDCConfig serves the OIDC discovery document.
+//
+// The issuer is read from OIDC_ISSUER rather than hardcoded. It used to name
+// https://identity.zoikonex.com unconditionally, which meant every non-production
+// deployment published a discovery document pointing clients at production —
+// a staging client would then validate tokens against the wrong JWKS and fail
+// in a way that looks like a token bug rather than a config one.
 func (h *HTTPHandler) OIDCConfig(w http.ResponseWriter, r *http.Request) {
-	configMetadata := map[string]any{
-		"issuer":                                "https://identity.zoikonex.com",
-		"authorization_endpoint":                "https://identity.zoikonex.com/oauth/v1/authorize",
-		"token_endpoint":                        "https://identity.zoikonex.com/oauth/v1/token",
-		"jwks_uri":                              "https://identity.zoikonex.com/oauth/v1/jwks",
+	issuer := os.Getenv("OIDC_ISSUER")
+	if issuer == "" {
+		issuer = "https://identity.zoikonex.com"
+	}
+	issuer = strings.TrimRight(issuer, "/")
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"issuer":                                issuer,
+		"authorization_endpoint":                issuer + "/oauth/v1/authorize",
+		"token_endpoint":                        issuer + "/oauth/v1/token",
+		"jwks_uri":                              issuer + "/oauth/v1/jwks",
 		"scopes_supported":                      []string{"openid", "profile", "email", "platform:admin:read", "platform:admin:write", "tenant:user:create", "tenant:auth:write"},
 		"response_types_supported":              []string{},
 		"grant_types_supported":                 []string{"client_credentials"},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
-	}
-	h.respondJSON(w, http.StatusOK, configMetadata)
+	})
 }
 
 func (h *HTTPHandler) JWKS(w http.ResponseWriter, r *http.Request) {

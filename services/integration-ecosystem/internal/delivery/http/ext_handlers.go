@@ -4,10 +4,9 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"time"
 
-	"zoikonex/integration-ecosystem/internal/domain/as2"
-	"zoikonex/integration-ecosystem/internal/domain/telecom"
+	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
+
 	"zoikonex/integration-ecosystem/internal/security"
 )
 
@@ -118,25 +117,48 @@ func (h *HTTPHandler) ListConnections(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]any{"connections": items})
 }
 
-// CreateConnection registers a new integration connection (§36, INT-ARC-003).
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
+// CreateConnection registers a connection against a connector.
+//
+// This previously returned a fabricated 201 without inserting anything, so a
+// connection created from the console did not exist and the next list call did
+// not show it.
 func (h *HTTPHandler) CreateConnection(w http.ResponseWriter, r *http.Request) {
-	var req map[string]any
+	tenantID := GetTenantID(r.Context())
+
+	var req struct {
+		ConnectorID    string `json:"connector_id"`
+		ConnectionName string `json:"connection_name"`
+		Environment    string `json:"environment"`
+		ConnectionMode string `json:"connection_mode"`
+		Status         string `json:"status"`
+		EndpointURL    string `json:"endpoint_url"`
+		Region         string `json:"region"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body.")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"connection_id": "conn-" + time.Now().Format("20060102150405"),
-		"status":        "ACTIVE",
-		"created_at":    time.Now().Format(time.RFC3339),
+	if req.ConnectorID == "" || req.ConnectionName == "" || req.Environment == "" || req.ConnectionMode == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT",
+			"connector_id, connection_name, environment and connection_mode are required.")
+		return
+	}
+
+	id, err := h.extRepo.CreateConnection(r.Context(), tenantID, pgstore.Connection{
+		ConnectorID:    req.ConnectorID,
+		ConnectionName: req.ConnectionName,
+		Environment:    req.Environment,
+		ConnectionMode: req.ConnectionMode,
+		Status:         req.Status,
+		EndpointURL:    req.EndpointURL,
+		Region:         req.Region,
 	})
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "CreateConnection failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create connection.")
+		return
+	}
+	respond(w, http.StatusCreated, map[string]any{"connection_id": id, "status": "ACTIVE"})
 }
 
 // KillSwitchConnection sets a connection to DISABLED state (NFR-INT-05: ≤15 min kill switch).
@@ -289,110 +311,58 @@ func (h *HTTPHandler) ListTelecomGateways(w http.ResponseWriter, r *http.Request
 	respond(w, http.StatusOK, map[string]any{"gateways": items})
 }
 
-// GetTelecomGatewaySession returns the live SMPP/SIP session state for a gateway (INT-TEL-001).
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
+// GetTelecomGatewaySession returns the most recent bind session for a gateway.
+//
+// 404 when the gateway has never bound. A synthetic "BOUND" would make a dead
+// SMPP link read as healthy, which is the opposite of what this endpoint is for.
 func (h *HTTPHandler) GetTelecomGatewaySession(w http.ResponseWriter, r *http.Request) {
-	gatewayID := r.PathValue("id")
 	tenantID := GetTenantID(r.Context())
-	connected := time.Now().Add(-6 * time.Hour)
-	session := telecom.SMPPSession{
-		GatewayID:     gatewayID,
-		TenantID:      tenantID,
-		ProviderName:  "MessageBird",
-		SystemID:      "zoikonex_prod",
-		BindState:     telecom.SMPPBindStateConnected,
-		ThroughputTPS: 100,
-		WindowSize:    10,
-		IsRedundant:   true,
-		ConnectedAt:   &connected,
+	gatewayID := r.PathValue("id")
+
+	session, err := h.extRepo.GetGatewaySession(r.Context(), tenantID, gatewayID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "GetTelecomGatewaySession failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to read gateway session.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(session)
+	if session == nil {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "This gateway has no recorded bind session.")
+		return
+	}
+	respond(w, http.StatusOK, session)
 }
 
-// ListRoamingBatches returns TAP3/NRTRDE batch processing records (INT-TEL-005/006).
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
 func (h *HTTPHandler) ListRoamingBatches(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	processed := time.Now().Add(-2 * time.Hour)
-	batches := []telecom.RoamingBatch{
-		{
-			BatchID:          "tap-batch-8801",
-			TenantID:         tenantID,
-			PartnerName:      "BICS Clearing",
-			FileType:         "TAP3",
-			FileName:         "TDDE00ZOIKO_20260814_001.tap",
-			SequenceNumber:   1001,
-			ExpectedRecords:  4500,
-			ActualRecords:    4500,
-			ControlTotal:     12450.75,
-			Currency:         "USD",
-			State:            telecom.RoamingFileProcessed,
-			ReceivedAt:       time.Now().Add(-4 * time.Hour),
-			ProcessedAt:      &processed,
-			TimelinessBreach: false,
-		},
+	items, err := h.extRepo.ListRoamingBatches(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListRoamingBatches failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list roaming batches.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"batches": batches})
+	respond(w, http.StatusOK, map[string]any{"batches": items})
 }
 
-// ListESIMProfiles returns eSIM profile states (INT-TEL-007/008/009).
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
 func (h *HTTPHandler) ListESIMProfiles(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	profiles := []map[string]any{
-		{
-			"profile_id":       "esim-sub-1001",
-			"tenant_id":        tenantID,
-			"iccid":            "8944110068000012345",
-			"profile_type":     "CONSUMER_SGP22",
-			"rsp_spec_version": "SGP.22-v2.7",
-			"state":            telecom.ESIMStateEnabled,
-			// Activation code is a vault ref — never a raw value (INT-TEL-009)
-			"activation_code_ref": "vault://esim-secrets/prod/sub-1001/activation-code",
-			"matching_id_ref":     "vault://esim-secrets/prod/sub-1001/matching-id",
-			"created_at":          time.Now().Add(-48 * time.Hour).Format(time.RFC3339),
-		},
+	items, err := h.extRepo.ListESIMProfiles(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListESIMProfiles failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list eSIM profiles.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"esim_profiles": profiles})
+	respond(w, http.StatusOK, map[string]any{"esim_profiles": items})
 }
 
-// ListPortabilityRequests returns number portability requests (INT-TEL-011).
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
 func (h *HTTPHandler) ListPortabilityRequests(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	requests := []telecom.PortabilityRequest{
-		{
-			RequestID:         "port-req-7001",
-			TenantID:          tenantID,
-			JurisdictionCode:  "GB",
-			MSISDN:            "+447911123456",
-			DonorOperator:     "Vodafone GB",
-			RecipientOperator: "ZoikoNex MVNO",
-			RequestedAt:       time.Now().Add(-24 * time.Hour),
-			Status:            "APPROVED",
-		},
+	items, err := h.extRepo.ListPortabilityRequests(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListPortabilityRequests failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list portability requests.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"portability_requests": requests})
+	respond(w, http.StatusOK, map[string]any{"portability_requests": items})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -411,62 +381,26 @@ func (h *HTTPHandler) ListAS2Partners(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]any{"as2_partners": items})
 }
 
-// ListAS2Exchanges returns AS2 exchange records with MDN status (INT-B2B-002).
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
 func (h *HTTPHandler) ListAS2Exchanges(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	mdnAt := time.Now().Add(-1 * time.Hour)
-	exchanges := []as2.AS2Exchange{
-		{
-			ExchangeID:    "exc-as2-5001",
-			TenantID:      tenantID,
-			PartnerID:     "as2-partner-001",
-			MessageID:     "<MSG-ZN-20260814-001@zoikonex.com>",
-			Direction:     "OUTBOUND",
-			PayloadRef:    "s3://as2-archive/2026/08/roaming-settlement-001.edi",
-			IsSigned:      true,
-			IsEncrypted:   true,
-			IsFinancial:   true,
-			MDNMode:       "SYNC",
-			MDNStatus:     as2.MDNStatusReceived,
-			MDNReceivedAt: &mdnAt,
-			EvidenceRef:   "evidence://int-exec/exc-as2-5001",
-			CorrelationID: "corr-8800-settlement-batch-1",
-			SentAt:        time.Now().Add(-65 * time.Minute),
-		},
+	items, err := h.extRepo.ListAS2Exchanges(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListAS2Exchanges failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list AS2 exchanges.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"exchanges": exchanges})
+	respond(w, http.StatusOK, map[string]any{"exchanges": items})
 }
 
-// ListAS2Certificates returns B2B certificate inventory (INT-B2B-003, INT-SEC-009).
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
 func (h *HTTPHandler) ListAS2Certificates(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	certs := []as2.AS2CertificateEntry{
-		{
-			CertID:       "cert-as2-001",
-			AS2PartnerID: "as2-partner-001",
-			TenantID:     tenantID,
-			SerialNumber: "A1B2C3D4E5F6",
-			Subject:      "CN=GSMA-SETTLEMENT-PROD,O=GSMA,C=GB",
-			Issuer:       "CN=GlobalSign RSA CA,O=GlobalSign,C=BE",
-			NotBefore:    time.Now().Add(-180 * 24 * time.Hour),
-			NotAfter:     time.Now().Add(200 * 24 * time.Hour),
-			AlertDays:    30,
-			IsRevoked:    false,
-		},
+	items, err := h.extRepo.ListAS2Certificates(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListAS2Certificates failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list AS2 certificates.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"certificates": certs})
+	respond(w, http.StatusOK, map[string]any{"certificates": items})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -485,84 +419,43 @@ func (h *HTTPHandler) ListMTLSProfiles(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]any{"mtls_profiles": items})
 }
 
-// CreateMTLSProfile registers a new mTLS profile for a partner connection (ADR-013).
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
+// CreateMTLSProfile registers an mTLS profile. Previously fabricated its
+// response without inserting.
 func (h *HTTPHandler) CreateMTLSProfile(w http.ResponseWriter, r *http.Request) {
-	var req map[string]any
+	tenantID := GetTenantID(r.Context())
+
+	var req struct {
+		ProfileName string `json:"profile_name"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body.")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"mtls_profile_id": "mtls-" + time.Now().Format("20060102150405"),
-		"status":          "ACTIVE",
-		"created_at":      time.Now().Format(time.RFC3339),
-	})
+	if req.ProfileName == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "profile_name is required.")
+		return
+	}
+
+	id, err := h.extRepo.CreateMTLSProfile(r.Context(), tenantID, req.ProfileName)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "CreateMTLSProfile failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create mTLS profile.")
+		return
+	}
+	respond(w, http.StatusCreated, map[string]any{"mtls_profile_id": id, "status": "ACTIVE"})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §11 — IDD (Integration Design Document) Registry
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ListIDDs returns the IDD registry — one IDD per contracted provider integration.
-// INT-SEC-001 / §11: No integration is production-ready without a registered, versioned IDD.
-// NOTE: this handler still returns a hardcoded sample. No table backs it yet
-// (migrations 000009/000010 created connections, interfaces, schema and
-// mapping versions, SLA and rate-limit profiles, gateways, AS2 partners,
-// mTLS profiles and health snapshots — but not this entity). It needs a
-// migration before it can read real state; do not add more literals here.
 func (h *HTTPHandler) ListIDDs(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	idds := []map[string]any{
-		{
-			"idd_id":         "idd-001",
-			"tenant_id":      tenantID,
-			"idd_reference":  "ZN-INT-IDD-001",
-			"title":          "Stripe Payment Gateway Integration",
-			"provider_name":  "Stripe",
-			"connector_type": "PAYMENT_GATEWAY",
-			"idd_version":    "1.0.0",
-			"standard_ref":   "ZN-INT-EXT-001 v2.1",
-			"schema_version": "sv-001",
-			"is_certified":   true,
-			"certified_at":   time.Now().Add(-72 * time.Hour).Format(time.RFC3339),
-			"status":         "ACTIVE",
-		},
-		{
-			"idd_id":         "idd-002",
-			"tenant_id":      tenantID,
-			"idd_reference":  "ZN-INT-IDD-002",
-			"title":          "GSMA TAP3 / NRTRDE Roaming Clearing Integration",
-			"provider_name":  "BICS",
-			"connector_type": "ROAMING_CLEARING",
-			"idd_version":    "1.0.0",
-			"standard_ref":   "ZN-INT-EXT-001 v2.1",
-			"schema_version": "sv-002",
-			"is_certified":   true,
-			"certified_at":   time.Now().Add(-120 * time.Hour).Format(time.RFC3339),
-			"status":         "ACTIVE",
-		},
-		{
-			"idd_id":         "idd-003",
-			"tenant_id":      tenantID,
-			"idd_reference":  "ZN-INT-IDD-003",
-			"title":          "Thales SM-DP+ eSIM RSP Consumer Integration",
-			"provider_name":  "Thales",
-			"connector_type": "ESIM_RSP",
-			"idd_version":    "0.9.0",
-			"standard_ref":   "ZN-INT-EXT-001 v2.1",
-			"schema_version": "",
-			"is_certified":   false,
-			"certified_at":   nil,
-			"status":         "DRAFT",
-		},
+	items, err := h.extRepo.ListIDDs(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListIDDs failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list IDDs.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"idds": idds, "count": len(idds)})
+	respond(w, http.StatusOK, map[string]any{"idds": items})
 }

@@ -630,3 +630,323 @@ func (r *ExtRepository) ListReconciliationRuns(ctx context.Context, tenantID str
 	}
 	return out, rows.Err()
 }
+
+// ─── INT-EXT-002: telecom, B2B and IDD registries (migration 000011) ─────────
+
+type RoamingBatch struct {
+	BatchID                string     `json:"batch_id"`
+	TenantID               string     `json:"tenant_id"`
+	PartnerName            string     `json:"partner_name"`
+	FileType               string     `json:"file_type"`
+	FileName               string     `json:"file_name"`
+	SequenceNumber         int        `json:"sequence_number"`
+	ExpectedRecords        int64      `json:"expected_records"`
+	ActualRecords          int64      `json:"actual_records"`
+	ControlTotalMinorUnits int64      `json:"control_total_minor_units"`
+	CurrencyCode           string     `json:"currency_code,omitempty"`
+	State                  string     `json:"state"`
+	TimelinessBreach       bool       `json:"timeliness_breach"`
+	ReceivedAt             time.Time  `json:"received_at"`
+	ProcessedAt            *time.Time `json:"processed_at,omitempty"`
+}
+
+func (r *ExtRepository) ListRoamingBatches(ctx context.Context, tenantID string) ([]RoamingBatch, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT batch_id, tenant_id, partner_name, file_type, file_name, sequence_number,
+		       expected_records, actual_records, control_total_minor_units,
+		       COALESCE(currency_code, ''), state, timeliness_breach, received_at, processed_at
+		FROM integration.roaming_batches
+		WHERE tenant_id = $1::uuid AND deleted_at IS NULL
+		ORDER BY received_at DESC
+		LIMIT 200`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list roaming batches: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]RoamingBatch, 0)
+	for rows.Next() {
+		var b RoamingBatch
+		if err := rows.Scan(&b.BatchID, &b.TenantID, &b.PartnerName, &b.FileType, &b.FileName,
+			&b.SequenceNumber, &b.ExpectedRecords, &b.ActualRecords, &b.ControlTotalMinorUnits,
+			&b.CurrencyCode, &b.State, &b.TimelinessBreach, &b.ReceivedAt, &b.ProcessedAt); err != nil {
+			return nil, fmt.Errorf("scan roaming batch: %w", err)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+type ESIMProfile struct {
+	ProfileID         string    `json:"profile_id"`
+	TenantID          string    `json:"tenant_id"`
+	ICCID             string    `json:"iccid"`
+	ProfileType       string    `json:"profile_type"`
+	RSPSpecVersion    string    `json:"rsp_spec_version"`
+	State             string    `json:"state"`
+	ActivationCodeRef string    `json:"activation_code_ref,omitempty"`
+	MatchingIDRef     string    `json:"matching_id_ref,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+func (r *ExtRepository) ListESIMProfiles(ctx context.Context, tenantID string) ([]ESIMProfile, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT profile_id, tenant_id, iccid, profile_type, rsp_spec_version, state,
+		       COALESCE(activation_code_ref, ''), COALESCE(matching_id_ref, ''), created_at
+		FROM integration.esim_profiles
+		WHERE tenant_id = $1::uuid AND deleted_at IS NULL
+		ORDER BY created_at DESC
+		LIMIT 500`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list esim profiles: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]ESIMProfile, 0)
+	for rows.Next() {
+		var p ESIMProfile
+		if err := rows.Scan(&p.ProfileID, &p.TenantID, &p.ICCID, &p.ProfileType, &p.RSPSpecVersion,
+			&p.State, &p.ActivationCodeRef, &p.MatchingIDRef, &p.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan esim profile: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+type PortabilityRequest struct {
+	RequestID         string     `json:"request_id"`
+	TenantID          string     `json:"tenant_id"`
+	JurisdictionCode  string     `json:"jurisdiction_code"`
+	MSISDN            string     `json:"msisdn"`
+	DonorOperator     string     `json:"donor_operator"`
+	RecipientOperator string     `json:"recipient_operator"`
+	Status            string     `json:"status"`
+	RejectionReason   string     `json:"rejection_reason,omitempty"`
+	RequestedAt       time.Time  `json:"requested_at"`
+	CompletedAt       *time.Time `json:"completed_at,omitempty"`
+}
+
+func (r *ExtRepository) ListPortabilityRequests(ctx context.Context, tenantID string) ([]PortabilityRequest, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT request_id, tenant_id, jurisdiction_code, msisdn, donor_operator, recipient_operator,
+		       status, COALESCE(rejection_reason, ''), requested_at, completed_at
+		FROM integration.portability_requests
+		WHERE tenant_id = $1::uuid AND deleted_at IS NULL
+		ORDER BY requested_at DESC
+		LIMIT 200`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list portability requests: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]PortabilityRequest, 0)
+	for rows.Next() {
+		var p PortabilityRequest
+		if err := rows.Scan(&p.RequestID, &p.TenantID, &p.JurisdictionCode, &p.MSISDN,
+			&p.DonorOperator, &p.RecipientOperator, &p.Status, &p.RejectionReason,
+			&p.RequestedAt, &p.CompletedAt); err != nil {
+			return nil, fmt.Errorf("scan portability request: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+type AS2Exchange struct {
+	ExchangeID    string     `json:"exchange_id"`
+	TenantID      string     `json:"tenant_id"`
+	PartnerID     string     `json:"as2_partner_id"`
+	MessageID     string     `json:"message_id"`
+	Direction     string     `json:"direction"`
+	PayloadRef    string     `json:"payload_ref,omitempty"`
+	IsSigned      bool       `json:"is_signed"`
+	IsEncrypted   bool       `json:"is_encrypted"`
+	IsFinancial   bool       `json:"is_financial"`
+	MDNMode       string     `json:"mdn_mode,omitempty"`
+	MDNStatus     string     `json:"mdn_status,omitempty"`
+	MDNReceivedAt *time.Time `json:"mdn_received_at,omitempty"`
+	EvidenceRef   string     `json:"evidence_ref,omitempty"`
+	CorrelationID string     `json:"correlation_id,omitempty"`
+	SentAt        time.Time  `json:"sent_at"`
+}
+
+func (r *ExtRepository) ListAS2Exchanges(ctx context.Context, tenantID string) ([]AS2Exchange, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT exchange_id, tenant_id, as2_partner_id, message_id, direction,
+		       COALESCE(payload_ref, ''), is_signed, is_encrypted, is_financial,
+		       COALESCE(mdn_mode, ''), COALESCE(mdn_status, ''), mdn_received_at,
+		       COALESCE(evidence_ref, ''), COALESCE(correlation_id, ''), sent_at
+		FROM integration.as2_exchanges
+		WHERE tenant_id = $1::uuid AND deleted_at IS NULL
+		ORDER BY sent_at DESC
+		LIMIT 200`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list as2 exchanges: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]AS2Exchange, 0)
+	for rows.Next() {
+		var e AS2Exchange
+		if err := rows.Scan(&e.ExchangeID, &e.TenantID, &e.PartnerID, &e.MessageID, &e.Direction,
+			&e.PayloadRef, &e.IsSigned, &e.IsEncrypted, &e.IsFinancial, &e.MDNMode,
+			&e.MDNStatus, &e.MDNReceivedAt, &e.EvidenceRef, &e.CorrelationID, &e.SentAt); err != nil {
+			return nil, fmt.Errorf("scan as2 exchange: %w", err)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+type AS2Certificate struct {
+	CertID       string     `json:"cert_id"`
+	TenantID     string     `json:"tenant_id"`
+	SerialNumber string     `json:"serial_number"`
+	Subject      string     `json:"subject"`
+	Issuer       string     `json:"issuer"`
+	NotBefore    time.Time  `json:"not_before"`
+	NotAfter     time.Time  `json:"not_after"`
+	AlertDays    int        `json:"alert_days"`
+	IsRevoked    bool       `json:"is_revoked"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+}
+
+func (r *ExtRepository) ListAS2Certificates(ctx context.Context, tenantID string) ([]AS2Certificate, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT cert_id, tenant_id, serial_number, subject, issuer, not_before, not_after,
+		       alert_days, is_revoked, revoked_at
+		FROM integration.as2_certificates
+		WHERE tenant_id = $1::uuid AND deleted_at IS NULL
+		ORDER BY not_after ASC`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list as2 certificates: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]AS2Certificate, 0)
+	for rows.Next() {
+		var c AS2Certificate
+		if err := rows.Scan(&c.CertID, &c.TenantID, &c.SerialNumber, &c.Subject, &c.Issuer,
+			&c.NotBefore, &c.NotAfter, &c.AlertDays, &c.IsRevoked, &c.RevokedAt); err != nil {
+			return nil, fmt.Errorf("scan as2 certificate: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+type IDD struct {
+	IDDID         string     `json:"idd_id"`
+	TenantID      string     `json:"tenant_id"`
+	ConnectorID   string     `json:"connector_id,omitempty"`
+	IDDReference  string     `json:"idd_reference"`
+	Title         string     `json:"title"`
+	ProviderName  string     `json:"provider_name,omitempty"`
+	ConnectorType string     `json:"connector_type,omitempty"`
+	IDDVersion    string     `json:"idd_version"`
+	StandardRef   string     `json:"standard_ref,omitempty"`
+	SchemaVersion string     `json:"schema_version,omitempty"`
+	IsCertified   bool       `json:"is_certified"`
+	CertifiedAt   *time.Time `json:"certified_at,omitempty"`
+	Status        string     `json:"status"`
+}
+
+func (r *ExtRepository) ListIDDs(ctx context.Context, tenantID string) ([]IDD, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT idd_id, tenant_id, COALESCE(connector_id::text, ''), idd_reference, title,
+		       COALESCE(provider_name, ''), COALESCE(connector_type, ''), idd_version,
+		       COALESCE(standard_ref, ''), COALESCE(schema_version, ''),
+		       is_certified, certified_at, status
+		FROM integration.idds
+		WHERE tenant_id = $1::uuid AND deleted_at IS NULL
+		ORDER BY idd_reference, idd_version DESC`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("list idds: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]IDD, 0)
+	for rows.Next() {
+		var d IDD
+		if err := rows.Scan(&d.IDDID, &d.TenantID, &d.ConnectorID, &d.IDDReference, &d.Title,
+			&d.ProviderName, &d.ConnectorType, &d.IDDVersion, &d.StandardRef,
+			&d.SchemaVersion, &d.IsCertified, &d.CertifiedAt, &d.Status); err != nil {
+			return nil, fmt.Errorf("scan idd: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+type GatewaySession struct {
+	SessionID     string     `json:"session_id"`
+	GatewayID     string     `json:"gateway_id"`
+	TenantID      string     `json:"tenant_id"`
+	ProviderName  string     `json:"provider_name,omitempty"`
+	SystemID      string     `json:"system_id,omitempty"`
+	BindState     string     `json:"bind_state"`
+	ThroughputTPS int        `json:"throughput_tps"`
+	WindowSize    int        `json:"window_size"`
+	IsRedundant   bool       `json:"is_redundant"`
+	ConnectedAt   *time.Time `json:"connected_at,omitempty"`
+}
+
+// GetGatewaySession returns the most recent session for a gateway, or nil when
+// the gateway has never bound. Nil is a real answer: a gateway that has never
+// connected is not the same as one that is connected, and returning a synthetic
+// BOUND state is how a dead SMPP link reads as healthy.
+func (r *ExtRepository) GetGatewaySession(ctx context.Context, tenantID, gatewayID string) (*GatewaySession, error) {
+	var s GatewaySession
+	err := r.pool.QueryRow(ctx, `
+		SELECT session_id, gateway_id, tenant_id, COALESCE(provider_name, ''),
+		       COALESCE(system_id, ''), bind_state, throughput_tps, window_size,
+		       is_redundant, connected_at
+		FROM integration.telecom_gateway_sessions
+		WHERE tenant_id = $1::uuid AND gateway_id = $2::uuid AND deleted_at IS NULL
+		ORDER BY connected_at DESC NULLS LAST
+		LIMIT 1`, tenantID, gatewayID).
+		Scan(&s.SessionID, &s.GatewayID, &s.TenantID, &s.ProviderName, &s.SystemID,
+			&s.BindState, &s.ThroughputTPS, &s.WindowSize, &s.IsRedundant, &s.ConnectedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get gateway session: %w", err)
+	}
+	return &s, nil
+}
+
+// ─── Writes ──────────────────────────────────────────────────────────────────
+
+// CreateConnection inserts a connection and returns its generated id. This used
+// to be a handler that fabricated a response without writing anything, so a
+// connection "created" through the console did not exist.
+func (r *ExtRepository) CreateConnection(ctx context.Context, tenantID string, c Connection) (string, error) {
+	var id string
+	err := r.pool.QueryRow(ctx, `
+		INSERT INTO integration.integration_connections
+			(tenant_id, connector_id, connection_name, environment, connection_mode,
+			 status, endpoint_url, region)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, COALESCE(NULLIF($6, ''), 'ACTIVE'), $7, $8)
+		RETURNING connection_id`,
+		tenantID, c.ConnectorID, c.ConnectionName, c.Environment, c.ConnectionMode,
+		c.Status, c.EndpointURL, c.Region).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("create connection: %w", err)
+	}
+	return id, nil
+}
+
+// CreateMTLSProfile inserts an mTLS profile and returns its generated id.
+func (r *ExtRepository) CreateMTLSProfile(ctx context.Context, tenantID, profileName string) (string, error) {
+	var id string
+	err := r.pool.QueryRow(ctx, `
+		INSERT INTO integration.mtls_profiles (tenant_id, profile_name, status)
+		VALUES ($1::uuid, $2, 'ACTIVE')
+		RETURNING mtls_profile_id`, tenantID, profileName).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("create mtls profile: %w", err)
+	}
+	return id, nil
+}
