@@ -8,6 +8,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
+	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	"zoikonex/integration-ecosystem/internal/scheduler"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
@@ -39,6 +40,12 @@ type HTTPHandler struct {
 	// outbound gateway is unconfigured, in which case those routes answer 503.
 	providerGateway providergatewayUC.Usecase
 	recRunner       *scheduler.ReconciliationRunner
+	// extRepo backs the INT-EXT-001 read models (connections, interfaces,
+	// schema/mapping versions, SLA and rate-limit profiles, gateways, AS2
+	// partners, mTLS profiles, health snapshots). Read-mostly registries, so
+	// the handler reads the repository directly rather than adding usecases
+	// that would only forward the call - same reasoning as attemptRepo above.
+	extRepo *pgstore.ExtRepository
 }
 
 func NewHTTPHandler(
@@ -53,6 +60,7 @@ func NewHTTPHandler(
 	onboardingUsecase onboardingUC.Usecase,
 	providerGateway providergatewayUC.Usecase,
 	recRunner *scheduler.ReconciliationRunner,
+	extRepo *pgstore.ExtRepository,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -66,6 +74,7 @@ func NewHTTPHandler(
 		onboardingUsecase: onboardingUsecase,
 		providerGateway:   providerGateway,
 		recRunner:         recRunner,
+		extRepo:           extRepo,
 	}
 }
 

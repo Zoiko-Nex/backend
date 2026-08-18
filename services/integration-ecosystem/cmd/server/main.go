@@ -245,6 +245,7 @@ func main() {
 		capabilityUsecase, invocationUsecase, webhookUsecase, fanoutUsecase,
 		attemptRepo, onboardingUsecase, providerGateway,
 		recRunner,
+		pgstore.NewExtRepository(pool),
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
