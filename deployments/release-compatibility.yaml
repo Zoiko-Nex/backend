@@ -193,9 +193,21 @@ services:
     dir: integration-ecosystem
     table: integration_schema_migrations
     dsn_var: INTEGRATION_MIGRATE_DSN
-    # 000005–000008 add the outbound gateway, webhook delivery, provider tenancy
-    # and credential/activation tables. The routes are registered unconditionally
-    # and will error on missing tables, so the code genuinely requires 8 — it does
-    # not merely prefer it.
-    requires_schema: 8
-    ships_schema: 8
+    # 000005-000008 add the outbound gateway, webhook delivery, provider tenancy
+    # and credential/activation tables.
+    #
+    # 000009-000011 add the §36 connection/interface registry, the contract
+    # governance registries, and the telecom/B2B/IDD tables. ext_handlers.go read
+    # hardcoded literals until they were pointed at these tables, so the handlers
+    # now fail outright without them.
+    #
+    # 000012 adds 'FAILED' to the outbox status constraint. Without it the relay's
+    # failure path is rejected by the constraint, the row stays PENDING, and the
+    # event retries every five seconds forever.
+    #
+    # This declared 8 while the repo carried 11, so the deploy gate was verifying
+    # production against a version four behind the code. That is the exact failure
+    # the gate exists to prevent: every check passed with production at 8 while the
+    # service read tables that only exist from 9 onward.
+    requires_schema: 12
+    ships_schema: 12
