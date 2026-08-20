@@ -51,6 +51,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("POST /v1/prepaid/debit", handler.DebitPrepaid)
 	mux.HandleFunc("POST /v1/postpaid/rate", handler.RatePostpaid)
 
+	// Reads. Until these existed the service was write-only over HTTP: a
+	// balance could be created and debited with no way to observe the result.
+	mux.HandleFunc("GET /v1/balance-accounts/{subscriberID}", handler.GetBalanceAccount)
+	mux.HandleFunc("GET /v1/prepaid/reservations/{id}", handler.GetReservation)
+
 	// ─── GATED PRODUCTION DELIVERY CHAIN (ZN-ADR-015) ─────────────
 	// Order: Recovery -> Logging -> Security -> CorrelationID -> Auth -> TenantGuard -> Gzip -> Handler.
 	// AuthMiddleware MUST run before RequireTenantID (it binds the tenant from the

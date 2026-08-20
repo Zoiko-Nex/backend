@@ -68,6 +68,23 @@ type vaultResolver struct {
 
 func (v *vaultResolver) Name() string { return "vault" }
 
+// permissionDenied turns Vault's 403 into an error that names the cause.
+//
+// The connector token is scoped to a path prefix (zoikonex/data/connectors/* and
+// zoikonex/metadata/connectors/*), so a credential stored anywhere else is a 403,
+// not a 404 — the secret may well exist and simply sit outside the policy. Those
+// two are diagnosed completely differently, and "returned status 403" sends the
+// reader looking for a missing secret instead of a path prefix that does not
+// match the token's policy.
+func permissionDenied(op, vaultPath string) error {
+	mount, rest, _ := strings.Cut(strings.TrimLeft(vaultPath, "/"), "/")
+	return fmt.Errorf(
+		"vault %s %s: 403 permission denied — the token's policy does not cover %s/%s. "+
+			"The connector token is scoped to a path prefix; check that vault_credential_path "+
+			"on this connector sits inside it",
+		op, vaultPath, mount, rest)
+}
+
 func (v *vaultResolver) Resolve(ctx context.Context, vaultPath string) (*domcred.Credential, error) {
 	vaultPath = strings.TrimSpace(vaultPath)
 	if vaultPath == "" {
@@ -104,6 +121,9 @@ func (v *vaultResolver) Resolve(ctx context.Context, vaultPath string) (*domcred
 
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, domcred.ErrNotFound
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, permissionDenied("read", vaultPath)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("vault read %s returned status %d", vaultPath, resp.StatusCode)
@@ -180,6 +200,9 @@ func (v *vaultResolver) Write(ctx context.Context, vaultPath string, c *domcred.
 		return fmt.Errorf("vault write %s: %w", vaultPath, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusForbidden {
+		return permissionDenied("write", vaultPath)
+	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		// The response body may echo the request, so it is not included in the
 		// error — that would put the secret in a log line.
@@ -214,6 +237,17 @@ func (v *vaultResolver) Delete(ctx context.Context, vaultPath string) error {
 		return fmt.Errorf("vault delete %s: %w", vaultPath, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// Revocation needs the "delete" capability on zoikonex/metadata/connectors/*,
+	// which is separate from the read/list the resolver uses. A token granted only
+	// read/list on metadata reads credentials perfectly well and then fails here —
+	// so a connector looks revocable right up to the moment someone tries it.
+	if resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf(
+			"vault delete %s: 403 permission denied — revocation deletes KV v2 metadata, "+
+				"which needs the \"delete\" capability on the metadata path. A token with only "+
+				"read/list on metadata can resolve credentials but cannot revoke them",
+			vaultPath)
+	}
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK &&
 		resp.StatusCode != http.StatusNotFound {
 		return fmt.Errorf("vault delete %s returned status %d", vaultPath, resp.StatusCode)

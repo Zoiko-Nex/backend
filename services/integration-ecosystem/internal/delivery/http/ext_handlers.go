@@ -2,165 +2,72 @@ package http
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
-	"time"
 
-	"zoikonex/integration-ecosystem/internal/domain/as2"
-	"zoikonex/integration-ecosystem/internal/domain/mft"
-	"zoikonex/integration-ecosystem/internal/domain/mtls"
-	"zoikonex/integration-ecosystem/internal/domain/reconciliation"
-	"zoikonex/integration-ecosystem/internal/domain/telecom"
+	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
+
 	"zoikonex/integration-ecosystem/internal/security"
 )
 
 // ListQuarantineRecords returns quarantined payloads for inspection (§27.2).
 func (h *HTTPHandler) ListQuarantineRecords(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	records := []map[string]any{
-		{
-			"quarantine_id":   "q-1001",
-			"tenant_id":       tenantID,
-			"source_type":     "WEBHOOK",
-			"reason_code":     "SECURITY_FAILURE",
-			"description":     "Invalid signature byte digest from partner callback",
-			"raw_payload_ref": "s3://quarantine-store/2026/08/q-1001.json",
-			"status":          "QUARANTINED",
-			"created_at":      time.Now().Add(-2 * time.Hour).Format(time.RFC3339),
-		},
-		{
-			"quarantine_id":   "q-1002",
-			"tenant_id":       tenantID,
-			"source_type":     "MFT",
-			"reason_code":     "TENANT_AMBIGUITY",
-			"description":     "Unmapped subaccount identifier in shared partner CDR batch",
-			"raw_payload_ref": "s3://quarantine-store/2026/08/q-1002.csv",
-			"status":          "UNDER_REVIEW",
-			"created_at":      time.Now().Add(-12 * time.Hour).Format(time.RFC3339),
-		},
+	items, err := h.extRepo.ListQuarantineRecords(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListQuarantineRecords failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list quarantine records.")
+		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"records": records, "count": len(records)})
+	respond(w, http.StatusOK, map[string]any{"records": items})
 }
 
 // ListMFTProfiles returns registered Managed File Transfer profiles (§19).
 func (h *HTTPHandler) ListMFTProfiles(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	profiles := []mft.FileProfile{
-		{
-			ProfileID:           "prof-cdr-001",
-			TenantID:            tenantID,
-			DatasetName:         "Roaming CDR Batch",
-			ScopeType:           "TENANT",
-			FilePattern:         "TAP3_*.dat",
-			Format:              "FIXED_WIDTH",
-			IsEncrypted:         true,
-			EncryptionAlgorithm: "OpenPGP",
-			MaxSizeBytes:        104857600,
-			CreatedAt:           time.Now().Add(-72 * time.Hour),
-		},
+	items, err := h.extRepo.ListFileProfiles(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListMFTProfiles failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list file profiles.")
+		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"profiles": profiles})
+	respond(w, http.StatusOK, map[string]any{"profiles": items})
 }
 
 // ListMFTTransfers returns file transfer execution logs (§19.3).
 func (h *HTTPHandler) ListMFTTransfers(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	now := time.Now()
-	transfers := []mft.FileTransfer{
-		{
-			TransferID:     "tx-5001",
-			ProfileID:      "prof-cdr-001",
-			TenantID:       tenantID,
-			FileName:       "TAP3_20260814_001.dat",
-			FileSize:       1458920,
-			SHA256Checksum: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-			Status:         mft.StatusAcknowledged,
-			RecordCount:    4500,
-			ProcessedCount: 4500,
-			ErrorCount:     0,
-			StartedAt:      &now,
-			CompletedAt:    &now,
-			CreatedAt:      now.Add(-1 * time.Hour),
-		},
+	items, err := h.extRepo.ListFileTransfers(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListMFTTransfers failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list file transfers.")
+		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"transfers": transfers})
+	respond(w, http.StatusOK, map[string]any{"transfers": items})
 }
 
 // ListReconciliationProfiles returns configured 3-way reconciliation profiles (§28).
 func (h *HTTPHandler) ListReconciliationProfiles(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	profiles := []reconciliation.ReconciliationProfile{
-		{
-			ProfileID:          "rec-prof-001",
-			TenantID:           tenantID,
-			DomainName:         "Payments",
-			PartnerName:        "Stripe Gateway",
-			ReconciliationType: "THREE_WAY",
-			ToleranceAmount:    0.01,
-			Currency:           "USD",
-			IsActive:           true,
-			CreatedAt:          time.Now().Add(-120 * time.Hour),
-		},
+	items, err := h.extRepo.ListReconciliationProfiles(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListReconciliationProfiles failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list reconciliation profiles.")
+		return
 	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"profiles": profiles})
+	respond(w, http.StatusOK, map[string]any{"profiles": items})
 }
 
 // ListReconciliationRuns returns 3-way reconciliation execution results (§28).
 func (h *HTTPHandler) ListReconciliationRuns(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	now := time.Now()
-
-	var responseRuns []any
-	if h.recRunner != nil {
-		schedulerRuns := h.recRunner.ListRuns()
-		for _, sr := range schedulerRuns {
-			if sr.TenantID == tenantID || sr.TenantID == "00000000-0000-0000-0000-000000000000" {
-				responseRuns = append(responseRuns, map[string]any{
-					"run_id":              sr.RunID,
-					"profile_id":          sr.ProfileID,
-					"tenant_id":           sr.TenantID,
-					"period_start":        sr.PeriodStart,
-					"period_end":          sr.PeriodEnd,
-					"status":              sr.Status,
-					"total_records":       sr.TotalRecords,
-					"matched_records":     sr.MatchedRecords,
-					"discrepancy_records": sr.DiscrepancyRecords,
-					"total_variance":      sr.TotalVariance,
-					"currency":            "USD",
-					"executed_at":         sr.ExecutedAt,
-					"completed_at":        sr.CompletedAt,
-				})
-			}
-		}
+	items, err := h.extRepo.ListReconciliationRuns(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListReconciliationRuns failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list reconciliation runs.")
+		return
 	}
-
-	if len(responseRuns) == 0 {
-		responseRuns = append(responseRuns, map[string]any{
-			"run_id":              "rec-run-9001",
-			"profile_id":          "rec-prof-001",
-			"tenant_id":           tenantID,
-			"period_start":        now.Add(-24 * time.Hour),
-			"period_end":          now,
-			"status":              reconciliation.StatusMatched,
-			"total_records":       1250,
-			"matched_records":     1250,
-			"discrepancy_records": 0,
-			"total_variance":      0.00,
-			"currency":            "USD",
-			"executed_at":         now,
-			"completed_at":        &now,
-		})
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"runs": responseRuns})
+	respond(w, http.StatusOK, map[string]any{"runs": items})
 }
 
 // ValidateEgressTarget validates outbound destination target against SSRF policy (§24).
@@ -201,108 +108,135 @@ func (h *HTTPHandler) ValidateEgressTarget(w http.ResponseWriter, r *http.Reques
 // ListConnections returns all integration connections for the authenticated tenant.
 func (h *HTTPHandler) ListConnections(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	connections := []map[string]any{
-		{
-			"connection_id":   "conn-001",
-			"tenant_id":       tenantID,
-			"connector_id":    "con-stripe-001",
-			"connection_name": "Stripe Payments — Production",
-			"environment":     "PRODUCTION",
-			"connection_mode": "DEDICATED_TENANT",
-			"status":          "ACTIVE",
-			"endpoint_url":    "https://api.stripe.com",
-			"region":          "us-east-1",
-			"created_at":      time.Now().Add(-720 * time.Hour).Format(time.RFC3339),
-		},
-		{
-			"connection_id":   "conn-002",
-			"tenant_id":       tenantID,
-			"connector_id":    "con-roaming-001",
-			"connection_name": "TAP3 Roaming Clearing — GSMA",
-			"environment":     "PRODUCTION",
-			"connection_mode": "SHARED_PARTNER_MULTI_TENANT",
-			"status":          "ACTIVE",
-			"endpoint_url":    "sftp://clearing.gsma.com",
-			"region":          "eu-west-1",
-			"created_at":      time.Now().Add(-240 * time.Hour).Format(time.RFC3339),
-		},
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"connections": connections, "count": len(connections)})
-}
-
-// CreateConnection registers a new integration connection (§36, INT-ARC-003).
-func (h *HTTPHandler) CreateConnection(w http.ResponseWriter, r *http.Request) {
-	var req map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	items, err := h.extRepo.ListConnections(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListConnections failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list connections.")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"connection_id": "conn-" + time.Now().Format("20060102150405"),
-		"status":        "ACTIVE",
-		"created_at":    time.Now().Format(time.RFC3339),
+	respond(w, http.StatusOK, map[string]any{"connections": items})
+}
+
+// CreateConnection registers a connection against a connector.
+//
+// This previously returned a fabricated 201 without inserting anything, so a
+// connection created from the console did not exist and the next list call did
+// not show it.
+func (h *HTTPHandler) CreateConnection(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	var req struct {
+		ConnectorID    string `json:"connector_id"`
+		ConnectionName string `json:"connection_name"`
+		Environment    string `json:"environment"`
+		ConnectionMode string `json:"connection_mode"`
+		Status         string `json:"status"`
+		EndpointURL    string `json:"endpoint_url"`
+		Region         string `json:"region"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body.")
+		return
+	}
+	if req.ConnectorID == "" || req.ConnectionName == "" || req.Environment == "" || req.ConnectionMode == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT",
+			"connector_id, connection_name, environment and connection_mode are required.")
+		return
+	}
+
+	id, err := h.extRepo.CreateConnection(r.Context(), tenantID, pgstore.Connection{
+		ConnectorID:    req.ConnectorID,
+		ConnectionName: req.ConnectionName,
+		Environment:    req.Environment,
+		ConnectionMode: req.ConnectionMode,
+		Status:         req.Status,
+		EndpointURL:    req.EndpointURL,
+		Region:         req.Region,
 	})
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "CreateConnection failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create connection.")
+		return
+	}
+	respond(w, http.StatusCreated, map[string]any{"connection_id": id, "status": "ACTIVE"})
 }
 
 // KillSwitchConnection sets a connection to DISABLED state (NFR-INT-05: ≤15 min kill switch).
+// KillSwitchConnection disables one connection immediately (INT-ARC-003,
+// NFR-INT-05: independently disableable within 15 minutes).
+//
+// This previously returned success without touching anything, which is the
+// worst possible failure for an emergency control: the operator believes
+// traffic has stopped and it has not. It now reports 404 when nothing matched
+// rather than claiming a kill that did not happen.
 func (h *HTTPHandler) KillSwitchConnection(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
 	connectionID := r.PathValue("id")
+
 	var req struct {
 		Reason string `json:"reason"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"connection_id":      connectionID,
-		"status":             "DISABLED",
-		"kill_switched_at":   time.Now().Format(time.RFC3339),
-		"kill_switch_reason": req.Reason,
-		"message":            "Kill switch applied — connection is DISABLED (NFR-INT-05 compliant ≤15 min)",
+	if req.Reason == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "reason is required - a kill switch must record why.")
+		return
+	}
+
+	killed, err := h.extRepo.KillSwitchConnection(r.Context(), tenantID, connectionID, req.Reason)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "KillSwitchConnection failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Kill switch failed.")
+		return
+	}
+	if !killed {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "No such connection for this tenant.")
+		return
+	}
+
+	h.logger.WarnContext(r.Context(), "connection kill switch engaged",
+		slog.String("connection_id", connectionID), slog.String("reason", req.Reason))
+	respond(w, http.StatusOK, map[string]any{
+		"connection_id": connectionID,
+		"status":        "DISABLED",
+		"reason":        req.Reason,
 	})
 }
 
 // ListInterfaces returns interfaces for a given connection (§36).
 func (h *HTTPHandler) ListInterfaces(w http.ResponseWriter, r *http.Request) {
-	connectionID := r.PathValue("id")
 	tenantID := GetTenantID(r.Context())
-	interfaces := []map[string]any{
-		{
-			"interface_id":   "iface-001",
-			"connection_id":  connectionID,
-			"tenant_id":      tenantID,
-			"interface_name": "Payment Authorization REST",
-			"protocol":       "REST",
-			"direction":      "OUTBOUND",
-			"idd_reference":  "ZN-INT-IDD-001",
-			"is_certified":   true,
-			"status":         "ACTIVE",
-		},
+	connectionID := r.PathValue("id")
+
+	items, err := h.extRepo.ListInterfaces(r.Context(), tenantID, connectionID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListInterfaces failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list interfaces.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"interfaces": interfaces})
+	respond(w, http.StatusOK, map[string]any{"interfaces": items})
 }
 
 // GetConnectionHealth returns the latest health snapshot for a connection (§29, INT-OBS-004).
+// GetConnectionHealth returns the most recent health snapshot for a connection.
+//
+// A connection that has never been probed answers 404 rather than a synthetic
+// "HEALTHY". "We have never checked" and "it is fine" are different facts, and
+// collapsing them is how a dead integration reads as green on a dashboard.
 func (h *HTTPHandler) GetConnectionHealth(w http.ResponseWriter, r *http.Request) {
-	connectionID := r.PathValue("id")
 	tenantID := GetTenantID(r.Context())
-	snapshot := map[string]any{
-		"snapshot_id":      "snap-9001",
-		"connection_id":    connectionID,
-		"tenant_id":        tenantID,
-		"health_state":     "HEALTHY",
-		"availability_pct": 99.98,
-		"latency_p95_ms":   210,
-		"error_rate_pct":   0.01,
-		"dlq_depth":        0,
-		"last_success_at":  time.Now().Add(-5 * time.Minute).Format(time.RFC3339),
-		"sampled_at":       time.Now().Format(time.RFC3339),
+	connectionID := r.PathValue("id")
+
+	snapshot, err := h.extRepo.GetConnectionHealth(r.Context(), tenantID, connectionID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "GetConnectionHealth failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to read connection health.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(snapshot)
+	if snapshot == nil {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "This connection has never been health-probed.")
+		return
+	}
+	respond(w, http.StatusOK, snapshot)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -312,48 +246,25 @@ func (h *HTTPHandler) GetConnectionHealth(w http.ResponseWriter, r *http.Request
 // ListSchemaVersions returns registered schema versions (INT-API-006).
 func (h *HTTPHandler) ListSchemaVersions(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	schemas := []map[string]any{
-		{
-			"schema_version_id":  "sv-001",
-			"tenant_id":          tenantID,
-			"schema_name":        "PaymentAuthorization",
-			"schema_type":        "OPENAPI",
-			"version":            "3.1.0",
-			"compatibility_mode": "BACKWARD",
-			"is_active":          true,
-			"created_at":         time.Now().Add(-720 * time.Hour).Format(time.RFC3339),
-		},
-		{
-			"schema_version_id":  "sv-002",
-			"tenant_id":          tenantID,
-			"schema_name":        "RoamingCDRBatch",
-			"schema_type":        "XSD",
-			"version":            "tap3-3.12",
-			"compatibility_mode": "FULL",
-			"is_active":          true,
-			"created_at":         time.Now().Add(-480 * time.Hour).Format(time.RFC3339),
-		},
+	items, err := h.extRepo.ListSchemaVersions(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListSchemaVersions failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list schema versions.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"schema_versions": schemas})
+	respond(w, http.StatusOK, map[string]any{"schema_versions": items})
 }
 
 // ListMappingVersions returns registered mapping versions (INT-ARC-012).
 func (h *HTTPHandler) ListMappingVersions(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	mappings := []map[string]any{
-		{
-			"mapping_id":    "map-001",
-			"tenant_id":     tenantID,
-			"mapping_name":  "Stripe-to-ZoikoNex-Payment",
-			"version":       "1.2.0",
-			"is_registered": true,
-			"is_active":     true,
-			"created_at":    time.Now().Add(-240 * time.Hour).Format(time.RFC3339),
-		},
+	items, err := h.extRepo.ListMappingVersions(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListMappingVersions failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list mapping versions.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"mapping_versions": mappings})
+	respond(w, http.StatusOK, map[string]any{"mapping_versions": items})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -363,40 +274,25 @@ func (h *HTTPHandler) ListMappingVersions(w http.ResponseWriter, r *http.Request
 // ListSLAProfiles returns configured SLA profiles (INT-API-018).
 func (h *HTTPHandler) ListSLAProfiles(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	profiles := []map[string]any{
-		{
-			"sla_profile_id":      "sla-001",
-			"tenant_id":           tenantID,
-			"profile_name":        "Financial Partners — Gold SLA",
-			"availability_target": 99.95,
-			"latency_p95_ms":      500,
-			"latency_p99_ms":      1500,
-			"rto_minutes":         30,
-			"rpo_minutes":         5,
-			"backlog_threshold":   500,
-		},
+	items, err := h.extRepo.ListSLAProfiles(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListSLAProfiles failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list SLA profiles.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"sla_profiles": profiles})
+	respond(w, http.StatusOK, map[string]any{"sla_profiles": items})
 }
 
 // ListRateLimitProfiles returns configured rate limit profiles (INT-API-019).
 func (h *HTTPHandler) ListRateLimitProfiles(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	profiles := []map[string]any{
-		{
-			"rate_profile_id":     "rl-001",
-			"tenant_id":           tenantID,
-			"profile_name":        "Default Bulkhead",
-			"requests_per_minute": 1000,
-			"requests_per_second": 50,
-			"burst_allowance":     100,
-			"concurrency_limit":   20,
-			"per_connector_limit": 10,
-		},
+	items, err := h.extRepo.ListRateLimitProfiles(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListRateLimitProfiles failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list rate limit profiles.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"rate_limit_profiles": profiles})
+	respond(w, http.StatusOK, map[string]any{"rate_limit_profiles": items})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -406,132 +302,67 @@ func (h *HTTPHandler) ListRateLimitProfiles(w http.ResponseWriter, r *http.Reque
 // ListTelecomGateways returns registered telecom gateways (§22).
 func (h *HTTPHandler) ListTelecomGateways(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	gateways := []map[string]any{
-		{
-			"gateway_id":          "gw-smpp-001",
-			"tenant_id":           tenantID,
-			"gateway_name":        "Primary SMPP Messaging Gateway",
-			"gateway_type":        "SMPP",
-			"provider_name":       "MessageBird",
-			"host":                "smpp.messagebird.com",
-			"port":                2775,
-			"smpp_system_id":      "zoikonex_prod",
-			"smpp_throughput_tps": 100,
-			"smpp_window_size":    10,
-			"status":              "ACTIVE",
-		},
-		{
-			"gateway_id":       "gw-esim-001",
-			"tenant_id":        tenantID,
-			"gateway_name":     "Consumer eSIM RSP — SM-DP+",
-			"gateway_type":     "ESIM_RSP_CONSUMER",
-			"provider_name":    "Thales",
-			"host":             "smdp.thales.com",
-			"port":             443,
-			"rsp_spec_version": "SGP.22-v2.7",
-			"status":           "ACTIVE",
-		},
-		{
-			"gateway_id":            "gw-tap3-001",
-			"tenant_id":             tenantID,
-			"gateway_name":          "TAP3 Roaming Clearing House",
-			"gateway_type":          "ROAMING_TAP3",
-			"provider_name":         "BICS",
-			"host":                  "sftp.bics.com",
-			"port":                  22,
-			"tap3_contract_version": "tap3-3.12",
-			"nrtrde_enabled":        true,
-			"status":                "ACTIVE",
-		},
+	items, err := h.extRepo.ListTelecomGateways(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListTelecomGateways failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list telecom gateways.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"gateways": gateways, "count": len(gateways)})
+	respond(w, http.StatusOK, map[string]any{"gateways": items})
 }
 
-// GetTelecomGatewaySession returns the live SMPP/SIP session state for a gateway (INT-TEL-001).
+// GetTelecomGatewaySession returns the most recent bind session for a gateway.
+//
+// 404 when the gateway has never bound. A synthetic "BOUND" would make a dead
+// SMPP link read as healthy, which is the opposite of what this endpoint is for.
 func (h *HTTPHandler) GetTelecomGatewaySession(w http.ResponseWriter, r *http.Request) {
-	gatewayID := r.PathValue("id")
 	tenantID := GetTenantID(r.Context())
-	connected := time.Now().Add(-6 * time.Hour)
-	session := telecom.SMPPSession{
-		GatewayID:     gatewayID,
-		TenantID:      tenantID,
-		ProviderName:  "MessageBird",
-		SystemID:      "zoikonex_prod",
-		BindState:     telecom.SMPPBindStateConnected,
-		ThroughputTPS: 100,
-		WindowSize:    10,
-		IsRedundant:   true,
-		ConnectedAt:   &connected,
+	gatewayID := r.PathValue("id")
+
+	session, err := h.extRepo.GetGatewaySession(r.Context(), tenantID, gatewayID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "GetTelecomGatewaySession failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to read gateway session.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(session)
+	if session == nil {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "This gateway has no recorded bind session.")
+		return
+	}
+	respond(w, http.StatusOK, session)
 }
 
-// ListRoamingBatches returns TAP3/NRTRDE batch processing records (INT-TEL-005/006).
 func (h *HTTPHandler) ListRoamingBatches(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	processed := time.Now().Add(-2 * time.Hour)
-	batches := []telecom.RoamingBatch{
-		{
-			BatchID:          "tap-batch-8801",
-			TenantID:         tenantID,
-			PartnerName:      "BICS Clearing",
-			FileType:         "TAP3",
-			FileName:         "TDDE00ZOIKO_20260814_001.tap",
-			SequenceNumber:   1001,
-			ExpectedRecords:  4500,
-			ActualRecords:    4500,
-			ControlTotal:     12450.75,
-			Currency:         "USD",
-			State:            telecom.RoamingFileProcessed,
-			ReceivedAt:       time.Now().Add(-4 * time.Hour),
-			ProcessedAt:      &processed,
-			TimelinessBreach: false,
-		},
+	items, err := h.extRepo.ListRoamingBatches(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListRoamingBatches failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list roaming batches.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"batches": batches})
+	respond(w, http.StatusOK, map[string]any{"batches": items})
 }
 
-// ListESIMProfiles returns eSIM profile states (INT-TEL-007/008/009).
 func (h *HTTPHandler) ListESIMProfiles(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	profiles := []map[string]any{
-		{
-			"profile_id":       "esim-sub-1001",
-			"tenant_id":        tenantID,
-			"iccid":            "8944110068000012345",
-			"profile_type":     "CONSUMER_SGP22",
-			"rsp_spec_version": "SGP.22-v2.7",
-			"state":            telecom.ESIMStateEnabled,
-			// Activation code is a vault ref — never a raw value (INT-TEL-009)
-			"activation_code_ref": "vault://esim-secrets/prod/sub-1001/activation-code",
-			"matching_id_ref":     "vault://esim-secrets/prod/sub-1001/matching-id",
-			"created_at":          time.Now().Add(-48 * time.Hour).Format(time.RFC3339),
-		},
+	items, err := h.extRepo.ListESIMProfiles(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListESIMProfiles failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list eSIM profiles.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"esim_profiles": profiles})
+	respond(w, http.StatusOK, map[string]any{"esim_profiles": items})
 }
 
-// ListPortabilityRequests returns number portability requests (INT-TEL-011).
 func (h *HTTPHandler) ListPortabilityRequests(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	requests := []telecom.PortabilityRequest{
-		{
-			RequestID:         "port-req-7001",
-			TenantID:          tenantID,
-			JurisdictionCode:  "GB",
-			MSISDN:            "+447911123456",
-			DonorOperator:     "Vodafone GB",
-			RecipientOperator: "ZoikoNex MVNO",
-			RequestedAt:       time.Now().Add(-24 * time.Hour),
-			Status:            "APPROVED",
-		},
+	items, err := h.extRepo.ListPortabilityRequests(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListPortabilityRequests failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list portability requests.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"portability_requests": requests})
+	respond(w, http.StatusOK, map[string]any{"portability_requests": items})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -541,75 +372,35 @@ func (h *HTTPHandler) ListPortabilityRequests(w http.ResponseWriter, r *http.Req
 // ListAS2Partners returns configured AS2 B2B partners (INT-B2B-001).
 func (h *HTTPHandler) ListAS2Partners(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	certExp := time.Now().Add(200 * 24 * time.Hour)
-	partners := []map[string]any{
-		{
-			"as2_partner_id":       "as2-partner-001",
-			"tenant_id":            tenantID,
-			"partner_name":         "GlobalSettlement GSMA Partner",
-			"as2_id_local":         "ZOIKONEX-AS2-PROD",
-			"as2_id_remote":        "GSMA-SETTLEMENT-PROD",
-			"partner_url":          "https://as2.gsma.com/receive",
-			"signing_required":     true,
-			"encryption_required":  true,
-			"mdn_mode":             "SYNC",
-			"mdn_signing_required": true,
-			"cert_serial":          "A1B2C3D4E5F6",
-			"cert_expires_at":      certExp.Format(time.RFC3339),
-			"cert_alert_days":      30,
-			"status":               "ACTIVE",
-		},
+	items, err := h.extRepo.ListAS2Partners(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListAS2Partners failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list AS2 partners.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"as2_partners": partners})
+	respond(w, http.StatusOK, map[string]any{"as2_partners": items})
 }
 
-// ListAS2Exchanges returns AS2 exchange records with MDN status (INT-B2B-002).
 func (h *HTTPHandler) ListAS2Exchanges(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	mdnAt := time.Now().Add(-1 * time.Hour)
-	exchanges := []as2.AS2Exchange{
-		{
-			ExchangeID:    "exc-as2-5001",
-			TenantID:      tenantID,
-			PartnerID:     "as2-partner-001",
-			MessageID:     "<MSG-ZN-20260814-001@zoikonex.com>",
-			Direction:     "OUTBOUND",
-			PayloadRef:    "s3://as2-archive/2026/08/roaming-settlement-001.edi",
-			IsSigned:      true,
-			IsEncrypted:   true,
-			IsFinancial:   true,
-			MDNMode:       "SYNC",
-			MDNStatus:     as2.MDNStatusReceived,
-			MDNReceivedAt: &mdnAt,
-			EvidenceRef:   "evidence://int-exec/exc-as2-5001",
-			CorrelationID: "corr-8800-settlement-batch-1",
-			SentAt:        time.Now().Add(-65 * time.Minute),
-		},
+	items, err := h.extRepo.ListAS2Exchanges(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListAS2Exchanges failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list AS2 exchanges.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"exchanges": exchanges})
+	respond(w, http.StatusOK, map[string]any{"exchanges": items})
 }
 
-// ListAS2Certificates returns B2B certificate inventory (INT-B2B-003, INT-SEC-009).
 func (h *HTTPHandler) ListAS2Certificates(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	certs := []as2.AS2CertificateEntry{
-		{
-			CertID:       "cert-as2-001",
-			AS2PartnerID: "as2-partner-001",
-			TenantID:     tenantID,
-			SerialNumber: "A1B2C3D4E5F6",
-			Subject:      "CN=GSMA-SETTLEMENT-PROD,O=GSMA,C=GB",
-			Issuer:       "CN=GlobalSign RSA CA,O=GlobalSign,C=BE",
-			NotBefore:    time.Now().Add(-180 * 24 * time.Hour),
-			NotAfter:     time.Now().Add(200 * 24 * time.Hour),
-			AlertDays:    30,
-			IsRevoked:    false,
-		},
+	items, err := h.extRepo.ListAS2Certificates(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListAS2Certificates failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list AS2 certificates.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"certificates": certs})
+	respond(w, http.StatusOK, map[string]any{"certificates": items})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -619,96 +410,52 @@ func (h *HTTPHandler) ListAS2Certificates(w http.ResponseWriter, r *http.Request
 // ListMTLSProfiles returns mTLS profiles for high-risk partner connections (ADR-013, INT-SEC-005).
 func (h *HTTPHandler) ListMTLSProfiles(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	expiry := time.Now().Add(365 * 24 * time.Hour)
-	rotDue := time.Now().Add(335 * 24 * time.Hour)
-	profiles := []mtls.MTLSProfile{
-		{
-			ProfileID:           "mtls-conn-001",
-			ConnectionID:        "conn-001",
-			TenantID:            tenantID,
-			RiskTier:            mtls.RiskHigh,
-			ClientCertVaultPath: "vault://pki/integration/stripe-client-cert",
-			CABundleVaultPath:   "vault://pki/integration/stripe-ca-bundle",
-			ServerNameIndicator: "api.stripe.com",
-			TLSMinVersion:       mtls.TLS13,
-			CertSerial:          "1F2E3D4C5B6A",
-			CertExpiresAt:       expiry,
-			RotationDueAt:       &rotDue,
-			Status:              "ACTIVE",
-		},
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"mtls_profiles": profiles})
-}
-
-// CreateMTLSProfile registers a new mTLS profile for a partner connection (ADR-013).
-func (h *HTTPHandler) CreateMTLSProfile(w http.ResponseWriter, r *http.Request) {
-	var req map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+	items, err := h.extRepo.ListMTLSProfiles(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListMTLSProfiles failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list mTLS profiles.")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"mtls_profile_id": "mtls-" + time.Now().Format("20060102150405"),
-		"status":          "ACTIVE",
-		"created_at":      time.Now().Format(time.RFC3339),
-	})
+	respond(w, http.StatusOK, map[string]any{"mtls_profiles": items})
+}
+
+// CreateMTLSProfile registers an mTLS profile. Previously fabricated its
+// response without inserting.
+func (h *HTTPHandler) CreateMTLSProfile(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	var req struct {
+		ProfileName string `json:"profile_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body.")
+		return
+	}
+	if req.ProfileName == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "profile_name is required.")
+		return
+	}
+
+	id, err := h.extRepo.CreateMTLSProfile(r.Context(), tenantID, req.ProfileName)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "CreateMTLSProfile failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create mTLS profile.")
+		return
+	}
+	respond(w, http.StatusCreated, map[string]any{"mtls_profile_id": id, "status": "ACTIVE"})
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // §11 — IDD (Integration Design Document) Registry
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ListIDDs returns the IDD registry — one IDD per contracted provider integration.
-// INT-SEC-001 / §11: No integration is production-ready without a registered, versioned IDD.
 func (h *HTTPHandler) ListIDDs(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
-	idds := []map[string]any{
-		{
-			"idd_id":         "idd-001",
-			"tenant_id":      tenantID,
-			"idd_reference":  "ZN-INT-IDD-001",
-			"title":          "Stripe Payment Gateway Integration",
-			"provider_name":  "Stripe",
-			"connector_type": "PAYMENT_GATEWAY",
-			"idd_version":    "1.0.0",
-			"standard_ref":   "ZN-INT-EXT-001 v2.1",
-			"schema_version": "sv-001",
-			"is_certified":   true,
-			"certified_at":   time.Now().Add(-72 * time.Hour).Format(time.RFC3339),
-			"status":         "ACTIVE",
-		},
-		{
-			"idd_id":         "idd-002",
-			"tenant_id":      tenantID,
-			"idd_reference":  "ZN-INT-IDD-002",
-			"title":          "GSMA TAP3 / NRTRDE Roaming Clearing Integration",
-			"provider_name":  "BICS",
-			"connector_type": "ROAMING_CLEARING",
-			"idd_version":    "1.0.0",
-			"standard_ref":   "ZN-INT-EXT-001 v2.1",
-			"schema_version": "sv-002",
-			"is_certified":   true,
-			"certified_at":   time.Now().Add(-120 * time.Hour).Format(time.RFC3339),
-			"status":         "ACTIVE",
-		},
-		{
-			"idd_id":         "idd-003",
-			"tenant_id":      tenantID,
-			"idd_reference":  "ZN-INT-IDD-003",
-			"title":          "Thales SM-DP+ eSIM RSP Consumer Integration",
-			"provider_name":  "Thales",
-			"connector_type": "ESIM_RSP",
-			"idd_version":    "0.9.0",
-			"standard_ref":   "ZN-INT-EXT-001 v2.1",
-			"schema_version": "",
-			"is_certified":   false,
-			"certified_at":   nil,
-			"status":         "DRAFT",
-		},
+	items, err := h.extRepo.ListIDDs(r.Context(), tenantID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListIDDs failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list IDDs.")
+		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"idds": idds, "count": len(idds)})
+	respond(w, http.StatusOK, map[string]any{"idds": items})
 }

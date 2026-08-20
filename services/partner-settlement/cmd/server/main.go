@@ -236,7 +236,19 @@ func (a *outboxRelayAdapter) MarkProcessed(ctx context.Context, id string) error
 	return a.repo.MarkProcessed(ctx, id)
 }
 
+// MarkFailed parks an event the relay could not publish.
+//
+// The table is settlement.outbox. This read partner.outbox, a schema that does
+// not exist in any migration, so every attempt to park a failed event errored
+// with an undefined-table and the row stayed PENDING — the same unbounded retry
+// loop integration-ecosystem hit via its check constraint. The reason was also
+// discarded despite last_error existing on the table since 000001.
 func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason string) error {
-	_, err := a.pool.Exec(ctx, `UPDATE partner.outbox SET status = 'FAILED' WHERE id = $1::uuid`, id)
+	_, err := a.pool.Exec(ctx, `
+		UPDATE settlement.outbox
+		   SET status      = 'FAILED',
+		       last_error  = $2,
+		       retry_count = retry_count + 1
+		 WHERE id = $1::uuid`, id, reason)
 	return err
 }

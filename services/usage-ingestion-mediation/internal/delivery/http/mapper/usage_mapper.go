@@ -3,6 +3,7 @@ package mapper
 import (
 	"zoikonex/usage-ingestion-mediation/internal/delivery/http/dto"
 	"zoikonex/usage-ingestion-mediation/internal/domain/normalised"
+	domRating "zoikonex/usage-ingestion-mediation/internal/domain/rating"
 	"zoikonex/usage-ingestion-mediation/internal/domain/suspense"
 )
 
@@ -11,6 +12,7 @@ import (
 // must be explicitly mapped to prevent accidental internal data leakage.
 func ToNormalisedUsageResponse(m *normalised.NormalisedRecord) dto.NormalisedUsageResponse {
 	return dto.NormalisedUsageResponse{
+		ID:           m.ID,
 		SubscriberID: m.SubscriberID,
 		UsageType:    m.UsageType,
 		Quantity:     m.Quantity,
@@ -76,6 +78,73 @@ func ToSuspenseListResponse(items []*suspense.SuspenseEntry, offset, limit, tota
 			RequestID:      requestID,
 			ServiceVersion: version,
 			RecordCount:    len(data),
+		},
+	}
+}
+
+// ToRatedUsageResponse maps a rated CDR to its external DTO.
+//
+// TenantID, BrandID, RawRecordID, CorrelationID and RatedBy are deliberately
+// not carried across: they are internal audit identifiers, and the DTO has no
+// field for them so a future edit cannot leak one by accident.
+func ToRatedUsageResponse(r *domRating.RatedRecord) dto.RatedUsageResponse {
+	if r == nil {
+		return dto.RatedUsageResponse{}
+	}
+	return dto.RatedUsageResponse{
+		ID:           r.ID,
+		NormalisedID: r.NormalisedID,
+		UsageType:    r.UsageType,
+
+		IsBillable:        r.IsBillable,
+		NonBillableReason: r.NonBillableReason,
+
+		ProductID:        r.ProductID,
+		CatalogVersionID: r.CatalogVersionID,
+		ChargeCode:       r.ChargeCode,
+
+		AllowanceID:       r.AllowanceID,
+		AllowanceConsumed: r.AllowanceConsumed,
+		AllowanceUnit:     r.AllowanceUnit,
+
+		RatePerUnit:            r.RatePerUnit,
+		QuantityRated:          r.QuantityRated,
+		ChargeAmountMinorUnits: r.ChargeAmountMinorUnits,
+		CurrencyCode:           r.CurrencyCode,
+
+		TaxCategory:         r.TaxCategory,
+		TaxRateBps:          r.TaxRateBps,
+		TaxAmountMinorUnits: r.TaxAmountMinorUnits,
+
+		PartnerCostMinorUnits: r.PartnerCostMinorUnits,
+		PartnerCurrencyCode:   r.PartnerCurrencyCode,
+		PartnerID:             r.PartnerID,
+
+		JurisdictionCode: r.JurisdictionCode,
+		EvidenceID:       r.EvidenceID,
+		RatedAt:          r.RatedAt,
+		Version:          r.Version,
+	}
+}
+
+// ToRatedUsageListResponse wraps rated records in the standard paginated envelope.
+func ToRatedUsageListResponse(records []domRating.RatedRecord, offset, limit, total int, requestID, version string) dto.RatedUsageListResponse {
+	items := make([]dto.RatedUsageResponse, 0, len(records))
+	for i := range records {
+		items = append(items, ToRatedUsageResponse(&records[i]))
+	}
+	return dto.RatedUsageListResponse{
+		Data: items,
+		Pagination: dto.PaginationMeta{
+			Offset:  offset,
+			Limit:   limit,
+			Total:   total,
+			HasMore: offset+len(items) < total,
+		},
+		Meta: dto.ResponseMeta{
+			RequestID:      requestID,
+			ServiceVersion: version,
+			RecordCount:    len(items),
 		},
 	}
 }
