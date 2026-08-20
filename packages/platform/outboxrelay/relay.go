@@ -51,6 +51,17 @@ func New(repo Repository, brokers []string, topicMap map[string]string, logger *
 		writer = &kafka.Writer{
 			Addr:     kafka.TCP(filtered...),
 			Balancer: &kafka.LeastBytes{},
+			// kafka-go defaults this to false, so a publish to a topic that does
+			// not exist yet fails with UNKNOWN_TOPIC_OR_PARTITION even when the
+			// broker itself has auto.create.topics.enable on — the client simply
+			// never asks. Every event type here is derived from a fixed topic map
+			// owned by the publishing service, not from user input, so there is no
+			// path by which a caller can cause an arbitrary topic to be created.
+			//
+			// Without this, the first event of any new type dead-ends: it can
+			// never publish, and until the failure path could park it, it retried
+			// on every poll indefinitely.
+			AllowAutoTopicCreation: true,
 		}
 	}
 

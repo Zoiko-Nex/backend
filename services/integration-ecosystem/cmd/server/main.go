@@ -421,7 +421,21 @@ func (a *outboxRelayAdapter) MarkProcessed(ctx context.Context, id string) error
 	return a.repo.MarkProcessed(ctx, id)
 }
 
+// MarkFailed parks an event the relay could not publish.
+//
+// The reason was previously accepted and thrown away, which left a parked event
+// with no record of why — diagnosable only from logs that have usually rotated
+// by the time anyone looks. Migration 000012 added last_error, retry_count and
+// failed_at, and also added 'FAILED' to the status check constraint, without
+// which this UPDATE was rejected outright and the row stayed PENDING for the
+// next poll to pick up again, forever.
 func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason string) error {
-	_, err := a.pool.Exec(ctx, `UPDATE integration.outbox SET status = 'FAILED' WHERE id = $1::uuid`, id)
+	_, err := a.pool.Exec(ctx, `
+		UPDATE integration.outbox
+		   SET status      = 'FAILED',
+		       last_error  = $2,
+		       retry_count = retry_count + 1,
+		       failed_at   = NOW()
+		 WHERE id = $1::uuid`, id, reason)
 	return err
 }
