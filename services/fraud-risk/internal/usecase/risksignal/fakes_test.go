@@ -138,6 +138,10 @@ func (f *fakeOutboxRepo) MarkProcessed(ctx context.Context, id string) error {
 	return nil
 }
 
+func (f *fakeOutboxRepo) MarkFailed(ctx context.Context, id, lastError string, maxRetries int) error {
+	return nil
+}
+
 // fakeTxManager runs the given function inline, with no real transaction semantics.
 type fakeTxManager struct{}
 
