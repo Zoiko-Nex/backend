@@ -197,6 +197,33 @@ func (r *outboxRepository) GetPending(ctx context.Context, limit int) ([]fraudca
 	return msgs, nil
 }
 
+// MarkFailed records the reason a publish failed and parks the message once it
+// has used up its retries.
+//
+// The poller previously had no failure path at all — on a publish error it
+// logged and moved on, leaving the row PENDING, so a message that could never
+// publish was retried on every poll indefinitely. fraud.outbox has carried
+// retry_count and last_error since 000001; only the code to use them was
+// missing.
+//
+// Bounded the same way reporting-regulatory does it: increment on every
+// attempt, and flip to FAILED only when the count reaches maxRetries, so a
+// transient broker outage recovers on its own and a poison message stops.
+func (r *outboxRepository) MarkFailed(ctx context.Context, id, lastError string, maxRetries int) error {
+	db := GetQueryer(ctx, r.pool)
+
+	query := `
+		UPDATE fraud.outbox
+		SET retry_count = retry_count + 1,
+		    last_error  = $2,
+		    status      = CASE WHEN retry_count + 1 >= $3 THEN 'FAILED' ELSE status END
+		WHERE id = $1::uuid
+	`
+
+	_, err := db.Exec(ctx, query, id, lastError, maxRetries)
+	return err
+}
+
 func (r *outboxRepository) MarkProcessed(ctx context.Context, id string) error {
 	db := GetQueryer(ctx, r.pool)
 

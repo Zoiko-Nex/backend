@@ -331,6 +331,21 @@ func main() {
 		go dispatcher.Start(dispatcherCtx)
 	}
 
+	// ─── Vault token renewal ──────────────────────────────────────────────────
+	// The connector token has a finite TTL (768h under Vault's default max) and
+	// is renewable, but nothing was renewing it — so the credential path had a
+	// fuse on it. On expiry every Vault read and write starts answering 403,
+	// which looks identical to a policy misconfiguration and would arrive with
+	// no change on our side to point at.
+	//
+	// Shares the dispatcher's context so it stops on the same shutdown, and is
+	// started only when Vault is configured: NewTokenRenewer returns nil
+	// otherwise, so a deployment without Vault stays silent.
+	if renewer := credstore.NewTokenRenewer(cfg.VaultAddr, cfg.VaultToken, nil, logger); renewer != nil {
+		go renewer.Run(dispatcherCtx)
+		logger.Info("vault token renewal started")
+	}
+
 	// ─── Net Listener ─────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {

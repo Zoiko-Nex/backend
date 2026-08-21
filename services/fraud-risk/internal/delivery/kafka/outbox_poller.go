@@ -13,6 +13,10 @@ import (
 // Pattern: ZN-ADR-007 reliable event delivery via transactional outbox.
 // This worker polls the database for pending events and pushes them to Kafka.
 
+// Attempts before a message is parked as FAILED. Matches reporting-regulatory,
+// the only other service that bounds this.
+const outboxMaxRetries = 5
+
 type OutboxPoller struct {
 	logger     *slog.Logger
 	repo       fraudcase.OutboxRepository
@@ -106,8 +110,17 @@ func (p *OutboxPoller) processBatch(ctx context.Context) {
 				slog.String("type", msg.EventType),
 				slog.Any("error", err),
 			)
-			// Increment retry count in DB (logic usually handled by a dedicated update method)
-			// For simplicity here, we leave it pending for the next poll
+			// Leaving the row PENDING here is what produced an unbounded retry
+			// loop: the same message came back on every poll, forever, with no
+			// record of why. MarkFailed increments the attempt count and parks
+			// it at the limit, so a broker blip still recovers on its own but a
+			// message that can never publish stops being retried.
+			if markErr := p.repo.MarkFailed(ctx, msg.ID, err.Error(), outboxMaxRetries); markErr != nil {
+				p.logger.Error("Failed to record outbox publish failure",
+					slog.String("id", msg.ID),
+					slog.Any("error", markErr),
+				)
+			}
 			continue
 		}
 

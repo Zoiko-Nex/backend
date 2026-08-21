@@ -119,4 +119,8 @@ type OutboxRepository interface {
 	Create(ctx context.Context, msg *Outbox) error
 	GetPending(ctx context.Context, limit int) ([]Outbox, error)
 	MarkProcessed(ctx context.Context, id string) error
+	// MarkFailed records a publish failure and parks the message once it has
+	// exhausted maxRetries. Without it a message that can never publish stays
+	// PENDING and is retried on every poll for as long as the service runs.
+	MarkFailed(ctx context.Context, id, lastError string, maxRetries int) error
 }
