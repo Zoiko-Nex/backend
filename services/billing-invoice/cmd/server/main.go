@@ -76,9 +76,16 @@ func main() {
 	if cfg.TaxJurisdictionURL != "" {
 		taxClient = tax.NewHTTPClient(cfg.TaxJurisdictionURL)
 		logger.Info("tax jurisdiction HTTP client initialized", slog.String("url", cfg.TaxJurisdictionURL))
-	} else {
+	} else if cfg.AllowFallbackTax {
 		taxClient = tax.NewNoOpClient()
-		logger.Warn("TAX_JURISDICTION_URL not set — using NoOpClient (dev fallback)")
+		logger.Warn("tax determination: FALLBACK (invents a flat 10%) — BILLING_ALLOW_FALLBACK_TAX=true; NOT for production")
+	} else {
+		// Fail closed, as the payments provider gateway does: the NoOp client
+		// fabricates a tax amount and reports it as a determination, and nothing
+		// downstream reads its IsFallback marker, so a wrong invoice is
+		// indistinguishable from a correct one.
+		logger.Error("no tax determination configured: set TAX_JURISDICTION_URL, or BILLING_ALLOW_FALLBACK_TAX=true for dev. Refusing to start and invoice without tax.")
+		os.Exit(1)
 	}
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────

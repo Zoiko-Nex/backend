@@ -16,6 +16,9 @@ type Config struct {
 	IdentityJWKSURL         string
 	TaxJurisdictionGRPCAddr string
 	TaxJurisdictionURL      string
+	// AllowFallbackTax permits the NoOp tax client, which invents a flat 10%.
+	// Dev/CI only — there is no insecure default.
+	AllowFallbackTax        bool
 	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
@@ -30,9 +33,9 @@ func Load() Config {
 	}
 
 	return Config{
-		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50058"),
-		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8092"),
-		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
+		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50058"),
+		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8092"),
+		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		// No insecure default: POSTGRES_DSN must be supplied explicitly so a
 		// missing value fails fast at boot (Validate) instead of silently
 		// connecting to a hardcoded fallback. See CLAUDE.md §15.
@@ -40,6 +43,7 @@ func Load() Config {
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
 		TaxJurisdictionGRPCAddr: envOrDefault("TAX_JURISDICTION_GRPC_ADDR", "localhost:50065"),
 		TaxJurisdictionURL:      envOrDefault("TAX_JURISDICTION_URL", "http://localhost:8089"),
+		AllowFallbackTax:        os.Getenv("BILLING_ALLOW_FALLBACK_TAX") == "true",
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,

@@ -520,6 +520,11 @@ services:
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
+      # Was never set, so the code default http://localhost:8089 applied — which
+      # inside this container is billing itself, not tax-jurisdiction. Every
+      # determination failed to connect and the line silently kept the
+      # caller-supplied tax amount instead.
+      TAX_JURISDICTION_URL: http://tax-jurisdiction:8089
     ports:
       - "8092:8092"
     depends_on:

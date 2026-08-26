@@ -17,6 +17,7 @@ func withClaims(ctx context.Context, claims *JWTClaims) context.Context {
 	return context.WithValue(ctx, claimsKey{}, claims)
 }
 
+
 // GetClaims returns the verified JWT claims attached by AuthMiddleware, or nil.
 func GetClaims(r *http.Request) *JWTClaims {
 	v, _ := r.Context().Value(claimsKey{}).(*JWTClaims)
@@ -48,7 +49,8 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid Bearer token")
 				return
 			}
-			claims, err := verifier.VerifyToken(strings.TrimPrefix(authHeader, "Bearer "))
+			rawToken := strings.TrimPrefix(authHeader, "Bearer ")
+			claims, err := verifier.VerifyToken(rawToken)
 			if err != nil {
 				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "token validation failed: "+err.Error())
 				return
@@ -61,6 +63,7 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				ctx = contextkeys.WithActor(ctx, claims.Sub, claims.IdentityType)
 			}
 			ctx = withClaims(ctx, claims)
+			ctx = contextkeys.WithBearerToken(ctx, rawToken)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

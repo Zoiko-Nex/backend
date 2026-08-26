@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 )
 
 type DecisionRequest struct {
@@ -21,13 +23,13 @@ type DecisionRequest struct {
 }
 
 type DecisionResponse struct {
-	TaxDecisionID          string `json:"tax_decision_id"`
+	TaxDecisionID           string `json:"tax_decision_id"`
 	TaxableAmountMinorUnits int64  `json:"taxable_amount_minor_units"`
-	TaxAmountMinorUnits    int64  `json:"tax_amount_minor_units"`
+	TaxAmountMinorUnits     int64  `json:"tax_amount_minor_units"`
 	CurrencyCode            string `json:"currency_code"`
-	IsFallback             bool   `json:"is_fallback"`
-	ProviderName           string `json:"provider_name"`
-	PolicyVersionID        string `json:"policy_version_id"`
+	IsFallback              bool   `json:"is_fallback"`
+	ProviderName            string `json:"provider_name"`
+	PolicyVersionID         string `json:"policy_version_id"`
 }
 
 type Client interface {
@@ -61,6 +63,15 @@ func (c *httpClient) DetermineTax(ctx context.Context, req *DecisionRequest) (*D
 		return nil, fmt.Errorf("taxclient: create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+
+	// Present the caller's identity. Every tax-jurisdiction route except /health
+	// is behind AuthMiddleware + RequireScope("tax") + RequireTenantID, and tenant
+	// context there comes from the JWT rather than a header — so an unauthenticated
+	// call is a 401, not a tax decision. Without this the determination failed on
+	// every invoice.
+	if token, ok := contextkeys.BearerToken(ctx); ok {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
@@ -97,12 +108,12 @@ func (c *NoOpClient) DetermineTax(_ context.Context, req *DecisionRequest) (*Dec
 	// Simple fallback calculation: e.g. 10% tax in dev
 	taxAmount := req.TaxableAmountMinorUnits / 10
 	return &DecisionResponse{
-		TaxDecisionID:          "00000000-0000-0000-0000-000000000000",
+		TaxDecisionID:           "00000000-0000-0000-0000-000000000000",
 		TaxableAmountMinorUnits: req.TaxableAmountMinorUnits,
-		TaxAmountMinorUnits:    taxAmount,
+		TaxAmountMinorUnits:     taxAmount,
 		CurrencyCode:            req.CurrencyCode,
-		IsFallback:             true,
-		ProviderName:           "NOOP_DEV_FALLBACK",
-		PolicyVersionID:        "dev-fallback-v1",
+		IsFallback:              true,
+		ProviderName:            "NOOP_DEV_FALLBACK",
+		PolicyVersionID:         "dev-fallback-v1",
 	}, nil
 }

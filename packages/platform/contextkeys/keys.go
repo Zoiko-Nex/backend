@@ -29,6 +29,7 @@ const (
 	keyIdempotencyKey
 	keyActorID   // authenticated user or service account ID
 	keyActorType // "USER", "SERVICE_ACCOUNT", "SYSTEM"
+	keyBearerToken
 )
 
 // WithTenantID returns a new context with the tenant ID value set.
@@ -141,4 +142,20 @@ func Actor(ctx context.Context) (actorID, actorType string, ok bool) {
 	id, idOK := ctx.Value(keyActorID).(string)
 	t, tOK := ctx.Value(keyActorType).(string)
 	return id, t, idOK && tOK && id != ""
+}
+
+// WithBearerToken carries the verified caller's raw token for the life of the
+// request, so a call this service makes on the caller's behalf can present the
+// same identity. Every inter-service route sits behind the same JWT middleware,
+// and verified claims cannot be replayed as a credential — only the token can.
+//
+// Request-scoped only: never log it, never persist it, never put it on an event.
+func WithBearerToken(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, keyBearerToken, token)
+}
+
+// BearerToken retrieves the caller's token. ok is false outside a request.
+func BearerToken(ctx context.Context) (string, bool) {
+	v, ok := ctx.Value(keyBearerToken).(string)
+	return v, ok && v != ""
 }
