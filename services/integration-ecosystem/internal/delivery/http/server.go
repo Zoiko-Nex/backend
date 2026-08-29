@@ -137,8 +137,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("POST /v1/dlq", handler.EnqueueDLQ)
 	mux.HandleFunc("GET /v1/dlq", handler.ListDLQ)
 	mux.HandleFunc("GET /v1/dlq/{id}", handler.GetDLQRecord)
-	mux.HandleFunc("POST /v1/dlq/{id}/reprocess", handler.ReprocessDLQ)
-	mux.HandleFunc("POST /v1/dlq/{id}/write-off", handler.WriteOffDLQ)
+	// INT-REL-005/006. Both were bare HandleFuncs — no scope, no reason, no
+	// evidence — while every neighbouring mutating route already carried a scope.
+	// A write-off now needs a second identity, and the constraint that enforces
+	// that lives on the table.
+	mux.Handle("POST /v1/dlq/{id}/reprocess", idem(scoped("integration:dlq:replay", handler.ReprocessDLQ)))
+	mux.Handle("POST /v1/dlq/{id}/write-off", scoped("integration:dlq:writeoff", handler.RequestDLQWriteOff))
+	mux.Handle("POST /v1/dlq/actions/{action_id}/approve", scoped("integration:dlq:approve", handler.ApproveDLQWriteOff))
+	mux.HandleFunc("GET /v1/dlq/{id}/actions", handler.ListDLQActions)
 	mux.HandleFunc("GET /v1/quarantine", handler.ListQuarantineRecords)
 
 	// Managed File Transfer (MFT) & Reconciliation (§19, §28)

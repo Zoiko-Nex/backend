@@ -220,5 +220,8 @@ services:
     # keys, received events, and a nullable tenant on quarantine_records. The
     # public receipt route reads all four, so it cannot verify a delivery
     # without them.
-    requires_schema: 15
-    ships_schema: 15
+    #
+    # 000016 adds integration.dlq_actions. Replay and write-off write to it in
+    # the same transaction as the state change, so neither route works without it.
+    requires_schema: 16
+    ships_schema: 16

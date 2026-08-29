@@ -166,7 +166,7 @@ func main() {
 
 	// ─── Use Cases ────────────────────────────────────────────────────────────
 	connectorUsecase := connectorUC.NewConnectorUsecase(connectorRepo, outboxRepo, txManager)
-	dlqUsecase := dlqUC.NewDLQUsecase(dlqRepo, outboxRepo, txManager)
+	dlqUsecase := dlqUC.NewDLQUsecase(dlqRepo, pgstore.NewDLQActionRepository(pool), outboxRepo, txManager)
 	capabilityUsecase := capabilityUC.NewUsecase(operationRepo, connectorRepo, outboxRepo, txManager, newUUID)
 
 	// Each subsystem is left nil when its prerequisite secret is absent; the HTTP

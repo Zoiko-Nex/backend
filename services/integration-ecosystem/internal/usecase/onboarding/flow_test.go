@@ -346,8 +346,16 @@ func (m *memDLQ) EnqueueRecord(_ context.Context, req dlqUC.EnqueueRequest) erro
 	m.enqueued = append(m.enqueued, req)
 	return nil
 }
-func (m *memDLQ) ReprocessRecord(context.Context, string) error { return nil }
-func (m *memDLQ) WriteOffRecord(context.Context, string) error  { return nil }
+func (m *memDLQ) ReprocessRecord(context.Context, string, dlqUC.ActionRequest) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (m *memDLQ) RequestWriteOff(context.Context, string, dlqUC.ActionRequest) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (m *memDLQ) ApproveWriteOff(context.Context, string, string) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (m *memDLQ) ListActions(context.Context, string) ([]dlqdom.Action, error) { return nil, nil }
 func (m *memDLQ) GetRecord(context.Context, string) (*dlqdom.DLQRecord, error) {
 	return nil, nil
 }

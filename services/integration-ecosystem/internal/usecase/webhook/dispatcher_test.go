@@ -177,8 +177,16 @@ func (f *fakeDLQ) EnqueueRecord(_ context.Context, req dlqUC.EnqueueRequest) err
 	f.enqueued = append(f.enqueued, req)
 	return nil
 }
-func (f *fakeDLQ) ReprocessRecord(context.Context, string) error { return nil }
-func (f *fakeDLQ) WriteOffRecord(context.Context, string) error  { return nil }
+func (f *fakeDLQ) ReprocessRecord(context.Context, string, dlqUC.ActionRequest) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (f *fakeDLQ) RequestWriteOff(context.Context, string, dlqUC.ActionRequest) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (f *fakeDLQ) ApproveWriteOff(context.Context, string, string) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (f *fakeDLQ) ListActions(context.Context, string) ([]dlqdom.Action, error) { return nil, nil }
 func (f *fakeDLQ) GetRecord(context.Context, string) (*dlqdom.DLQRecord, error) {
 	return nil, nil
 }

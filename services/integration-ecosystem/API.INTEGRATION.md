@@ -331,13 +331,41 @@ firewall is the independent second barrier; this application check is never the
 only one.
 
 ### DLQ
-| Method & Path | Body | Success |
-|---|---|---|
-| `POST /v1/dlq` | `{connector_id, event_type, payload_json, failure_reason}` | `201 {dlq_id}` (PENDING) |
-| `GET /v1/dlq` | — | `200 {records}` (pending) |
-| `GET /v1/dlq/{id}` | — | `200` · `404` |
-| `POST /v1/dlq/{id}/reprocess` | — | `200` REPROCESSED · `422` |
-| `POST /v1/dlq/{id}/write-off` | — | `200` WRITTEN_OFF · `422` |
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `POST /v1/dlq` | tenant | `{connector_id, event_type, payload_json, failure_reason}` | `201 {dlq_id}` (PENDING) |
+| `GET /v1/dlq` | tenant | — | `200 {records}` (pending) |
+| `GET /v1/dlq/{id}` | tenant | — | `200` · `404` |
+| `GET /v1/dlq/{id}/actions` | tenant | — | `200 {actions}` — who replayed it, who asked to write it off, who approved |
+| `POST /v1/dlq/{id}/reprocess` | `integration:dlq:replay` | `{reason, case_reference}` | `200 {status: REPROCESSED, action}` |
+| `POST /v1/dlq/{id}/write-off` | `integration:dlq:writeoff` | `{reason, case_reference}` | `202 {status: PENDING_APPROVAL, action}` |
+| `POST /v1/dlq/actions/{action_id}/approve` | `integration:dlq:approve` | — | `200 {status: WRITTEN_OFF, action}` |
+
+**Replay and write-off are governed actions (INT-REL-005/006).** Both were
+previously unscoped `POST`s that took no body and recorded nothing.
+
+`reason` (≥10 characters) and `case_reference` are mandatory on both, and the
+acting identity is taken from the verified JWT — never from the body. Each action
+is written to `integration.dlq_actions` in the same transaction as the state
+change, and the evidence event names who authorized it and under what case, not
+merely that a status changed. Replay re-reads the record under the caller's
+current tenant scope, so an authorization that is no longer valid cannot be acted
+on.
+
+**A write-off takes two identities.** `POST /v1/dlq/{id}/write-off` opens it and
+changes nothing; a *different* identity holding `integration:dlq:approve` has to
+call the approve route before the record is abandoned. The rule is a CHECK
+constraint on `dlq_actions`, not a comparison in the service, so granting both
+scopes to one person surfaces as `409 MAKER_CHECKER_VIOLATION` rather than as a
+silently self-approved write-off.
+
+| Error | Meaning |
+|---|---|
+| `400 ACTION_REASON_REQUIRED` | `reason` shorter than 10 characters, or no `case_reference` |
+| `403 ACTOR_UNKNOWN` | the token carries no identity the action can be attributed to |
+| `409 MAKER_CHECKER_VIOLATION` | the approver is the requester |
+| `404 ACTION_NOT_PENDING` | no write-off is awaiting approval under that action id |
 
 ---
 

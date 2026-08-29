@@ -245,31 +245,115 @@ paths:
 
   /v1/dlq/{id}/reprocess:
     post:
-      summary: Reprocess a DLQ record (PENDING → REPROCESSED)
+      summary: Replay a DLQ record (PENDING → REPROCESSED)
+      description: |
+        INT-REL-005. An authorized operator action: it requires the
+        `integration:dlq:replay` scope, a reason and a case reference, and it
+        produces an evidence event naming who authorized it. The record is
+        re-read under the caller's current tenant scope before it runs, so a
+        stale authorization cannot be acted on.
       operationId: reprocessDLQ
       tags: [DLQ]
       parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DLQActionRequest" }
       responses:
         "200":
-          description: Record reprocessed
+          description: Record replayed
           content:
             application/json:
-              schema: { type: object, properties: { status: { type: string, example: REPROCESSED } } }
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: REPROCESSED }
+                  action: { $ref: "#/components/schemas/DLQAction" }
+        "400": { description: ACTION_REASON_REQUIRED — reason under 10 characters, or no case reference }
+        "403": { description: ACTOR_UNKNOWN — the token carries no attributable identity }
         "422": { $ref: "#/components/responses/BusinessError" }
 
   /v1/dlq/{id}/write-off:
     post:
-      summary: Write off a DLQ record (PENDING → WRITTEN_OFF)
-      operationId: writeOffDLQ
+      summary: Open a write-off for approval (the record is not yet abandoned)
+      description: |
+        INT-REL-006 maker-checker. This route records the request and changes
+        nothing; a **different** identity holding `integration:dlq:approve` must
+        call the approve route before the record is abandoned.
+
+        The rule is a CHECK constraint on `integration.dlq_actions`, so granting
+        both scopes to one identity surfaces as `409 MAKER_CHECKER_VIOLATION`
+        rather than as a silently self-approved write-off.
+      operationId: requestDLQWriteOff
       tags: [DLQ]
       parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DLQActionRequest" }
+      responses:
+        "202":
+          description: Write-off awaiting a second identity
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: PENDING_APPROVAL }
+                  action: { $ref: "#/components/schemas/DLQAction" }
+        "400": { description: ACTION_REASON_REQUIRED }
+        "403": { description: ACTOR_UNKNOWN }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/dlq/actions/{action_id}/approve:
+    post:
+      summary: Approve a pending write-off (PENDING → WRITTEN_OFF)
+      description: |
+        The checker half of INT-REL-006. The approver is taken from the verified
+        JWT and cannot be the requester.
+      operationId: approveDLQWriteOff
+      tags: [DLQ]
+      parameters:
+        - name: action_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
       responses:
         "200":
           description: Record written off
           content:
             application/json:
-              schema: { type: object, properties: { status: { type: string, example: WRITTEN_OFF } } }
-        "422": { $ref: "#/components/responses/BusinessError" }
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: WRITTEN_OFF }
+                  action: { $ref: "#/components/schemas/DLQAction" }
+        "403": { description: ACTOR_UNKNOWN }
+        "404": { description: ACTION_NOT_PENDING — nothing is awaiting approval under that id }
+        "409": { description: MAKER_CHECKER_VIOLATION — the approver is the requester }
+
+  /v1/dlq/{id}/actions:
+    get:
+      summary: Governance history for a DLQ record
+      description: |
+        Who replayed it, who asked to write it off, who approved, and under what
+        case reference.
+      operationId: listDLQActions
+      tags: [DLQ]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Action history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  actions:
+                    type: array
+                    items: { $ref: "#/components/schemas/DLQAction" }
 
   # ─── Capability matrix ──────────────────────────────────────────────────────
   /v1/connectors/{id}/operations:
@@ -867,6 +951,34 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   schemas:
+    DLQActionRequest:
+      type: object
+      required: [reason, case_reference]
+      description: |
+        INT-REL-005. The acting identity is deliberately absent: it comes from
+        the verified JWT, never from the body.
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          example: provider outage resolved, replaying the backlog
+        case_reference:
+          type: string
+          example: INC-4471
+
+    DLQAction:
+      type: object
+      properties:
+        action_id: { type: string, format: uuid }
+        dlq_id: { type: string, format: uuid }
+        action_type: { type: string, enum: [REPLAY, WRITE_OFF] }
+        reason: { type: string }
+        case_reference: { type: string }
+        requested_by: { type: string }
+        approved_by: { type: string, description: "Absent until a second identity approves a write-off." }
+        status: { type: string, enum: [PENDING_APPROVAL, EXECUTED, REJECTED] }
+        requested_at: { type: string, format: date-time }
+
     ErrorResponse:
       type: object
       properties:
