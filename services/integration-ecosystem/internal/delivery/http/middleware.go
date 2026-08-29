@@ -22,12 +22,6 @@ const (
 	correlationIDCtxKey contextKey = "correlation_id"
 )
 
-// IdempotencyStore defines the interface for idempotency key lookups.
-type IdempotencyStore interface {
-	Exists(ctx context.Context, key string) (bool, error)
-	Set(ctx context.Context, key string, ttl time.Duration) error
-}
-
 func GetTenantID(ctx context.Context) string {
 	return postgres.GetTenantID(ctx)
 }
@@ -233,40 +227,6 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				crw.ctx = ctx
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
-}
-
-// IdempotencyMiddleware checks the Idempotency-Key header on mutating requests.
-func IdempotencyMiddleware(store IdempotencyStore) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet || r.Method == http.MethodOptions {
-				next.ServeHTTP(w, r)
-				return
-			}
-			key := r.Header.Get("Idempotency-Key")
-			if key == "" {
-				next.ServeHTTP(w, r)
-				return
-			}
-			exists, err := store.Exists(r.Context(), key)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "IDEMPOTENCY_CHECK_FAILED", "failed to check idempotency key", true)
-				return
-			}
-			if exists {
-				writeJSON(w, http.StatusConflict, map[string]string{
-					"code":    "IDEMPOTENCY_KEY_USED",
-					"message": "request with this idempotency key has already been processed",
-				})
-				return
-			}
-			if err := store.Set(r.Context(), key, 24*time.Hour); err != nil {
-				writeError(w, http.StatusInternalServerError, "IDEMPOTENCY_SET_FAILED", "failed to record idempotency key", true)
-				return
-			}
-			next.ServeHTTP(w, r)
 		})
 	}
 }

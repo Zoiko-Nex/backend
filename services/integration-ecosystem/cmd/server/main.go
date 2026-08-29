@@ -37,6 +37,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
 	"zoikonex/integration-ecosystem/internal/scheduler"
@@ -104,7 +105,10 @@ func main() {
 	activationRepo := pgstore.NewActivationRepository(pool)
 
 	// ─── Idempotency Store ───────────────────────────────────────────────────
-	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
+	// INT-API-009..013. Durable, fingerprinted, and it records the outcome a
+	// retry is answered with. Same shape as the payments store, so a provider
+	// call is idempotent on both sides of the boundary or on neither.
+	idemStore := pgstore.NewIdempotencyStore(pool)
 
 	// ─── Secret sealing (outbound webhook signing) ────────────────────────────
 	// HMAC is symmetric, so the dispatcher must be able to recover the secret it
@@ -230,13 +234,20 @@ func main() {
 	}
 
 	// ─── Reconciliation Scheduler ─────────────────────────────────────────────
-	recRunner := scheduler.NewReconciliationRunner(15 * time.Minute)
-	recRunner.RegisterProfile(scheduler.ProfileDef{
-		ProfileID:     "rec-prof-001",
-		TenantID:      "00000000-0000-0000-0000-000000000000",
-		DomainName:    "Payments",
-		PartnerName:   "Stripe Gateway",
-		IntervalHours: 24,
+	// Profiles come from integration.reconciliation_profiles rather than the
+	// single hardcoded literal that used to be registered here, and runs and
+	// incidents are persisted.
+	//
+	// No Engine is passed, because none exists in this service. That is the
+	// honest position: a due profile is recorded ENGINE_UNAVAILABLE and raises a
+	// P1 incident. It previously reported a 1000/1000 match with zero variance
+	// for a comparison that was never performed.
+	extRepo := pgstore.NewExtRepository(pool)
+	recRunner := scheduler.NewReconciliationRunner(15*time.Minute, scheduler.Deps{
+		Store:     extRepo,
+		Incidents: extRepo,
+		Source:    extRepo,
+		Logger:    logger,
 	})
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
@@ -245,7 +256,7 @@ func main() {
 		capabilityUsecase, invocationUsecase, webhookUsecase, fanoutUsecase,
 		attemptRepo, onboardingUsecase, providerGateway,
 		recRunner,
-		pgstore.NewExtRepository(pool),
+		extRepo,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
@@ -271,7 +282,7 @@ func main() {
 		})
 	}
 
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, idempotencyRepo, healthHandler)
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, idemStore, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
@@ -297,6 +308,12 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+
+	// INT-API-013: keys are retained 30 days, not the 24h the previous store
+	// hard-coded. This service brokers payment authorization and provisioning,
+	// so the financially material floor is the one that applies to all of it.
+	idemSweeper := idempotency.NewSweeper(idemStore, 30*24*time.Hour, time.Hour, logger)
+	go idemSweeper.Run(outboxCtx)
 
 	// ─── Reconciliation Runner ────────────────────────────────────────────────
 	reconciliationCtx, cancelReconciliation := context.WithCancel(context.Background())

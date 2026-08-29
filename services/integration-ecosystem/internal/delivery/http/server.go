@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
+
 	"zoikonex/integration-ecosystem/internal/config"
 )
 
@@ -24,7 +26,7 @@ type HTTPServer struct {
 	cfg    config.Config
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idempotency IdempotencyStore, health http.Handler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idemStore idempotency.Store, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Routes ───────────────────────────────────────────────────────────────
@@ -36,6 +38,29 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// out tenant admin (see scope.go).
 	scoped := func(scope string, h http.HandlerFunc) http.Handler {
 		return RequireScope(scope)(h)
+	}
+
+	// idem enforces INT-API-009: an operation that can produce a duplicate
+	// financial, commercial or provisioning effect requires an Idempotency-Key,
+	// binds it to a fingerprint of the request, and answers a retry with the
+	// recorded outcome rather than re-executing.
+	//
+	// It is applied per route, not globally, because the standard scopes the
+	// requirement to effectful operations — and because the middleware rejects a
+	// request that carries no key, which would break every read and every
+	// control-plane call.
+	//
+	// Mounting matters as much as the store: this sits on mux, INSIDE
+	// AuthMiddleware + RequireTenantID, so tenant() reads a tenant the JWT has
+	// actually established. The previous middleware wrapped the outermost
+	// handler, ran before auth, and therefore scoped every key under the zero
+	// UUID — one global bucket in which any tenant could 409 any other, and
+	// which an unauthenticated caller could write to at will.
+	idemMW := idempotency.Middleware(idemStore, func(r *http.Request) string {
+		return getTenantIDFromCtx(r.Context())
+	}, respondHTTPError)
+	idem := func(h http.Handler) http.Handler {
+		return idemMW(h)
 	}
 
 	// Connectors
@@ -74,11 +99,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// without the caller changing. Contrast with /invoke below, which names a
 	// connector and carries a provider-shaped payload — §6.2's stopgap for
 	// capabilities that have no canonical operation yet.
-	mux.Handle("POST /v1/providers/payments/authorize", scoped("integration:provider:invoke", handler.AuthorizePayment))
-	mux.Handle("POST /v1/providers/tax/calculate", scoped("integration:provider:invoke", handler.CalculateTax))
+	mux.Handle("POST /v1/providers/payments/authorize", idem(scoped("integration:provider:invoke", handler.AuthorizePayment)))
+	mux.Handle("POST /v1/providers/tax/calculate", idem(scoped("integration:provider:invoke", handler.CalculateTax)))
 
 	// Outbound invocation — the low-level passthrough.
-	mux.Handle("POST /v1/connectors/{id}/invoke", scoped("integration:connector:invoke", handler.InvokeConnector))
+	mux.Handle("POST /v1/connectors/{id}/invoke", idem(scoped("integration:connector:invoke", handler.InvokeConnector)))
 	mux.HandleFunc("GET /v1/invocations", handler.ListInvocations)
 
 	// Outbound webhooks (TMF688-style hub). A tenant manages its own listeners, so
@@ -96,7 +121,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// Event fan-out, called by other ZoikoNex domains. Publishing into a tenant's
 	// webhook stream is a platform capability, never self-service.
-	mux.Handle("POST /v1/events/publish", scoped("integration:events:publish", handler.PublishEvent))
+	mux.Handle("POST /v1/events/publish", idem(scoped("integration:events:publish", handler.PublishEvent)))
 
 	// Dead Letter Queue & Quarantine
 	mux.HandleFunc("POST /v1/dlq", handler.EnqueueDLQ)
@@ -172,7 +197,6 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	})
 
 	root = CorrelationIDMiddleware(root)
-	root = IdempotencyMiddleware(idempotency)(root)
 	root = LoggingMiddleware(logger)(root)
 	root = CORSMiddleware(cfg.AllowedOrigins)(root)
 	root = RecoveryMiddleware(logger)(root)
