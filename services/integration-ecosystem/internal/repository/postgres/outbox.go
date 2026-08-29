@@ -5,9 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/zoiko/zoikonex/packages/platform/eventenvelope"
+
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
 )
 
@@ -19,36 +23,89 @@ func NewOutboxRepository(pool *pgxpool.Pool) outbox.OutboxRepository {
 	return &outboxRepository{pool: pool}
 }
 
-// EventEnvelope wraps every domain event before it is stored in the outbox.
-// Format follows the platform-wide contract defined in ZN-DOC-014 (v2.3).
-type EventEnvelope struct {
-	EventName     string          `json:"event_name"`
-	EventID       string          `json:"event_id"`
-	OccurredAt    string          `json:"occurred_at"`
-	TenantID      string          `json:"tenant_id"`
-	CorrelationID string          `json:"correlation_id"`
-	Payload       json.RawMessage `json:"payload"`
+// producerService names this service on every event it emits. It is a required
+// envelope field (INT-EVT-002) and was absent entirely.
+const producerService = "integration-ecosystem"
+
+// eventNames maps a domain event type onto its canonical event name.
+//
+// It was a switch whose default returned "integration.unknown.event.v1", so any
+// event type not listed was published under a name no consumer subscribes to and
+// nothing said so. Every event added since — connector certification and
+// decommissioning, inbound webhook receipt — landed there silently.
+//
+// A map rather than a switch so the unmapped case can be detected instead of
+// defaulted, and so adding an event means adding a line here rather than
+// remembering that a default exists.
+var eventNames = map[string]string{
+	"ConnectorRegistered":      "integration.connector.registered.v1",
+	"ConnectorContracted":      "integration.connector.contracted.v1",
+	"ConnectorSandboxOpened":   "integration.connector.sandbox_opened.v1",
+	"ConnectorCertified":       "integration.connector.certified.v1",
+	"ConnectorActivated":       "integration.connector.activated.v1",
+	"ConnectorSuspended":       "integration.connector.suspended.v1",
+	"ConnectorDecommissioning": "integration.connector.decommissioning.v1",
+	"ConnectorArchived":        "integration.connector.archived.v1",
+	"ConnectorRetired":         "integration.connector.retired.v1",
+	"DLQRecordEnqueued":        "integration.dlq.record.enqueued.v1",
+	"DLQRecordReprocessed":     "integration.dlq.record.reprocessed.v1",
+	"DLQRecordWrittenOff":      "integration.dlq.record.written_off.v1",
+
+	// Everything below this line was reaching the default and being published as
+	// integration.unknown.event.v1. Onboarding, certification, credential
+	// lifecycle, the capability matrix, webhook subscriptions and both failure
+	// events — none of them were addressable by a consumer, and nothing said so.
+	"ConnectorActivationRequested":        "integration.connector.activation_requested.v1",
+	"ConnectorQualificationRecorded":      "integration.connector.qualification_recorded.v1",
+	"ConnectorActivationApprovalRecorded": "integration.connector.activation_approval_recorded.v1",
+	"ConnectorCredentialSubmitted":        "integration.connector.credential_submitted.v1",
+	"ConnectorCredentialRevoked":          "integration.connector.credential_revoked.v1",
+	"ConnectorCredentialCompromised":      "integration.connector.credential_compromised.v1",
+	"ConnectorOperationRegistered":        "integration.connector.operation_registered.v1",
+	"ConnectorOperationCertified":         "integration.connector.operation_certified.v1",
+	"ConnectorOperationRevoked":           "integration.connector.operation_revoked.v1",
+	"ConnectorInvocationFailed":           "integration.connector.invocation_failed.v1",
+	"WebhookSubscriptionRegistered":       "integration.webhook.subscription_registered.v1",
+	"WebhookSubscriptionSecretRotated":    "integration.webhook.subscription_secret_rotated.v1",
+	"WebhookSubscriptionPaused":           "integration.webhook.subscription_paused.v1",
+	"WebhookSubscriptionResumed":          "integration.webhook.subscription_resumed.v1",
+	"WebhookDeliveryFailed":               "integration.webhook.delivery_failed.v1",
 }
 
-func mapEventName(eventType string) string {
-	switch eventType {
-	case "ConnectorRegistered":
-		return "integration.connector.registered.v1"
-	case "ConnectorActivated":
-		return "integration.connector.activated.v1"
-	case "ConnectorSuspended":
-		return "integration.connector.suspended.v1"
-	case "ConnectorRetired":
-		return "integration.connector.retired.v1"
-	case "DLQRecordEnqueued":
-		return "integration.dlq.record.enqueued.v1"
-	case "DLQRecordReprocessed":
-		return "integration.dlq.record.reprocessed.v1"
-	case "DLQRecordWrittenOff":
-		return "integration.dlq.record.written_off.v1"
-	default:
-		return "integration.unknown.event.v1"
+// canonicalEventName matches the platform naming convention,
+// domain.entity.action.vN. A name already in that shape passes through: the DLQ
+// accepts a failed event from any domain, so "payment.capture.failed.v1" is a
+// legitimate event type to carry here and is not this service's to rename.
+var canonicalEventName = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\.v[0-9]+$`)
+
+// mapEventName resolves a canonical event name, reporting whether it knew one.
+//
+// A caller that emits an unmapped type gets an error rather than a message
+// published under a name nobody reads. The outbox write is inside the same
+// transaction as the state change, so failing here rolls back the state change
+// too — which is the correct outcome: a domain change whose event cannot be
+// addressed has not really happened as far as the rest of the platform is
+// concerned (INT-EVT-004).
+func mapEventName(eventType string) (string, bool) {
+	// An event type already in domain.entity.action.vN form passes through.
+	// Newer call sites construct the name directly rather than going through a
+	// domain event type — the inbound webhook gateway does — and the DLQ carries
+	// failed events belonging to other domains.
+	if canonicalEventName.MatchString(eventType) {
+		return eventType, true
 	}
+	name, ok := eventNames[eventType]
+	return name, ok
+}
+
+// eventVersionFrom reads the trailing .vN of a canonical name. The envelope
+// carries it separately from the name, and deriving it here keeps the two from
+// disagreeing.
+func eventVersionFrom(eventName string) string {
+	if idx := strings.LastIndex(eventName, ".v"); idx >= 0 {
+		return eventName[idx+1:]
+	}
+	return "v1"
 }
 
 func newOutboxUUID() string {
@@ -86,14 +143,34 @@ func (r *outboxRepository) Create(ctx context.Context, msg *outbox.Outbox) error
 		correlationID = "00000000-0000-0000-0000-000000000000"
 	}
 
-	mappedName := mapEventName(msg.EventType)
-	envelope := EventEnvelope{
-		EventName:     mappedName,
-		EventID:       eventID,
-		OccurredAt:    createdAt.Format(time.RFC3339),
-		TenantID:      tenantID,
-		CorrelationID: correlationID,
-		Payload:       json.RawMessage(msg.PayloadJSON),
+	mappedName, known := mapEventName(msg.EventType)
+	if !known {
+		return fmt.Errorf("outbox: no canonical event name for %q — publishing it would "+
+			"emit integration.unknown.event.v1, which no consumer subscribes to; "+
+			"add it to eventNames", msg.EventType)
+	}
+
+	// INT-EVT-001/002: the locked canonical envelope, not a local reduction of
+	// it. The previous struct carried six of the fifteen fields — no
+	// event_version, schema_version, producer_service, brand_id, causation_id,
+	// trace_id, idempotency_key, evidence_id or jurisdiction_code — so a consumer
+	// could not tell which schema it was reading or which service emitted it.
+	envelope := eventenvelope.Envelope{
+		EventID:         eventID,
+		EventName:       mappedName,
+		EventVersion:    eventVersionFrom(mappedName),
+		SchemaVersion:   eventVersionFrom(mappedName),
+		OccurredAt:      createdAt,
+		ProducerService: producerService,
+		TenantID:        tenantID,
+		BrandID:         GetBrandID(ctx),
+		CorrelationID:   correlationID,
+		CausationID:     msg.CausationID,
+		Payload:         json.RawMessage(msg.PayloadJSON),
+	}
+	// published_at belongs to the relay, which is what actually publishes.
+	if err := envelope.Validate(); err != nil {
+		return fmt.Errorf("outbox: %s would be published with an invalid envelope: %w", mappedName, err)
 	}
 
 	envelopeJSON, err := json.Marshal(envelope)

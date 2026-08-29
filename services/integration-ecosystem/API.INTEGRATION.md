@@ -379,6 +379,35 @@ silently self-approved write-off.
 ---
 
 
+### Events — the canonical envelope
+
+Every event this service emits goes through the transactional outbox and is
+wrapped in the locked platform envelope (`packages/platform/eventenvelope`)
+before it is stored. The previous wrapper was a local struct carrying six of the
+fifteen fields — no `event_version`, `schema_version`, `producer_service`,
+`brand_id`, `causation_id`, `trace_id`, `idempotency_key` or `evidence_id` — so a
+consumer could not tell which schema it was reading or which service emitted it
+(INT-EVT-001/002).
+
+**Event names are no longer defaulted.** The name mapping was a switch whose
+default returned `integration.unknown.event.v1`. Fifteen event types were
+reaching it — the whole onboarding and certification flow, the credential
+lifecycle, the capability matrix, webhook subscription management, and both
+failure events — each published under a name no consumer subscribes to, with
+nothing reporting it.
+
+Every emitted type now has a canonical name, and an unmapped one is an error at
+write time rather than a silently unaddressable message. Because the outbox write
+shares the transaction with the state change, that rolls the state change back
+too, which is the correct outcome under INT-EVT-004: a domain change whose event
+cannot be addressed has not happened as far as the rest of the platform is
+concerned.
+
+A name already in `domain.entity.action.vN` form passes through unchanged. Newer
+call sites construct one directly, and the DLQ carries failed events belonging to
+other domains that this service has no business renaming.
+
+
 ### Connector lifecycle — §11
 
 ```
