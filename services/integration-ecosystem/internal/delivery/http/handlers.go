@@ -13,6 +13,7 @@ import (
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+	inboundUC "zoikonex/integration-ecosystem/internal/usecase/inboundwebhook"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
 	providergatewayUC "zoikonex/integration-ecosystem/internal/usecase/providergateway"
@@ -46,6 +47,14 @@ type HTTPHandler struct {
 	// the handler reads the repository directly rather than adding usecases
 	// that would only forward the call - same reasoning as attemptRepo above.
 	extRepo *pgstore.ExtRepository
+	// inboundWebhookUsecase backs the §17.1 inbound gateway. Nil when the secret
+	// sealing key is unset, in which case the route answers 503 naming the
+	// missing variable — the same fail-closed shape the credential routes use.
+	// It must never degrade to accepting unverified traffic.
+	inboundWebhookUsecase *inboundUC.Usecase
+	// environment selects which endpoint row verifies a delivery, so a sandbox
+	// credential cannot authenticate production traffic (INT-LCM-010).
+	environment string
 }
 
 func NewHTTPHandler(
@@ -61,6 +70,8 @@ func NewHTTPHandler(
 	providerGateway providergatewayUC.Usecase,
 	recRunner *scheduler.ReconciliationRunner,
 	extRepo *pgstore.ExtRepository,
+	inboundWebhookUsecase *inboundUC.Usecase,
+	environment string,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -75,6 +86,9 @@ func NewHTTPHandler(
 		providerGateway:   providerGateway,
 		recRunner:         recRunner,
 		extRepo:           extRepo,
+
+		inboundWebhookUsecase: inboundWebhookUsecase,
+		environment:           environment,
 	}
 }
 

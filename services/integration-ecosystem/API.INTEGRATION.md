@@ -222,8 +222,9 @@ are not stored** — only sizes, status and a truncated error (P0-7).
 ### Outbound webhooks — the TMF688 hub
 
 So a tenant is told when something happens rather than polling for it. Direction
-is ZoikoNex → tenant; inbound provider webhooks are a different mechanism and live
-in the payments service.
+is ZoikoNex → tenant. Inbound provider webhooks are a different mechanism and are
+documented below; they used to live in the payments service, which is now
+superseded.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|
@@ -340,6 +341,63 @@ only one.
 
 ---
 
+
+### Inbound webhooks — the §17.1 gateway
+
+`POST /v1/webhooks/inbound/{connection_id}`
+
+The only **public** route on this service: a provider carries no ZoikoNex JWT, so
+authenticity comes from the provider's own signature over the raw request bytes
+instead. Every other control the auth chain would apply is applied inside the
+handler, in the order INT-WHK-001 sets out.
+
+| Header | Notes |
+|---|---|
+| `Stripe-Signature` / `X-ZoikoNex-Signature` | `t=<unix>,v1=<hex>` over `"<t>.<raw body>"`. The endpoint's registered scheme decides which is expected; several `v1` values are accepted so a secret rotation does not drop traffic. |
+| `X-Correlation-Id` | Optional. Carried onto the receipt and any quarantine record. |
+
+What happens to a delivery, in order. Nothing reaches a business domain until all
+four pass:
+
+1. **Endpoint** — an active `inbound_webhook_endpoints` row for this connection
+   and environment, on a connection not in `INBOUND_DISABLED`, `QUARANTINE` or
+   `DISABLED` and not kill-switched. Otherwise `404 UNKNOWN_ENDPOINT`. Unknown
+   and disabled are deliberately indistinguishable.
+2. **Signature and replay window** — verified against *this endpoint's* secret,
+   not a global one, within ±5 minutes by default (per-endpoint override
+   30–3600s). Failure is `401 SIGNATURE_INVALID`, quarantined as
+   `SECURITY_FAILURE`, and **not** placed on a replayable DLQ.
+3. **Schema** — the body is parsed only after it verifies. A payload with no
+   provider event id is `400 SCHEMA_INVALID`: without a dedup key, at-least-once
+   delivery would become at-least-once processing.
+4. **Tenant** — resolved server-side. On a `DEDICATED_TENANT` connection the
+   binding is the answer; on `SHARED_PARTNER_MULTI_TENANT` a registered
+   `tenant_routing_keys` row maps a trusted routing attribute to a tenant. A
+   `tenant_id` in the payload can only *contradict* the resolution, never make
+   one. Failure is `422 TENANT_UNRESOLVED`, quarantined as `TENANT_AMBIGUITY`
+   with no tenant on the record — there is no default tenant.
+
+Then the verified bytes are recorded in `integration.inbound_webhook_events`
+before the response is written, and `integration.webhook.received.v1` goes to the
+outbox for asynchronous processing. That event carries the receipt's identity and
+the provider's event id — never the provider's payload, which the consuming
+adapter reads and maps through its own ACL.
+
+| Response | Meaning |
+|---|---|
+| `200 {"status":"ACCEPTED","duplicate":false,"inbound_event_id":"…"}` | Recorded and queued. |
+| `200 {"status":"ACCEPTED","duplicate":true}` | Already received on this connection. A provider retry is ordinary at-least-once traffic, so it is acknowledged rather than errored — which would keep it retrying. |
+| `401` `422` `400` | Refused and quarantined; see the four steps above. |
+| `413 PAYLOAD_TOO_LARGE` | Body over 1 MiB. |
+| `503 MISCONFIGURED` | `WEBHOOK_SECRET_ENC_KEY` is unset, so no signature can be checked. |
+
+Quarantine records keep a `sha256:` digest of the refused body, not the body: it
+failed verification, so it is unauthenticated input of unknown provenance that
+may carry personal data. Headers kept alongside it are an allowlist —
+`User-Agent`, `Content-Type`, `X-Correlation-Id`, `X-Forwarded-For` — so
+`Authorization`, cookies and the signature itself are absent by construction.
+
+
 ## 6. Error envelope
 
 ```json
@@ -382,6 +440,7 @@ serving the connector registry and the DLQ rather than refusing to boot:
 |---|---|---|
 | Connector invocation | `VAULT_ADDR` (+ `VAULT_TOKEN`), or `ALLOW_DEV_CREDENTIALS=true` in dev | `POST /v1/connectors/{id}/invoke` and `GET /v1/invocations` answer `503 GATEWAY_NOT_CONFIGURED` |
 | Outbound webhooks | `WEBHOOK_SECRET_ENC_KEY` (32 bytes, hex or base64) | `/v1/hub*`, `/v1/webhooks/deliveries` and `/v1/events/publish` answer `503 WEBHOOKS_NOT_CONFIGURED`; the dispatcher does not start |
+| Inbound webhook gateway | `WEBHOOK_SECRET_ENC_KEY` (same key — it unseals endpoint verification secrets) | `POST /v1/webhooks/inbound/{connection_id}` answers `503 MISCONFIGURED` naming the variable. It never falls back to accepting unverified traffic. |
 
 Startup logs a warning naming the missing variable, so a disabled subsystem is
 visible rather than silent. A *bad* value is still fatal at boot — that is

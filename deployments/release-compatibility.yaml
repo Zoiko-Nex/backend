@@ -215,5 +215,10 @@ services:
     #
     # 000014 adds the reconciliation minor-unit columns, error_message, and the
     # ENGINE_UNAVAILABLE status. The runner writes all three on its first tick.
-    requires_schema: 14
-    ships_schema: 14
+    #
+    # 000015 adds the §17.1 inbound webhook gateway: endpoints, tenant routing
+    # keys, received events, and a nullable tenant on quarantine_records. The
+    # public receipt route reads all four, so it cannot verify a delivery
+    # without them.
+    requires_schema: 15
+    ships_schema: 15

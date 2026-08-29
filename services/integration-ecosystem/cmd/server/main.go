@@ -28,6 +28,7 @@ import (
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+	inboundwebhookUC "zoikonex/integration-ecosystem/internal/usecase/inboundwebhook"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
 	providergatewayUC "zoikonex/integration-ecosystem/internal/usecase/providergateway"
@@ -243,6 +244,20 @@ func main() {
 	// P1 incident. It previously reported a 1000/1000 match with zero variance
 	// for a comparison that was never performed.
 	extRepo := pgstore.NewExtRepository(pool)
+
+	// ─── Inbound webhook gateway (§17.1) ──────────────────────────────────────
+	// Shares the sealer with outbound signing: both need the plaintext secret
+	// back, because HMAC is symmetric in either direction. Nil sealer means nil
+	// use case, and the route answers 503 naming the missing variable rather
+	// than accepting traffic it cannot verify.
+	var inboundWebhookUsecase *inboundwebhookUC.Usecase
+	if sealer != nil {
+		inboundWebhookUsecase = inboundwebhookUC.New(
+			pgstore.NewInboundWebhookRepository(pool), sealer, outboxRepo, logger)
+	} else {
+		logger.Warn("inbound webhook gateway DISABLED: WEBHOOK_SECRET_ENC_KEY is not set — " +
+			"POST /v1/webhooks/inbound/{connection_id} will answer 503")
+	}
 	recRunner := scheduler.NewReconciliationRunner(15*time.Minute, scheduler.Deps{
 		Store:     extRepo,
 		Incidents: extRepo,
@@ -257,6 +272,8 @@ func main() {
 		attemptRepo, onboardingUsecase, providerGateway,
 		recRunner,
 		extRepo,
+		inboundWebhookUsecase,
+		cfg.IntegrationEnvironment(),
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

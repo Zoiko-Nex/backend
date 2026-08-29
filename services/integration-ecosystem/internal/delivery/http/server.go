@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
@@ -18,6 +19,10 @@ var openapiYAML []byte
 
 //go:embed swagger.html
 var swaggerHTML []byte
+
+// inboundWebhookPrefix is the one public POST path. It is a constant so the
+// router's bypass and the route registration cannot drift apart.
+const inboundWebhookPrefix = "/v1/webhooks/inbound/"
 
 // HTTPServer wraps the standard library HTTP server.
 type HTTPServer struct {
@@ -62,6 +67,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	idem := func(h http.Handler) http.Handler {
 		return idemMW(h)
 	}
+
+	// Inbound webhook gateway (§17.1). Registered on the public router below,
+	// not here: a provider carries no ZoikoNex JWT, so this route authenticates
+	// by the provider's own signature over the raw bytes instead. Every other
+	// control the auth chain applies is applied inside the handler.
 
 	// Connectors
 	mux.HandleFunc("POST /v1/connectors", handler.RegisterConnector)
@@ -178,6 +188,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	authed := RequireTenantID(mux)
 	authed = AuthMiddleware(verifier)(authed)
 
+	// The inbound gateway needs its own mux so it can use a path parameter while
+	// staying outside the JWT chain. Keeping it off the authed mux is deliberate:
+	// a route that must be reachable without a token should not be one line away
+	// from routes that must not be.
+	inboundMux := http.NewServeMux()
+	inboundMux.HandleFunc("POST "+inboundWebhookPrefix+"{connection_id}", handler.ReceiveInboundWebhook)
+
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Public routes — no auth. Everything else falls through to the JWT chain.
 		switch r.URL.Path {
@@ -191,6 +208,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		case "/swagger/openapi.yaml":
 			w.Header().Set("Content-Type", "application/x-yaml")
 			_, _ = w.Write(openapiYAML)
+			return
+		}
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, inboundWebhookPrefix) {
+			inboundMux.ServeHTTP(w, r)
 			return
 		}
 		authed.ServeHTTP(w, r)

@@ -727,6 +727,77 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/Delivery" }
 
+  /v1/webhooks/inbound/{connection_id}:
+    post:
+      summary: Inbound webhook gateway (§17.1)
+      description: |
+        The only public route on this service. A provider carries no ZoikoNex
+        JWT, so authenticity comes from its own signature over the raw request
+        bytes instead.
+
+        Nothing reaches a business domain until source authentication, the
+        replay window, the schema and tenant resolution have all passed
+        (INT-WHK-001). The tenant is resolved server-side from the connection
+        binding or a registered routing key; a `tenant_id` in the payload can
+        only contradict that resolution, never make one (INT-TEN-001).
+
+        A refused delivery is quarantined as a security or tenancy signal and is
+        not replayable from an ordinary DLQ (INT-WHK-003, INT-REL-004).
+      operationId: receiveInboundWebhook
+      tags: [Webhooks]
+      security: []
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Stripe-Signature
+          in: header
+          description: |
+            `t=<unix>,v1=<hex>` over `"<t>.<raw body>"`. Several `v1` values are
+            accepted so a secret rotation does not drop traffic. Endpoints on the
+            ZoikoNex scheme send `X-ZoikoNex-Signature` in the same format.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: |
+                The provider's own body, verified as received. It must carry an
+                event identifier (`id`, `provider_event_id` or `event_id`);
+                without one there is no dedup key.
+      responses:
+        "200":
+          description: |
+            Accepted. `duplicate: true` means the event was already received on
+            this connection — a provider retry is ordinary at-least-once traffic
+            and is acknowledged rather than errored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ACCEPTED }
+                  duplicate: { type: boolean }
+                  inbound_event_id: { type: string, format: uuid }
+        "400":
+          description: SCHEMA_INVALID — unparseable, or no provider event id
+        "401":
+          description: SIGNATURE_INVALID — quarantined as a security signal
+        "404":
+          description: |
+            UNKNOWN_ENDPOINT — no active endpoint, or the connection is
+            inbound-disabled, quarantined, disabled or kill-switched. The cases
+            are deliberately indistinguishable.
+        "413":
+          description: PAYLOAD_TOO_LARGE — body over 1 MiB
+        "422":
+          description: TENANT_UNRESOLVED — quarantined with no tenant recorded
+        "503":
+          description: MISCONFIGURED — WEBHOOK_SECRET_ENC_KEY is unset
+
   /v1/events/publish:
     post:
       summary: Fan an event out to matching subscriptions
