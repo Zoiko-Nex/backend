@@ -9,7 +9,9 @@ import (
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	domdlq "zoikonex/integration-ecosystem/internal/domain/dlq"
+	"zoikonex/integration-ecosystem/internal/domain/externalid"
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
+	"zoikonex/integration-ecosystem/internal/repository/egress"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	"zoikonex/integration-ecosystem/internal/scheduler"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
@@ -57,6 +59,14 @@ type HTTPHandler struct {
 	// environment selects which endpoint row verifies a delivery, so a sandbox
 	// credential cannot authenticate production traffic (INT-LCM-010).
 	environment string
+	// egressGuard is the same guard the dispatcher and the provider client
+	// enforce with, so POST /v1/egress/validate cannot disagree with what
+	// actually happens at dispatch (INT-SEC-013/015).
+	egressGuard *egress.Guard
+	// externalIDRepo backs the §9 registry. Read-and-write but with no
+	// orchestration of its own, so the handler uses the repository directly —
+	// the same reasoning as attemptRepo and extRepo above.
+	externalIDRepo externalid.Repository
 }
 
 func NewHTTPHandler(
@@ -74,6 +84,8 @@ func NewHTTPHandler(
 	extRepo *pgstore.ExtRepository,
 	inboundWebhookUsecase *inboundUC.Usecase,
 	environment string,
+	egressGuard *egress.Guard,
+	externalIDRepo externalid.Repository,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -91,6 +103,8 @@ func NewHTTPHandler(
 
 		inboundWebhookUsecase: inboundWebhookUsecase,
 		environment:           environment,
+		egressGuard:           egressGuard,
+		externalIDRepo:        externalIDRepo,
 	}
 }
 

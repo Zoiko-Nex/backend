@@ -223,5 +223,9 @@ services:
     #
     # 000016 adds integration.dlq_actions. Replay and write-off write to it in
     # the same transaction as the state change, so neither route works without it.
-    requires_schema: 16
-    ships_schema: 16
+    #
+    # 000017 adds the External Identifier Registry's state, lineage and the
+    # partial unique index that makes INT-MAP-004 a hard conflict. Every route on
+    # /v1/external-identifiers reads or writes those columns.
+    requires_schema: 17
+    ships_schema: 17

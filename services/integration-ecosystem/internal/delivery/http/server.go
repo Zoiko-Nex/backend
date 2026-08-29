@@ -188,6 +188,16 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// §11 — IDD (Integration Design Document) Registry
 	mux.HandleFunc("GET /v1/idds", handler.ListIDDs)
 
+	// External Identifier Registry (§9). The table has existed since migration
+	// 000009 with no Go code referencing it at all, so an external id resolved to
+	// a canonical resource nowhere and INT-MAP-004 conflicts could not be
+	// detected. Registering a mapping is what binds a provider's identifier to
+	// one of ours, so it carries a scope; resolution is an ordinary tenant read.
+	mux.Handle("POST /v1/external-identifiers", scoped("integration:mapping:write", handler.RegisterExternalIdentifier))
+	mux.HandleFunc("GET /v1/external-identifiers", handler.ListExternalIdentifiers)
+	mux.HandleFunc("GET /v1/external-identifiers/resolve", handler.ResolveExternalIdentifier)
+	mux.Handle("POST /v1/external-identifiers/{id}/tombstone", scoped("integration:mapping:write", handler.TombstoneExternalIdentifier))
+
 	// ── Middleware Chain ────────────────────────────────────────────────────────
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).
 	// /health stays public — auth + tenant guard are skipped for it.

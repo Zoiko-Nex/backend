@@ -274,6 +274,8 @@ func main() {
 		extRepo,
 		inboundWebhookUsecase,
 		cfg.IntegrationEnvironment(),
+		egressGuard,
+		pgstore.NewExternalIDRepository(pool),
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

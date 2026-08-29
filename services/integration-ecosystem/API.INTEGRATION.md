@@ -330,6 +330,15 @@ hostname validation are mandatory with no insecure mode. The platform egress
 firewall is the independent second barrier; this application check is never the
 only one.
 
+`POST /v1/egress/validate` answers whether a destination would be permitted, and
+it now asks that same guard. It previously used a second, weaker implementation
+that validated and then forgot, checked only the first DNS answer, and never
+re-checked at dial time — so the console could bless a URL the dispatcher would
+refuse. There is one answer about a destination or the control does not exist
+(INT-SEC-013). The response includes what the hostname resolved to at the moment
+of the check, which is diagnostic rather than a promise: the guard re-validates
+at dial time, and that is what closes the rebinding window.
+
 ### DLQ
 
 | Method & Path | Scope | Body | Success |
@@ -368,6 +377,56 @@ silently self-approved write-off.
 | `404 ACTION_NOT_PENDING` | no write-off is awaiting approval under that action id |
 
 ---
+
+
+### External Identifier Registry — §9
+
+A provider's identifier is a *reference*, never a ZoikoNex primary key. The
+registry is where the two are bound, and the table has existed since migration
+000009 with no code referencing it at all — so until now an external id resolved
+to a canonical resource nowhere.
+
+| Method & Path | Scope | Body / Query | Success |
+|---|---|---|---|
+| `POST /v1/external-identifiers` | `integration:mapping:write` | `{partner_id, external_resource_type, external_id, canonical_resource_type, canonical_id, source_reference, mapping_version, connection_id?, interface_id?}` | `201 {mapping}` |
+| `GET /v1/external-identifiers` | tenant | `?partner_id&limit` | `200 {mappings}` — includes tombstoned |
+| `GET /v1/external-identifiers/resolve` | tenant | see below | `200` · `404` |
+| `POST /v1/external-identifiers/{id}/tombstone` | `integration:mapping:write` | `{reason}` | `200 {mapping}` |
+
+**Resolution goes both ways**, chosen by which parameters you supply:
+
+```
+?partner_id=&external_resource_type=&external_id=   → what their id means here
+?canonical_resource_type=&canonical_id=             → what they call our resource
+```
+
+The first returns one mapping, because INT-MAP-001 binds an external id to
+exactly one canonical resource. The second returns a list: several partners may
+each hold their own reference to the same order, and that is not a conflict.
+
+The canonical target is not restricted to the commercial chain. INT-MAP-001
+allows any tenant-owned resource — `Order`, `Invoice`, `Payment`, `Product`,
+`KYCCase`, `Settlement` — as well as `Customer`, `Subscriber` and the rest of
+`Tenant → Brand → Customer → Account → Subscriber → SIM → Device`.
+
+**Lineage is mandatory (INT-MAP-006).** `source_reference` (the event, file or
+message the mapping came from) and `mapping_version` (the MappingDefinition in
+force) are required, not optional. A mapping whose provenance is unknown cannot
+be explained months later, which is the point of keeping one.
+
+**Reuse is a hard conflict (INT-MAP-004).** Re-registering an *identical*
+mapping succeeds and returns the original unchanged — a partner feed replaying
+is ordinary traffic, and the first registration keeps its lineage and
+`effective_from`. Registering the same external id against a **different**
+canonical resource answers `409 EXTERNAL_ID_CONFLICT` and is never resolved by
+overwriting. The rule is a partial unique index on active rows, so two workers
+processing the same feed cannot both pass a prior existence check and have one
+silently win.
+
+**Tombstoning, not deletion (INT-LCM-007/008).** Decommissioning a partner
+retires its mappings with a mandatory reason. The row stays — the evidence of
+what it once pointed at has to survive — and because the index binds only active
+rows, the external id becomes available again for whatever succeeds that partner.
 
 
 ### Inbound webhooks — the §17.1 gateway

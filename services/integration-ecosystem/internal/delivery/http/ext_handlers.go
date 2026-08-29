@@ -6,8 +6,6 @@ import (
 	"net/http"
 
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
-
-	"zoikonex/integration-ecosystem/internal/security"
 )
 
 // ListQuarantineRecords returns quarantined payloads for inspection (§27.2).
@@ -70,34 +68,64 @@ func (h *HTTPHandler) ListReconciliationRuns(w http.ResponseWriter, r *http.Requ
 	respond(w, http.StatusOK, map[string]any{"runs": items})
 }
 
-// ValidateEgressTarget validates outbound destination target against SSRF policy (§24).
+// ValidateEgressTarget answers whether a destination would be permitted (§24).
+//
+// It asks the same guard that actually enforces egress on the webhook dispatcher
+// and the provider invocation client. It used to ask a second, weaker
+// implementation — internal/security.EgressValidator — which validated and then
+// forgot, checked only the first DNS answer, and never re-checked at dial time.
+//
+// Two implementations of one control is worse than either alone: this route is
+// what the console shows an operator, so a URL blessed here and refused at
+// dispatch (or the reverse) is a verdict nobody can act on. INT-SEC-013 makes
+// outbound destinations control-plane resources; there is one answer about them
+// or the control does not exist.
 func (h *HTTPHandler) ValidateEgressTarget(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetURL string `json:"target_url"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "invalid request body")
+		return
+	}
+	if h.egressGuard == nil {
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "MISCONFIGURED",
+			"egress policy is not configured")
 		return
 	}
 
-	validator := security.NewEgressValidator(nil)
-	err := validator.ValidateTarget(req.TargetURL)
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"valid":   false,
-			"allowed": false,
-			"error":   err.Error(),
+	refuse := func(err error) {
+		respond(w, http.StatusForbidden, map[string]any{
+			"valid": false, "allowed": false, "error": err.Error(),
 		})
+	}
+
+	u, err := h.egressGuard.ValidateURL(req.TargetURL)
+	if err != nil {
+		refuse(err)
+		return
+	}
+	// Resolution is checked too, not just the shape of the URL: a hostname that
+	// resolves into a blocked range is the case this endpoint exists to catch.
+	resolved, err := h.egressGuard.ValidateDestination(r.Context(), u)
+	if err != nil {
+		refuse(err)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	addresses := make([]string, 0, len(resolved))
+	for _, ip := range resolved {
+		addresses = append(addresses, ip.String())
+	}
+
+	respond(w, http.StatusOK, map[string]any{
 		"valid":   true,
 		"allowed": true,
-		"target":  req.TargetURL,
+		"target":  u.String(),
+		// Returned so an operator can see what the name resolved to at the moment
+		// of the check. It is not a promise: the guard re-validates at dial time,
+		// which is what closes the rebinding window.
+		"resolved_addresses": addresses,
 	})
 }
 
