@@ -77,9 +77,15 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("POST /v1/connectors", handler.RegisterConnector)
 	mux.HandleFunc("GET /v1/connectors", handler.ListConnectors)
 	mux.HandleFunc("GET /v1/connectors/{id}", handler.GetConnector)
-	mux.HandleFunc("POST /v1/connectors/{id}/activate", handler.ActivateConnector)
-	mux.HandleFunc("POST /v1/connectors/{id}/suspend", handler.SuspendConnector)
-	mux.HandleFunc("POST /v1/connectors/{id}/retire", handler.RetireConnector)
+	// Lifecycle transitions carry scopes. INT-LCM-013 puts a change to the
+	// production call surface behind elevated permissions, and these three were
+	// bare HandleFuncs — activate in particular used to take a DRAFT connector
+	// straight to ACTIVE, skipping the whole §11 certification flow. It cannot
+	// now: Activate() only accepts CERTIFIED or SUSPENDED, and only the governed
+	// activation flow issues CERTIFIED.
+	mux.Handle("POST /v1/connectors/{id}/activate", scoped("integration:connector:activate", handler.ActivateConnector))
+	mux.Handle("POST /v1/connectors/{id}/suspend", scoped("integration:connector:write", handler.SuspendConnector))
+	mux.Handle("POST /v1/connectors/{id}/retire", scoped("integration:connector:write", handler.RetireConnector))
 
 	// Capability matrix. Registering an operation is what turns a provider path
 	// into something the platform will call with real credentials, and certifying

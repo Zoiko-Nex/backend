@@ -379,6 +379,51 @@ silently self-approved write-off.
 ---
 
 
+### Connector lifecycle — §11
+
+```
+DRAFT → CONTRACTED → SANDBOX → CERTIFIED → ACTIVE ↔ SUSPENDED
+                                         → DECOMMISSIONING → ARCHIVED
+```
+
+Only `ACTIVE` processes production traffic, and **`ACTIVE` is reachable only
+from `CERTIFIED` or `SUSPENDED`**.
+
+That gate is new, and it closes a bypass. `POST /v1/connectors/{id}/activate` was
+an unscoped route calling a transition that accepted `DRAFT`, so the whole
+activation-request → qualification → approval flow could be skipped by one call
+— while the onboarding code documented itself as "the only path that flips a
+connector to ACTIVE". Only that flow issues `CERTIFIED`, after every §10
+condition has been checked and a second identity has approved, so it is now
+actually the only path.
+
+`certified_at` and `certified_by` are written by the same update as the state
+change, so a `CERTIFIED` connector always carries the record of who certified it
+(INT-LCM-004). Certification cannot be re-stamped on a connector that is already
+live.
+
+| Transition | Route | Scope | From |
+|---|---|---|---|
+| Activate / resume | `POST /v1/connectors/{id}/activate` | `integration:connector:activate` | `CERTIFIED`, `SUSPENDED` |
+| Suspend | `POST /v1/connectors/{id}/suspend` | `integration:connector:write` | `ACTIVE` |
+| Retire | `POST /v1/connectors/{id}/retire` | `integration:connector:write` | `SUSPENDED` |
+| Certify | *(no route)* | — | issued by the approval flow only |
+
+All three previously carried no scope at all; INT-LCM-013 puts a change to the
+production call surface behind elevated permissions.
+
+`RETIRED` remains a valid terminal state. Rows already carry it and rewriting
+historical state to fit a new vocabulary is not something a migration should do;
+`DECOMMISSIONING → ARCHIVED` is the INT-LCM-007 path for new work, and archiving
+is never a deletion (INT-LCM-008).
+
+**Scope (INT-ARC-015).** Connectors and connections now declare `scope_type` of
+`PLATFORM`, `PARTNER` or `TENANT`. `TENANT` is the default and the safe one:
+shared infrastructure is declared rather than inferred. A shared scope still
+carries no cross-tenant data authority on its own (INT-ARC-016) — which tenant a
+record belongs to is decided per record by `integration.tenant_routing_keys`.
+
+
 ### External Identifier Registry — §9
 
 A provider's identifier is a *reference*, never a ZoikoNex primary key. The

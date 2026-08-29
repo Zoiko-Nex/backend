@@ -14,6 +14,7 @@ import (
 type ConnectorUsecase interface {
 	RegisterConnector(ctx context.Context, req RegisterConnectorRequest) error
 	ActivateConnector(ctx context.Context, id string) error
+	CertifyConnector(ctx context.Context, id, certifiedBy string) error
 	SuspendConnector(ctx context.Context, id, reason string) error
 	RetireConnector(ctx context.Context, id string) error
 	GetConnector(ctx context.Context, id string) (*connector.Connector, error)
@@ -115,6 +116,52 @@ func (u *connectorUsecase) RegisterConnector(ctx context.Context, req RegisterCo
 			return err
 		}
 
+		return u.outboxRepo.Create(ctx, &outbox.Outbox{
+			AggregateType: "Connector",
+			AggregateID:   c.ConnectorID,
+			EventType:     event.EventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+}
+
+// CertifyConnector records that the applicable §11.3 gates have passed
+// (INT-LCM-004). It is the only way a connector reaches CERTIFIED, and only a
+// CERTIFIED connector can be activated.
+//
+// It is not exposed as a route of its own. The governed activation flow calls
+// it after every §10 condition has been checked and a second identity has
+// approved — which is what makes certification mean something. A connector
+// cannot certify itself into ACTIVE by asking.
+func (u *connectorUsecase) CertifyConnector(ctx context.Context, id, certifiedBy string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		c, err := u.repo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return errors.New("connector not found")
+		}
+		// Certifying something already certified or already live is a no-op rather
+		// than an error: the approval flow is idempotent on retry, and re-stamping
+		// is refused by the domain anyway.
+		if c.Status == connector.StatusCertified || c.Status == connector.StatusActive {
+			return nil
+		}
+
+		event, err := c.Certify(certifiedBy)
+		if err != nil {
+			return err
+		}
+		if err := u.repo.Update(ctx, c); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
 		return u.outboxRepo.Create(ctx, &outbox.Outbox{
 			AggregateType: "Connector",
 			AggregateID:   c.ConnectorID,

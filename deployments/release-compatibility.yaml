@@ -227,5 +227,10 @@ services:
     # 000017 adds the External Identifier Registry's state, lineage and the
     # partial unique index that makes INT-MAP-004 a hard conflict. Every route on
     # /v1/external-identifiers reads or writes those columns.
-    requires_schema: 17
-    ships_schema: 17
+    #
+    # 000018 widens the connector status constraint to the INT-LCM-001 lifecycle
+    # and adds certified_at/certified_by and scope_type. The connector repository
+    # selects and writes all three, and activation now writes CERTIFIED — which
+    # the old constraint would reject outright.
+    requires_schema: 18
+    ships_schema: 18

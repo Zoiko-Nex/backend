@@ -35,6 +35,17 @@ type Connector struct {
 	WebhookSecretVaultPath string       `json:"webhook_secret_vault_path,omitempty"`
 	ContractVersion        string       `json:"contract_version,omitempty"`
 
+	// ─── INT-LCM-001 / INT-ARC-015 ─────────────────────────────────────────────
+	// ScopeType declares whether this connector is PLATFORM, PARTNER or TENANT
+	// scoped. TENANT is the default and the safe one: shared infrastructure is
+	// declared, never inferred, and INT-ARC-016 means a shared scope still
+	// carries no cross-tenant data authority on its own.
+	ScopeType string `json:"scope_type,omitempty"`
+	// CertifiedAt is INT-LCM-004 evidence that the applicable G1-G8 gates passed.
+	// Nil means the connector has never been certified and cannot be activated.
+	CertifiedAt *time.Time `json:"certified_at,omitempty"`
+	CertifiedBy string     `json:"certified_by,omitempty"`
+
 	// ─── ED-2026-08 §4.1 provider tenancy and commercial / regulatory topology ──
 	// tenancy_mode is carried as DATA, never as branching. Critically, AC-11: it is
 	// NOT a proxy for legal entity, funds flow, merchant status, processing role or

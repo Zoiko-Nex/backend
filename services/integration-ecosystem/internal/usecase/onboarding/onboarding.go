@@ -76,6 +76,7 @@ type usecase struct {
 // cannot accidentally drive other connector lifecycle transitions.
 type ConnectorActivator interface {
 	ActivateConnector(ctx context.Context, id string) error
+	CertifyConnector(ctx context.Context, id, certifiedBy string) error
 }
 
 func NewUsecase(
@@ -486,6 +487,18 @@ func (u *usecase) Activate(ctx context.Context, activationID, checker string) (*
 		// The connector transition runs inside the same transaction, so a failure
 		// to activate cannot leave an ACTIVATED request pointing at a DRAFT
 		// connector.
+		// Certify first. The connector sits in DRAFT until this point, and
+		// Activate() only accepts CERTIFIED or SUSPENDED — so this flow, having
+		// checked every §10 condition and taken a second identity's approval, is
+		// what issues the certification that makes activation possible.
+		//
+		// The direct POST /v1/connectors/{id}/activate route cannot reach
+		// CERTIFIED, which is what stops it skipping these gates. That route
+		// previously took a DRAFT connector straight to ACTIVE while this function
+		// documented itself as the only path that could.
+		if err := u.connectorUC.CertifyConnector(ctx, act.ConnectorID, checker); err != nil {
+			return err
+		}
 		if err := u.connectorUC.ActivateConnector(ctx, act.ConnectorID); err != nil {
 			return err
 		}
