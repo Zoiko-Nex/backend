@@ -209,5 +209,28 @@ services:
     # production against a version four behind the code. That is the exact failure
     # the gate exists to prevent: every check passed with production at 8 while the
     # service read tables that only exist from 9 onward.
-    requires_schema: 12
-    ships_schema: 12
+    #
+    # 000013 adds integration.idempotency_keys. The middleware reads it on every
+    # effectful route, so the service cannot serve an invoke without it.
+    #
+    # 000014 adds the reconciliation minor-unit columns, error_message, and the
+    # ENGINE_UNAVAILABLE status. The runner writes all three on its first tick.
+    #
+    # 000015 adds the §17.1 inbound webhook gateway: endpoints, tenant routing
+    # keys, received events, and a nullable tenant on quarantine_records. The
+    # public receipt route reads all four, so it cannot verify a delivery
+    # without them.
+    #
+    # 000016 adds integration.dlq_actions. Replay and write-off write to it in
+    # the same transaction as the state change, so neither route works without it.
+    #
+    # 000017 adds the External Identifier Registry's state, lineage and the
+    # partial unique index that makes INT-MAP-004 a hard conflict. Every route on
+    # /v1/external-identifiers reads or writes those columns.
+    #
+    # 000018 widens the connector status constraint to the INT-LCM-001 lifecycle
+    # and adds certified_at/certified_by and scope_type. The connector repository
+    # selects and writes all three, and activation now writes CERTIFIED — which
+    # the old constraint would reject outright.
+    requires_schema: 18
+    ships_schema: 18

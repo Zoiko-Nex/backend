@@ -1,29 +1,85 @@
-// Package scheduler implements ZN-INT-EXT-001 v2.1 §28 background reconciliation runner.
+// Package scheduler implements the §28 background reconciliation runner.
 //
-// The runner ticks on a configurable interval and triggers reconciliation profiles
-// that are due, generating ReconciliationRun records. Per §28:
-//   - Discrepancies raise incidents automatically.
-//   - Runs retain evidence for audit (INT-OBS-006).
-//   - In-progress runs are idempotent — duplicate triggers are no-ops.
+// The runner ticks on an interval and executes reconciliation profiles that are
+// due. What it must never do is decide the answer itself.
+//
+// It used to. executeProfile assigned TotalRecords=1000, MatchedRecords=1000,
+// DiscrepancyRecords=0, Status=MATCHED with a comment saying a production
+// adapter would call the real engine, and it was wired live in main. So the
+// service logged a clean three-way match every fifteen minutes for a comparison
+// that had never been performed, and INT-REC-004 — material exceptions can block
+// period close — was answered with a number nobody had computed.
+//
+// A reconciliation that cannot run is an exception with an owner (INT-REC-003),
+// not a pass. With no engine configured the run is recorded as
+// ENGINE_UNAVAILABLE and raises an incident.
 package scheduler
 
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 )
 
-// ReconciliationStatus values align with the domain package enum.
+// ReconciliationStatus values align with the reconciliation_runs CHECK
+// constraint. They previously did not: the Go constant was BREAK while the
+// column only accepted DISCREPANCY_FOUND, so a discrepancy could never have been
+// persisted even once a writer existed.
 type ReconciliationStatus string
 
 const (
 	StatusRunning ReconciliationStatus = "RUNNING"
 	StatusMatched ReconciliationStatus = "MATCHED"
-	StatusBreak   ReconciliationStatus = "BREAK"
-	StatusFailed  ReconciliationStatus = "FAILED"
+	// StatusDiscrepancy is raised when the engine finds breaks beyond tolerance.
+	StatusDiscrepancy ReconciliationStatus = "DISCREPANCY_FOUND"
+	StatusFailed      ReconciliationStatus = "FAILED"
+	// StatusEngineUnavailable means the profile was due and nothing was
+	// configured to reconcile it. It is not a match and is never reported as one.
+	StatusEngineUnavailable ReconciliationStatus = "ENGINE_UNAVAILABLE"
 )
+
+// Result is what a reconciliation engine returns for one period.
+//
+// Monetary variance is integer minor units plus an ISO 4217 code (INT-MON-001).
+// It was a float64.
+type Result struct {
+	TotalRecords       int
+	MatchedRecords     int
+	DiscrepancyRecords int
+	VarianceMinorUnits int64
+	CurrencyCode       string
+}
+
+// Engine performs the actual comparison. INT-REC-001: where a ledger effect
+// exists this is a three-way match across ZoikoNex domain state, the provider
+// statement and the authoritative ledger.
+//
+// No implementation ships in this service yet. That is the point of
+// ENGINE_UNAVAILABLE: the gap is recorded and escalated rather than papered over.
+type Engine interface {
+	RunThreeWay(ctx context.Context, profile ProfileDef, periodStart, periodEnd time.Time) (Result, error)
+}
+
+// RunStore persists run records. INT-REC-003 requires an exception to have an
+// owner, materiality, aging and evidence — none of which survives a process
+// restart if runs only ever live in a slice, which is where they used to live.
+type RunStore interface {
+	RecordReconciliationRun(ctx context.Context, rec RunRecord) error
+}
+
+// IncidentRaiser escalates a run that did not produce a clean comparison.
+type IncidentRaiser interface {
+	RaiseIncident(ctx context.Context, tenantID, partnerName, severity, title, description string) error
+}
+
+// ProfileSource supplies the profiles due for reconciliation. Profiles are
+// configuration and belong in the control plane; the runner previously carried
+// one hardcoded literal registered from main.
+type ProfileSource interface {
+	ListActiveReconciliationProfiles(ctx context.Context) ([]ProfileDef, error)
+}
 
 // RunRecord summarises a single reconciliation run execution.
 type RunRecord struct {
@@ -36,7 +92,8 @@ type RunRecord struct {
 	TotalRecords       int                  `json:"total_records"`
 	MatchedRecords     int                  `json:"matched_records"`
 	DiscrepancyRecords int                  `json:"discrepancy_records"`
-	TotalVariance      float64              `json:"total_variance"`
+	VarianceMinorUnits int64                `json:"variance_minor_units"`
+	CurrencyCode       string               `json:"currency_code,omitempty"`
 	ErrorMessage       string               `json:"error_message,omitempty"`
 	ExecutedAt         time.Time            `json:"executed_at"`
 	CompletedAt        *time.Time           `json:"completed_at,omitempty"`
@@ -48,30 +105,63 @@ type ProfileDef struct {
 	TenantID      string
 	DomainName    string
 	PartnerName   string
-	IntervalHours int // How frequently this profile should be reconciled
-	LastRunAt     *time.Time
+	IntervalHours int
+	// ToleranceMinorUnits is the variance below which a run still counts as
+	// matched, in minor units of CurrencyCode (INT-MON-001).
+	ToleranceMinorUnits int64
+	CurrencyCode        string
+	LastRunAt           *time.Time
 }
 
-// ReconciliationRunner runs periodic 3-way reconciliation across registered profiles.
+// ReconciliationRunner executes reconciliation profiles that are due.
 type ReconciliationRunner struct {
 	mu         sync.Mutex
 	profiles   []ProfileDef
 	activeRuns map[string]bool // profileID → in-progress guard (idempotency)
 	runs       []RunRecord
-	interval   time.Duration
-	stopCh     chan struct{}
+
+	interval  time.Duration
+	engine    Engine
+	store     RunStore
+	incidents IncidentRaiser
+	source    ProfileSource
+	logger    *slog.Logger
+	stopCh    chan struct{}
+}
+
+// Deps are the collaborators the runner needs. Every one is optional, and the
+// runner degrades honestly without each: no engine means ENGINE_UNAVAILABLE, no
+// store means the run is logged but not persisted, no incident raiser means it
+// is logged at ERROR without a ticket. None of them means a fabricated match.
+type Deps struct {
+	Engine    Engine
+	Store     RunStore
+	Incidents IncidentRaiser
+	Source    ProfileSource
+	Logger    *slog.Logger
 }
 
 // NewReconciliationRunner creates a runner that polls on the given interval.
-func NewReconciliationRunner(interval time.Duration) *ReconciliationRunner {
+func NewReconciliationRunner(interval time.Duration, deps Deps) *ReconciliationRunner {
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &ReconciliationRunner{
 		activeRuns: make(map[string]bool),
 		interval:   interval,
+		engine:     deps.Engine,
+		store:      deps.Store,
+		incidents:  deps.Incidents,
+		source:     deps.Source,
+		logger:     logger,
 		stopCh:     make(chan struct{}),
 	}
 }
 
-// RegisterProfile adds a reconciliation profile to the scheduler.
+// RegisterProfile adds a reconciliation profile to the scheduler. Kept for tests
+// and for a profile that has no control-plane row yet; the ProfileSource is the
+// production path.
 func (r *ReconciliationRunner) RegisterProfile(p ProfileDef) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -83,17 +173,27 @@ func (r *ReconciliationRunner) Start(ctx context.Context) {
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
 
-	log.Printf("[reconciliation-runner] started with interval=%s", r.interval)
+	if r.engine == nil {
+		// Said once at startup rather than only per due profile, so the absence is
+		// visible before the first profile comes due.
+		r.logger.ErrorContext(ctx, "reconciliation runner started with no engine configured — "+
+			"due profiles will be recorded ENGINE_UNAVAILABLE and raise incidents, not reconciled (INT-REC-001)")
+	}
+	r.logger.InfoContext(ctx, "reconciliation runner started",
+		slog.Duration("interval", r.interval),
+		slog.Bool("engine_configured", r.engine != nil),
+		slog.Bool("persistence_configured", r.store != nil))
+
 	for {
 		select {
 		case <-ctx.Done():
-			log.Printf("[reconciliation-runner] context cancelled — stopping")
+			r.logger.InfoContext(ctx, "reconciliation runner stopping: context cancelled")
 			return
 		case <-r.stopCh:
-			log.Printf("[reconciliation-runner] stop signal received")
+			r.logger.InfoContext(ctx, "reconciliation runner stopping: stop signal received")
 			return
 		case t := <-ticker.C:
-			r.tick(t)
+			r.tick(ctx, t)
 		}
 	}
 }
@@ -103,8 +203,10 @@ func (r *ReconciliationRunner) Stop() {
 	close(r.stopCh)
 }
 
-// tick iterates registered profiles and triggers due ones.
-func (r *ReconciliationRunner) tick(now time.Time) {
+// tick refreshes profiles from the control plane and triggers those that are due.
+func (r *ReconciliationRunner) tick(ctx context.Context, now time.Time) {
+	r.refreshProfiles(ctx)
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -114,19 +216,46 @@ func (r *ReconciliationRunner) tick(now time.Time) {
 			continue
 		}
 		if r.activeRuns[p.ProfileID] {
-			log.Printf("[reconciliation-runner] profile=%s already in-progress, skipping (idempotency guard)", p.ProfileID)
+			r.logger.DebugContext(ctx, "reconciliation profile already in progress, skipping",
+				slog.String("profile_id", p.ProfileID))
 			continue
 		}
 
 		r.activeRuns[p.ProfileID] = true
 		profileCopy := *p
-		go func(prof ProfileDef) {
-			r.executeProfile(prof, now)
-		}(profileCopy)
+		go r.executeProfile(ctx, profileCopy, now)
 	}
 }
 
-// isDue checks if a profile is due to run (based on interval and last run time).
+// refreshProfiles reloads control-plane profiles, preserving the LastRunAt the
+// runner has observed in this process so a reload does not re-trigger everything.
+func (r *ReconciliationRunner) refreshProfiles(ctx context.Context) {
+	if r.source == nil {
+		return
+	}
+	loaded, err := r.source.ListActiveReconciliationProfiles(ctx)
+	if err != nil {
+		// Keep the profiles already held rather than silently reconciling nothing.
+		r.logger.ErrorContext(ctx, "could not refresh reconciliation profiles; continuing with the loaded set",
+			slog.String("error", err.Error()))
+		return
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lastRun := make(map[string]*time.Time, len(r.profiles))
+	for _, p := range r.profiles {
+		lastRun[p.ProfileID] = p.LastRunAt
+	}
+	for i := range loaded {
+		if seen, ok := lastRun[loaded[i].ProfileID]; ok {
+			loaded[i].LastRunAt = seen
+		}
+	}
+	r.profiles = loaded
+}
+
+// isDue checks if a profile is due to run.
 func (r *ReconciliationRunner) isDue(p *ProfileDef, now time.Time) bool {
 	if p.LastRunAt == nil {
 		return true
@@ -134,64 +263,156 @@ func (r *ReconciliationRunner) isDue(p *ProfileDef, now time.Time) bool {
 	return now.After(p.LastRunAt.Add(time.Duration(p.IntervalHours) * time.Hour))
 }
 
-// executeProfile runs one 3-way reconciliation for a given profile (§28 engine contract).
-// In a production system this would call the domain reconciliation engine and write to the DB.
-func (r *ReconciliationRunner) executeProfile(p ProfileDef, now time.Time) {
-	runID := fmt.Sprintf("auto-rec-%s-%d", p.ProfileID, now.UnixMilli())
-	periodEnd := now
-	periodStart := now.Add(-time.Duration(p.IntervalHours) * time.Hour)
+// executeProfile runs one reconciliation for a profile and records the outcome.
+func (r *ReconciliationRunner) executeProfile(ctx context.Context, p ProfileDef, now time.Time) {
+	defer func() {
+		completedAt := time.Now().UTC()
+		r.mu.Lock()
+		for i := range r.profiles {
+			if r.profiles[i].ProfileID == p.ProfileID {
+				r.profiles[i].LastRunAt = &completedAt
+				break
+			}
+		}
+		r.activeRuns[p.ProfileID] = false
+		r.mu.Unlock()
+	}()
 
-	log.Printf("[reconciliation-runner] starting run=%s profile=%s tenant=%s period=[%s → %s]",
-		runID, p.ProfileID, p.TenantID, periodStart.Format(time.RFC3339), periodEnd.Format(time.RFC3339))
+	periodEnd := now.UTC()
+	periodStart := periodEnd.Add(-time.Duration(p.IntervalHours) * time.Hour)
 
 	run := RunRecord{
-		RunID:       runID,
-		ProfileID:   p.ProfileID,
-		TenantID:    p.TenantID,
-		PeriodStart: periodStart,
-		PeriodEnd:   periodEnd,
-		Status:      StatusRunning,
-		ExecutedAt:  now,
+		RunID:        fmt.Sprintf("auto-rec-%s-%d", p.ProfileID, now.UnixMilli()),
+		ProfileID:    p.ProfileID,
+		TenantID:     p.TenantID,
+		PeriodStart:  periodStart,
+		PeriodEnd:    periodEnd,
+		Status:       StatusRunning,
+		CurrencyCode: p.CurrencyCode,
+		ExecutedAt:   periodEnd,
 	}
 
-	// ── Simulated 3-way match result (replace with real engine call in production) ──
-	// A production adapter would call: engine.RunThreeWay(ctx, p.ProfileID, periodStart, periodEnd)
-	run.TotalRecords = 1000
-	run.MatchedRecords = 1000
-	run.DiscrepancyRecords = 0
-	run.TotalVariance = 0.00
-	run.Status = StatusMatched
+	switch {
+	case r.engine == nil:
+		run.Status = StatusEngineUnavailable
+		run.ErrorMessage = "no reconciliation engine is configured for this service; " +
+			"the period was not compared (INT-REC-001)"
+		r.logger.ErrorContext(ctx, "reconciliation profile is due but no engine is configured",
+			slog.String("run_id", run.RunID),
+			slog.String("profile_id", p.ProfileID),
+			slog.String("partner", p.PartnerName))
 
-	completedAt := time.Now()
+	default:
+		result, err := r.engine.RunThreeWay(ctx, p, periodStart, periodEnd)
+		if err != nil {
+			run.Status = StatusFailed
+			run.ErrorMessage = err.Error()
+			r.logger.ErrorContext(ctx, "reconciliation run failed",
+				slog.String("run_id", run.RunID),
+				slog.String("profile_id", p.ProfileID),
+				slog.String("error", err.Error()))
+			break
+		}
+		run.TotalRecords = result.TotalRecords
+		run.MatchedRecords = result.MatchedRecords
+		run.DiscrepancyRecords = result.DiscrepancyRecords
+		run.VarianceMinorUnits = result.VarianceMinorUnits
+		if result.CurrencyCode != "" {
+			run.CurrencyCode = result.CurrencyCode
+		}
+		if result.DiscrepancyRecords > 0 || abs64(result.VarianceMinorUnits) > p.ToleranceMinorUnits {
+			run.Status = StatusDiscrepancy
+		} else {
+			run.Status = StatusMatched
+		}
+	}
+
+	completedAt := time.Now().UTC()
 	run.CompletedAt = &completedAt
 
-	log.Printf("[reconciliation-runner] completed run=%s status=%s matched=%d/%d variance=%.4f",
-		run.RunID, run.Status, run.MatchedRecords, run.TotalRecords, run.TotalVariance)
-
-	// If discrepancies are found, this is where incidents would be raised (§28)
-	if run.DiscrepancyRecords > 0 {
-		log.Printf("[reconciliation-runner] DISCREPANCY DETECTED run=%s breaks=%d variance=%.4f — incident raised",
-			run.RunID, run.DiscrepancyRecords, run.TotalVariance)
-	}
+	r.persist(ctx, run, p)
+	r.escalate(ctx, run, p)
 
 	r.mu.Lock()
 	r.runs = append(r.runs, run)
-	// Update last run time on the profile
-	for i := range r.profiles {
-		if r.profiles[i].ProfileID == p.ProfileID {
-			r.profiles[i].LastRunAt = &completedAt
-			break
-		}
-	}
-	r.activeRuns[p.ProfileID] = false
 	r.mu.Unlock()
 }
 
-// ListRuns returns a snapshot of all completed reconciliation run records.
+// persist writes the run to the control plane. A run that cannot be persisted is
+// logged at ERROR: an exception nobody can see later is not an exception.
+func (r *ReconciliationRunner) persist(ctx context.Context, run RunRecord, p ProfileDef) {
+	if r.store == nil {
+		r.logger.WarnContext(ctx, "reconciliation run not persisted: no store configured",
+			slog.String("run_id", run.RunID), slog.String("status", string(run.Status)))
+		return
+	}
+	if err := r.store.RecordReconciliationRun(ctx, run); err != nil {
+		r.logger.ErrorContext(ctx, "failed to persist reconciliation run",
+			slog.String("run_id", run.RunID),
+			slog.String("status", string(run.Status)),
+			slog.String("partner", p.PartnerName),
+			slog.String("error", err.Error()))
+	}
+}
+
+// escalate raises an incident for any run that did not produce a clean
+// comparison (INT-REC-003). A MATCHED run raises nothing.
+func (r *ReconciliationRunner) escalate(ctx context.Context, run RunRecord, p ProfileDef) {
+	var severity, title string
+	switch run.Status {
+	case StatusMatched:
+		return
+	case StatusDiscrepancy:
+		// A break is material by default; Finance Controls decides whether it
+		// blocks period close (INT-REC-004).
+		severity, title = "P2", "Reconciliation discrepancy: "+p.PartnerName
+	case StatusFailed:
+		severity, title = "P2", "Reconciliation run failed: "+p.PartnerName
+	case StatusEngineUnavailable:
+		// P1: a financially significant interface with no reconciliation at all is
+		// a worse position than one with a known break, because nothing is
+		// measuring it.
+		severity, title = "P1", "No reconciliation engine for: "+p.PartnerName
+	default:
+		return
+	}
+
+	description := fmt.Sprintf(
+		"run_id=%s profile_id=%s domain=%s period=[%s to %s] status=%s records=%d/%d discrepancies=%d variance=%d %s",
+		run.RunID, run.ProfileID, p.DomainName,
+		run.PeriodStart.Format(time.RFC3339), run.PeriodEnd.Format(time.RFC3339),
+		run.Status, run.MatchedRecords, run.TotalRecords, run.DiscrepancyRecords,
+		run.VarianceMinorUnits, run.CurrencyCode)
+	if run.ErrorMessage != "" {
+		description += " error=" + run.ErrorMessage
+	}
+
+	if r.incidents == nil {
+		r.logger.ErrorContext(ctx, "reconciliation incident not raised: no incident raiser configured",
+			slog.String("severity", severity),
+			slog.String("title", title),
+			slog.String("detail", description))
+		return
+	}
+	if err := r.incidents.RaiseIncident(ctx, run.TenantID, p.PartnerName, severity, title, description); err != nil {
+		r.logger.ErrorContext(ctx, "failed to raise reconciliation incident",
+			slog.String("title", title), slog.String("error", err.Error()))
+	}
+}
+
+// ListRuns returns a snapshot of runs executed by this process. The API reads
+// persisted runs, not this; it exists for tests and diagnostics.
 func (r *ReconciliationRunner) ListRuns() []RunRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]RunRecord, len(r.runs))
 	copy(out, r.runs)
 	return out
+}
+
+func abs64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

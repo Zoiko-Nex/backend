@@ -23,13 +23,36 @@ var (
 	ErrInvalidBackoffType = errors.New("retry_policy.backoff_type must be FIXED or EXPONENTIAL")
 )
 
-// Connector lifecycle states (maps directly to DB CHECK constraint)
+// Connector lifecycle states (INT-LCM-001, maps directly to the DB CHECK
+// constraint):
+//
+//	DRAFT → CONTRACTED → SANDBOX → CERTIFIED → ACTIVE ↔ SUSPENDED
+//	                                         → DECOMMISSIONING → ARCHIVED
+//
+// Only ACTIVE processes production traffic, and ACTIVE is reachable only from
+// CERTIFIED or SUSPENDED. The four states before it are where certification
+// happens; without them Activate() went straight from DRAFT, which is what let
+// the §11 gates be skipped.
 const (
-	StatusDraft     = "DRAFT"
-	StatusActive    = "ACTIVE"
-	StatusSuspended = "SUSPENDED"
-	StatusRetired   = "RETIRED"
+	StatusDraft      = "DRAFT"
+	StatusContracted = "CONTRACTED"
+	StatusSandbox    = "SANDBOX"
+	StatusCertified  = "CERTIFIED"
+	StatusActive     = "ACTIVE"
+	StatusSuspended  = "SUSPENDED"
+	// StatusDecommissioning is INT-LCM-007: traffic disabled and obligations
+	// being settled, but the connector is not yet archived.
+	StatusDecommissioning = "DECOMMISSIONING"
+	StatusArchived        = "ARCHIVED"
+	// StatusRetired predates this lifecycle. Rows still carry it and it is
+	// terminal exactly as ARCHIVED is; new decommissioning uses the names above.
+	StatusRetired = "RETIRED"
 )
+
+// ErrNotCertified is the refusal that makes INT-LCM-004 real: a connector
+// cannot process production traffic until the applicable G1-G8 gates have
+// passed.
+var ErrNotCertified = errors.New("connector is not certified: only the governed activation flow can certify it, and only a CERTIFIED or SUSPENDED connector can be activated (INT-LCM-004)")
 
 var validConnectorTypes = map[string]bool{
 	"TAX_PROVIDER": true, "PAYMENT_GATEWAY": true, "MOBILE_MONEY": true,
@@ -267,48 +290,112 @@ func (c *Connector) ApplyTopology(tenancyMode, contractingEntity, credentialScop
 	return nil
 }
 
-// Activate transitions a connector from DRAFT or SUSPENDED to ACTIVE.
+// Contract records that a partner agreement is in place (DRAFT → CONTRACTED).
+func (c *Connector) Contract() (*ConnectorEvent, error) {
+	return c.transition(StatusContracted, "ConnectorContracted", StatusDraft)
+}
+
+// EnterSandbox opens sandbox testing (CONTRACTED → SANDBOX).
+func (c *Connector) EnterSandbox() (*ConnectorEvent, error) {
+	return c.transition(StatusSandbox, "ConnectorSandboxOpened", StatusContracted)
+}
+
+// Certify records that the applicable §11.3 gates have passed.
+//
+// It is deliberately reachable from DRAFT and CONTRACTED as well as SANDBOX.
+// Not every interface needs a sandbox stage, and forcing one would push callers
+// toward bypassing the flow rather than through it — which is the failure this
+// whole change is fixing. What it is NOT reachable from is ACTIVE: certifying
+// something already live would let a caller re-stamp a connector without any
+// gate running.
+func (c *Connector) Certify(certifiedBy string) (*ConnectorEvent, error) {
+	event, err := c.transition(StatusCertified, "ConnectorCertified",
+		StatusDraft, StatusContracted, StatusSandbox)
+	if err != nil {
+		return nil, err
+	}
+	c.CertifiedBy = certifiedBy
+	certifiedAt := c.UpdatedAt
+	c.CertifiedAt = &certifiedAt
+	return event, nil
+}
+
+// Activate transitions a connector to ACTIVE.
+//
+// It previously accepted DRAFT, so POST /v1/connectors/{id}/activate — which
+// carried no scope — could take an uncertified connector live and skip the
+// activation-request, qualification and maker-checker approval flow entirely.
+// The onboarding use case even documented itself as "the only path that flips a
+// connector to ACTIVE"; it was not.
+//
+// Now only CERTIFIED (first activation) and SUSPENDED (resumption) are accepted,
+// and Certify is called by the approval flow.
 func (c *Connector) Activate() (*ConnectorEvent, error) {
-	if c.Status != StatusDraft && c.Status != StatusSuspended {
+	if c.Status == StatusDraft || c.Status == StatusContracted || c.Status == StatusSandbox {
+		return nil, ErrNotCertified
+	}
+	return c.transition(StatusActive, "ConnectorActivated", StatusCertified, StatusSuspended)
+}
+
+// BeginDecommissioning starts INT-LCM-007 wind-down. Traffic stops here; the
+// obligations it lists — credential revocation, outstanding settlement, privacy
+// disposition, ExternalIdentifier tombstoning — are settled before Archive.
+func (c *Connector) BeginDecommissioning(reason string) (*ConnectorEvent, error) {
+	event, err := c.transition(StatusDecommissioning, "ConnectorDecommissioning",
+		StatusActive, StatusSuspended, StatusCertified)
+	if err != nil {
+		return nil, err
+	}
+	event.Reason = reason
+	return event, nil
+}
+
+// Archive closes decommissioning. INT-LCM-008: this is a terminal state, never
+// a deletion — the evidence outlives the connector.
+func (c *Connector) Archive() (*ConnectorEvent, error) {
+	return c.transition(StatusArchived, "ConnectorArchived", StatusDecommissioning)
+}
+
+// transition applies a state change if the current state is one of `from`.
+// Written once rather than per method so a new state cannot be added with a
+// subtly different guard — which is how Activate came to accept DRAFT.
+func (c *Connector) transition(to, eventType string, from ...string) (*ConnectorEvent, error) {
+	permitted := false
+	for _, state := range from {
+		if c.Status == state {
+			permitted = true
+			break
+		}
+	}
+	if !permitted {
 		return nil, ErrInvalidConnectorState
 	}
-	c.Status = StatusActive
+
+	c.Status = to
 	c.UpdatedAt = time.Now().UTC()
 	return &ConnectorEvent{
 		ConnectorID: c.ConnectorID,
 		TenantID:    c.TenantID,
-		EventType:   "ConnectorActivated",
+		EventType:   eventType,
 		Timestamp:   c.UpdatedAt,
 	}, nil
 }
 
-// Suspend transitions an ACTIVE connector to SUSPENDED.
+// Suspend transitions an ACTIVE connector to SUSPENDED. INT-LCM-006:
+// suspension preserves configuration, quarantine, audit and reconciliation
+// state — nothing here discards any of it.
 func (c *Connector) Suspend(reason string) (*ConnectorEvent, error) {
-	if c.Status != StatusActive {
-		return nil, ErrInvalidConnectorState
+	event, err := c.transition(StatusSuspended, "ConnectorSuspended", StatusActive)
+	if err != nil {
+		return nil, err
 	}
-	c.Status = StatusSuspended
-	c.UpdatedAt = time.Now().UTC()
-	return &ConnectorEvent{
-		ConnectorID: c.ConnectorID,
-		TenantID:    c.TenantID,
-		EventType:   "ConnectorSuspended",
-		Reason:      reason,
-		Timestamp:   c.UpdatedAt,
-	}, nil
+	event.Reason = reason
+	return event, nil
 }
 
-// Retire permanently decommissions a SUSPENDED connector.
+// Retire is the pre-existing terminal transition from SUSPENDED. It is kept so
+// callers and rows that already use it keep working; BeginDecommissioning and
+// Archive are the INT-LCM-007 path for new work.
 func (c *Connector) Retire() (*ConnectorEvent, error) {
-	if c.Status != StatusSuspended {
-		return nil, ErrInvalidConnectorState
-	}
-	c.Status = StatusRetired
-	c.UpdatedAt = time.Now().UTC()
-	return &ConnectorEvent{
-		ConnectorID: c.ConnectorID,
-		TenantID:    c.TenantID,
-		EventType:   "ConnectorRetired",
-		Timestamp:   c.UpdatedAt,
-	}, nil
+	return c.transition(StatusRetired, "ConnectorRetired", StatusSuspended)
 }

@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 
 	"zoikonex/integration-ecosystem/internal/config"
 )
@@ -17,6 +20,10 @@ var openapiYAML []byte
 //go:embed swagger.html
 var swaggerHTML []byte
 
+// inboundWebhookPrefix is the one public POST path. It is a constant so the
+// router's bypass and the route registration cannot drift apart.
+const inboundWebhookPrefix = "/v1/webhooks/inbound/"
+
 // HTTPServer wraps the standard library HTTP server.
 type HTTPServer struct {
 	server *http.Server
@@ -24,7 +31,7 @@ type HTTPServer struct {
 	cfg    config.Config
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idempotency IdempotencyStore, health http.Handler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, idemStore idempotency.Store, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
 	// ─── Routes ───────────────────────────────────────────────────────────────
@@ -38,13 +45,47 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return RequireScope(scope)(h)
 	}
 
+	// idem enforces INT-API-009: an operation that can produce a duplicate
+	// financial, commercial or provisioning effect requires an Idempotency-Key,
+	// binds it to a fingerprint of the request, and answers a retry with the
+	// recorded outcome rather than re-executing.
+	//
+	// It is applied per route, not globally, because the standard scopes the
+	// requirement to effectful operations — and because the middleware rejects a
+	// request that carries no key, which would break every read and every
+	// control-plane call.
+	//
+	// Mounting matters as much as the store: this sits on mux, INSIDE
+	// AuthMiddleware + RequireTenantID, so tenant() reads a tenant the JWT has
+	// actually established. The previous middleware wrapped the outermost
+	// handler, ran before auth, and therefore scoped every key under the zero
+	// UUID — one global bucket in which any tenant could 409 any other, and
+	// which an unauthenticated caller could write to at will.
+	idemMW := idempotency.Middleware(idemStore, func(r *http.Request) string {
+		return getTenantIDFromCtx(r.Context())
+	}, respondHTTPError)
+	idem := func(h http.Handler) http.Handler {
+		return idemMW(h)
+	}
+
+	// Inbound webhook gateway (§17.1). Registered on the public router below,
+	// not here: a provider carries no ZoikoNex JWT, so this route authenticates
+	// by the provider's own signature over the raw bytes instead. Every other
+	// control the auth chain applies is applied inside the handler.
+
 	// Connectors
 	mux.HandleFunc("POST /v1/connectors", handler.RegisterConnector)
 	mux.HandleFunc("GET /v1/connectors", handler.ListConnectors)
 	mux.HandleFunc("GET /v1/connectors/{id}", handler.GetConnector)
-	mux.HandleFunc("POST /v1/connectors/{id}/activate", handler.ActivateConnector)
-	mux.HandleFunc("POST /v1/connectors/{id}/suspend", handler.SuspendConnector)
-	mux.HandleFunc("POST /v1/connectors/{id}/retire", handler.RetireConnector)
+	// Lifecycle transitions carry scopes. INT-LCM-013 puts a change to the
+	// production call surface behind elevated permissions, and these three were
+	// bare HandleFuncs — activate in particular used to take a DRAFT connector
+	// straight to ACTIVE, skipping the whole §11 certification flow. It cannot
+	// now: Activate() only accepts CERTIFIED or SUSPENDED, and only the governed
+	// activation flow issues CERTIFIED.
+	mux.Handle("POST /v1/connectors/{id}/activate", scoped("integration:connector:activate", handler.ActivateConnector))
+	mux.Handle("POST /v1/connectors/{id}/suspend", scoped("integration:connector:write", handler.SuspendConnector))
+	mux.Handle("POST /v1/connectors/{id}/retire", scoped("integration:connector:write", handler.RetireConnector))
 
 	// Capability matrix. Registering an operation is what turns a provider path
 	// into something the platform will call with real credentials, and certifying
@@ -74,11 +115,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// without the caller changing. Contrast with /invoke below, which names a
 	// connector and carries a provider-shaped payload — §6.2's stopgap for
 	// capabilities that have no canonical operation yet.
-	mux.Handle("POST /v1/providers/payments/authorize", scoped("integration:provider:invoke", handler.AuthorizePayment))
-	mux.Handle("POST /v1/providers/tax/calculate", scoped("integration:provider:invoke", handler.CalculateTax))
+	mux.Handle("POST /v1/providers/payments/authorize", idem(scoped("integration:provider:invoke", handler.AuthorizePayment)))
+	mux.Handle("POST /v1/providers/tax/calculate", idem(scoped("integration:provider:invoke", handler.CalculateTax)))
 
 	// Outbound invocation — the low-level passthrough.
-	mux.Handle("POST /v1/connectors/{id}/invoke", scoped("integration:connector:invoke", handler.InvokeConnector))
+	mux.Handle("POST /v1/connectors/{id}/invoke", idem(scoped("integration:connector:invoke", handler.InvokeConnector)))
 	mux.HandleFunc("GET /v1/invocations", handler.ListInvocations)
 
 	// Outbound webhooks (TMF688-style hub). A tenant manages its own listeners, so
@@ -96,14 +137,20 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// Event fan-out, called by other ZoikoNex domains. Publishing into a tenant's
 	// webhook stream is a platform capability, never self-service.
-	mux.Handle("POST /v1/events/publish", scoped("integration:events:publish", handler.PublishEvent))
+	mux.Handle("POST /v1/events/publish", idem(scoped("integration:events:publish", handler.PublishEvent)))
 
 	// Dead Letter Queue & Quarantine
 	mux.HandleFunc("POST /v1/dlq", handler.EnqueueDLQ)
 	mux.HandleFunc("GET /v1/dlq", handler.ListDLQ)
 	mux.HandleFunc("GET /v1/dlq/{id}", handler.GetDLQRecord)
-	mux.HandleFunc("POST /v1/dlq/{id}/reprocess", handler.ReprocessDLQ)
-	mux.HandleFunc("POST /v1/dlq/{id}/write-off", handler.WriteOffDLQ)
+	// INT-REL-005/006. Both were bare HandleFuncs — no scope, no reason, no
+	// evidence — while every neighbouring mutating route already carried a scope.
+	// A write-off now needs a second identity, and the constraint that enforces
+	// that lives on the table.
+	mux.Handle("POST /v1/dlq/{id}/reprocess", idem(scoped("integration:dlq:replay", handler.ReprocessDLQ)))
+	mux.Handle("POST /v1/dlq/{id}/write-off", scoped("integration:dlq:writeoff", handler.RequestDLQWriteOff))
+	mux.Handle("POST /v1/dlq/actions/{action_id}/approve", scoped("integration:dlq:approve", handler.ApproveDLQWriteOff))
+	mux.HandleFunc("GET /v1/dlq/{id}/actions", handler.ListDLQActions)
 	mux.HandleFunc("GET /v1/quarantine", handler.ListQuarantineRecords)
 
 	// Managed File Transfer (MFT) & Reconciliation (§19, §28)
@@ -147,11 +194,28 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// §11 — IDD (Integration Design Document) Registry
 	mux.HandleFunc("GET /v1/idds", handler.ListIDDs)
 
+	// External Identifier Registry (§9). The table has existed since migration
+	// 000009 with no Go code referencing it at all, so an external id resolved to
+	// a canonical resource nowhere and INT-MAP-004 conflicts could not be
+	// detected. Registering a mapping is what binds a provider's identifier to
+	// one of ours, so it carries a scope; resolution is an ordinary tenant read.
+	mux.Handle("POST /v1/external-identifiers", scoped("integration:mapping:write", handler.RegisterExternalIdentifier))
+	mux.HandleFunc("GET /v1/external-identifiers", handler.ListExternalIdentifiers)
+	mux.HandleFunc("GET /v1/external-identifiers/resolve", handler.ResolveExternalIdentifier)
+	mux.Handle("POST /v1/external-identifiers/{id}/tombstone", scoped("integration:mapping:write", handler.TombstoneExternalIdentifier))
+
 	// ── Middleware Chain ────────────────────────────────────────────────────────
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).
 	// /health stays public — auth + tenant guard are skipped for it.
 	authed := RequireTenantID(mux)
 	authed = AuthMiddleware(verifier)(authed)
+
+	// The inbound gateway needs its own mux so it can use a path parameter while
+	// staying outside the JWT chain. Keeping it off the authed mux is deliberate:
+	// a route that must be reachable without a token should not be one line away
+	// from routes that must not be.
+	inboundMux := http.NewServeMux()
+	inboundMux.HandleFunc("POST "+inboundWebhookPrefix+"{connection_id}", handler.ReceiveInboundWebhook)
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Public routes — no auth. Everything else falls through to the JWT chain.
@@ -168,11 +232,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 			_, _ = w.Write(openapiYAML)
 			return
 		}
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, inboundWebhookPrefix) {
+			inboundMux.ServeHTTP(w, r)
+			return
+		}
 		authed.ServeHTTP(w, r)
 	})
 
 	root = CorrelationIDMiddleware(root)
-	root = IdempotencyMiddleware(idempotency)(root)
 	root = LoggingMiddleware(logger)(root)
 	root = CORSMiddleware(cfg.AllowedOrigins)(root)
 	root = RecoveryMiddleware(logger)(root)

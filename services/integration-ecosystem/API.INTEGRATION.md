@@ -222,8 +222,9 @@ are not stored** — only sizes, status and a truncated error (P0-7).
 ### Outbound webhooks — the TMF688 hub
 
 So a tenant is told when something happens rather than polling for it. Direction
-is ZoikoNex → tenant; inbound provider webhooks are a different mechanism and live
-in the payments service.
+is ZoikoNex → tenant. Inbound provider webhooks are a different mechanism and are
+documented below; they used to live in the payments service, which is now
+superseded.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|
@@ -329,16 +330,234 @@ hostname validation are mandatory with no insecure mode. The platform egress
 firewall is the independent second barrier; this application check is never the
 only one.
 
+`POST /v1/egress/validate` answers whether a destination would be permitted, and
+it now asks that same guard. It previously used a second, weaker implementation
+that validated and then forgot, checked only the first DNS answer, and never
+re-checked at dial time — so the console could bless a URL the dispatcher would
+refuse. There is one answer about a destination or the control does not exist
+(INT-SEC-013). The response includes what the hostname resolved to at the moment
+of the check, which is diagnostic rather than a promise: the guard re-validates
+at dial time, and that is what closes the rebinding window.
+
 ### DLQ
-| Method & Path | Body | Success |
-|---|---|---|
-| `POST /v1/dlq` | `{connector_id, event_type, payload_json, failure_reason}` | `201 {dlq_id}` (PENDING) |
-| `GET /v1/dlq` | — | `200 {records}` (pending) |
-| `GET /v1/dlq/{id}` | — | `200` · `404` |
-| `POST /v1/dlq/{id}/reprocess` | — | `200` REPROCESSED · `422` |
-| `POST /v1/dlq/{id}/write-off` | — | `200` WRITTEN_OFF · `422` |
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `POST /v1/dlq` | tenant | `{connector_id, event_type, payload_json, failure_reason}` | `201 {dlq_id}` (PENDING) |
+| `GET /v1/dlq` | tenant | — | `200 {records}` (pending) |
+| `GET /v1/dlq/{id}` | tenant | — | `200` · `404` |
+| `GET /v1/dlq/{id}/actions` | tenant | — | `200 {actions}` — who replayed it, who asked to write it off, who approved |
+| `POST /v1/dlq/{id}/reprocess` | `integration:dlq:replay` | `{reason, case_reference}` | `200 {status: REPROCESSED, action}` |
+| `POST /v1/dlq/{id}/write-off` | `integration:dlq:writeoff` | `{reason, case_reference}` | `202 {status: PENDING_APPROVAL, action}` |
+| `POST /v1/dlq/actions/{action_id}/approve` | `integration:dlq:approve` | — | `200 {status: WRITTEN_OFF, action}` |
+
+**Replay and write-off are governed actions (INT-REL-005/006).** Both were
+previously unscoped `POST`s that took no body and recorded nothing.
+
+`reason` (≥10 characters) and `case_reference` are mandatory on both, and the
+acting identity is taken from the verified JWT — never from the body. Each action
+is written to `integration.dlq_actions` in the same transaction as the state
+change, and the evidence event names who authorized it and under what case, not
+merely that a status changed. Replay re-reads the record under the caller's
+current tenant scope, so an authorization that is no longer valid cannot be acted
+on.
+
+**A write-off takes two identities.** `POST /v1/dlq/{id}/write-off` opens it and
+changes nothing; a *different* identity holding `integration:dlq:approve` has to
+call the approve route before the record is abandoned. The rule is a CHECK
+constraint on `dlq_actions`, not a comparison in the service, so granting both
+scopes to one person surfaces as `409 MAKER_CHECKER_VIOLATION` rather than as a
+silently self-approved write-off.
+
+| Error | Meaning |
+|---|---|
+| `400 ACTION_REASON_REQUIRED` | `reason` shorter than 10 characters, or no `case_reference` |
+| `403 ACTOR_UNKNOWN` | the token carries no identity the action can be attributed to |
+| `409 MAKER_CHECKER_VIOLATION` | the approver is the requester |
+| `404 ACTION_NOT_PENDING` | no write-off is awaiting approval under that action id |
 
 ---
+
+
+### Events — the canonical envelope
+
+Every event this service emits goes through the transactional outbox and is
+wrapped in the locked platform envelope (`packages/platform/eventenvelope`)
+before it is stored. The previous wrapper was a local struct carrying six of the
+fifteen fields — no `event_version`, `schema_version`, `producer_service`,
+`brand_id`, `causation_id`, `trace_id`, `idempotency_key` or `evidence_id` — so a
+consumer could not tell which schema it was reading or which service emitted it
+(INT-EVT-001/002).
+
+**Event names are no longer defaulted.** The name mapping was a switch whose
+default returned `integration.unknown.event.v1`. Fifteen event types were
+reaching it — the whole onboarding and certification flow, the credential
+lifecycle, the capability matrix, webhook subscription management, and both
+failure events — each published under a name no consumer subscribes to, with
+nothing reporting it.
+
+Every emitted type now has a canonical name, and an unmapped one is an error at
+write time rather than a silently unaddressable message. Because the outbox write
+shares the transaction with the state change, that rolls the state change back
+too, which is the correct outcome under INT-EVT-004: a domain change whose event
+cannot be addressed has not happened as far as the rest of the platform is
+concerned.
+
+A name already in `domain.entity.action.vN` form passes through unchanged. Newer
+call sites construct one directly, and the DLQ carries failed events belonging to
+other domains that this service has no business renaming.
+
+
+### Connector lifecycle — §11
+
+```
+DRAFT → CONTRACTED → SANDBOX → CERTIFIED → ACTIVE ↔ SUSPENDED
+                                         → DECOMMISSIONING → ARCHIVED
+```
+
+Only `ACTIVE` processes production traffic, and **`ACTIVE` is reachable only
+from `CERTIFIED` or `SUSPENDED`**.
+
+That gate is new, and it closes a bypass. `POST /v1/connectors/{id}/activate` was
+an unscoped route calling a transition that accepted `DRAFT`, so the whole
+activation-request → qualification → approval flow could be skipped by one call
+— while the onboarding code documented itself as "the only path that flips a
+connector to ACTIVE". Only that flow issues `CERTIFIED`, after every §10
+condition has been checked and a second identity has approved, so it is now
+actually the only path.
+
+`certified_at` and `certified_by` are written by the same update as the state
+change, so a `CERTIFIED` connector always carries the record of who certified it
+(INT-LCM-004). Certification cannot be re-stamped on a connector that is already
+live.
+
+| Transition | Route | Scope | From |
+|---|---|---|---|
+| Activate / resume | `POST /v1/connectors/{id}/activate` | `integration:connector:activate` | `CERTIFIED`, `SUSPENDED` |
+| Suspend | `POST /v1/connectors/{id}/suspend` | `integration:connector:write` | `ACTIVE` |
+| Retire | `POST /v1/connectors/{id}/retire` | `integration:connector:write` | `SUSPENDED` |
+| Certify | *(no route)* | — | issued by the approval flow only |
+
+All three previously carried no scope at all; INT-LCM-013 puts a change to the
+production call surface behind elevated permissions.
+
+`RETIRED` remains a valid terminal state. Rows already carry it and rewriting
+historical state to fit a new vocabulary is not something a migration should do;
+`DECOMMISSIONING → ARCHIVED` is the INT-LCM-007 path for new work, and archiving
+is never a deletion (INT-LCM-008).
+
+**Scope (INT-ARC-015).** Connectors and connections now declare `scope_type` of
+`PLATFORM`, `PARTNER` or `TENANT`. `TENANT` is the default and the safe one:
+shared infrastructure is declared rather than inferred. A shared scope still
+carries no cross-tenant data authority on its own (INT-ARC-016) — which tenant a
+record belongs to is decided per record by `integration.tenant_routing_keys`.
+
+
+### External Identifier Registry — §9
+
+A provider's identifier is a *reference*, never a ZoikoNex primary key. The
+registry is where the two are bound, and the table has existed since migration
+000009 with no code referencing it at all — so until now an external id resolved
+to a canonical resource nowhere.
+
+| Method & Path | Scope | Body / Query | Success |
+|---|---|---|---|
+| `POST /v1/external-identifiers` | `integration:mapping:write` | `{partner_id, external_resource_type, external_id, canonical_resource_type, canonical_id, source_reference, mapping_version, connection_id?, interface_id?}` | `201 {mapping}` |
+| `GET /v1/external-identifiers` | tenant | `?partner_id&limit` | `200 {mappings}` — includes tombstoned |
+| `GET /v1/external-identifiers/resolve` | tenant | see below | `200` · `404` |
+| `POST /v1/external-identifiers/{id}/tombstone` | `integration:mapping:write` | `{reason}` | `200 {mapping}` |
+
+**Resolution goes both ways**, chosen by which parameters you supply:
+
+```
+?partner_id=&external_resource_type=&external_id=   → what their id means here
+?canonical_resource_type=&canonical_id=             → what they call our resource
+```
+
+The first returns one mapping, because INT-MAP-001 binds an external id to
+exactly one canonical resource. The second returns a list: several partners may
+each hold their own reference to the same order, and that is not a conflict.
+
+The canonical target is not restricted to the commercial chain. INT-MAP-001
+allows any tenant-owned resource — `Order`, `Invoice`, `Payment`, `Product`,
+`KYCCase`, `Settlement` — as well as `Customer`, `Subscriber` and the rest of
+`Tenant → Brand → Customer → Account → Subscriber → SIM → Device`.
+
+**Lineage is mandatory (INT-MAP-006).** `source_reference` (the event, file or
+message the mapping came from) and `mapping_version` (the MappingDefinition in
+force) are required, not optional. A mapping whose provenance is unknown cannot
+be explained months later, which is the point of keeping one.
+
+**Reuse is a hard conflict (INT-MAP-004).** Re-registering an *identical*
+mapping succeeds and returns the original unchanged — a partner feed replaying
+is ordinary traffic, and the first registration keeps its lineage and
+`effective_from`. Registering the same external id against a **different**
+canonical resource answers `409 EXTERNAL_ID_CONFLICT` and is never resolved by
+overwriting. The rule is a partial unique index on active rows, so two workers
+processing the same feed cannot both pass a prior existence check and have one
+silently win.
+
+**Tombstoning, not deletion (INT-LCM-007/008).** Decommissioning a partner
+retires its mappings with a mandatory reason. The row stays — the evidence of
+what it once pointed at has to survive — and because the index binds only active
+rows, the external id becomes available again for whatever succeeds that partner.
+
+
+### Inbound webhooks — the §17.1 gateway
+
+`POST /v1/webhooks/inbound/{connection_id}`
+
+The only **public** route on this service: a provider carries no ZoikoNex JWT, so
+authenticity comes from the provider's own signature over the raw request bytes
+instead. Every other control the auth chain would apply is applied inside the
+handler, in the order INT-WHK-001 sets out.
+
+| Header | Notes |
+|---|---|
+| `Stripe-Signature` / `X-ZoikoNex-Signature` | `t=<unix>,v1=<hex>` over `"<t>.<raw body>"`. The endpoint's registered scheme decides which is expected; several `v1` values are accepted so a secret rotation does not drop traffic. |
+| `X-Correlation-Id` | Optional. Carried onto the receipt and any quarantine record. |
+
+What happens to a delivery, in order. Nothing reaches a business domain until all
+four pass:
+
+1. **Endpoint** — an active `inbound_webhook_endpoints` row for this connection
+   and environment, on a connection not in `INBOUND_DISABLED`, `QUARANTINE` or
+   `DISABLED` and not kill-switched. Otherwise `404 UNKNOWN_ENDPOINT`. Unknown
+   and disabled are deliberately indistinguishable.
+2. **Signature and replay window** — verified against *this endpoint's* secret,
+   not a global one, within ±5 minutes by default (per-endpoint override
+   30–3600s). Failure is `401 SIGNATURE_INVALID`, quarantined as
+   `SECURITY_FAILURE`, and **not** placed on a replayable DLQ.
+3. **Schema** — the body is parsed only after it verifies. A payload with no
+   provider event id is `400 SCHEMA_INVALID`: without a dedup key, at-least-once
+   delivery would become at-least-once processing.
+4. **Tenant** — resolved server-side. On a `DEDICATED_TENANT` connection the
+   binding is the answer; on `SHARED_PARTNER_MULTI_TENANT` a registered
+   `tenant_routing_keys` row maps a trusted routing attribute to a tenant. A
+   `tenant_id` in the payload can only *contradict* the resolution, never make
+   one. Failure is `422 TENANT_UNRESOLVED`, quarantined as `TENANT_AMBIGUITY`
+   with no tenant on the record — there is no default tenant.
+
+Then the verified bytes are recorded in `integration.inbound_webhook_events`
+before the response is written, and `integration.webhook.received.v1` goes to the
+outbox for asynchronous processing. That event carries the receipt's identity and
+the provider's event id — never the provider's payload, which the consuming
+adapter reads and maps through its own ACL.
+
+| Response | Meaning |
+|---|---|
+| `200 {"status":"ACCEPTED","duplicate":false,"inbound_event_id":"…"}` | Recorded and queued. |
+| `200 {"status":"ACCEPTED","duplicate":true}` | Already received on this connection. A provider retry is ordinary at-least-once traffic, so it is acknowledged rather than errored — which would keep it retrying. |
+| `401` `422` `400` | Refused and quarantined; see the four steps above. |
+| `413 PAYLOAD_TOO_LARGE` | Body over 1 MiB. |
+| `503 MISCONFIGURED` | `WEBHOOK_SECRET_ENC_KEY` is unset, so no signature can be checked. |
+
+Quarantine records keep a `sha256:` digest of the refused body, not the body: it
+failed verification, so it is unauthenticated input of unknown provenance that
+may carry personal data. Headers kept alongside it are an allowlist —
+`User-Agent`, `Content-Type`, `X-Correlation-Id`, `X-Forwarded-For` — so
+`Authorization`, cookies and the signature itself are absent by construction.
+
 
 ## 6. Error envelope
 
@@ -382,6 +601,7 @@ serving the connector registry and the DLQ rather than refusing to boot:
 |---|---|---|
 | Connector invocation | `VAULT_ADDR` (+ `VAULT_TOKEN`), or `ALLOW_DEV_CREDENTIALS=true` in dev | `POST /v1/connectors/{id}/invoke` and `GET /v1/invocations` answer `503 GATEWAY_NOT_CONFIGURED` |
 | Outbound webhooks | `WEBHOOK_SECRET_ENC_KEY` (32 bytes, hex or base64) | `/v1/hub*`, `/v1/webhooks/deliveries` and `/v1/events/publish` answer `503 WEBHOOKS_NOT_CONFIGURED`; the dispatcher does not start |
+| Inbound webhook gateway | `WEBHOOK_SECRET_ENC_KEY` (same key — it unseals endpoint verification secrets) | `POST /v1/webhooks/inbound/{connection_id}` answers `503 MISCONFIGURED` naming the variable. It never falls back to accepting unverified traffic. |
 
 Startup logs a warning naming the missing variable, so a disabled subsystem is
 visible rather than silent. A *bad* value is still fatal at boot — that is

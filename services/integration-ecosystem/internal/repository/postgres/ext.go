@@ -552,21 +552,23 @@ func (r *ExtRepository) ListQuarantineRecords(ctx context.Context, tenantID stri
 // ─── Reconciliation ──────────────────────────────────────────────────────────
 
 type ReconProfile struct {
-	ProfileID          string    `json:"profile_id"`
-	TenantID           string    `json:"tenant_id"`
-	DomainName         string    `json:"domain_name"`
-	PartnerName        string    `json:"partner_name,omitempty"`
-	ReconciliationType string    `json:"reconciliation_type"`
-	ToleranceAmount    int64     `json:"tolerance_amount"`
-	Currency           string    `json:"currency"`
-	IsActive           bool      `json:"is_active"`
-	CreatedAt          time.Time `json:"created_at"`
+	ProfileID          string `json:"profile_id"`
+	TenantID           string `json:"tenant_id"`
+	DomainName         string `json:"domain_name"`
+	PartnerName        string `json:"partner_name,omitempty"`
+	ReconciliationType string `json:"reconciliation_type"`
+	// ToleranceAmount is integer minor units of Currency, read from
+	// tolerance_minor_units rather than the superseded NUMERIC column.
+	ToleranceAmount int64     `json:"tolerance_minor_units"`
+	Currency        string    `json:"currency"`
+	IsActive        bool      `json:"is_active"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 func (r *ExtRepository) ListReconciliationProfiles(ctx context.Context, tenantID string) ([]ReconProfile, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT profile_id, tenant_id, domain_name, COALESCE(partner_name, ''), reconciliation_type,
-		       COALESCE(tolerance_amount, 0), COALESCE(currency, ''), is_active, created_at
+		       COALESCE(tolerance_minor_units, 0), COALESCE(currency, ''), is_active, created_at
 		FROM integration.reconciliation_profiles
 		WHERE tenant_id = $1::uuid
 		ORDER BY domain_name`, tenantID)
@@ -588,27 +590,32 @@ func (r *ExtRepository) ListReconciliationProfiles(ctx context.Context, tenantID
 }
 
 type ReconRun struct {
-	RunID              string     `json:"run_id"`
-	ProfileID          string     `json:"profile_id"`
-	TenantID           string     `json:"tenant_id"`
-	PeriodStart        time.Time  `json:"period_start"`
-	PeriodEnd          time.Time  `json:"period_end"`
-	Status             string     `json:"status"`
-	TotalRecords       int64      `json:"total_records"`
-	MatchedRecords     int64      `json:"matched_records"`
-	DiscrepancyRecords int64      `json:"discrepancy_records"`
-	TotalVariance      int64      `json:"total_variance"`
-	Currency           string     `json:"currency,omitempty"`
-	ExecutedAt         *time.Time `json:"executed_at,omitempty"`
-	CompletedAt        *time.Time `json:"completed_at,omitempty"`
+	RunID              string    `json:"run_id"`
+	ProfileID          string    `json:"profile_id"`
+	TenantID           string    `json:"tenant_id"`
+	PeriodStart        time.Time `json:"period_start"`
+	PeriodEnd          time.Time `json:"period_end"`
+	Status             string    `json:"status"`
+	TotalRecords       int64     `json:"total_records"`
+	MatchedRecords     int64     `json:"matched_records"`
+	DiscrepancyRecords int64     `json:"discrepancy_records"`
+	// TotalVariance is integer minor units of Currency, read from
+	// total_variance_minor_units. It previously read the NUMERIC total_variance
+	// column into this int64, which fails the scan outright for any variance with
+	// a fractional part (INT-MON-001).
+	TotalVariance int64      `json:"total_variance_minor_units"`
+	Currency      string     `json:"currency,omitempty"`
+	ErrorMessage  string     `json:"error_message,omitempty"`
+	ExecutedAt    *time.Time `json:"executed_at,omitempty"`
+	CompletedAt   *time.Time `json:"completed_at,omitempty"`
 }
 
 func (r *ExtRepository) ListReconciliationRuns(ctx context.Context, tenantID string) ([]ReconRun, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT run_id, profile_id, tenant_id, period_start, period_end, status,
 		       COALESCE(total_records, 0), COALESCE(matched_records, 0),
-		       COALESCE(discrepancy_records, 0), COALESCE(total_variance, 0),
-		       COALESCE(currency, ''), executed_at, completed_at
+		       COALESCE(discrepancy_records, 0), COALESCE(total_variance_minor_units, 0),
+		       COALESCE(currency, ''), COALESCE(error_message, ''), executed_at, completed_at
 		FROM integration.reconciliation_runs
 		WHERE tenant_id = $1::uuid
 		ORDER BY period_end DESC
@@ -623,7 +630,7 @@ func (r *ExtRepository) ListReconciliationRuns(ctx context.Context, tenantID str
 		var run ReconRun
 		if err := rows.Scan(&run.RunID, &run.ProfileID, &run.TenantID, &run.PeriodStart, &run.PeriodEnd,
 			&run.Status, &run.TotalRecords, &run.MatchedRecords, &run.DiscrepancyRecords,
-			&run.TotalVariance, &run.Currency, &run.ExecutedAt, &run.CompletedAt); err != nil {
+			&run.TotalVariance, &run.Currency, &run.ErrorMessage, &run.ExecutedAt, &run.CompletedAt); err != nil {
 			return nil, fmt.Errorf("scan reconciliation run: %w", err)
 		}
 		out = append(out, run)

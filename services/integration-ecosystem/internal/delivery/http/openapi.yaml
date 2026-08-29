@@ -245,31 +245,115 @@ paths:
 
   /v1/dlq/{id}/reprocess:
     post:
-      summary: Reprocess a DLQ record (PENDING → REPROCESSED)
+      summary: Replay a DLQ record (PENDING → REPROCESSED)
+      description: |
+        INT-REL-005. An authorized operator action: it requires the
+        `integration:dlq:replay` scope, a reason and a case reference, and it
+        produces an evidence event naming who authorized it. The record is
+        re-read under the caller's current tenant scope before it runs, so a
+        stale authorization cannot be acted on.
       operationId: reprocessDLQ
       tags: [DLQ]
       parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DLQActionRequest" }
       responses:
         "200":
-          description: Record reprocessed
+          description: Record replayed
           content:
             application/json:
-              schema: { type: object, properties: { status: { type: string, example: REPROCESSED } } }
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: REPROCESSED }
+                  action: { $ref: "#/components/schemas/DLQAction" }
+        "400": { description: ACTION_REASON_REQUIRED — reason under 10 characters, or no case reference }
+        "403": { description: ACTOR_UNKNOWN — the token carries no attributable identity }
         "422": { $ref: "#/components/responses/BusinessError" }
 
   /v1/dlq/{id}/write-off:
     post:
-      summary: Write off a DLQ record (PENDING → WRITTEN_OFF)
-      operationId: writeOffDLQ
+      summary: Open a write-off for approval (the record is not yet abandoned)
+      description: |
+        INT-REL-006 maker-checker. This route records the request and changes
+        nothing; a **different** identity holding `integration:dlq:approve` must
+        call the approve route before the record is abandoned.
+
+        The rule is a CHECK constraint on `integration.dlq_actions`, so granting
+        both scopes to one identity surfaces as `409 MAKER_CHECKER_VIOLATION`
+        rather than as a silently self-approved write-off.
+      operationId: requestDLQWriteOff
       tags: [DLQ]
       parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DLQActionRequest" }
+      responses:
+        "202":
+          description: Write-off awaiting a second identity
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: PENDING_APPROVAL }
+                  action: { $ref: "#/components/schemas/DLQAction" }
+        "400": { description: ACTION_REASON_REQUIRED }
+        "403": { description: ACTOR_UNKNOWN }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/dlq/actions/{action_id}/approve:
+    post:
+      summary: Approve a pending write-off (PENDING → WRITTEN_OFF)
+      description: |
+        The checker half of INT-REL-006. The approver is taken from the verified
+        JWT and cannot be the requester.
+      operationId: approveDLQWriteOff
+      tags: [DLQ]
+      parameters:
+        - name: action_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
       responses:
         "200":
           description: Record written off
           content:
             application/json:
-              schema: { type: object, properties: { status: { type: string, example: WRITTEN_OFF } } }
-        "422": { $ref: "#/components/responses/BusinessError" }
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: WRITTEN_OFF }
+                  action: { $ref: "#/components/schemas/DLQAction" }
+        "403": { description: ACTOR_UNKNOWN }
+        "404": { description: ACTION_NOT_PENDING — nothing is awaiting approval under that id }
+        "409": { description: MAKER_CHECKER_VIOLATION — the approver is the requester }
+
+  /v1/dlq/{id}/actions:
+    get:
+      summary: Governance history for a DLQ record
+      description: |
+        Who replayed it, who asked to write it off, who approved, and under what
+        case reference.
+      operationId: listDLQActions
+      tags: [DLQ]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Action history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  actions:
+                    type: array
+                    items: { $ref: "#/components/schemas/DLQAction" }
 
   # ─── Capability matrix ──────────────────────────────────────────────────────
   /v1/connectors/{id}/operations:
@@ -727,6 +811,77 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/Delivery" }
 
+  /v1/webhooks/inbound/{connection_id}:
+    post:
+      summary: Inbound webhook gateway (§17.1)
+      description: |
+        The only public route on this service. A provider carries no ZoikoNex
+        JWT, so authenticity comes from its own signature over the raw request
+        bytes instead.
+
+        Nothing reaches a business domain until source authentication, the
+        replay window, the schema and tenant resolution have all passed
+        (INT-WHK-001). The tenant is resolved server-side from the connection
+        binding or a registered routing key; a `tenant_id` in the payload can
+        only contradict that resolution, never make one (INT-TEN-001).
+
+        A refused delivery is quarantined as a security or tenancy signal and is
+        not replayable from an ordinary DLQ (INT-WHK-003, INT-REL-004).
+      operationId: receiveInboundWebhook
+      tags: [Webhooks]
+      security: []
+      parameters:
+        - name: connection_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: Stripe-Signature
+          in: header
+          description: |
+            `t=<unix>,v1=<hex>` over `"<t>.<raw body>"`. Several `v1` values are
+            accepted so a secret rotation does not drop traffic. Endpoints on the
+            ZoikoNex scheme send `X-ZoikoNex-Signature` in the same format.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: |
+                The provider's own body, verified as received. It must carry an
+                event identifier (`id`, `provider_event_id` or `event_id`);
+                without one there is no dedup key.
+      responses:
+        "200":
+          description: |
+            Accepted. `duplicate: true` means the event was already received on
+            this connection — a provider retry is ordinary at-least-once traffic
+            and is acknowledged rather than errored.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ACCEPTED }
+                  duplicate: { type: boolean }
+                  inbound_event_id: { type: string, format: uuid }
+        "400":
+          description: SCHEMA_INVALID — unparseable, or no provider event id
+        "401":
+          description: SIGNATURE_INVALID — quarantined as a security signal
+        "404":
+          description: |
+            UNKNOWN_ENDPOINT — no active endpoint, or the connection is
+            inbound-disabled, quarantined, disabled or kill-switched. The cases
+            are deliberately indistinguishable.
+        "413":
+          description: PAYLOAD_TOO_LARGE — body over 1 MiB
+        "422":
+          description: TENANT_UNRESOLVED — quarantined with no tenant recorded
+        "503":
+          description: MISCONFIGURED — WEBHOOK_SECRET_ENC_KEY is unset
+
   /v1/events/publish:
     post:
       summary: Fan an event out to matching subscriptions
@@ -796,6 +951,34 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   schemas:
+    DLQActionRequest:
+      type: object
+      required: [reason, case_reference]
+      description: |
+        INT-REL-005. The acting identity is deliberately absent: it comes from
+        the verified JWT, never from the body.
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          example: provider outage resolved, replaying the backlog
+        case_reference:
+          type: string
+          example: INC-4471
+
+    DLQAction:
+      type: object
+      properties:
+        action_id: { type: string, format: uuid }
+        dlq_id: { type: string, format: uuid }
+        action_type: { type: string, enum: [REPLAY, WRITE_OFF] }
+        reason: { type: string }
+        case_reference: { type: string }
+        requested_by: { type: string }
+        approved_by: { type: string, description: "Absent until a second identity approves a write-off." }
+        status: { type: string, enum: [PENDING_APPROVAL, EXECUTED, REJECTED] }
+        requested_at: { type: string, format: date-time }
+
     ErrorResponse:
       type: object
       properties:

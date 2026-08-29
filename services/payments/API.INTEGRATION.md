@@ -50,7 +50,7 @@ DSN).
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | Optional `aud` claim check; empty skips the check |
 | `ALLOW_DEV_JWT` | No | `false` | **Dev only.** Allows a self-trusted RSA key when `IDENTITY_JWKS_URL` is empty. Never `true` outside local dev — auth bypass. |
 | `WEBHOOK_SIGNING_SECRET` | Effectively yes | *(empty)* | HMAC-SHA256 secret verifying `X-ZoikoNex-Signature` on provider webhooks |
-| `ALLOW_DEV_WEBHOOK` | No | `false` | **Dev only.** Accepts unsigned webhooks when the secret is empty. Never `true` outside local dev. |
+| `PAYMENTS_LEGACY_WEBHOOK` | No | `false` | Re-enables the superseded `POST /v1/webhooks/{provider}` route, which answers `410 ROUTE_SUPERSEDED` by default. Use only while migrating a sender to the integration-ecosystem inbound gateway (`POST /v1/webhooks/inbound/{connection_id}`). Not a supported production configuration. |
 | `PROVIDER_GATEWAY_GRPC_ADDR` | Effectively yes in prod | *(empty)* | gRPC address of the integration-ecosystem adapter fronting Stripe/Adyen/MoMo (PCI boundary — this service never talks to a rail directly) |
 | `PAYMENTS_ALLOW_SIMULATED_GATEWAY` | No | `false` | **Dev/CI only.** Boots with the no-op simulated gateway. Never `true` in production — a live money path must not report fake capture/refund success. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | No | `localhost:50056` | gRPC address of evidence-ledger for evidence anchoring |

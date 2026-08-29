@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -176,8 +177,16 @@ func (f *fakeDLQ) EnqueueRecord(_ context.Context, req dlqUC.EnqueueRequest) err
 	f.enqueued = append(f.enqueued, req)
 	return nil
 }
-func (f *fakeDLQ) ReprocessRecord(context.Context, string) error { return nil }
-func (f *fakeDLQ) WriteOffRecord(context.Context, string) error  { return nil }
+func (f *fakeDLQ) ReprocessRecord(context.Context, string, dlqUC.ActionRequest) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (f *fakeDLQ) RequestWriteOff(context.Context, string, dlqUC.ActionRequest) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (f *fakeDLQ) ApproveWriteOff(context.Context, string, string) (*dlqdom.Action, error) {
+	return nil, nil
+}
+func (f *fakeDLQ) ListActions(context.Context, string) ([]dlqdom.Action, error) { return nil, nil }
 func (f *fakeDLQ) GetRecord(context.Context, string) (*dlqdom.DLQRecord, error) {
 	return nil, nil
 }
@@ -246,6 +255,12 @@ func newHarness(sub *domwh.Subscription, queue []domwh.Delivery, guard *egress.G
 		guard.NewClient(cfg.RequestTimeout), testLogger(), cfg,
 		func() string { return "dlq-1" })
 	return &harness{d: d, subs: subs, deliveries: deliveries, attempts: attempts, dlq: dlq}
+}
+
+func (f *fakeDeliveryRepo) updateCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.updates)
 }
 
 // ─── §9.2 signing and transport headers ──────────────────────────────────────
@@ -325,6 +340,71 @@ func TestDispatcher_RecordsDeliveryAttempt(t *testing.T) {
 	}
 	if att.CompletedAt == nil || att.StartedAt == nil {
 		t.Error("started_at/completed_at were not recorded")
+	}
+}
+
+func TestDispatcher_StartUsesWorkerPool(t *testing.T) {
+	var inFlight int32
+	var maxInFlight int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		current := atomic.AddInt32(&inFlight, 1)
+		for {
+			previous := atomic.LoadInt32(&maxInFlight)
+			if current <= previous || atomic.CompareAndSwapInt32(&maxInFlight, previous, current) {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+		atomic.AddInt32(&inFlight, -1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	queue := make([]domwh.Delivery, 6)
+	for i := range queue {
+		d := queuedDelivery()
+		d.DeliveryID = "del_pool_" + strconv.Itoa(i)
+		d.EventID = "evt_pool_" + strconv.Itoa(i)
+		queue[i] = d
+	}
+
+	subs := &fakeSubRepo{sub: activeSub(srv.URL)}
+	deliveries := &fakeDeliveryRepo{queue: queue}
+	attempts := &fakeAttemptRepo{}
+	cfg := DefaultDispatcherConfig()
+	cfg.BatchSize = len(queue)
+	cfg.Concurrency = 3
+	cfg.PollInterval = time.Hour
+	cfg.StaleInFlightAfter = time.Hour
+	cfg.RetentionSweepInterval = time.Hour
+
+	dispatcher := NewDispatcher(subs, deliveries, attempts, &fakeDLQ{}, plainOpener{}, testGuard(),
+		testGuard().NewClient(cfg.RequestTimeout), testLogger(), cfg,
+		func() string { return "dlq-1" })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		dispatcher.Start(ctx)
+	}()
+
+	deadline := time.After(2 * time.Second)
+	for deliveries.updateCount() < len(queue) {
+		select {
+		case <-deadline:
+			cancel()
+			<-done
+			t.Fatalf("timed out waiting for worker pool, updates=%d", deliveries.updateCount())
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	cancel()
+	<-done
+
+	if got := atomic.LoadInt32(&maxInFlight); got < 2 || got > 3 {
+		t.Fatalf("max concurrent deliveries = %d, want between 2 and configured pool size 3", got)
 	}
 }
 

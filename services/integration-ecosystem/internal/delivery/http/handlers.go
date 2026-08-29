@@ -2,17 +2,22 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
+	domdlq "zoikonex/integration-ecosystem/internal/domain/dlq"
+	"zoikonex/integration-ecosystem/internal/domain/externalid"
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
+	"zoikonex/integration-ecosystem/internal/repository/egress"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	"zoikonex/integration-ecosystem/internal/scheduler"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+	inboundUC "zoikonex/integration-ecosystem/internal/usecase/inboundwebhook"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
 	providergatewayUC "zoikonex/integration-ecosystem/internal/usecase/providergateway"
@@ -46,6 +51,22 @@ type HTTPHandler struct {
 	// the handler reads the repository directly rather than adding usecases
 	// that would only forward the call - same reasoning as attemptRepo above.
 	extRepo *pgstore.ExtRepository
+	// inboundWebhookUsecase backs the §17.1 inbound gateway. Nil when the secret
+	// sealing key is unset, in which case the route answers 503 naming the
+	// missing variable — the same fail-closed shape the credential routes use.
+	// It must never degrade to accepting unverified traffic.
+	inboundWebhookUsecase *inboundUC.Usecase
+	// environment selects which endpoint row verifies a delivery, so a sandbox
+	// credential cannot authenticate production traffic (INT-LCM-010).
+	environment string
+	// egressGuard is the same guard the dispatcher and the provider client
+	// enforce with, so POST /v1/egress/validate cannot disagree with what
+	// actually happens at dispatch (INT-SEC-013/015).
+	egressGuard *egress.Guard
+	// externalIDRepo backs the §9 registry. Read-and-write but with no
+	// orchestration of its own, so the handler uses the repository directly —
+	// the same reasoning as attemptRepo and extRepo above.
+	externalIDRepo externalid.Repository
 }
 
 func NewHTTPHandler(
@@ -61,6 +82,10 @@ func NewHTTPHandler(
 	providerGateway providergatewayUC.Usecase,
 	recRunner *scheduler.ReconciliationRunner,
 	extRepo *pgstore.ExtRepository,
+	inboundWebhookUsecase *inboundUC.Usecase,
+	environment string,
+	egressGuard *egress.Guard,
+	externalIDRepo externalid.Repository,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -75,6 +100,11 @@ func NewHTTPHandler(
 		providerGateway:   providerGateway,
 		recRunner:         recRunner,
 		extRepo:           extRepo,
+
+		inboundWebhookUsecase: inboundWebhookUsecase,
+		environment:           environment,
+		egressGuard:           egressGuard,
+		externalIDRepo:        externalIDRepo,
 	}
 }
 
@@ -380,38 +410,140 @@ func (h *HTTPHandler) GetDLQRecord(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, mapper.MapToDLQRecordResponse(rec))
 }
 
+// dlqActionBody is what INT-REL-005 requires an operator to supply. The actor is
+// deliberately absent: it comes from the verified JWT, never from the body.
+type dlqActionBody struct {
+	Reason        string `json:"reason"`
+	CaseReference string `json:"case_reference"`
+}
+
+// readDLQAction decodes and attributes an action request.
+func (h *HTTPHandler) readDLQAction(w http.ResponseWriter, r *http.Request) (dlqUC.ActionRequest, bool) {
+	var body dlqActionBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT",
+			"a JSON body with reason and case_reference is required")
+		return dlqUC.ActionRequest{}, false
+	}
+	return dlqUC.ActionRequest{
+		Reason:        body.Reason,
+		CaseReference: body.CaseReference,
+		Actor:         ActorFromContext(r.Context()),
+		CorrelationID: GetCorrelationID(r.Context()),
+	}, true
+}
+
+// writeDLQActionError maps the governance refusals onto status codes. They are
+// operator errors rather than server faults, and each names the control that
+// refused so the operator can act on it.
+func (h *HTTPHandler) writeDLQActionError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	switch {
+	case errors.Is(err, domdlq.ErrReasonRequired), errors.Is(err, domdlq.ErrCaseReferenceRequired):
+		respondHTTPError(w, r, http.StatusBadRequest, "ACTION_REASON_REQUIRED", err.Error())
+	case errors.Is(err, domdlq.ErrActorUnknown):
+		respondHTTPError(w, r, http.StatusForbidden, "ACTOR_UNKNOWN", err.Error())
+	case errors.Is(err, domdlq.ErrSelfApproval):
+		respondHTTPError(w, r, http.StatusConflict, "MAKER_CHECKER_VIOLATION", err.Error())
+	case errors.Is(err, domdlq.ErrActionNotPending):
+		respondHTTPError(w, r, http.StatusNotFound, "ACTION_NOT_PENDING", err.Error())
+	default:
+		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+	}
+}
+
 // ReprocessDLQ godoc
 // POST /v1/dlq/{id}/reprocess
+//
+// INT-REL-005: an authorized operator action carrying a reason and a case
+// reference, producing evidence, re-evaluating current tenant policy before it
+// runs. It previously took no body, carried no scope, and recorded nothing.
 func (h *HTTPHandler) ReprocessDLQ(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "DLQ record ID is required.")
 		return
 	}
-
-	if err := h.dlqUsecase.ReprocessRecord(r.Context(), id); err != nil {
-		h.logger.ErrorContext(r.Context(), "ReprocessDLQ failed", slog.String("error", err.Error()))
-		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+	req, ok := h.readDLQAction(w, r)
+	if !ok {
 		return
 	}
 
-	respond(w, http.StatusOK, map[string]string{"status": "REPROCESSED"})
+	action, err := h.dlqUsecase.ReprocessRecord(r.Context(), id, req)
+	if err != nil {
+		h.writeDLQActionError(w, r, "ReprocessDLQ", err)
+		return
+	}
+	respond(w, http.StatusOK, map[string]any{"status": "REPROCESSED", "action": action})
 }
 
-// WriteOffDLQ godoc
+// RequestDLQWriteOff godoc
 // POST /v1/dlq/{id}/write-off
-func (h *HTTPHandler) WriteOffDLQ(w http.ResponseWriter, r *http.Request) {
+//
+// Opens a write-off for approval; it does not write anything off. INT-REL-006
+// maker-checker — abandoning a failed message permanently takes two identities,
+// and this was previously one unscoped POST with no body.
+func (h *HTTPHandler) RequestDLQWriteOff(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "DLQ record ID is required.")
+		return
+	}
+	req, ok := h.readDLQAction(w, r)
+	if !ok {
+		return
+	}
+
+	action, err := h.dlqUsecase.RequestWriteOff(r.Context(), id, req)
+	if err != nil {
+		h.writeDLQActionError(w, r, "RequestDLQWriteOff", err)
+		return
+	}
+	respond(w, http.StatusAccepted, map[string]any{
+		"status": "PENDING_APPROVAL",
+		"action": action,
+		"note":   "a different identity holding integration:dlq:approve must approve this write-off",
+	})
+}
+
+// ApproveDLQWriteOff godoc
+// POST /v1/dlq/actions/{action_id}/approve
+//
+// The checker half. A self-approval is refused by a CHECK constraint on
+// dlq_actions, so granting both scopes to one identity surfaces as a 409 rather
+// than as a silently self-approved write-off.
+func (h *HTTPHandler) ApproveDLQWriteOff(w http.ResponseWriter, r *http.Request) {
+	actionID := r.PathValue("action_id")
+	if actionID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "action ID is required.")
+		return
+	}
+
+	action, err := h.dlqUsecase.ApproveWriteOff(r.Context(), actionID, ActorFromContext(r.Context()))
+	if err != nil {
+		h.writeDLQActionError(w, r, "ApproveDLQWriteOff", err)
+		return
+	}
+	respond(w, http.StatusOK, map[string]any{"status": "WRITTEN_OFF", "action": action})
+}
+
+// ListDLQActions godoc
+// GET /v1/dlq/{id}/actions
+//
+// The governance history for one record: who replayed it, who asked to write it
+// off, who approved, and under what case.
+func (h *HTTPHandler) ListDLQActions(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "DLQ record ID is required.")
 		return
 	}
 
-	if err := h.dlqUsecase.WriteOffRecord(r.Context(), id); err != nil {
-		h.logger.ErrorContext(r.Context(), "WriteOffDLQ failed", slog.String("error", err.Error()))
-		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+	actions, err := h.dlqUsecase.ListActions(r.Context(), id)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "ListDLQActions failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list DLQ actions.")
 		return
 	}
-
-	respond(w, http.StatusOK, map[string]string{"status": "WRITTEN_OFF"})
+	respond(w, http.StatusOK, map[string]any{"actions": actions})
 }

@@ -187,3 +187,23 @@ func (c Config) GatewayEnabled() bool {
 func (c Config) WebhooksEnabled() bool {
 	return c.WebhookSecretEncKey != ""
 }
+
+// IntegrationEnvironment reports which endpoint rows may authenticate traffic in
+// this deployment: SANDBOX or PRODUCTION.
+//
+// INT-LCM-010 requires that production credentials cannot authenticate to
+// sandbox and sandbox credentials cannot authenticate to production. Selecting
+// the endpoint row by environment is what enforces that on the inbound path, so
+// this value has to be decided once here rather than defaulted per call site.
+//
+// Anything other than an explicit non-production APP_ENV resolves to PRODUCTION.
+// Defaulting the other way would mean an unset variable quietly widened which
+// secrets are accepted.
+func (c Config) IntegrationEnvironment() string {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) {
+	case "sandbox", "development", "dev", "local", "test":
+		return "SANDBOX"
+	default:
+		return "PRODUCTION"
+	}
+}
