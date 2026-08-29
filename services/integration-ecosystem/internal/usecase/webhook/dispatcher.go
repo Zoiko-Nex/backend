@@ -97,9 +97,7 @@ func NewDispatcher(
 	cfg DispatcherConfig,
 	newID func() string,
 ) *Dispatcher {
-	if cfg.PollInterval <= 0 {
-		cfg = DefaultDispatcherConfig()
-	}
+	cfg = normalizeDispatcherConfig(cfg)
 	if client == nil {
 		client = guard.NewClient(cfg.RequestTimeout)
 	}
@@ -116,6 +114,7 @@ func (d *Dispatcher) Start(ctx context.Context) {
 	d.logger.Info("webhook dispatcher started (ED-2026-08 §8)",
 		slog.Duration("poll_interval", d.cfg.PollInterval),
 		slog.Int("batch_size", d.cfg.BatchSize),
+		slog.Int("workers", d.cfg.Concurrency),
 		slog.Int("per_endpoint_concurrency", d.cfg.PerEndpointConcurrency),
 		slog.Duration("recovery_window", domwh.RecoveryWindow))
 
@@ -129,6 +128,17 @@ func (d *Dispatcher) Start(ctx context.Context) {
 	defer staleTicker.Stop()
 	retentionTicker := time.NewTicker(d.cfg.RetentionSweepInterval)
 	defer retentionTicker.Stop()
+
+	jobs := make(chan domwh.Delivery, d.cfg.BatchSize)
+	var workers sync.WaitGroup
+	for i := 0; i < d.cfg.Concurrency; i++ {
+		workers.Add(1)
+		go d.worker(ctx, i+1, jobs, &workers)
+	}
+	defer func() {
+		close(jobs)
+		workers.Wait()
+	}()
 
 	for {
 		select {
@@ -144,7 +154,7 @@ func (d *Dispatcher) Start(ctx context.Context) {
 		default:
 		}
 
-		processed, err := d.RunOnce(ctx)
+		processed, err := d.enqueueDue(ctx, jobs)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			d.logger.ErrorContext(ctx, "dispatcher tick failed", slog.String("error", err.Error()))
 		}
@@ -156,6 +166,49 @@ func (d *Dispatcher) Start(ctx context.Context) {
 			return
 		case <-time.After(d.cfg.PollInterval):
 		}
+	}
+}
+
+func (d *Dispatcher) worker(ctx context.Context, workerID int, jobs <-chan domwh.Delivery, wg *sync.WaitGroup) {
+	defer wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case delivery, ok := <-jobs:
+			if !ok {
+				return
+			}
+			d.logger.DebugContext(ctx, "webhook dispatcher worker processing delivery",
+				slog.Int("worker_id", workerID),
+				slog.String("delivery_id", delivery.DeliveryID))
+			d.deliver(ctx, &delivery)
+		}
+	}
+}
+
+func (d *Dispatcher) enqueueDue(ctx context.Context, jobs chan<- domwh.Delivery) (int, error) {
+	claimed, err := d.deliveries.ClaimDue(ctx, d.cfg.BatchSize, d.now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	for i := range claimed {
+		select {
+		case <-ctx.Done():
+			d.requeueClaimed(context.Background(), claimed[i].DeliveryID)
+			return i, ctx.Err()
+		case jobs <- claimed[i]:
+		}
+	}
+	return len(claimed), nil
+}
+
+func (d *Dispatcher) requeueClaimed(ctx context.Context, deliveryID string) {
+	requeueCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := d.deliveries.Requeue(requeueCtx, deliveryID); err != nil {
+		d.logger.ErrorContext(requeueCtx, "failed to requeue claimed delivery",
+			slog.String("delivery_id", deliveryID), slog.String("error", err.Error()))
 	}
 }
 
@@ -533,4 +586,33 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func normalizeDispatcherConfig(cfg DispatcherConfig) DispatcherConfig {
+	defaults := DefaultDispatcherConfig()
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = defaults.PollInterval
+	}
+	if cfg.BatchSize <= 0 {
+		cfg.BatchSize = defaults.BatchSize
+	}
+	if cfg.Concurrency <= 0 {
+		cfg.Concurrency = defaults.Concurrency
+	}
+	if cfg.RequestTimeout <= 0 {
+		cfg.RequestTimeout = defaults.RequestTimeout
+	}
+	if cfg.PerEndpointConcurrency <= 0 {
+		cfg.PerEndpointConcurrency = defaults.PerEndpointConcurrency
+	}
+	if cfg.PerTenantConcurrency <= 0 {
+		cfg.PerTenantConcurrency = defaults.PerTenantConcurrency
+	}
+	if cfg.StaleInFlightAfter <= 0 {
+		cfg.StaleInFlightAfter = defaults.StaleInFlightAfter
+	}
+	if cfg.RetentionSweepInterval <= 0 {
+		cfg.RetentionSweepInterval = defaults.RetentionSweepInterval
+	}
+	return cfg
 }

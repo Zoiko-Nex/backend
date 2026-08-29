@@ -307,6 +307,10 @@ func (h *HTTPHandler) RegisterHub(w http.ResponseWriter, r *http.Request) {
 		Query       string   `json:"query"`
 		EventTypes  []string `json:"event_types"`
 		Description string   `json:"description"`
+		// A tenant may bring its own verify token so both sides can be configured
+		// from its secret manager. Omitted means the platform generates one.
+		VerifyToken string `json:"verify_token"`
+		Secret      string `json:"secret"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
@@ -328,6 +332,7 @@ func (h *HTTPHandler) RegisterHub(w http.ResponseWriter, r *http.Request) {
 		CallbackURL:   callback,
 		EventTypes:    eventTypes,
 		Description:   req.Description,
+		Secret:        firstNonEmpty(req.VerifyToken, req.Secret),
 		CorrelationID: GetCorrelationID(r.Context()),
 	})
 	if err != nil {
@@ -391,7 +396,15 @@ func (h *HTTPHandler) RotateHubSecret(w http.ResponseWriter, r *http.Request) {
 	if !h.webhooksReady(w, r) {
 		return
 	}
-	reg, err := h.webhookUsecase.RotateSecret(r.Context(), r.PathValue("id"))
+	// The body is optional: absent, or an empty token, means generate one.
+	var req struct {
+		VerifyToken string `json:"verify_token"`
+		Secret      string `json:"secret"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	reg, err := h.webhookUsecase.RotateSecret(r.Context(), r.PathValue("id"),
+		firstNonEmpty(req.VerifyToken, req.Secret))
 	if err != nil {
 		h.writeWebhookError(w, r, "RotateHubSecret", err)
 		return
@@ -592,4 +605,15 @@ func containsRune(s string, r rune) bool {
 		}
 	}
 	return false
+}
+
+// firstNonEmpty returns the first non-blank value, so a field accepted under two
+// spellings does not need the same check written twice at each call site.
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }

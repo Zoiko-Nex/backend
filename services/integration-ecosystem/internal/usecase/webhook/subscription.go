@@ -45,12 +45,16 @@ func nextSigningKeyID(current string) string {
 
 // RegisterRequest is the hub registration input (TMF688 listener + query).
 type RegisterRequest struct {
-	TenantID      string
-	BrandID       string
-	Region        string
-	CallbackURL   string
-	EventTypes    []string
-	Description   string
+	TenantID    string
+	BrandID     string
+	Region      string
+	CallbackURL string
+	EventTypes  []string
+	Description string
+	// Secret is the tenant's own verify token. Empty means generate one, which
+	// stays the default: a tenant that has nowhere to keep a secret is better
+	// served by one it never chooses.
+	Secret        string
 	CorrelationID string
 }
 
@@ -66,7 +70,7 @@ type SubscriptionUsecase interface {
 	Register(ctx context.Context, req RegisterRequest) (*Registration, error)
 	List(ctx context.Context, status string) ([]domwh.Subscription, error)
 	Get(ctx context.Context, id string) (*domwh.Subscription, error)
-	RotateSecret(ctx context.Context, id string) (*Registration, error)
+	RotateSecret(ctx context.Context, id, supplied string) (*Registration, error)
 	SetStatus(ctx context.Context, id, status string) (*domwh.Subscription, error)
 	Delete(ctx context.Context, id string) error
 	ListDeliveries(ctx context.Context, subscriptionID, status string, limit int) ([]domwh.Delivery, error)
@@ -109,9 +113,9 @@ func (u *subscriptionUsecase) Register(ctx context.Context, req RegisterRequest)
 		return nil, err
 	}
 
-	secret, hash, err := domwh.NewSecret()
+	secret, hash, err := domwh.SecretFrom(req.Secret)
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate signing secret: %w", err)
+		return nil, err
 	}
 	sealed, err := u.sealer.Seal(secret)
 	if err != nil {
@@ -175,8 +179,8 @@ func (u *subscriptionUsecase) Get(ctx context.Context, id string) (*domwh.Subscr
 // We sign with the NEW key immediately and advertise it via
 // X-ZoikoNex-Signing-Key-Id. The old secret stays verifiable on the tenant's side
 // for OverlapWindow, so a consumer that accepts either key never has a gap.
-func (u *subscriptionUsecase) RotateSecret(ctx context.Context, id string) (*Registration, error) {
-	secret, hash, err := domwh.NewSecret()
+func (u *subscriptionUsecase) RotateSecret(ctx context.Context, id, supplied string) (*Registration, error) {
+	secret, hash, err := domwh.SecretFrom(supplied)
 	if err != nil {
 		return nil, err
 	}

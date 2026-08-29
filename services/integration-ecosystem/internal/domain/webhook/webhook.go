@@ -250,6 +250,52 @@ func NewSecret() (plaintext, hash string, err error) {
 	return plaintext, HashSecret(plaintext), nil
 }
 
+// MinSecretLength is the floor for a tenant-supplied signing secret.
+//
+// A generated secret carries 256 bits. A tenant choosing its own trades some of
+// that for being able to configure both sides from its own secret manager, but
+// the signature is the only thing standing between a delivery and a forgery, so
+// a guessable value is refused rather than accepted with a warning.
+const MinSecretLength = 20
+
+// ErrWeakSecret is returned for a supplied secret that is too short or too
+// repetitive to resist guessing.
+var ErrWeakSecret = errors.New("verify token must be at least 20 characters and contain at least 8 distinct characters")
+
+// ValidateSecret checks a tenant-supplied signing secret. An empty value is not
+// an error here: callers treat it as "generate one for me".
+func ValidateSecret(secret string) error {
+	if secret == "" {
+		return nil
+	}
+	if len(secret) < MinSecretLength {
+		return ErrWeakSecret
+	}
+	distinct := map[rune]struct{}{}
+	for _, r := range secret {
+		distinct[r] = struct{}{}
+	}
+	// Rejects "aaaa…" and "abababab…", which clear a length check but not a
+	// dictionary attack.
+	if len(distinct) < 8 {
+		return ErrWeakSecret
+	}
+	return nil
+}
+
+// SecretFrom returns the plaintext and hash for a signing secret: the supplied
+// one when a tenant brought its own, a freshly generated one otherwise. Keeping
+// both paths here means the hashing is identical either way.
+func SecretFrom(supplied string) (plaintext, hash string, err error) {
+	if supplied == "" {
+		return NewSecret()
+	}
+	if err := ValidateSecret(supplied); err != nil {
+		return "", "", err
+	}
+	return supplied, HashSecret(supplied), nil
+}
+
 // HashSecret is the at-rest representation of a signing secret.
 func HashSecret(secret string) string {
 	sum := sha256.Sum256([]byte(secret))
