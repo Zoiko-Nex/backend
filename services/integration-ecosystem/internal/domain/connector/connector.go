@@ -59,6 +59,10 @@ var validConnectorTypes = map[string]bool{
 	"ILD_CARRIER": true, "ESIM_RSP": true, "KYC_VENDOR": true,
 	"ROAMING_CLEARING": true, "DEVICE_PROTECTION": true, "CRM": true,
 	"ERP": true, "ANALYTICS": true,
+	// An MVNE / MVNO-enablement platform: the southbound provider that activates
+	// a SIM, ports a number and reports usage. Distinct from ESIM_RSP, which is
+	// only the profile-download subset of what such a platform does.
+	"MVNE_PLATFORM": true,
 }
 
 var validAuthTypes = map[string]bool{
@@ -66,6 +70,13 @@ var validAuthTypes = map[string]bool{
 	"API_KEY":                   true,
 	"MTLS":                      true,
 	"HMAC":                      true,
+	// A username and password exchanged for a short-lived bearer token. Recorded
+	// as its own mechanism rather than folded into one of the above: it is not
+	// OAuth 2.0 (no token endpoint, no grant_type, no scope), and it is not an
+	// API key either, because an API key does not expire on a timer — which is
+	// the entire reason a refresher has to exist. INT-SEC-002 wants a
+	// provider-forced constraint recorded, not disguised.
+	"JWT_PASSWORD_GRANT": true,
 }
 
 // ConnectorEvent carries the domain event emitted on every state transition.

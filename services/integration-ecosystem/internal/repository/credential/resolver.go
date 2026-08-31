@@ -276,6 +276,9 @@ func credToMap(c *domcred.Credential) map[string]string {
 	set("scope", c.Scope)
 	set("client_cert", c.ClientCert)
 	set("client_key", c.ClientKey)
+	set("username", c.Username)
+	set("password", c.Password)
+	set("login_url", c.LoginURL)
 	return out
 }
 
@@ -342,5 +345,8 @@ func credFromMap(m map[string]string) *domcred.Credential {
 		Scope:        pick("scope"),
 		ClientCert:   pick("client_cert"),
 		ClientKey:    pick("client_key"),
+		Username:     pick("username", "user"),
+		Password:     pick("password", "pass"),
+		LoginURL:     pick("login_url"),
 	}
 }

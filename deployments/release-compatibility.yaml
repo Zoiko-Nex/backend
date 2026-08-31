@@ -232,5 +232,10 @@ services:
     # and adds certified_at/certified_by and scope_type. The connector repository
     # selects and writes all three, and activation now writes CERTIFIED — which
     # the old constraint would reject outright.
-    requires_schema: 18
-    ships_schema: 18
+    #
+    # 000019 adds MVNE_PLATFORM and JWT_PASSWORD_GRANT, and widens the active
+    # credential index to include tenant. The domain accepts all three values, so
+    # a connector registered against the new code would be rejected by the old
+    # constraints.
+    requires_schema: 19
+    ships_schema: 19

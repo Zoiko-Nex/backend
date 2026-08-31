@@ -35,6 +35,7 @@ var (
 //	OAUTH2_CLIENT_CREDENTIALS — ClientID, ClientSecret, TokenURL, Scope
 //	HMAC                      — Value (the shared signing secret)
 //	MTLS                      — ClientCert, ClientKey
+//	JWT_PASSWORD_GRANT        — Username, Password, LoginURL
 type Credential struct {
 	// Value is the API key or HMAC shared secret.
 	Value string
@@ -50,6 +51,12 @@ type Credential struct {
 
 	ClientCert string
 	ClientKey  string
+
+	// JWT_PASSWORD_GRANT. The Password is the stored secret; the bearer token is
+	// derived from it at runtime and never persisted.
+	Username string
+	Password string
+	LoginURL string
 }
 
 // Resolver fetches credential material for a vault path.
@@ -85,6 +92,7 @@ type Writer interface {
 //	OAUTH2_CLIENT_CREDENTIALS — ClientID, ClientSecret, TokenURL, Scope
 //	HMAC                      — Value (shared signing secret)
 //	MTLS                      — ClientCert, ClientKey
+//	JWT_PASSWORD_GRANT        — Username, Password, LoginURL
 type Material struct {
 	Value        string
 	HeaderName   string
@@ -95,6 +103,13 @@ type Material struct {
 	Scope        string
 	ClientCert   string
 	ClientKey    string
+	// Username, Password and LoginURL back JWT_PASSWORD_GRANT. They are separate
+	// fields rather than reusing ClientID/ClientSecret/TokenURL, because a
+	// username is not a client id: the registry should describe the mechanism the
+	// adapter actually speaks.
+	Username string
+	Password string
+	LoginURL string
 }
 
 // PrimarySecret returns the field that identifies this credential, for
@@ -105,6 +120,13 @@ func (m Material) PrimarySecret() string {
 	}
 	if m.ClientSecret != "" {
 		return m.ClientSecret
+	}
+	// Before ClientKey: a JWT_PASSWORD_GRANT credential has no Value and no
+	// ClientSecret, so without this the fingerprint and the display hint would
+	// both be computed over an empty string and every such credential would
+	// fingerprint identically.
+	if m.Password != "" {
+		return m.Password
 	}
 	return m.ClientKey
 }
@@ -128,6 +150,13 @@ func (m Material) Validate(credentialType string) error {
 	case "MTLS":
 		if m.ClientCert == "" || m.ClientKey == "" {
 			return errors.New("client_cert and client_key are required for MTLS")
+		}
+	case "JWT_PASSWORD_GRANT":
+		if m.Username == "" || m.Password == "" {
+			return errors.New("username and password are required for JWT_PASSWORD_GRANT")
+		}
+		if m.LoginURL == "" {
+			return errors.New("login_url is required for JWT_PASSWORD_GRANT")
 		}
 	default:
 		return fmt.Errorf("unsupported credential type %q", credentialType)
@@ -153,6 +182,9 @@ func (m Material) ToMap() map[string]string {
 	set("scope", m.Scope)
 	set("client_cert", m.ClientCert)
 	set("client_key", m.ClientKey)
+	set("username", m.Username)
+	set("password", m.Password)
+	set("login_url", m.LoginURL)
 	return out
 }
 
