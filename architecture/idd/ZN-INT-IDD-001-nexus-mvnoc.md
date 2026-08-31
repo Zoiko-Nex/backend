@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.1.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.2.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -102,6 +102,36 @@ is derived, never supplied by a caller, so one tenant cannot read another's.
 endpoint catalogue suggests one; everything keys off MSISDN/ICCID. If it does
 not, a shared credential across sub-brands is only safe for **outbound** calls,
 where ZoikoNex initiates and therefore already knows the tenant. See §7.
+
+### Token lifecycle — implemented (phase 2)
+
+`internal/adapter/nexus/token.go`. Tokens are cached per
+`(tenant, connector, environment)` and renewed 15 minutes before expiry.
+
+Tenant is in the cache key and that is the point of the design: a cache keyed on
+connector alone would hand one brand's token to the other brand's provisioning
+call — a live action against a subscriber, authenticated as the wrong partner.
+Environment is in the key for INT-LCM-010.
+
+| Decision | Reasoning |
+|---|---|
+| Refresh 15 min early | Covers clock skew, a call already in flight with a token that was valid when it left, and one failed login with time to spare. A token expiring mid-call surfaces as a 401 from a provisioning endpoint — indistinguishable from a credential fault at the worst moment. |
+| `exp` claim beats the documented 4 hours | The provider's own answer beats our assumption about it. Four hours is what MVNOC currently does, not a contract. |
+| 2-minute floor | Without it, a token shorter than the refresh margin would compute as already expired and re-login on every single call. |
+| Signature not verified | We are not making an authorization decision from this token — only deciding when to stop using it. It arrived from the issuer over TLS, and the party that verifies it is Nexus. |
+| Single-flight logins | A burst on a cold cache would otherwise perform one login each. Against an endpoint whose rate limit is still unknown (§9), that is how an integration throttles itself in its first busy minute. |
+| `Invalidate` on 401 | A token can stop being accepted before it expires — revoked account, provider-side rotation. Without this the cache serves a dead token until its own clock runs out. |
+| Login body never in an error | A login response can echo the submitted username (INT-DPR-006). |
+
+⛔ **Still open — the login response shape.** Testing observed `200 Login
+Success`; the JSON field carrying the token was never pinned. `extractToken`
+therefore accepts `token`, `access_token`, `accessToken`, `jwt`, `id_token`,
+`bearer_token` and one level of `data`/`result`/`response` nesting. That breadth
+is deliberate and temporary: guessing one name and being wrong would fail as
+`ErrNoTokenInResponse` on the first real call. It collapses to a single field once
+MVNOC confirms, and the test in that package is where it gets pinned.
+
+A `200` with no token is an error, not a success — consistent with §8.
 
 ## 4. Credential status ⛔ COMPROMISED
 
@@ -341,3 +371,4 @@ reachable only from CERTIFIED).
 | Version | Date | Change |
 |---|---|---|
 | 0.1.0 | 2026-08-31 | Initial DRAFT. Registry fit landed (migration 000019: `MVNE_PLATFORM`, `JWT_PASSWORD_GRANT`, per-tenant credentials). Adapter not built; no gate passed. |
+| 0.2.0 | 2026-08-31 | Phase 2: token lifecycle implemented and tested (33 cases). Per-tenant token cache, single-flight login, exp-claim-aware expiry, failure classification. Login response shape still unpinned. No gate passed. |
