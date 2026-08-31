@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.2.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.3.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -43,7 +43,7 @@ querying provider state, never by blind retry.
 ```
 Order Management ──┐
 Usage Ingestion  ──┼── CanonicalProvisioningContract ──► Nexus adapter ──► api.nexus.mvnoc.ai
-Customer Lifecycle ┘        (ZoikoNex semantics)          (ACL, §6)
+Customer Lifecycle ┘   providercontract/provisioning.go     (adapter/nexus)
 ```
 
 **INT-ARC-002/009/010.** `MSISDN`, `ICCID`, `SOC`, `TAC` and Nexus result codes
@@ -280,9 +280,43 @@ input to that classification. Each code must be mapped to exactly one of:
 | `AUTH_FAILURE` | **No** | Token invalid → re-login once, then fail |
 | `OUTCOME_UNKNOWN` | **No** (INT-API-016) | Query provider state before deciding |
 
-⛔ **Open:** pull the live taxonomy and produce the mapping. Certification gate G1
-cannot pass without it, because "unknown result code" would otherwise default to
-some behaviour, and defaulting is how this fails silently.
+### Classification — implemented (phase 3)
+
+`internal/adapter/nexus/resultcode.go`. Classification is on the **result code**;
+the HTTP status is consulted only for outcomes that never reached business logic
+(401/403, 404, 429, 5xx).
+
+**The verified table currently holds one code.** `105 — subscriber is not valid`
+is the only code this integration has observed with its own eyes, and the table
+holds nothing that has not been verified. An unrecognised code does **not**
+default: it is `UNMAPPED_PROVIDER_ERROR` on a read and `OUTCOME_UNKNOWN` on a
+write, both non-retryable and both loud.
+
+**The one assumption made anywhere in this integration:** a 2xx carrying no
+result code at all is treated as success. Many APIs include a code only on
+failure, and the observed 105 response is consistent with that. It was chosen
+over the alternative — inventing a set of success codes — because that would have
+been a guess wearing the costume of a specification. It is one line to change
+once the taxonomy arrives.
+
+**Reads and writes classify differently, deliberately:**
+
+| Situation | Read | Write |
+|---|---|---|
+| Unrecognised result code | `UNMAPPED_PROVIDER_ERROR` | `OUTCOME_UNKNOWN` |
+| HTTP 5xx | `PROVIDER_UNAVAILABLE`, retryable | `OUTCOME_UNKNOWN`, **not** retryable |
+| Undecodable body | `UNMAPPED_PROVIDER_ERROR` | `OUTCOME_UNKNOWN` |
+
+A 5xx on a write means the request was transmitted and may have been applied
+before the provider failed to answer. Reporting it as merely "unavailable"
+invites a retry, and a retried activation allocates a second number. INT-API-016
+requires provider state to be queried instead, and `OUTCOME_UNKNOWN` is
+non-retryable precisely so nothing does it automatically.
+
+⛔ **Still open:** pull the live taxonomy from
+`GET /result_code/all_result_code_examples` and populate the table. G1 cannot pass
+until the codes an operator will actually see are classified rather than
+unmapped.
 
 ## 9. Rate limits, timeouts, bulkheads
 
@@ -337,8 +371,8 @@ gap**, not a defect in this IDD.
 | G1 Contract | ⛔ | Result-code taxonomy (§8); `partnerTransactionId` semantics |
 | G2 Security | ⛔ | Credential rotation (§4); egress IP confirmation (§5) |
 | G3 Tenancy | ◐ | Outbound resolution ready; inbound undecided (§7) |
-| G4 Canonical | ⛔ | `CanonicalProvisioningContract` + registered SOC mapping |
-| G5 Reliability | ⛔ | Depends on G1 — retryability cannot be classified without the taxonomy |
+| G4 Canonical | ◐ | Contract and ACL implemented (phase 3). Needs the registered SOC/plan MappingDefinition rows — the `PlanMapper` interface exists and refuses an unmapped product rather than defaulting, but nothing populates it yet |
+| G5 Reliability | ◐ | Classification implemented and conservative: writes are non-retryable and uncertain writes are `OUTCOME_UNKNOWN`. Confirming `partnerTransactionId` deduplicates could relax this; it cannot make it stricter |
 | G6 Reconciliation | ⛔ | Profile definable; no engine to run it (§11) |
 | G7 Operations | ⛔ | Runbook, alerts, independent disablement |
 | G8 Resilience | ⛔ | Dependency-failure and restart behaviour |
@@ -372,3 +406,4 @@ reachable only from CERTIFIED).
 |---|---|---|
 | 0.1.0 | 2026-08-31 | Initial DRAFT. Registry fit landed (migration 000019: `MVNE_PLATFORM`, `JWT_PASSWORD_GRANT`, per-tenant credentials). Adapter not built; no gate passed. |
 | 0.2.0 | 2026-08-31 | Phase 2: token lifecycle implemented and tested (33 cases). Per-tenant token cache, single-flight login, exp-claim-aware expiry, failure classification. Login response shape still unpinned. No gate passed. |
+| 0.3.0 | 2026-08-31 | Phase 3: canonical provisioning contract, ACL and result-code classification (59 cases in the adapter package). `OUTCOME_UNKNOWN` added to the canonical error set. G4 and G5 move to partial; G1 still blocks on the taxonomy. |

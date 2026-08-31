@@ -49,6 +49,10 @@ const (
 	CapabilityTax       Capability = "TAX_PROVIDER"
 	CapabilityKYC       Capability = "KYC_VENDOR"
 	CapabilityMessaging Capability = "ANALYTICS"
+	// CapabilityProvisioning is an MVNE / MVNO-enablement platform: subscriber
+	// lifecycle, SIM and eSIM activation, number portability, plan and feature
+	// provisioning. Matches connector_type MVNE_PLATFORM (migration 000019).
+	CapabilityProvisioning Capability = "MVNE_PLATFORM"
 )
 
 // ─── Money (CLAUDE.md §16, ED-2026-08 §4.5) ──────────────────────────────────
@@ -131,6 +135,19 @@ const (
 	// defect in the adapter, deliberately visible rather than silently coerced
 	// into a retryable class.
 	ErrCodeUnmapped ErrorCode = "UNMAPPED_PROVIDER_ERROR"
+	// ErrCodeNotFound — the resource the request referred to does not exist at
+	// the provider. Distinct from a decline: nothing was refused on the merits,
+	// there was simply nothing there.
+	ErrCodeNotFound ErrorCode = "RESOURCE_NOT_FOUND"
+	// ErrCodeOutcomeUnknown — the request was transmitted and we do not know
+	// whether it took effect (INT-API-016).
+	//
+	// This is not a synonym for "failed", and treating it as one is how a
+	// provisioning integration double-activates a SIM or double-submits a port.
+	// The only correct response is to query provider state or reconcile before
+	// deciding to retry or compensate. It is therefore NOT retryable: retrying is
+	// precisely the thing that must not happen automatically.
+	ErrCodeOutcomeUnknown ErrorCode = "OUTCOME_UNKNOWN"
 )
 
 // Error is a canonical failure. ProviderCode and ProviderMessage are diagnostic
@@ -157,10 +174,12 @@ func (c ErrorCode) Retryable() bool {
 	case ErrCodeRateLimited, ErrCodeProviderUnavailable:
 		return true
 	default:
-		// Declines, auth failures, invalid requests, duplicates and unmapped
-		// errors are all pointless or unsafe to retry. Unmapped defaults to
-		// non-retryable: retrying something we could not classify risks repeating
-		// a side effect.
+		// Declines, auth failures, invalid requests, duplicates, missing
+		// resources, unmapped errors and unknown outcomes are all pointless or
+		// unsafe to retry. Two default to non-retryable on purpose rather than by
+		// omission: unmapped, because retrying something we could not classify
+		// risks repeating a side effect, and outcome-unknown, because a retry is
+		// exactly what INT-API-016 forbids until provider state has been queried.
 		return false
 	}
 }
@@ -320,6 +339,9 @@ func CapabilityOf(op Operation) (Capability, error) {
 	case OpTaxCalculate:
 		return CapabilityTax, nil
 	default:
+		if IsProvisioning(op) {
+			return CapabilityProvisioning, nil
+		}
 		return "", NewError(ErrCodeUnsupported,
 			fmt.Sprintf("operation %q is not part of canonical contract v%s", op, ContractVersion), "", "")
 	}
