@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.3.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.4.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -164,9 +164,56 @@ error if wrong.
 
 ## 6. Endpoint surface
 
-13 categories, ~46 operations. Every one becomes a row in
-`integration.connector_operations`, individually certified — an uncertified
-operation is refused at invocation (see `TestUncertifiedOperationIsRefused`).
+13 categories. The source document estimates "~46 operations"; enumerating it
+gives **50**, of which `POST /auth/login` is excluded — it is how the connection
+authenticates rather than a business operation, and it is handled by
+`TokenProvider`, which resolves the credential itself. That leaves **49
+registrable operations**, all catalogued in
+`internal/adapter/nexus/catalog.go` (phase 4).
+
+Every one becomes a row in `integration.connector_operations`, individually
+certified — an uncertified operation is refused at invocation (see
+`TestUncertifiedOperationIsRefused`). The matrix is an allowlist, not
+documentation: an operation absent from the catalogue cannot be called at all.
+
+`POST /v1/connectors/{id}/operations/seed` registers the whole catalogue in one
+governed action, everything `UNCERTIFIED`. There is no parameter to change that:
+certification means a gate was exercised, and a bulk registration exercises
+nothing.
+
+### Retryability — one rule, derived not chosen
+
+`is_retryable` is **true only for reads**. Everything else is false, including
+operations that look harmless:
+
+| Effect class | Count | Retryable | Why not |
+|---|---|---|---|
+| `READ` | 17 | **yes** | no side effect |
+| `CONFIG` | 6 | no | changes subscriber configuration |
+| `MUTATE_REVERSIBLE` | 3 | no | changes service state |
+| `NOTIFY` | 1 | no | a duplicate SMS is visible to the customer |
+| `COMMERCIAL` | 6 | no | a duplicate charges twice |
+| `MUTATE_IRREVERSIBLE` | 12 | no | no second call undoes it |
+| `BATCH_SUBMIT` | 4 | no | blast radius is the batch, not one subscriber |
+
+INT-API-015 permits an automatic retry of a state-changing call only where
+idempotency is proven, and §6's `partnerTransactionId` question is still open. So
+nothing that mutates may be retryable yet. **Confirming Nexus deduplicates can
+relax this; it cannot make it stricter.**
+
+The effect class is recorded in the catalogue alongside the resulting
+`is_retryable`, so a later reader can tell whether a `false` was reasoned about
+or merely copied.
+
+### One path is registered as documented, not as it probably should be
+
+`GET /subscriber/subscriber/sim/batch/id/{id}` — "subscriber" doubled, where every
+sibling batch-status path has it once. It is registered **exactly as the source
+document gives it** and flagged `PathUnverified`.
+
+Silently correcting it would fail as a 404 that looks like a missing batch;
+silently keeping it without a flag would leave the next reader to rediscover the
+oddity. ⛔ Confirm against the live spec.
 
 ### Certification ordering
 
@@ -368,7 +415,7 @@ gap**, not a defect in this IDD.
 
 | Gate | Status | Blocker |
 |---|---|---|
-| G1 Contract | ⛔ | Result-code taxonomy (§8); `partnerTransactionId` semantics |
+| G1 Contract | ◐ | All 49 operations catalogued with retryability derived from effect class (phase 4). Still blocked on the result-code taxonomy (§8) and `partnerTransactionId` semantics |
 | G2 Security | ⛔ | Credential rotation (§4); egress IP confirmation (§5) |
 | G3 Tenancy | ◐ | Outbound resolution ready; inbound undecided (§7) |
 | G4 Canonical | ◐ | Contract and ACL implemented (phase 3). Needs the registered SOC/plan MappingDefinition rows — the `PlanMapper` interface exists and refuses an unmapped product rather than defaulting, but nothing populates it yet |
@@ -399,6 +446,8 @@ reachable only from CERTIFIED).
 **Blocking (internal):**
 10. Result-code taxonomy → classification map. ⛔
 11. Named compliance owner for US portability. ⛔
+12. Confirm `GET /subscriber/subscriber/sim/batch/id/{id}` — the doubled path
+    segment (§6). ⛔
 
 ## 14. Revision history
 
@@ -407,3 +456,4 @@ reachable only from CERTIFIED).
 | 0.1.0 | 2026-08-31 | Initial DRAFT. Registry fit landed (migration 000019: `MVNE_PLATFORM`, `JWT_PASSWORD_GRANT`, per-tenant credentials). Adapter not built; no gate passed. |
 | 0.2.0 | 2026-08-31 | Phase 2: token lifecycle implemented and tested (33 cases). Per-tenant token cache, single-flight login, exp-claim-aware expiry, failure classification. Login response shape still unpinned. No gate passed. |
 | 0.3.0 | 2026-08-31 | Phase 3: canonical provisioning contract, ACL and result-code classification (59 cases in the adapter package). `OUTCOME_UNKNOWN` added to the canonical error set. G4 and G5 move to partial; G1 still blocks on the taxonomy. |
+| 0.4.0 | 2026-08-31 | Phase 4: all 49 operations catalogued and bulk-registrable, retryability derived from effect class, reads ordered first for certification. Corrects the operation count from the estimated ~46. One path flagged unverified. G1 moves to partial. |

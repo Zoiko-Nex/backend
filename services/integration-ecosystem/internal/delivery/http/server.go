@@ -91,6 +91,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// into something the platform will call with real credentials, and certifying
 	// one is the §11 production gate — both are privileged.
 	mux.Handle("POST /v1/connectors/{id}/operations", scoped("integration:connector:write", handler.RegisterOperation))
+	// Bulk registration of the adapter's whole catalogue. Same scope as
+	// registering one: it is the same authority, exercised once instead of
+	// forty-nine times. Everything lands UNCERTIFIED.
+	mux.Handle("POST /v1/connectors/{id}/operations/seed", scoped("integration:connector:write", handler.SeedCapabilityMatrix))
 	mux.HandleFunc("GET /v1/connectors/{id}/operations", handler.ListOperations)
 	mux.Handle("POST /v1/operations/{id}/certify", scoped("integration:connector:certify", handler.CertifyOperation))
 	mux.Handle("DELETE /v1/operations/{id}", scoped("integration:connector:write", handler.DeleteOperation))

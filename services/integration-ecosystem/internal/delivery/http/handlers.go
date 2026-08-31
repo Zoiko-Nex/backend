@@ -67,6 +67,8 @@ type HTTPHandler struct {
 	// orchestration of its own, so the handler uses the repository directly —
 	// the same reasoning as attemptRepo and extRepo above.
 	externalIDRepo externalid.Repository
+	// capabilitySeeder bulk-registers an adapter's catalogue against a connector.
+	capabilitySeeder *capabilityUC.Seeder
 }
 
 func NewHTTPHandler(
@@ -86,6 +88,7 @@ func NewHTTPHandler(
 	environment string,
 	egressGuard *egress.Guard,
 	externalIDRepo externalid.Repository,
+	capabilitySeeder *capabilityUC.Seeder,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -105,6 +108,7 @@ func NewHTTPHandler(
 		environment:           environment,
 		egressGuard:           egressGuard,
 		externalIDRepo:        externalIDRepo,
+		capabilitySeeder:      capabilitySeeder,
 	}
 }
 
