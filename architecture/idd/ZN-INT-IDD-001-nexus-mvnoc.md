@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.6.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.7.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -416,11 +416,11 @@ gap**, not a defect in this IDD.
 | Gate | Status | Blocker |
 |---|---|---|
 | G1 Contract | ◐ | All 49 operations catalogued with retryability derived from effect class (phase 4). Still blocked on the result-code taxonomy (§8) and `partnerTransactionId` semantics |
-| G2 Security | ⛔ | Credential rotation (§4); egress IP confirmation (§5) |
+| G2 Security | ◐ | Credentials reported rotated 31 Aug (unverified from here — the readiness report reads recorded credential state rather than asserting either way). Egress IP still unconfirmed (§5) |
 | G3 Tenancy | ◐ | Outbound resolution ready; inbound undecided (§7) |
 | G4 Canonical | ◐ | Contract, ACL and mapping registry all implemented. Needs the actual T-Mobile plan codes and SOCs entered and attested by a second identity — the registry refuses to resolve through an unregistered mapping, so an activation still cannot resolve a plan until they are |
 | G5 Reliability | ◐ | Classification implemented and conservative: writes are non-retryable and uncertain writes are `OUTCOME_UNKNOWN`. Confirming `partnerTransactionId` deduplicates could relax this; it cannot make it stricter |
-| G6 Reconciliation | ⛔ | Profile definable; no engine to run it (§11) |
+| G6 Reconciliation | ◐ | Engine implemented: platform and provider legs, exceptions with materiality and aging, unresolved OUTCOME_UNKNOWN detected from the platform leg alone. The ledger leg belongs to finance-fabric-ledger, so a run compares two of three and is recorded INCOMPLETE_COVERAGE rather than MATCHED |
 | G7 Operations | ◐ | Runbook §8 written; independent disablement available (kill switch, per-operation revocation); readiness computed from code. Alert thresholds still impossible — the provider's rate limits are undocumented, so there is no number to alert against |
 | G8 Resilience | ⛔ | Dependency-failure and restart behaviour |
 
@@ -493,3 +493,4 @@ and is the largest single unblock available.
 | 0.4.0 | 2026-08-31 | Phase 4: all 49 operations catalogued and bulk-registrable, retryability derived from effect class, reads ordered first for certification. Corrects the operation count from the estimated ~46. One path flagged unverified. G1 moves to partial. |
 | 0.5.0 | 2026-08-31 | Phase 5/7: contract-test harness and corpus manifest (corpus deliberately empty and skipping, not passing); certification readiness computed from code and served; runbook §8. G7 moves to partial. Certification itself remains blocked on the four ops items in §13. |
 | 0.6.0 | 2026-08-31 | Mapping registry implemented (migration 000020): versioned MappingDefinitions with entries, second-identity registration, bidirectional uniqueness, deactivation rather than deletion. Closes the code half of G4; what remains there is data — the plan codes themselves. |
+| 0.7.0 | 2026-08-31 | Reconciliation engine implemented (migration 000021): two legs, coverage recorded so a partial comparison cannot be reported as a match, exceptions with materiality and aging. G6 moves to partial. Readiness stops asserting credential state and reads it instead, after the rotation made the hardcoded claim wrong. |

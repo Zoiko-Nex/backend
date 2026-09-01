@@ -241,5 +241,10 @@ services:
     # 000020 adds integration_mapping_entries and the registration-attribution
     # columns. Every route on /v1/mappings reads or writes them, and the adapter's
     # plan resolution goes through them.
-    requires_schema: 20
-    ships_schema: 20
+    #
+    # 000021 adds reconciliation_exceptions, the legs_expected/legs_compared
+    # coverage columns and the INCOMPLETE_COVERAGE status. The engine writes all
+    # three on its first run, and the ck_matched_requires_full_coverage
+    # constraint is what stops a partial comparison being recorded as a match.
+    requires_schema: 21
+    ships_schema: 21

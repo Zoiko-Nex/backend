@@ -71,14 +71,28 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.6.0"
+const iddVersion = "0.7.0"
 
 // Assess computes readiness.
 //
 // fixtureDir is where captured provider responses live. It is a parameter rather
 // than a constant so the operations console can be pointed at the deployed copy
 // and a test can point it somewhere empty.
-func Assess(fixtureDir string) Readiness {
+// CredentialState is what the caller knows about the connector's credentials.
+//
+// Passed in rather than asserted, because this package cannot see them and a
+// report that states an unverifiable fact is worse than one admitting it does
+// not know.
+type CredentialState string
+
+const (
+	CredentialsUnknown     CredentialState = "UNKNOWN"
+	CredentialsAbsent      CredentialState = "ABSENT"
+	CredentialsActive      CredentialState = "ACTIVE"
+	CredentialsCompromised CredentialState = "COMPROMISED"
+)
+
+func Assess(fixtureDir string, credentials CredentialState) Readiness {
 	coverage := Summarise()
 	fixtures := countFixtures(fixtureDir)
 	verifiedCodes := len(KnownResultCodes())
@@ -121,13 +135,31 @@ func Assess(fixtureDir string) Readiness {
 		"token cached per (tenant, connector, environment); no cross-tenant reuse",
 		"login failures classified; 4xx never retried",
 		"credential material never in an error or a log",
-	}, Blockers: []string{
-		"both partner credentials were shared in plaintext and are compromised — " +
-			"INT-LCM-005 requires revocation within 1 hour, and nothing should be " +
-			"submitted to Vault until they are rotated",
-		"egress from the deployed pods is unconfirmed as 136.114.16.250; anything " +
-			"else is refused at T-Mobile's edge regardless of a valid token",
 	}}
+	// Credential state is not asserted here.
+	//
+	// An earlier version hardcoded "both credentials are compromised", which was
+	// true when written and became wrong the moment they were rotated — and this
+	// report had no way to tell. A readiness report that states unverifiable facts
+	// is the hand-maintained status list it exists to replace.
+	//
+	// It comes from recorded credential state instead. Absent that, the gate says
+	// the state is unknown rather than guessing in either direction.
+	switch credentials {
+	case CredentialsCompromised:
+		g2.Blockers = append(g2.Blockers,
+			"a credential is recorded COMPROMISED — INT-LCM-005 requires revocation "+
+				"within 1 hour and nothing should be submitted to Vault until it is rotated")
+	case CredentialsAbsent:
+		g2.Blockers = append(g2.Blockers,
+			"no active credential is recorded for this connector, so nothing can authenticate")
+	case CredentialsUnknown:
+		g2.Blockers = append(g2.Blockers,
+			"credential state was not supplied to this report, so G2 cannot be assessed")
+	}
+	g2.Blockers = append(g2.Blockers,
+		"egress from the deployed pods is unconfirmed as 136.114.16.250; anything "+
+			"else is refused at T-Mobile's edge regardless of a valid token")
 	g2.Status = statusFrom(g2.Done, g2.Blockers)
 	r.Gates = append(r.Gates, g2)
 
@@ -177,10 +209,14 @@ func Assess(fixtureDir string) Readiness {
 	// G6 — Reconciliation.
 	g6 := Gate{ID: "G6", Name: "Reconciliation", Done: []string{
 		"reconciliation checks defined in ZN-INT-IDD-001 §11",
+		"engine implemented: reads the platform and provider legs, records which " +
+			"legs it compared, and persists exceptions with materiality and aging",
+		"unresolved OUTCOME_UNKNOWN invocations are detected from the platform leg " +
+			"alone, so a poll-only integration still surfaces them",
 	}, Blockers: []string{
-		"no reconciliation engine exists in this service: a registered profile " +
-			"records ENGINE_UNAVAILABLE and raises a P1 rather than reporting a match " +
-			"nobody computed",
+		"the ledger leg is unavailable — it belongs to finance-fabric-ledger and " +
+			"needs that domain to expose a read, so a run compares two of three legs " +
+			"and is recorded INCOMPLETE_COVERAGE rather than MATCHED (INT-REC-001)",
 	}}
 	g6.Status = statusFrom(g6.Done, g6.Blockers)
 	r.Gates = append(r.Gates, g6)

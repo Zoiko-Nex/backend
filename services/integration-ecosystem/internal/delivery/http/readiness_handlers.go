@@ -55,7 +55,26 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 			"no readiness assessment is implemented for provider "+connector.ProviderName)
 		return
 	}
-	readiness := nexus.Assess(fixtureDir("nexus"))
+	// Credential state is read and passed in rather than assumed by the report.
+	// The report cannot see Vault or the credential table, and a gate that
+	// asserted a rotation had or had not happened would be stating something it
+	// has no way to know.
+	credentialState := nexus.CredentialsUnknown
+	if credentials, err := h.onboardingUsecase.ListCredentials(r.Context(), connectorID); err == nil {
+		credentialState = nexus.CredentialsAbsent
+		for _, credential := range credentials {
+			switch credential.Status {
+			case "COMPROMISED":
+				credentialState = nexus.CredentialsCompromised
+			case "ACTIVE":
+				if credentialState != nexus.CredentialsCompromised {
+					credentialState = nexus.CredentialsActive
+				}
+			}
+		}
+	}
+
+	readiness := nexus.Assess(fixtureDir("nexus"), credentialState)
 
 	// The registered operations are the other half: a gate report that ignored
 	// how many operations are actually certified would describe the adapter

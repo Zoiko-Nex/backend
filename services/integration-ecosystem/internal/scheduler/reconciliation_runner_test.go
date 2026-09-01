@@ -311,3 +311,116 @@ func (i *fakeIncidents) raised() []incident {
 	defer i.mu.Unlock()
 	return append([]incident(nil), i.incidents...)
 }
+
+// TestIncompleteCoverageIsNotAMatch is the runner's half of the rule the engine
+// reports.
+//
+// The engine says which legs it compared; the runner decides what may be
+// claimed. A comparison that found nothing wrong in two of three legs has not
+// answered a three-way profile's question, and recording it MATCHED is how a
+// missing ledger becomes a clean bill of health.
+func TestIncompleteCoverageIsNotAMatch(t *testing.T) {
+	store := &fakeRunStore{}
+	incidents := &fakeIncidents{}
+	deps := quietDeps()
+	deps.Store, deps.Incidents = store, incidents
+	deps.Engine = engineFunc(func(context.Context, ProfileDef, time.Time, time.Time) (Result, error) {
+		return Result{
+			TotalRecords: 10, MatchedRecords: 10,
+			LegsExpected: []string{"LEDGER", "PLATFORM", "PROVIDER"},
+			LegsCompared: []string{"PLATFORM", "PROVIDER"},
+		}, nil
+	})
+
+	r := NewReconciliationRunner(time.Minute, deps)
+	r.RegisterProfile(ProfileDef{ProfileID: "prof-partial", TenantID: "t1", IntervalHours: 24})
+	r.executeProfile(context.Background(), r.profiles[0], time.Now())
+
+	run := store.recorded()[0]
+	if run.Status == StatusMatched {
+		t.Fatal("a two-of-three comparison was recorded MATCHED")
+	}
+	if run.Status != StatusIncompleteCoverage {
+		t.Fatalf("want %s, got %s", StatusIncompleteCoverage, run.Status)
+	}
+	if run.ErrorMessage == "" {
+		t.Error("incomplete coverage was recorded without saying what was missing")
+	}
+	// It must still escalate. An unanswered question nobody is told about becomes
+	// an assumed answer.
+	if len(incidents.raised()) != 1 {
+		t.Fatalf("incomplete coverage raised %d incidents", len(incidents.raised()))
+	}
+	if incidents.raised()[0].severity != "P2" {
+		t.Errorf("want P2, got %s", incidents.raised()[0].severity)
+	}
+}
+
+// TestFullCoverageWithNoBreaksIsAMatch — the other side, or INCOMPLETE_COVERAGE
+// would be the only outcome a clean run could ever get.
+func TestFullCoverageWithNoBreaksIsAMatch(t *testing.T) {
+	store := &fakeRunStore{}
+	incidents := &fakeIncidents{}
+	deps := quietDeps()
+	deps.Store, deps.Incidents = store, incidents
+	deps.Engine = engineFunc(func(context.Context, ProfileDef, time.Time, time.Time) (Result, error) {
+		return Result{
+			TotalRecords: 10, MatchedRecords: 10,
+			LegsExpected: []string{"LEDGER", "PLATFORM", "PROVIDER"},
+			LegsCompared: []string{"LEDGER", "PLATFORM", "PROVIDER"},
+		}, nil
+	})
+
+	r := NewReconciliationRunner(time.Minute, deps)
+	r.RegisterProfile(ProfileDef{ProfileID: "prof-full", TenantID: "t1", IntervalHours: 24})
+	r.executeProfile(context.Background(), r.profiles[0], time.Now())
+
+	if got := store.recorded()[0].Status; got != StatusMatched {
+		t.Fatalf("want MATCHED, got %s", got)
+	}
+	if n := len(incidents.raised()); n != 0 {
+		t.Errorf("a fully covered clean run raised %d incidents", n)
+	}
+}
+
+// TestBreaksOutrankCoverage. A break found in two legs does not become less true
+// for the third not having been read.
+func TestBreaksOutrankCoverage(t *testing.T) {
+	store := &fakeRunStore{}
+	deps := quietDeps()
+	deps.Store, deps.Incidents = store, &fakeIncidents{}
+	deps.Engine = engineFunc(func(context.Context, ProfileDef, time.Time, time.Time) (Result, error) {
+		return Result{
+			TotalRecords: 10, MatchedRecords: 8, DiscrepancyRecords: 2,
+			LegsExpected: []string{"LEDGER", "PLATFORM", "PROVIDER"},
+			LegsCompared: []string{"PLATFORM", "PROVIDER"},
+		}, nil
+	})
+
+	r := NewReconciliationRunner(time.Minute, deps)
+	r.RegisterProfile(ProfileDef{ProfileID: "prof-breaks", TenantID: "t1", IntervalHours: 24})
+	r.executeProfile(context.Background(), r.profiles[0], time.Now())
+
+	if got := store.recorded()[0].Status; got != StatusDiscrepancy {
+		t.Fatalf("want DISCREPANCY_FOUND, got %s", got)
+	}
+}
+
+// TestAnEngineThatReportsNoCoverageIsNotDowngraded. An engine written before
+// coverage existed should not have its clean results silently reclassified.
+func TestAnEngineThatReportsNoCoverageIsNotDowngraded(t *testing.T) {
+	store := &fakeRunStore{}
+	deps := quietDeps()
+	deps.Store, deps.Incidents = store, &fakeIncidents{}
+	deps.Engine = engineFunc(func(context.Context, ProfileDef, time.Time, time.Time) (Result, error) {
+		return Result{TotalRecords: 5, MatchedRecords: 5}, nil
+	})
+
+	r := NewReconciliationRunner(time.Minute, deps)
+	r.RegisterProfile(ProfileDef{ProfileID: "prof-legacy", TenantID: "t1", IntervalHours: 24})
+	r.executeProfile(context.Background(), r.profiles[0], time.Now())
+
+	if got := store.recorded()[0].Status; got != StatusMatched {
+		t.Fatalf("want MATCHED, got %s", got)
+	}
+}

@@ -32,6 +32,7 @@ import (
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
 	providergatewayUC "zoikonex/integration-ecosystem/internal/usecase/providergateway"
+	reconciliationUC "zoikonex/integration-ecosystem/internal/usecase/reconciliation"
 	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
 
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
@@ -258,7 +259,23 @@ func main() {
 		logger.Warn("inbound webhook gateway DISABLED: WEBHOOK_SECRET_ENC_KEY is not set — " +
 			"POST /v1/webhooks/inbound/{connection_id} will answer 503")
 	}
+	// The §28 engine. It reads the two legs this service owns — what ZoikoNex
+	// believes it did, and the provider's own account of events — and records
+	// which legs it compared.
+	//
+	// The authoritative ledger is the third leg and belongs to
+	// finance-fabric-ledger, so a run here compares two of three. That is why
+	// coverage is reported rather than assumed: a two-way comparison is recorded
+	// as INCOMPLETE_COVERAGE, never MATCHED. Adding a ledger reader later is one
+	// more source in this list and nothing else changes.
+	reconciliationEngine := reconciliationUC.New(
+		pgstore.NewExceptionRepository(pool), logger,
+		pgstore.NewPlatformLegSource(pool),
+		pgstore.NewProviderLegSource(pool),
+	)
+
 	recRunner := scheduler.NewReconciliationRunner(15*time.Minute, scheduler.Deps{
+		Engine:    reconciliationEngine,
 		Store:     extRepo,
 		Incidents: extRepo,
 		Source:    extRepo,

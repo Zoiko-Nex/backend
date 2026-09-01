@@ -38,6 +38,13 @@ const (
 	// StatusEngineUnavailable means the profile was due and nothing was
 	// configured to reconcile it. It is not a match and is never reported as one.
 	StatusEngineUnavailable ReconciliationStatus = "ENGINE_UNAVAILABLE"
+	// StatusIncompleteCoverage means the comparison ran, found nothing wrong in
+	// what it could see, and could not see everything the profile requires.
+	//
+	// Distinct from MATCHED, which asserts the profile's own question was
+	// answered. A two-way comparison recorded as a three-way match is how a
+	// missing ledger becomes a clean bill of health.
+	StatusIncompleteCoverage ReconciliationStatus = "INCOMPLETE_COVERAGE"
 )
 
 // Result is what a reconciliation engine returns for one period.
@@ -50,6 +57,38 @@ type Result struct {
 	DiscrepancyRecords int
 	VarianceMinorUnits int64
 	CurrencyCode       string
+
+	// LegsExpected and LegsCompared are what stop a partial comparison being
+	// recorded as a complete one (INT-REC-001).
+	//
+	// This service can read platform state and the provider's own account; the
+	// authoritative ledger belongs to finance-fabric-ledger. A run that compared
+	// two of three legs found what it found — that number is true — but it did
+	// not answer the question a three-way profile asked, and MATCHED asserts it
+	// did. So the engine reports coverage and the runner refuses the claim.
+	//
+	// Empty LegsExpected means an engine that does not report coverage, and is
+	// treated as full coverage: an engine written before this existed should not
+	// have its results silently downgraded.
+	LegsExpected []string
+	LegsCompared []string
+}
+
+// FullyCovered reports whether every expected leg was compared.
+func (r Result) FullyCovered() bool {
+	if len(r.LegsExpected) == 0 {
+		return true
+	}
+	compared := make(map[string]bool, len(r.LegsCompared))
+	for _, leg := range r.LegsCompared {
+		compared[leg] = true
+	}
+	for _, leg := range r.LegsExpected {
+		if !compared[leg] {
+			return false
+		}
+	}
+	return true
 }
 
 // Engine performs the actual comparison. INT-REC-001: where a ledger effect
@@ -94,6 +133,8 @@ type RunRecord struct {
 	DiscrepancyRecords int                  `json:"discrepancy_records"`
 	VarianceMinorUnits int64                `json:"variance_minor_units"`
 	CurrencyCode       string               `json:"currency_code,omitempty"`
+	LegsExpected       []string             `json:"legs_expected,omitempty"`
+	LegsCompared       []string             `json:"legs_compared,omitempty"`
 	ErrorMessage       string               `json:"error_message,omitempty"`
 	ExecutedAt         time.Time            `json:"executed_at"`
 	CompletedAt        *time.Time           `json:"completed_at,omitempty"`
@@ -320,9 +361,22 @@ func (r *ReconciliationRunner) executeProfile(ctx context.Context, p ProfileDef,
 		if result.CurrencyCode != "" {
 			run.CurrencyCode = result.CurrencyCode
 		}
-		if result.DiscrepancyRecords > 0 || abs64(result.VarianceMinorUnits) > p.ToleranceMinorUnits {
+		run.LegsExpected = result.LegsExpected
+		run.LegsCompared = result.LegsCompared
+
+		switch {
+		case result.DiscrepancyRecords > 0 || abs64(result.VarianceMinorUnits) > p.ToleranceMinorUnits:
+			// Breaks found. Reported as a discrepancy whatever the coverage was:
+			// a break is a break, and finding one in two legs does not become
+			// less true for not having read the third.
 			run.Status = StatusDiscrepancy
-		} else {
+		case !result.FullyCovered():
+			run.Status = StatusIncompleteCoverage
+			run.ErrorMessage = fmt.Sprintf(
+				"compared %v of expected %v; nothing wrong was found in what was read, "+
+					"but the profile's question is unanswered (INT-REC-001)",
+				result.LegsCompared, result.LegsExpected)
+		default:
 			run.Status = StatusMatched
 		}
 	}
@@ -368,6 +422,11 @@ func (r *ReconciliationRunner) escalate(ctx context.Context, run RunRecord, p Pr
 		severity, title = "P2", "Reconciliation discrepancy: "+p.PartnerName
 	case StatusFailed:
 		severity, title = "P2", "Reconciliation run failed: "+p.PartnerName
+	case StatusIncompleteCoverage:
+		// P2 rather than P1: something is measuring this, just not all of it.
+		// Still an incident — an unanswered question that nobody is told about
+		// becomes an assumed answer.
+		severity, title = "P2", "Reconciliation coverage incomplete: "+p.PartnerName
 	case StatusEngineUnavailable:
 		// P1: a financially significant interface with no reconciliation at all is
 		// a worse position than one with a known break, because nothing is

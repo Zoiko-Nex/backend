@@ -67,12 +67,16 @@ func (r *ExtRepository) RecordReconciliationRun(ctx context.Context, rec schedul
 		    (profile_id, tenant_id, period_start, period_end, status,
 		     total_records, matched_records, discrepancy_records,
 		     total_variance_minor_units, currency, error_message,
-		     executed_at, completed_at)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		     executed_at, completed_at, legs_expected, legs_compared)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 		rec.ProfileID, rec.TenantID, rec.PeriodStart, rec.PeriodEnd, string(rec.Status),
 		rec.TotalRecords, rec.MatchedRecords, rec.DiscrepancyRecords,
 		rec.VarianceMinorUnits, currency, nullIfEmpty(rec.ErrorMessage),
-		rec.ExecutedAt, rec.CompletedAt)
+		rec.ExecutedAt, rec.CompletedAt,
+		// Coverage is persisted so a MATCHED row can be checked against what it
+		// actually compared. The ck_matched_requires_full_coverage constraint
+		// refuses a MATCHED that did not compare everything it expected.
+		emptyIfNil(rec.LegsExpected), emptyIfNil(rec.LegsCompared))
 	if err != nil {
 		return fmt.Errorf("record reconciliation run: %w", err)
 	}
@@ -109,3 +113,12 @@ var (
 	_ scheduler.RunStore       = (*ExtRepository)(nil)
 	_ scheduler.IncidentRaiser = (*ExtRepository)(nil)
 )
+
+// emptyIfNil renders a nil slice as an empty array rather than NULL, because the
+// legs columns are NOT NULL DEFAULT '{}' and a nil would be rejected.
+func emptyIfNil(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
