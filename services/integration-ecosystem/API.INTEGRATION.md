@@ -408,6 +408,35 @@ call sites construct one directly, and the DLQ carries failed events belonging t
 other domains that this service has no business renaming.
 
 
+### Provider certification readiness — §31
+
+| Method & Path | Scope | Success |
+|---|---|---|
+| `GET /v1/connectors/{id}/certification-readiness` | tenant | `200 {readiness, operations_registered, operations_certified}` |
+| `POST /v1/connectors/{id}/operations/seed` | `integration:connector:write` | `200 {result}` · `207 PARTIAL` |
+
+Reports gate G1–G8 status for a connector, **computed from the state of the code**
+rather than maintained by hand. Hand-maintained readiness lists drift, and they
+drift optimistically — a gate stays marked passed because it passed once, on a
+different version, against a different provider response.
+
+No gate can be reported as `PASSED`. The vocabulary is:
+
+| Status | Meaning |
+|---|---|
+| `BLOCKED` | a prerequisite is missing and no code-side work exists yet |
+| `PARTIAL` | the code-side work is done; something outside the code is needed — a credential, test data, an answer from the provider |
+| `READY_TO_ASSESS` | everything this process can verify is verified. Still not passed: passing requires evidence recorded against the connection |
+
+`activatable` is the only summary worth acting on, and `why_not` gives the
+earliest open gate's first blocker rather than a percentage that reads like
+progress.
+
+The seed route bulk-registers the adapter's whole catalogue, everything
+`UNCERTIFIED`. There is no parameter to change that: certification means a gate
+was exercised against the provider, and a bulk registration exercises nothing.
+
+
 ### Connector lifecycle — §11
 
 ```

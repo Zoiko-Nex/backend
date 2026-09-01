@@ -1,0 +1,88 @@
+package http
+
+import (
+	"log/slog"
+	"net/http"
+	"os"
+
+	"zoikonex/integration-ecosystem/internal/adapter/nexus"
+)
+
+// fixtureDir is where captured provider responses live at runtime.
+//
+// Overridable because the readiness report counts them, and a deployment that
+// ships fixtures somewhere other than the source tree would otherwise report
+// zero and mark G1 blocked when it is not.
+func fixtureDir(provider string) string {
+	if configured := os.Getenv("ADAPTER_FIXTURE_DIR"); configured != "" {
+		return configured + "/" + provider
+	}
+	return "internal/adapter/" + provider + "/testdata"
+}
+
+// CertificationReadiness godoc
+// GET /v1/connectors/{id}/certification-readiness
+//
+// Reports gate G1-G8 status for a connector, computed from the state of the code
+// plus the connector's own certification records (INT-LCM-004).
+//
+// It exists because the alternative is a hand-maintained status list, and those
+// drift optimistically — a gate stays marked passed because it passed once, on a
+// different version, against a different provider response. Nothing here can
+// report a gate as PASSED: passing means a gate was exercised against the
+// provider and evidence recorded.
+func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Request) {
+	connectorID := r.PathValue("id")
+	if connectorID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "connector ID is required")
+		return
+	}
+
+	connector, err := h.connectorUsecase.GetConnector(r.Context(), connectorID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "CertificationReadiness: connector lookup failed",
+			slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not load the connector")
+		return
+	}
+	if connector == nil {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "no such connector in this tenant")
+		return
+	}
+
+	if connector.ProviderName != "nexus" {
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "NO_READINESS_REPORT",
+			"no readiness assessment is implemented for provider "+connector.ProviderName)
+		return
+	}
+	readiness := nexus.Assess(fixtureDir("nexus"))
+
+	// The registered operations are the other half: a gate report that ignored
+	// how many operations are actually certified would describe the adapter
+	// rather than the connection.
+	operations, err := h.capabilityUsecase.List(r.Context(), connectorID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "CertificationReadiness: operation list failed",
+			slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not list operations")
+		return
+	}
+
+	registered, certified := 0, 0
+	for _, op := range operations {
+		registered++
+		if op.CertificationStatus == "CERTIFIED" {
+			certified++
+		}
+	}
+
+	respond(w, http.StatusOK, map[string]any{
+		"connector_id":          connectorID,
+		"connector_status":      connector.Status,
+		"readiness":             readiness,
+		"operations_registered": registered,
+		"operations_certified":  certified,
+		"note": "no gate can be reported PASSED from code. A gate is passed by " +
+			"exercising it against the provider and recording evidence against the connection.",
+	})
+}

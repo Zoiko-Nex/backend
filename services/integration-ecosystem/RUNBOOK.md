@@ -476,3 +476,111 @@ application image runs unchanged against the new schema — redeploy it and the 
 routes simply return `503`. Do **not** run the down migrations to "roll back":
 they discard DeliveryAttempt history and the credential audit trail, which §14
 requires as evidence.
+
+---
+
+## 8. Nexus / MVNOC (ZN-INT-IDD-001)
+
+The MVNE behind subscriber activation, number portability, eSIM and usage. When
+this connector is broken, customers have no phone service — which is a different
+severity from a payment connector being broken, and the escalation should reflect
+that.
+
+**Status: not activatable.** Every certification gate has an open blocker. Ask
+the service rather than a person:
+
+```
+GET /v1/connectors/{id}/certification-readiness
+```
+
+It is computed from the state of the code, not maintained by hand, and it cannot
+report a gate as passed — the strongest thing it says is `READY_TO_ASSESS`.
+
+### 8.1 Before anything else: the credentials are compromised
+
+Both partner passwords (Zoiko Mobile, DriverX Mobile) were shared in plaintext
+over chat during testing on 27 Aug 2026. INT-LCM-005 gives a confirmed or
+suspected credential compromise a **1-hour absolute** window for revocation and
+connection suspension.
+
+Nothing should be written to Vault until MVNOC has issued new ones. Submit them
+through `POST /v1/connectors/{id}/credentials` — never by pasting them anywhere
+else, which is how this happened.
+
+### 8.2 Diagnosing a failure
+
+Nexus answers business failures with **HTTP 200** carrying a result code. A 200 in
+a log line is not evidence a call worked.
+
+| Symptom | Likely cause | Action |
+|---|---|---|
+| `nexus: login rejected` (4xx) | wrong, expired or disabled credential | Not retryable. Check with MVNOC; do not retry — some providers lock an account |
+| `nexus: login endpoint unavailable` | provider-side or transport | Retryable. Check provider status before escalating |
+| `nexus: login response carried no recognisable token` | the login response shape changed, or was never what we assumed | Capture the body (redact the token) and pin the field — see `testdata/README.md` §3 |
+| `UNMAPPED_PROVIDER_ERROR` with a result code | the code is not in the verified table | Expected until the taxonomy is pulled. Add the code with its meaning; do not guess |
+| `OUTCOME_UNKNOWN` on a write | the effect is genuinely unknown | **Do not retry.** See 8.3 |
+| Connection reset with no HTTP response | egress is not presenting as `136.114.16.250` | Check NAT/gateway; T-Mobile refuses at the network edge regardless of the token |
+| `AUTHENTICATION_FAILED` on a business call after working | token revoked before expiry | The provider invalidates the cache on 401 and re-logs in once. Repeated occurrences mean the account changed |
+
+### 8.3 OUTCOME_UNKNOWN — the one that needs a human
+
+This means a state-changing request was transmitted and we do not know whether it
+took effect. It is **not** a synonym for failure, and treating it as one is how an
+integration double-activates a SIM or double-submits a port.
+
+INT-API-016: query provider state, then decide.
+
+1. Identify the operation and the subscriber from the `IntegrationExecution`
+   record and its `correlation_id`.
+2. Read the provider's actual state with a **read** operation — `POST
+   /subscriber/information` or `POST /port/status`. These have no side effect and
+   are safe to repeat.
+3. Compare against what was intended.
+   - Effect applied → record it; do not repeat the call.
+   - Effect not applied → the original call may be re-issued with the **same**
+     idempotency key.
+   - Still ambiguous → escalate to MVNOC. Do not guess.
+
+Never resolve this by retrying and seeing what happens.
+
+### 8.4 Emergency disablement (INT-ARC-004, 15 minutes absolute)
+
+```
+POST /v1/connections/{id}/kill-switch
+```
+
+Stops all traffic on that connection without redeploying anything. Per-tenant:
+killing Zoiko Mobile's connection leaves DriverX Mobile running, because they are
+separate connections on a shared connector with separate credentials.
+
+To stop one operation rather than all of them, revoke its capability-matrix
+entry — `DELETE /v1/operations/{id}` — which is the narrower instrument and the
+right one when a single provider endpoint is misbehaving.
+
+### 8.5 What must not be done
+
+- **Do not certify an operation to make a call work.** Certification means a gate
+  was exercised. `POST /v1/operations/{id}/certify` records a claim about
+  evidence; using it to unblock a caller makes that claim false.
+- **Do not add a result code to the verified table by inference.** A guessed
+  classification turns a decline into a retry, and a retry into a duplicate
+  activation. Capture the provider's own taxonomy.
+- **Do not edit a fixture to make a test pass.** If Nexus changed, bump
+  `apiVersion`, capture a new fixture, and reason about the mapping.
+- **Do not set `is_retryable` true on a mutating operation** until MVNOC confirms
+  `partnerTransactionId` deduplicates. Until then INT-API-015 permits nothing
+  else.
+
+### 8.6 Alerting
+
+⛔ **Not configured, and cannot be yet.** The provider's rate limits are
+undocumented, so there is no threshold to alert against — item 9 in
+ZN-INT-IDD-001 §13. What should be alerted once numbers exist:
+
+| Signal | Why it matters |
+|---|---|
+| Login failure rate | A credential problem presents as every call failing at once |
+| `OUTCOME_UNKNOWN` count | Each one is a subscriber whose state nobody knows |
+| `UNMAPPED_PROVIDER_ERROR` count | Measures how much of the taxonomy is still missing |
+| Ports in flight beyond the agreed SLA | INT-TEL-006: a timeliness breach is an incident, not something to wait out |
+| Token refresh failures | Predicts a total outage 15 minutes ahead of it |

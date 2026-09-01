@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.4.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.5.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -421,12 +421,46 @@ gap**, not a defect in this IDD.
 | G4 Canonical | ◐ | Contract and ACL implemented (phase 3). Needs the registered SOC/plan MappingDefinition rows — the `PlanMapper` interface exists and refuses an unmapped product rather than defaulting, but nothing populates it yet |
 | G5 Reliability | ◐ | Classification implemented and conservative: writes are non-retryable and uncertain writes are `OUTCOME_UNKNOWN`. Confirming `partnerTransactionId` deduplicates could relax this; it cannot make it stricter |
 | G6 Reconciliation | ⛔ | Profile definable; no engine to run it (§11) |
-| G7 Operations | ⛔ | Runbook, alerts, independent disablement |
+| G7 Operations | ◐ | Runbook §8 written; independent disablement available (kill switch, per-operation revocation); readiness computed from code. Alert thresholds still impossible — the provider's rate limits are undocumented, so there is no number to alert against |
 | G8 Resilience | ⛔ | Dependency-failure and restart behaviour |
 
 **No gate can pass today.** The connector may be registered and may enter
 SANDBOX; it cannot become ACTIVE (migration 000018 enforces this — ACTIVE is
 reachable only from CERTIFIED).
+
+This table is now also computed, not just written down:
+
+```
+GET /v1/connectors/{id}/certification-readiness
+```
+
+`internal/adapter/nexus/readiness.go` derives each gate's status from the state of
+the code and reports what blocks it. It exists because a hand-maintained gate
+table drifts optimistically, and because "is Nexus ready?" should be answerable
+without asking anyone who might remember it being ready once.
+
+Nothing in that report can mark a gate PASSED — the strongest value is
+`READY_TO_ASSESS`. Passing a gate means exercising it against the provider and
+recording evidence against the connection.
+
+### G1 contract corpus — empty, deliberately
+
+`internal/adapter/nexus/testdata/` holds no fixtures, and `nexus_contract_test.go`
+**skips with a stated reason** rather than passing.
+
+Nexus has been observed answering once: `105 — subscriber is not valid` on 27 Aug
+2026. What was recorded was the *meaning* of that answer, not its JSON — no field
+names, no envelope shape. Writing fixtures from that would mean testing the
+adapter against my own invention: the suite would pass, the corpus would look
+complete, and the first real call would fail on a field nobody had seen.
+
+That directory's README lists exactly what must be captured, in priority order,
+and the corpus manifest in the test file enforces that a captured fixture is
+actually exercised and that each operation has both a success and a failure case.
+
+**Priority 1 is one call:** `GET /result_code/all_result_code_examples`. Its
+response turns most of the classifier's UNMAPPED paths into real classifications
+and is the largest single unblock available.
 
 ## 13. Open items, consolidated
 
@@ -457,3 +491,4 @@ reachable only from CERTIFIED).
 | 0.2.0 | 2026-08-31 | Phase 2: token lifecycle implemented and tested (33 cases). Per-tenant token cache, single-flight login, exp-claim-aware expiry, failure classification. Login response shape still unpinned. No gate passed. |
 | 0.3.0 | 2026-08-31 | Phase 3: canonical provisioning contract, ACL and result-code classification (59 cases in the adapter package). `OUTCOME_UNKNOWN` added to the canonical error set. G4 and G5 move to partial; G1 still blocks on the taxonomy. |
 | 0.4.0 | 2026-08-31 | Phase 4: all 49 operations catalogued and bulk-registrable, retryability derived from effect class, reads ordered first for certification. Corrects the operation count from the estimated ~46. One path flagged unverified. G1 moves to partial. |
+| 0.5.0 | 2026-08-31 | Phase 5/7: contract-test harness and corpus manifest (corpus deliberately empty and skipping, not passing); certification readiness computed from code and served; runbook §8. G7 moves to partial. Certification itself remains blocked on the four ops items in §13. |

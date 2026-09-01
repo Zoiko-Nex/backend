@@ -1,0 +1,215 @@
+package nexus
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+// TestNoGateCanBeReportedPassed is the property this whole file exists for.
+//
+// A gate is passed by exercising it against the provider and recording evidence.
+// Nothing computed from the state of the code can establish that, so the vocabulary
+// deliberately has no PASSED value — the strongest thing it can say is
+// READY_TO_ASSESS.
+func TestNoGateCanBeReportedPassed(t *testing.T) {
+	for _, status := range []GateStatus{GateBlocked, GatePartial, GateReady} {
+		if strings.Contains(strings.ToUpper(string(status)), "PASS") {
+			t.Errorf("%q reads as a pass; no code-computed status may", status)
+		}
+	}
+
+	for _, gate := range Assess("testdata").Gates {
+		switch gate.Status {
+		case GateBlocked, GatePartial, GateReady:
+		default:
+			t.Errorf("%s has status %q, which is outside the vocabulary", gate.ID, gate.Status)
+		}
+	}
+}
+
+// TestNexusIsNotActivatable. Every gate has an open blocker today, and the report
+// must say so rather than produce a percentage that reads like progress.
+func TestNexusIsNotActivatable(t *testing.T) {
+	r := Assess("testdata")
+
+	if r.Activatable {
+		t.Fatal("the integration reports itself activatable while gates are open")
+	}
+	if r.WhyNot == "" {
+		t.Fatal("not activatable, but no reason given")
+	}
+	// The first reason should be the earliest failing gate, so an operator reads
+	// the thing to fix first rather than an arbitrary one.
+	if !strings.HasPrefix(r.WhyNot, "G1") {
+		t.Errorf("WhyNot starts at %q; G1 is open so it should lead", r.WhyNot)
+	}
+}
+
+// TestEveryGateIsAssessed. A missing gate would silently narrow the report, and
+// INT-LCM-004 requires all applicable gates to pass before ACTIVE.
+func TestEveryGateIsAssessed(t *testing.T) {
+	r := Assess("testdata")
+
+	want := []string{"G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"}
+	if len(r.Gates) != len(want) {
+		t.Fatalf("want %d gates, got %d", len(want), len(r.Gates))
+	}
+	for i, id := range want {
+		if r.Gates[i].ID != id {
+			t.Errorf("position %d: want %s, got %s", i, id, r.Gates[i].ID)
+		}
+		if r.Gates[i].Name == "" {
+			t.Errorf("%s has no name", id)
+		}
+	}
+}
+
+// TestEveryOpenGateNamesItsBlocker. A gate that is not ready and cannot say why
+// is worse than no report: it looks like diligence.
+func TestEveryOpenGateNamesItsBlocker(t *testing.T) {
+	for _, gate := range Assess("testdata").Gates {
+		if gate.Status == GateReady {
+			if len(gate.Blockers) != 0 {
+				t.Errorf("%s is READY_TO_ASSESS but lists blockers", gate.ID)
+			}
+			continue
+		}
+		if len(gate.Blockers) == 0 {
+			t.Errorf("%s is %s with no blocker named", gate.ID, gate.Status)
+		}
+		for _, blocker := range gate.Blockers {
+			if len(strings.TrimSpace(blocker)) < 20 {
+				t.Errorf("%s has a blocker too terse to act on: %q", gate.ID, blocker)
+			}
+		}
+	}
+}
+
+// TestStatusDistinguishesBuiltFromUntouched. Counting blockers said nothing; what
+// a reader needs is whether the code-side work exists.
+func TestStatusDistinguishesBuiltFromUntouched(t *testing.T) {
+	cases := []struct {
+		name     string
+		done     []string
+		blockers []string
+		want     GateStatus
+	}{
+		{"nothing done, blocked", nil, []string{"a blocker"}, GateBlocked},
+		{"built, waiting on something external", []string{"work"}, []string{"a blocker"}, GatePartial},
+		{"built, nothing blocking", []string{"work"}, nil, GateReady},
+		{"nothing done, nothing blocking", nil, nil, GateReady},
+		{"built, several blockers", []string{"work"}, []string{"one", "two", "three"}, GatePartial},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := statusFrom(tc.done, tc.blockers); got != tc.want {
+				t.Errorf("want %s, got %s", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestCompromisedCredentialsAreReportedOnG2. The credentials were shared in
+// plaintext; INT-LCM-005 gives that a one-hour revocation window. It is the
+// single most urgent item and must not be buried.
+func TestCompromisedCredentialsAreReportedOnG2(t *testing.T) {
+	for _, gate := range Assess("testdata").Gates {
+		if gate.ID != "G2" {
+			continue
+		}
+		joined := strings.ToLower(strings.Join(gate.Blockers, " "))
+		if !strings.Contains(joined, "compromised") {
+			t.Error("G2 does not report the credentials as compromised")
+		}
+		if !strings.Contains(joined, "int-lcm-005") {
+			t.Error("G2 does not cite the requirement that sets the revocation window")
+		}
+		return
+	}
+	t.Fatal("G2 is missing from the report")
+}
+
+// TestFixtureCountReflectsRealityNotDocumentation. The README must not be
+// mistaken for a captured provider response, or G1 would unblock itself by
+// having been documented.
+func TestFixtureCountReflectsRealityNotDocumentation(t *testing.T) {
+	if got := Assess("testdata").CapturedFixtures; got != 0 {
+		t.Fatalf("want 0 captured fixtures, got %d — the README should not count", got)
+	}
+	if got := Assess("no/such/directory").CapturedFixtures; got != 0 {
+		t.Errorf("a missing directory reported %d fixtures", got)
+	}
+}
+
+// TestG1UnblocksAsEvidenceArrives: the report is computed, so capturing fixtures
+// and populating the taxonomy must visibly move it.
+func TestG1UnblocksAsEvidenceArrives(t *testing.T) {
+	before := gateByID(t, Assess("testdata"), "G1")
+
+	// A directory with files in it stands in for a captured corpus.
+	after := gateByID(t, Assess("."), "G1")
+
+	if len(after.Blockers) >= len(before.Blockers) {
+		t.Errorf("capturing fixtures did not reduce G1's blockers: %d before, %d after",
+			len(before.Blockers), len(after.Blockers))
+	}
+	// It must still be open: the taxonomy and the unverified path remain.
+	if after.Status == GateReady {
+		t.Error("G1 reported ready on fixtures alone, with the taxonomy still unpulled")
+	}
+}
+
+// TestCoverageFiguresComeFromTheCatalogue rather than being restated, so the
+// report cannot disagree with the code it describes.
+func TestCoverageFiguresComeFromTheCatalogue(t *testing.T) {
+	r := Assess("testdata")
+	coverage := Summarise()
+
+	if r.OperationsCatalogued != coverage.Total {
+		t.Errorf("report says %d operations, catalogue has %d", r.OperationsCatalogued, coverage.Total)
+	}
+	if r.OperationsWithCanonicalContract != coverage.WithCanonical {
+		t.Errorf("report says %d canonical, catalogue has %d",
+			r.OperationsWithCanonicalContract, coverage.WithCanonical)
+	}
+	if r.VerifiedResultCodes != len(KnownResultCodes()) {
+		t.Errorf("report says %d verified codes, table has %d",
+			r.VerifiedResultCodes, len(KnownResultCodes()))
+	}
+	if r.OperationsWithCanonicalContract >= r.OperationsCatalogued {
+		t.Error("the report claims a canonical contract for every operation")
+	}
+}
+
+// TestReadinessSerialises — it is served over HTTP, and a gate that marshals to
+// nothing useful is a report nobody reads.
+func TestReadinessSerialises(t *testing.T) {
+	encoded, err := json.Marshal(Assess("testdata"))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	wire := string(encoded)
+	for _, want := range []string{"G1", "G8", "why_not", "activatable", "blockers", "verified_result_codes"} {
+		if !strings.Contains(wire, want) {
+			t.Errorf("the serialised report omits %q", want)
+		}
+	}
+	// No credential material can appear in an operational report.
+	for _, leak := range []string{"password", "zoiko_api_user", "driverx_api_user", "Bearer"} {
+		if strings.Contains(wire, leak) {
+			t.Errorf("the report carries %q", leak)
+		}
+	}
+}
+
+func gateByID(t *testing.T, r Readiness, id string) Gate {
+	t.Helper()
+	for _, gate := range r.Gates {
+		if gate.ID == id {
+			return gate
+		}
+	}
+	t.Fatalf("%s not in the report", id)
+	return Gate{}
+}

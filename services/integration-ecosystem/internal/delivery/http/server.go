@@ -95,6 +95,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// registering one: it is the same authority, exercised once instead of
 	// forty-nine times. Everything lands UNCERTIFIED.
 	mux.Handle("POST /v1/connectors/{id}/operations/seed", scoped("integration:connector:write", handler.SeedCapabilityMatrix))
+	// Read-only certification report. Left on tenant access rather than scoped:
+	// it discloses what is NOT ready, which is the opposite of sensitive, and an
+	// operator who cannot see it is an operator who will assert readiness from
+	// memory instead.
+	mux.HandleFunc("GET /v1/connectors/{id}/certification-readiness", handler.CertificationReadiness)
 	mux.HandleFunc("GET /v1/connectors/{id}/operations", handler.ListOperations)
 	mux.Handle("POST /v1/operations/{id}/certify", scoped("integration:connector:certify", handler.CertifyOperation))
 	mux.Handle("DELETE /v1/operations/{id}", scoped("integration:connector:write", handler.DeleteOperation))
