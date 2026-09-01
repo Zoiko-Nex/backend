@@ -237,5 +237,9 @@ services:
     # credential index to include tenant. The domain accepts all three values, so
     # a connector registered against the new code would be rejected by the old
     # constraints.
-    requires_schema: 19
-    ships_schema: 19
+    #
+    # 000020 adds integration_mapping_entries and the registration-attribution
+    # columns. Every route on /v1/mappings reads or writes them, and the adapter's
+    # plan resolution goes through them.
+    requires_schema: 20
+    ships_schema: 20

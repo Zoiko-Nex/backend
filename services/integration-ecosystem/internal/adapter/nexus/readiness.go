@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.5.0"
+const iddVersion = "0.6.0"
 
 // Assess computes readiness.
 //
@@ -149,10 +149,13 @@ func Assess(fixtureDir string) Readiness {
 		"CanonicalProvisioningContract implemented; no provider vocabulary northbound",
 		"unrecognised provider status maps to UNKNOWN, never ACTIVE",
 		"an unmapped product is refused rather than defaulted",
+		"mapping registry implemented: versioned MappingDefinitions with entries, " +
+			"registered by a second identity, resolving only when registered (INT-ARC-012)",
 	}, Blockers: []string{
-		"no MappingDefinition rows populated: the PlanMapper interface exists and " +
-			"refuses an unmapped product, but nothing fills it, so no activation can " +
-			"resolve a plan yet (INT-ARC-012)",
+		"no plan or feature mappings registered for this connector yet — the " +
+			"registry exists and refuses to resolve through an unregistered mapping, " +
+			"so an activation still cannot resolve a plan until the T-Mobile plan " +
+			"codes are entered and attested",
 	}}
 	g4.Status = statusFrom(g4.Done, g4.Blockers)
 	r.Gates = append(r.Gates, g4)

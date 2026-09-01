@@ -180,6 +180,21 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/schema-versions", handler.ListSchemaVersions)
 	mux.HandleFunc("GET /v1/mapping-versions", handler.ListMappingVersions)
 
+	// INT-ARC-012 mapping registry. Writes carry integration:mapping:write, the
+	// same scope as the external identifier registry: both decide what a provider
+	// value means here.
+	//
+	// Registering a mapping is separately scoped. It is an attestation that the
+	// mapping is fit for production, and INT-MON-006 makes a plan mapping a
+	// financial one — so the author must not also be the approver, and holding
+	// both scopes is what the domain refuses.
+	mux.Handle("POST /v1/connectors/{id}/mappings", scoped("integration:mapping:write", handler.CreateMappingDefinition))
+	mux.HandleFunc("GET /v1/connectors/{id}/mappings", handler.ListMappingDefinitions)
+	mux.Handle("POST /v1/mappings/{id}/entries", scoped("integration:mapping:write", handler.AddMappingEntries))
+	mux.HandleFunc("GET /v1/mappings/{id}/entries", handler.ListMappingEntries)
+	mux.Handle("POST /v1/mappings/{id}/register", scoped("integration:mapping:approve", handler.RegisterMapping))
+	mux.Handle("DELETE /v1/mapping-entries/{id}", scoped("integration:mapping:write", handler.DeactivateMappingEntry))
+
 	// §36 — SLA & Rate Limit Profiles (INT-API-018)
 	mux.HandleFunc("GET /v1/sla-profiles", handler.ListSLAProfiles)
 	mux.HandleFunc("GET /v1/rate-limit-profiles", handler.ListRateLimitProfiles)

@@ -1,0 +1,78 @@
+package nexus
+
+import (
+	"context"
+
+	dommap "zoikonex/integration-ecosystem/internal/domain/mapping"
+)
+
+// RegisteredPlanMapper bridges the INT-ARC-012 mapping registry to PlanMapper.
+//
+// It lives beside the adapter and depends only on the mapping domain, never on a
+// repository. The first attempt put it in repository/postgres, which made the
+// database layer import a provider adapter to assert it satisfied the interface —
+// the dependency running the wrong way, and caught only because the assertion
+// made it visible.
+//
+// The connector is bound at construction rather than passed per call. A mapper
+// that could be asked about a different connector's mappings would be one an
+// adapter could accidentally resolve through, and a plan code is only meaningful
+// against the provider that issued it.
+type RegisteredPlanMapper struct {
+	mappings    dommap.Repository
+	connectorID string
+}
+
+// Compile-time proof that the bridge is what the adapter asks for. If the
+// interface changes this fails here rather than at a wiring call site.
+var _ PlanMapper = (*RegisteredPlanMapper)(nil)
+
+// NewRegisteredPlanMapper binds the registry to one connector.
+func NewRegisteredPlanMapper(mappings dommap.Repository, connectorID string) *RegisteredPlanMapper {
+	return &RegisteredPlanMapper{mappings: mappings, connectorID: connectorID}
+}
+
+// ToProviderPlan resolves a canonical product reference to a provider plan code.
+//
+// An unmapped reference returns an error, and the adapter turns that into a
+// refusal rather than a default plan. That chain is the whole point: activating a
+// subscriber on whatever the provider treats as a default bills them for
+// something nobody chose.
+func (m *RegisteredPlanMapper) ToProviderPlan(ctx context.Context, planReference string) (string, error) {
+	return m.mappings.ResolveForward(ctx, m.connectorID, dommap.KindPlan, planReference)
+}
+
+// ToCanonicalPlan resolves a provider plan code back.
+//
+// An unmapped code returns ("", nil), not an error. The asymmetry with
+// ToProviderPlan is deliberate and worth stating: on the way out an unmapped
+// product must stop the call, but on the way in a plan code we do not recognise
+// must not stop us reading the rest of the subscriber. The adapter leaves
+// PlanReference empty, which means "not mapped" rather than "no plan" — a
+// distinction revenue assurance needs.
+func (m *RegisteredPlanMapper) ToCanonicalPlan(ctx context.Context, providerPlanCode string) (string, error) {
+	canonical, err := m.mappings.ResolveReverse(ctx, m.connectorID, dommap.KindPlan, providerPlanCode)
+	if err != nil {
+		return "", nil
+	}
+	return canonical, nil
+}
+
+// ToCanonicalFeatures maps provider feature codes (T-Mobile SOCs) to canonical
+// feature references, dropping any it does not recognise.
+//
+// Dropping rather than passing through is what keeps a SOC from reaching a core
+// domain by riding in a list. An unrecognised code is not silently lost, though:
+// it is absent from the canonical response, and the count difference is what a
+// reconciliation check would notice.
+func (m *RegisteredPlanMapper) ToCanonicalFeatures(ctx context.Context, providerCodes []string) ([]string, error) {
+	out := make([]string, 0, len(providerCodes))
+	for _, code := range providerCodes {
+		canonical, err := m.mappings.ResolveReverse(ctx, m.connectorID, dommap.KindFeature, code)
+		if err != nil || canonical == "" {
+			continue
+		}
+		out = append(out, canonical)
+	}
+	return out, nil
+}

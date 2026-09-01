@@ -10,6 +10,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	domdlq "zoikonex/integration-ecosystem/internal/domain/dlq"
 	"zoikonex/integration-ecosystem/internal/domain/externalid"
+	dommap "zoikonex/integration-ecosystem/internal/domain/mapping"
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
@@ -69,6 +70,9 @@ type HTTPHandler struct {
 	externalIDRepo externalid.Repository
 	// capabilitySeeder bulk-registers an adapter's catalogue against a connector.
 	capabilitySeeder *capabilityUC.Seeder
+	// mappings backs the INT-ARC-012 registry. Read-and-write with its rules in
+	// the domain, so the handler uses the repository directly.
+	mappings dommap.Repository
 }
 
 func NewHTTPHandler(
@@ -89,6 +93,7 @@ func NewHTTPHandler(
 	egressGuard *egress.Guard,
 	externalIDRepo externalid.Repository,
 	capabilitySeeder *capabilityUC.Seeder,
+	mappings dommap.Repository,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -109,6 +114,7 @@ func NewHTTPHandler(
 		egressGuard:           egressGuard,
 		externalIDRepo:        externalIDRepo,
 		capabilitySeeder:      capabilitySeeder,
+		mappings:              mappings,
 	}
 }
 

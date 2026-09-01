@@ -408,6 +408,51 @@ call sites construct one directly, and the DLQ carries failed events belonging t
 other domains that this service has no business renaming.
 
 
+### Mapping registry — INT-ARC-012
+
+| Method & Path | Scope | Body / Query | Success |
+|---|---|---|---|
+| `POST /v1/connectors/{id}/mappings` | `integration:mapping:write` | `{mapping_name, version, mapping_spec_url?, mapping_spec_hash?}` | `201 {mapping}` — always unregistered |
+| `GET /v1/connectors/{id}/mappings` | tenant | — | `200 {mappings}` with `entry_count` |
+| `POST /v1/mappings/{id}/entries` | `integration:mapping:write` | `{entries:[{entry_kind, canonical_value, provider_value, notes?}]}` | `201 {entries}` |
+| `GET /v1/mappings/{id}/entries` | tenant | `?entry_kind` | `200 {entries}` |
+| `POST /v1/mappings/{id}/register` | `integration:mapping:approve` | — | `200 {mapping}` |
+| `DELETE /v1/mapping-entries/{id}` | `integration:mapping:write` | — | `200` — deactivated, not deleted |
+
+`integration_mapping_versions` has existed since migration 000010 and had **no
+writer at all** — one `SELECT` and nothing else. So a mapping could be declared to
+exist and never given contents, which meant every translation in this service was
+either absent or embedded in code: exactly what the table's own `is_registered`
+comment says is a certification failure.
+
+**An unregistered mapping does not resolve.** The condition is in the SQL, not a
+check afterwards, so a caller cannot resolve through one by forgetting to look.
+
+**Registration takes a second identity.** A plan mapping decides what a subscriber
+is billed for, which makes it a financial mapping under INT-MON-006 — the author
+does not attest their own work, and `POST .../register` answers
+`409 SELF_REGISTRATION` if they try. The database carries the same rule as a CHECK
+constraint: `is_registered` cannot be true without a `registered_by`.
+
+**Both directions must stay unambiguous.** Two unique indexes, and the reverse one
+is the easy one to omit: if two canonical products both mapped to `TMO_UNL_50`,
+reading a subscriber back could not say which product they are on, and the
+adapter would have to guess. A guess there misreports what a customer bought. The
+conflict answers `409 MAPPING_AMBIGUOUS` and says which direction collided.
+
+**Entries are deactivated, never deleted.** A mapping that was once in force is
+what explains a historical translation — why an invoice from March says what it
+says (INT-MAP-006). Changing a pair means deactivating it and adding a new one.
+
+| Kind | Translates |
+|---|---|
+| `PLAN` | canonical product reference ↔ provider plan code |
+| `FEATURE` | canonical feature reference ↔ provider SOC |
+| `BILLING_CODE` | canonical billing code ↔ provider billing code |
+| `STATUS` | canonical service state ↔ provider status string |
+| `RESULT_CODE` | canonical error class ↔ provider result code |
+
+
 ### Provider certification readiness — §31
 
 | Method & Path | Scope | Success |

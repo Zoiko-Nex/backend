@@ -277,6 +277,7 @@ func main() {
 		egressGuard,
 		pgstore.NewExternalIDRepository(pool),
 		capabilityUC.NewSeeder(capabilityUsecase, logger),
+		pgstore.NewMappingRepository(pool),
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
