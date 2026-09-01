@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"zoikonex/finance-fabric-ledger/internal/domain/journal"
 	"zoikonex/finance-fabric-ledger/internal/domain/outbox"
@@ -70,6 +71,18 @@ func (f *fakeJournalRepo) List(ctx context.Context, tenantID, ledgerPeriod strin
 	var out []*journal.JournalEntry
 	for _, e := range f.entries {
 		if e.TenantID == tenantID && (ledgerPeriod == "" || e.LedgerPeriod == ledgerPeriod) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeJournalRepo) ListPostedBetween(ctx context.Context, tenantID string, from, to time.Time, limit int) ([]*journal.JournalEntry, error) {
+	var out []*journal.JournalEntry
+	for _, e := range f.entries {
+		// Half-open, matching the real query: an entry posted exactly at the upper
+		// bound belongs to the next window, not this one.
+		if e.TenantID == tenantID && !e.PostedAt.Before(from) && e.PostedAt.Before(to) {
 			out = append(out, e)
 		}
 	}

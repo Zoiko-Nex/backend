@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"zoikonex/finance-fabric-ledger/internal/domain/journal"
 	"zoikonex/finance-fabric-ledger/internal/domain/outbox"
@@ -30,19 +31,22 @@ type PostJournalCmd struct {
 }
 
 type PostLineCmd struct {
-	AccountCode         string
-	AccountName         string
-	DebitCredit         string
-	AmountMinorUnits    int64
-	CurrencyCode        string
-	TaxCategory         string
-	Description         string
+	AccountCode      string
+	AccountName      string
+	DebitCredit      string
+	AmountMinorUnits int64
+	CurrencyCode     string
+	TaxCategory      string
+	Description      string
 }
 
 type JournalUsecase interface {
 	PostJournalEntry(ctx context.Context, cmd PostJournalCmd) (*journal.JournalEntry, error)
 	GetJournalEntry(ctx context.Context, tenantID, journalEntryID string) (*journal.JournalEntry, error)
 	ListJournalEntries(ctx context.Context, tenantID, ledgerPeriod string, limit, offset int) ([]*journal.JournalEntry, error)
+	// ListForReconciliation serves the third leg of INT-REC-001 to the
+	// integration domain: entries posted in a window, oldest first.
+	ListForReconciliation(ctx context.Context, tenantID string, from, to time.Time, limit int) ([]*journal.JournalEntry, error)
 	PostReversal(ctx context.Context, tenantID, journalEntryID, correlationID, causationID, createdBy string) (*journal.JournalEntry, error)
 	GetLedgerLines(ctx context.Context, tenantID, accountCode, ledgerPeriod string, limit, offset int) ([]*journal.LedgerLine, error)
 }
@@ -112,6 +116,13 @@ func (u *journalUsecase) GetJournalEntry(ctx context.Context, tenantID, journalE
 
 func (u *journalUsecase) ListJournalEntries(ctx context.Context, tenantID, ledgerPeriod string, limit, offset int) ([]*journal.JournalEntry, error) {
 	return u.repo.List(ctx, tenantID, ledgerPeriod, limit, offset)
+}
+
+func (u *journalUsecase) ListForReconciliation(ctx context.Context, tenantID string, from, to time.Time, limit int) ([]*journal.JournalEntry, error) {
+	if !to.After(from) {
+		return nil, errors.New("reconciliation window must have to after from")
+	}
+	return u.repo.ListPostedBetween(ctx, tenantID, from, to, limit)
 }
 
 func (u *journalUsecase) PostReversal(ctx context.Context, tenantID, journalEntryID, correlationID, causationID, createdBy string) (*journal.JournalEntry, error) {

@@ -38,6 +38,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Ledger Lines — query by account_code
 	mux.Handle("GET /v1/ledger-lines", tenant(http.HandlerFunc(handler.GetLedgerLines)))
 
+	// Reconciliation read (INT-REC-001 third leg). Same tenant guard as every
+	// other route: a caller sees its own tenant's entries and no others, and the
+	// tenant comes from the verified JWT rather than a parameter.
+	mux.Handle("GET /v1/reconciliation/journal-entries", tenant(http.HandlerFunc(handler.ListForReconciliation)))
+
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
 		Handler:      CORSMiddleware(cfg.AllowedOrigins)(mux),

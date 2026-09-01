@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"zoikonex/finance-fabric-ledger/internal/delivery/http/mapper"
 	journalUC "zoikonex/finance-fabric-ledger/internal/usecase/journal"
@@ -171,6 +172,80 @@ func (h *HTTPHandler) ListJournalEntries(w http.ResponseWriter, r *http.Request)
 	}
 
 	h.respondJSON(w, http.StatusOK, map[string]any{"journal_entries": mapper.MapToJournalList(entries), "count": len(entries)})
+}
+
+// ListForReconciliation godoc
+// GET /v1/reconciliation/journal-entries?from=&to=&limit=
+//
+// The third leg of INT-REC-001, served to the integration domain.
+//
+// It exists as its own route rather than a filter on ListJournalEntries because
+// the shapes differ in a way that matters: that route filters on ledger_period —
+// a month — and pages newest-first, so a reconciler asking about a six-hour
+// window would fetch a month and walk pages backwards. A reconciliation that has
+// to paginate is one that will silently miss the page it never asked for.
+//
+// This is a read. It does not compute a reconciliation, and it must not: the
+// ledger is the authority on what it posted, not on whether that agrees with
+// another domain.
+func (h *HTTPHandler) ListForReconciliation(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	from, err := time.Parse(time.RFC3339, r.URL.Query().Get("from"))
+	if err != nil {
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT",
+			"from is required and must be RFC3339")
+		return
+	}
+	to, err := time.Parse(time.RFC3339, r.URL.Query().Get("to"))
+	if err != nil {
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT",
+			"to is required and must be RFC3339")
+		return
+	}
+
+	limit := queryInt(r, "limit", 10000)
+	entries, err := h.journalUC.ListForReconciliation(r.Context(), tenantID, from, to, limit)
+	if err != nil {
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
+
+	// truncated tells the caller the safety bound was hit. A reconciler handed a
+	// short list that looked complete would report a completeness result over data
+	// it did not have, which is worse than an error.
+	truncated := len(entries) >= limit
+
+	out := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, map[string]any{
+			"journal_entry_id":      e.JournalEntryID,
+			"entry_type":            e.EntryType,
+			"source_aggregate_type": e.SourceAggregateType,
+			"source_aggregate_id":   e.SourceAggregateID,
+			// Debit equals credit by CHECK constraint, so one figure is the entry's
+			// value. Both are sent anyway: a reconciler asserting they balance is a
+			// cheap check on the wire, and the constraint could be relaxed one day.
+			"total_debit_minor_units":  e.TotalDebitMinorUnits,
+			"total_credit_minor_units": e.TotalCreditMinorUnits,
+			"currency_code":            e.CurrencyCode,
+			// The cross-domain join key. Not the aggregate id: the integration
+			// domain never sees a payment id, but it does carry the correlation id
+			// through the call that caused this entry.
+			"correlation_id": e.CorrelationID,
+			"causation_id":   e.CausationID,
+			"posted_at":      e.PostedAt.UTC().Format(time.RFC3339),
+			"evidence_id":    e.EvidenceID,
+		})
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"journal_entries": out,
+		"count":           len(out),
+		"from":            from.UTC().Format(time.RFC3339),
+		"to":              to.UTC().Format(time.RFC3339),
+		"truncated":       truncated,
+	})
 }
 
 type postReversalRequest struct {

@@ -408,6 +408,50 @@ call sites construct one directly, and the DLQ carries failed events belonging t
 other domains that this service has no business renaming.
 
 
+### Reconciliation — §28
+
+The engine runs on the scheduler's interval and is not invoked over HTTP. What
+matters operationally is how a run's status must be read:
+
+| Status | Means |
+|---|---|
+| `MATCHED` | every leg the profile requires was compared and agreed |
+| `DISCREPANCY_FOUND` | breaks found. Reported whatever the coverage was — a break in two legs is not less true for the third being unread |
+| `INCOMPLETE_COVERAGE` | nothing wrong in what was read, and a required leg was unavailable. **Not a clean bill of health** |
+| `FAILED` | the comparison could not run |
+| `ENGINE_UNAVAILABLE` | no engine configured for a due profile |
+
+**Three legs, and they do not share one key.** Platform and provider meet on the
+idempotency key, which travels as `partnerTransactionId` and returns on the
+provider's event. The ledger has never seen it — a journal entry points at a
+payment aggregate this domain does not know about — so the ledger pairing matches
+on `correlation_id`. Each pairing declares its own key; assuming one shared key
+would produce a full set of false breaks.
+
+| Leg | Source | Available when |
+|---|---|---|
+| `PLATFORM` | `integration.connector_invocations` | always |
+| `PROVIDER` | `integration.inbound_webhook_events` | any inbound event exists — a poll-only provider legitimately has none |
+| `LEDGER` | `finance-fabric-ledger` over HTTP | `LEDGER_URL` **and** `LEDGER_SERVICE_TOKEN` are set |
+
+`ck_matched_requires_full_coverage` refuses a `MATCHED` row whose compared legs do
+not cover its expected legs, so the claim cannot be made loosely.
+
+**Findings that need no second leg.** An invocation whose outcome was `TIMEOUT`
+and which nothing since resolved is a subscriber whose provider state nobody has
+established (INT-API-016). Requiring two legs to agree would mean a poll-only
+integration never surfaces them. Same for one idempotency key with two different
+recorded outcomes — either reuse across requests (INT-API-011) or one request
+executed twice.
+
+Exceptions live in `integration.reconciliation_exceptions` with owner,
+materiality and aging. The same break found again increments `occurrence_count`
+rather than inserting a second row: a break seen once may be timing, a break seen
+twenty times is a defect, and two hundred rows for one problem is neither.
+Materiality escalates on repetition and never de-escalates. Resolving one
+requires an author and a note, by CHECK constraint.
+
+
 ### Mapping registry — INT-ARC-012
 
 | Method & Path | Scope | Body / Query | Success |

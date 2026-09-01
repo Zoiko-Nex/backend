@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -297,5 +298,151 @@ func TestBreaksAreStillReportedWithoutAnExceptionStore(t *testing.T) {
 	})
 	if result.DiscrepancyRecords != 1 {
 		t.Fatalf("want the break still counted, got %d", result.DiscrepancyRecords)
+	}
+}
+
+// ─── three legs, two different join keys ─────────────────────────────────────
+
+// TestEachPairMatchesOnItsOwnKey is the modelling fact that would otherwise make
+// a three-leg run match nothing.
+//
+// Platform and provider meet on the idempotency key, which travels to the
+// provider and comes back on its event. The ledger has never seen it — a journal
+// entry points at a payment aggregate the integration domain does not know about
+// — but both carry the correlation id. So the pairings use different keys, and
+// assuming one shared key would produce a full set of false breaks.
+func TestEachPairMatchesOnItsOwnKey(t *testing.T) {
+	exceptions := &fakeExceptions{}
+	result := run(t, exceptions,
+		&fakeLeg{leg: LegPlatform, available: true, data: LegData{
+			RecordCount: 1,
+			Records: map[string]Record{"idem-1": {
+				Reference: "idem-1", CorrelationID: "corr-1",
+			}},
+		}},
+		// Provider knows the idempotency key and nothing about correlation ids.
+		&fakeLeg{leg: LegProvider, available: true, data: LegData{
+			RecordCount: 1,
+			Records:     map[string]Record{"idem-1": {Reference: "idem-1"}},
+		}},
+		// Ledger knows the correlation id and nothing about idempotency keys.
+		&fakeLeg{leg: LegLedger, available: true, data: LegData{
+			RecordCount: 1,
+			Records:     map[string]Record{"corr-1": {CorrelationID: "corr-1"}},
+		}},
+	)
+
+	if !result.FullyCovered() {
+		t.Fatalf("three legs did not report full coverage: %v", result.LegsCompared)
+	}
+	if result.MatchedRecords != 1 {
+		t.Errorf("want 1 platform/provider match, got %d", result.MatchedRecords)
+	}
+	if result.DiscrepancyRecords != 0 {
+		t.Fatalf("agreement across all three legs produced %d breaks: %v",
+			result.DiscrepancyRecords, exceptions.recorded)
+	}
+}
+
+// TestAMissingLedgerEntryIsP1AndSaysSo. A platform record with no ledger entry is
+// an effect that occurred with no financial record — a money question, and one
+// whose description must not read like the provider case.
+func TestAMissingLedgerEntryIsP1AndSaysSo(t *testing.T) {
+	exceptions := &fakeExceptions{}
+	run(t, exceptions,
+		&fakeLeg{leg: LegPlatform, available: true, data: LegData{
+			RecordCount: 1,
+			Records:     map[string]Record{"idem-1": {Reference: "idem-1", CorrelationID: "corr-1"}},
+		}},
+		&fakeLeg{leg: LegLedger, available: true, data: LegData{Records: map[string]Record{}}},
+	)
+
+	if len(exceptions.recorded) != 1 {
+		t.Fatalf("want 1 break, got %v", exceptions.recorded)
+	}
+	got := exceptions.recorded[0]
+	if got.Materiality != "P1" {
+		t.Errorf("a missing ledger entry is %s, want P1", got.Materiality)
+	}
+	if !strings.Contains(got.Description, "ledger") {
+		t.Errorf("the break does not say which comparison found it: %q", got.Description)
+	}
+	if strings.Contains(got.Description, "provider") {
+		t.Errorf("a ledger break is described as a provider one: %q", got.Description)
+	}
+}
+
+// TestARecordWithNoKeyForAPairingIsNotABreak. An invocation with no correlation
+// id cannot participate in the ledger pairing; counting it as missing would report
+// an absent join key as an absent record, and every unkeyed row would become a
+// false P1.
+func TestARecordWithNoKeyForAPairingIsNotABreak(t *testing.T) {
+	exceptions := &fakeExceptions{}
+	run(t, exceptions,
+		&fakeLeg{leg: LegPlatform, available: true, data: LegData{
+			RecordCount: 2,
+			Records: map[string]Record{
+				"idem-1": {Reference: "idem-1", CorrelationID: "corr-1"},
+				// No correlation id: invisible to the ledger pairing.
+				"idem-2": {Reference: "idem-2"},
+			},
+		}},
+		&fakeLeg{leg: LegLedger, available: true, data: LegData{
+			RecordCount: 1,
+			Records:     map[string]Record{"corr-1": {CorrelationID: "corr-1"}},
+		}},
+	)
+
+	if len(exceptions.recorded) != 0 {
+		t.Fatalf("an unkeyed record was reported as a break: %v", exceptions.recorded)
+	}
+}
+
+// TestALedgerEntryNobodyCausedIsABreak — the orphan direction. Either it came
+// from another path or the platform lost its record; both need a human.
+func TestALedgerEntryNobodyCausedIsABreak(t *testing.T) {
+	exceptions := &fakeExceptions{}
+	run(t, exceptions,
+		&fakeLeg{leg: LegPlatform, available: true, data: LegData{Records: map[string]Record{}}},
+		&fakeLeg{leg: LegLedger, available: true, data: LegData{
+			RecordCount: 1,
+			Records:     map[string]Record{"corr-orphan": {CorrelationID: "corr-orphan"}},
+		}},
+	)
+
+	if len(exceptions.recorded) != 1 {
+		t.Fatalf("want 1 break, got %v", exceptions.recorded)
+	}
+	if exceptions.recorded[0].Type != ExceptionProviderOnly {
+		t.Errorf("want the orphan classification, got %s", exceptions.recorded[0].Type)
+	}
+	if !strings.Contains(exceptions.recorded[0].Description, "ledger") {
+		t.Errorf("the break does not name the ledger: %q", exceptions.recorded[0].Description)
+	}
+}
+
+// TestMatchedRecordsReportsOneComparisonNotASumAcrossPairs. Summing agreement
+// across two pairings could exceed TotalRecords and would mean nothing; the
+// ledger pairing's findings live in breaks, where they are actionable.
+func TestMatchedRecordsReportsOneComparisonNotASumAcrossPairs(t *testing.T) {
+	result := run(t, &fakeExceptions{},
+		&fakeLeg{leg: LegPlatform, available: true, data: LegData{
+			RecordCount: 1,
+			Records:     map[string]Record{"idem-1": {Reference: "idem-1", CorrelationID: "corr-1"}},
+		}},
+		&fakeLeg{leg: LegProvider, available: true, data: LegData{
+			Records: map[string]Record{"idem-1": {Reference: "idem-1"}},
+		}},
+		&fakeLeg{leg: LegLedger, available: true, data: LegData{
+			Records: map[string]Record{"corr-1": {CorrelationID: "corr-1"}},
+		}},
+	)
+
+	if result.MatchedRecords > result.TotalRecords {
+		t.Fatalf("matched (%d) exceeds total (%d); agreement was summed across pairings",
+			result.MatchedRecords, result.TotalRecords)
+	}
+	if result.MatchedRecords != 1 {
+		t.Errorf("want 1, got %d", result.MatchedRecords)
 	}
 }

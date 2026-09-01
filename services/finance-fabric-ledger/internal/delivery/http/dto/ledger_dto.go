@@ -34,11 +34,11 @@ type LedgerLineResponse struct {
 
 // LedgerSummaryResponse provides an aggregated view for account reconciliation.
 type LedgerSummaryResponse struct {
-	AccountCode             string               `json:"account_code"`
-	LedgerPeriod            string               `json:"ledger_period,omitempty"`
-	TotalDebitMinorUnits   int64                `json:"total_debit_minor_units"`
-	TotalCreditMinorUnits  int64                `json:"total_credit_minor_units"`
-	NetMinorUnits          int64                `json:"net_minor_units"`
-	Lines                   []LedgerLineResponse `json:"lines"`
-	Count                  int                  `json:"count"`
+	AccountCode           string               `json:"account_code"`
+	LedgerPeriod          string               `json:"ledger_period,omitempty"`
+	TotalDebitMinorUnits  int64                `json:"total_debit_minor_units"`
+	TotalCreditMinorUnits int64                `json:"total_credit_minor_units"`
+	NetMinorUnits         int64                `json:"net_minor_units"`
+	Lines                 []LedgerLineResponse `json:"lines"`
+	Count                 int                  `json:"count"`
 }

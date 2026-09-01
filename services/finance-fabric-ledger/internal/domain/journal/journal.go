@@ -40,47 +40,47 @@ var validEntryTypes = map[string]bool{
 // LedgerLine is one side of a double-entry journal — a debit or credit to a GL account.
 // Amount is stored as integer minor units per ADR-011 (never float).
 type LedgerLine struct {
-	LedgerLineID       string
-	JournalEntryID     string
-	TenantID           string
+	LedgerLineID        string
+	JournalEntryID      string
+	TenantID            string
 	DataResidencyRegion string
-	AccountCode        string
-	AccountName        string
+	AccountCode         string
+	AccountName         string
 	// DebitCredit is "D" for debit or "C" for credit.
-	DebitCredit        string
-	AmountMinorUnits   int64
-	CurrencyCode       string
-	TaxCategory        string
-	Description        string
-	PostedAt           time.Time
+	DebitCredit      string
+	AmountMinorUnits int64
+	CurrencyCode     string
+	TaxCategory      string
+	Description      string
+	PostedAt         time.Time
 }
 
 // JournalEntry is the double-entry ledger aggregate root.
 // Class A — append-only. Corrections are made via REVERSAL entries, never by UPDATE.
 // The double-entry invariant: TotalDebitMinorUnits == TotalCreditMinorUnits must hold.
 type JournalEntry struct {
-	JournalEntryID       string
-	TenantID             string
-	BrandID              string
-	DataResidencyRegion  string
-	JurisdictionCode     string
-	EntryType            string
-	SourceAggregateType  string
-	SourceAggregateID    string
+	JournalEntryID        string
+	TenantID              string
+	BrandID               string
+	DataResidencyRegion   string
+	JurisdictionCode      string
+	EntryType             string
+	SourceAggregateType   string
+	SourceAggregateID     string
 	TotalDebitMinorUnits  int64
 	TotalCreditMinorUnits int64
-	CurrencyCode         string
-	Description          string
-	ReversalOfEntryID    string
-	PolicyVersionID      string
-	EvidenceID           string
-	LedgerPeriod         string
-	CorrelationID        string
-	CausationID          string
-	PostedAt             time.Time
-	Version              int
-	CreatedBy            string
-	Lines                []*LedgerLine
+	CurrencyCode          string
+	Description           string
+	ReversalOfEntryID     string
+	PolicyVersionID       string
+	EvidenceID            string
+	LedgerPeriod          string
+	CorrelationID         string
+	CausationID           string
+	PostedAt              time.Time
+	Version               int
+	CreatedBy             string
+	Lines                 []*LedgerLine
 }
 
 type JournalPostedEvent struct {

@@ -128,3 +128,32 @@ IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &
 go run ./seed
 bash ./scripts/smoke_test.sh
 ```
+
+### Reconciliation read — INT-REC-001 third leg
+
+| Method & Path | Auth | Query | Success |
+|---|---|---|---|
+| `GET /v1/reconciliation/journal-entries` | tenant JWT | `from`, `to` (RFC3339, required), `limit` | `200 {journal_entries, count, from, to, truncated}` |
+
+Serves the integration domain the third leg of a three-way reconciliation. The
+ledger is the authority on what it posted; it does **not** compute a
+reconciliation, and this route must never grow into one.
+
+It is separate from `GET /v1/journal-entries` because the shapes differ in a way
+that matters. That route filters on `ledger_period` — a month — and pages
+newest-first, so a reconciler asking about a six-hour window would fetch a month
+and walk pages backwards. A reconciliation that has to paginate is one that will
+silently miss the page it never asked for.
+
+The window is **half-open**, `[from, to)`, so consecutive reconciliation periods
+neither overlap nor leave a gap.
+
+**`truncated: true` means the safety bound was hit and the window is incomplete.**
+A caller must treat it as a failure, not as a short result — a reconciliation over
+a truncated window reports completeness against data it did not have. The
+integration-side client refuses it.
+
+`correlation_id` is the cross-domain join key. Not `source_aggregate_id`: the
+integration domain never sees a payment id, but both sides carry the correlation
+id through the call that caused the entry.
+

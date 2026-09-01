@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -238,4 +239,60 @@ func (r *journalRepository) GetLedgerLines(ctx context.Context, tenantID, accoun
 		lines = append(lines, &l)
 	}
 	return lines, rows.Err()
+}
+
+// ListPostedBetween returns entries posted in [from, to), oldest first.
+//
+// The window is half-open so consecutive reconciliation periods neither overlap
+// nor leave a gap: an entry posted exactly at a boundary belongs to one period,
+// and which one is decided here rather than by whichever query ran first.
+//
+// limit is a safety bound, not pagination. A reconciler that silently received a
+// truncated window would report a completeness result over data it did not have,
+// so the caller is told when the bound was hit rather than being handed a short
+// list that looks complete.
+func (r *journalRepository) ListPostedBetween(ctx context.Context, tenantID string, from, to time.Time, limit int) ([]*journal.JournalEntry, error) {
+	if limit <= 0 || limit > 50000 {
+		limit = 50000
+	}
+	db := GetQueryer(ctx, r.pool)
+	rows, err := db.Query(ctx, `
+		SELECT journal_entry_id, tenant_id, brand_id,
+		       data_residency_region, jurisdiction_code,
+		       entry_type, source_aggregate_type, source_aggregate_id,
+		       total_debit_minor_units, total_credit_minor_units, currency_code,
+		       COALESCE(description,''), reversal_of_entry_id, COALESCE(policy_version_id,''), COALESCE(evidence_id,''),
+		       COALESCE(ledger_period,''), COALESCE(correlation_id,''), COALESCE(causation_id,''), posted_at, version, created_by
+		FROM finance.journal_entries
+		WHERE tenant_id=$1::uuid
+		  AND posted_at >= $2 AND posted_at < $3
+		ORDER BY posted_at ASC
+		LIMIT $4`,
+		tenantID, from, to, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("journal list posted between: %w", err)
+	}
+	defer rows.Close()
+
+	var entries []*journal.JournalEntry
+	for rows.Next() {
+		var e journal.JournalEntry
+		var reversalOf *string
+		if err := rows.Scan(
+			&e.JournalEntryID, &e.TenantID, &e.BrandID,
+			&e.DataResidencyRegion, &e.JurisdictionCode,
+			&e.EntryType, &e.SourceAggregateType, &e.SourceAggregateID,
+			&e.TotalDebitMinorUnits, &e.TotalCreditMinorUnits, &e.CurrencyCode,
+			&e.Description, &reversalOf, &e.PolicyVersionID, &e.EvidenceID,
+			&e.LedgerPeriod, &e.CorrelationID, &e.CausationID, &e.PostedAt, &e.Version, &e.CreatedBy,
+		); err != nil {
+			return nil, fmt.Errorf("journal scan: %w", err)
+		}
+		if reversalOf != nil {
+			e.ReversalOfEntryID = *reversalOf
+		}
+		entries = append(entries, &e)
+	}
+	return entries, rows.Err()
 }

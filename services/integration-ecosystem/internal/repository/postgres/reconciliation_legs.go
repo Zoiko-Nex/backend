@@ -50,7 +50,7 @@ func (s *PlatformLegSource) Fetch(ctx context.Context, profile scheduler.Profile
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT invocation_id, connector_id, operation_name, outcome,
-		       COALESCE(idempotency_key, ''), created_at
+		       COALESCE(idempotency_key, ''), COALESCE(correlation_id, ''), created_at
 		  FROM integration.connector_invocations
 		 WHERE tenant_id = $1::uuid
 		   AND created_at >= $2 AND created_at < $3
@@ -68,11 +68,12 @@ func (s *PlatformLegSource) Fetch(ctx context.Context, profile scheduler.Profile
 
 	for rows.Next() {
 		var (
-			invocationID, connectorID, operation, outcome, idempotencyKey string
-			createdAt                                                     time.Time
+			invocationID, connectorID, operation, outcome string
+			idempotencyKey, correlationID                 string
+			createdAt                                     time.Time
 		)
 		if err := rows.Scan(&invocationID, &connectorID, &operation, &outcome,
-			&idempotencyKey, &createdAt); err != nil {
+			&idempotencyKey, &correlationID, &createdAt); err != nil {
 			return recon.LegData{}, fmt.Errorf("scan invocation: %w", err)
 		}
 		data.RecordCount++
@@ -93,9 +94,14 @@ func (s *PlatformLegSource) Fetch(ctx context.Context, profile scheduler.Profile
 		}
 
 		data.Records[reference] = recon.Record{
-			Reference:   reference,
-			SubjectType: "ConnectorInvocation",
-			OccurredAt:  createdAt,
+			Reference: reference,
+			// The ledger pairing matches on this rather than on the idempotency
+			// key: a journal entry points at a payment aggregate this domain never
+			// sees, but both sides carry the correlation id through the call that
+			// caused the entry.
+			CorrelationID: correlationID,
+			SubjectType:   "ConnectorInvocation",
+			OccurredAt:    createdAt,
 		}
 
 		// TIMEOUT is the INT-API-016 case: transmitted, acceptance unknown.

@@ -23,6 +23,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/providercontract"
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
+	ledgerrepo "zoikonex/integration-ecosystem/internal/repository/ledger"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	"zoikonex/integration-ecosystem/internal/repository/secretseal"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
@@ -268,11 +269,26 @@ func main() {
 	// coverage is reported rather than assumed: a two-way comparison is recorded
 	// as INCOMPLETE_COVERAGE, never MATCHED. Adding a ledger reader later is one
 	// more source in this list and nothing else changes.
-	reconciliationEngine := reconciliationUC.New(
-		pgstore.NewExceptionRepository(pool), logger,
+	reconciliationLegs := []reconciliationUC.LegSource{
 		pgstore.NewPlatformLegSource(pool),
 		pgstore.NewProviderLegSource(pool),
-	)
+	}
+	// The third leg. Read over HTTP from finance-fabric-ledger, which owns
+	// finance.journal_entries — a cross-schema read from here would make this
+	// service a second reader of another domain's source of truth (P0-3).
+	//
+	// Added unconditionally: the source itself reports unavailability when
+	// unconfigured, so the engine sees one consistent set of legs and the coverage
+	// it records reflects what was actually readable.
+	reconciliationLegs = append(reconciliationLegs, ledgerrepo.New(
+		cfg.LedgerURL, cfg.LedgerServiceToken, egressGuard.NewClient(30*time.Second), logger))
+	if !cfg.LedgerReadable() {
+		logger.Warn("reconciliation ledger leg DISABLED: LEDGER_URL or LEDGER_SERVICE_TOKEN is unset — " +
+			"runs will compare two of three legs and record INCOMPLETE_COVERAGE rather than MATCHED")
+	}
+
+	reconciliationEngine := reconciliationUC.New(
+		pgstore.NewExceptionRepository(pool), logger, reconciliationLegs...)
 
 	recRunner := scheduler.NewReconciliationRunner(15*time.Minute, scheduler.Deps{
 		Engine:    reconciliationEngine,

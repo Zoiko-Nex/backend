@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.7.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.8.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -420,7 +420,7 @@ gap**, not a defect in this IDD.
 | G3 Tenancy | ◐ | Outbound resolution ready; inbound undecided (§7) |
 | G4 Canonical | ◐ | Contract, ACL and mapping registry all implemented. Needs the actual T-Mobile plan codes and SOCs entered and attested by a second identity — the registry refuses to resolve through an unregistered mapping, so an activation still cannot resolve a plan until they are |
 | G5 Reliability | ◐ | Classification implemented and conservative: writes are non-retryable and uncertain writes are `OUTCOME_UNKNOWN`. Confirming `partnerTransactionId` deduplicates could relax this; it cannot make it stricter |
-| G6 Reconciliation | ◐ | Engine implemented: platform and provider legs, exceptions with materiality and aging, unresolved OUTCOME_UNKNOWN detected from the platform leg alone. The ledger leg belongs to finance-fabric-ledger, so a run compares two of three and is recorded INCOMPLETE_COVERAGE rather than MATCHED |
+| G6 Reconciliation | ◐ | All three legs implemented. finance-fabric-ledger now exposes `GET /v1/reconciliation/journal-entries`, and the ledger pairing matches on `correlation_id` since the ledger has never seen an idempotency key. Full coverage requires `LEDGER_URL` and `LEDGER_SERVICE_TOKEN` in the deployment; without them the leg reports unavailable and a run records INCOMPLETE_COVERAGE |
 | G7 Operations | ◐ | Runbook §8 written; independent disablement available (kill switch, per-operation revocation); readiness computed from code. Alert thresholds still impossible — the provider's rate limits are undocumented, so there is no number to alert against |
 | G8 Resilience | ⛔ | Dependency-failure and restart behaviour |
 
@@ -494,3 +494,4 @@ and is the largest single unblock available.
 | 0.5.0 | 2026-08-31 | Phase 5/7: contract-test harness and corpus manifest (corpus deliberately empty and skipping, not passing); certification readiness computed from code and served; runbook §8. G7 moves to partial. Certification itself remains blocked on the four ops items in §13. |
 | 0.6.0 | 2026-08-31 | Mapping registry implemented (migration 000020): versioned MappingDefinitions with entries, second-identity registration, bidirectional uniqueness, deactivation rather than deletion. Closes the code half of G4; what remains there is data — the plan codes themselves. |
 | 0.7.0 | 2026-08-31 | Reconciliation engine implemented (migration 000021): two legs, coverage recorded so a partial comparison cannot be reported as a match, exceptions with materiality and aging. G6 moves to partial. Readiness stops asserting credential state and reads it instead, after the rotation made the hardcoded claim wrong. |
+| 0.8.0 | 2026-08-31 | Third reconciliation leg: finance-fabric-ledger exposes a windowed read and integration-ecosystem consumes it over HTTP. Per-pairing join keys, since the three legs share none. G6's remaining blocker becomes deployment configuration rather than missing code. |

@@ -14,13 +14,13 @@ import (
 func TestLedgerDenylist(t *testing.T) {
 	// 1. Audit Journal Redlining (Internal Audit Trails)
 	je := &journal.JournalEntry{
-		JournalEntryID:      "je_123",
-		TenantID:            "forbidden_tenant",
-		BrandID:             "forbidden_brand",
-		CorrelationID:       "forbidden_correlation",
-		CausationID:         "forbidden_causation",
-		Version:             99,
-		PostedAt:            time.Now(),
+		JournalEntryID: "je_123",
+		TenantID:       "forbidden_tenant",
+		BrandID:        "forbidden_brand",
+		CorrelationID:  "forbidden_correlation",
+		CausationID:    "forbidden_causation",
+		Version:        99,
+		PostedAt:       time.Now(),
 		Lines: []*journal.LedgerLine{
 			{
 				LedgerLineID: "ln_1",
@@ -66,9 +66,9 @@ func TestLedgerErrorResponseDenylist(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/", nil)
 	respondError(recorder, req, 500, "INTERNAL_ERROR", "test_message")
-	
+
 	auditWire := recorder.Body.String()
-	
+
 	denylist := []string{
 		"tenant_id",
 		"brand_id",

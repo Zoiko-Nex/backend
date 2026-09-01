@@ -68,12 +68,12 @@ func MapToLedgerSummary(accountCode, period string, lines []*journal.LedgerLine)
 	}
 
 	return &dto.LedgerSummaryResponse{
-		AccountCode:            accountCode,
-		LedgerPeriod:           period,
-		TotalDebitMinorUnits:   totalDebit,
-		TotalCreditMinorUnits:  totalCredit,
-		NetMinorUnits:          totalDebit - totalCredit,
-		Lines:                  items,
-		Count:                  len(items),
+		AccountCode:           accountCode,
+		LedgerPeriod:          period,
+		TotalDebitMinorUnits:  totalDebit,
+		TotalCreditMinorUnits: totalCredit,
+		NetMinorUnits:         totalDebit - totalCredit,
+		Lines:                 items,
+		Count:                 len(items),
 	}
 }

@@ -105,14 +105,33 @@ type LegData struct {
 }
 
 // Record is one reconcilable item.
+//
+// There is no single key shared by all three legs, and pretending otherwise is
+// how a comparison quietly matches nothing.
+//
+// Platform and provider meet on Reference: the platform's idempotency key is what
+// travels to the provider as partnerTransactionId and comes back on its event.
+// The ledger has never seen either — a journal entry points at a payment
+// aggregate, which the integration domain does not know about — but both sides
+// carry the correlation id through the call that caused the entry. So the ledger
+// pair matches on CorrelationID.
+//
+// Each pair therefore declares its own key rather than the engine assuming one.
 type Record struct {
 	Reference         string
+	CorrelationID     string
 	SubjectType       string
 	ProviderReference string
 	AmountMinorUnits  *int64
 	CurrencyCode      string
 	OccurredAt        time.Time
 }
+
+// keyOf extracts the join key a given pairing matches on.
+type keyOf func(Record) string
+
+func byReference(r Record) string   { return r.Reference }
+func byCorrelation(r Record) string { return r.CorrelationID }
 
 // ExceptionStore persists breaks (INT-REC-003).
 type ExceptionStore interface {
@@ -200,11 +219,17 @@ func (e *Engine) RunThreeWay(ctx context.Context, profile scheduler.ProfileDef, 
 		breaks = append(breaks, data[leg].Exceptions...)
 	}
 
-	// Cross-leg comparison, for each pair actually held.
+	// Cross-leg comparison, for each pair actually held, on that pair's own key.
+	//
+	// MatchedRecords reports the platform-to-provider agreement specifically
+	// rather than a total across pairs. A single figure summed over two pairings
+	// would exceed TotalRecords and mean nothing — and the ledger pairing's
+	// findings are already in breaks, where they are actionable.
 	if platform, hasPlatform := data[LegPlatform]; hasPlatform {
 		result.TotalRecords = platform.RecordCount
+
 		if provider, hasProvider := data[LegProvider]; hasProvider {
-			matched, crossBreaks := compare(platform, provider)
+			matched, crossBreaks := compare(platform, provider, byReference, LegProvider)
 			result.MatchedRecords = matched
 			breaks = append(breaks, crossBreaks...)
 		} else {
@@ -212,6 +237,11 @@ func (e *Engine) RunThreeWay(ctx context.Context, profile scheduler.ProfileDef, 
 			// reporting them as matched would be asserting agreement with a leg
 			// that was never read.
 			result.MatchedRecords = 0
+		}
+
+		if ledger, hasLedger := data[LegLedger]; hasLedger {
+			_, ledgerBreaks := compare(platform, ledger, byCorrelation, LegLedger)
+			breaks = append(breaks, ledgerBreaks...)
 		}
 	}
 
@@ -241,19 +271,41 @@ func (e *Engine) RunThreeWay(ctx context.Context, profile scheduler.ProfileDef, 
 	return result, nil
 }
 
-// compare matches two legs on their shared reference.
-func compare(platform, provider LegData) (matched int, breaks []Exception) {
-	for reference, platformRecord := range platform.Records {
-		providerRecord, present := provider.Records[reference]
+// compare matches the platform leg against another on that pairing's key.
+//
+// against names the leg being compared to, so a break says which comparison found
+// it. Without that, a PLATFORM_ONLY from the provider pairing and one from the
+// ledger pairing would be indistinguishable, and they mean different things: the
+// first is a provider that never confirmed, the second is a ledger with no entry.
+func compare(platform, other LegData, key keyOf, against Leg) (matched int, breaks []Exception) {
+	// The other leg is re-keyed on the pairing's key, because a leg indexes its
+	// own records by whatever it holds and only this function knows which key this
+	// pairing uses.
+	otherByKey := make(map[string]Record, len(other.Records))
+	for _, record := range other.Records {
+		if k := key(record); k != "" {
+			otherByKey[k] = record
+		}
+	}
+
+	for _, platformRecord := range platform.Records {
+		reference := key(platformRecord)
+		if reference == "" {
+			// This record carries no key for this pairing, so this pairing has
+			// nothing to say about it. Counting it as a break would report a
+			// missing join key as a missing record.
+			continue
+		}
+
+		providerRecord, present := otherByKey[reference]
 		if !present {
 			breaks = append(breaks, Exception{
 				Type:              ExceptionPlatformOnly,
-				Materiality:       "P2",
+				Materiality:       materialityForMissing(against),
 				SubjectType:       platformRecord.SubjectType,
 				SubjectReference:  reference,
 				ProviderReference: platformRecord.ProviderReference,
-				Description: "the platform recorded this and the provider never confirmed it; " +
-					"service may be running unbilled or billed without running",
+				Description:       missingDescription(against),
 			})
 			continue
 		}
@@ -273,21 +325,53 @@ func compare(platform, provider LegData) (matched int, breaks []Exception) {
 		matched++
 	}
 
-	for reference, providerRecord := range provider.Records {
-		if _, present := platform.Records[reference]; present {
+	platformByKey := make(map[string]bool, len(platform.Records))
+	for _, record := range platform.Records {
+		if k := key(record); k != "" {
+			platformByKey[k] = true
+		}
+	}
+	for reference, otherRecord := range otherByKey {
+		if platformByKey[reference] {
 			continue
 		}
 		breaks = append(breaks, Exception{
 			Type:              ExceptionProviderOnly,
 			Materiality:       "P1",
-			SubjectType:       providerRecord.SubjectType,
+			SubjectType:       otherRecord.SubjectType,
 			SubjectReference:  reference,
-			ProviderReference: providerRecord.ProviderReference,
-			Description: "the provider reported this and the platform has no record of it; " +
-				"an effect happened that ZoikoNex did not ask for or did not record",
+			ProviderReference: otherRecord.ProviderReference,
+			Description:       orphanDescription(against),
 		})
 	}
 	return matched, breaks
+}
+
+// materialityForMissing: a ledger with no entry for something the platform did is
+// a money question, and money questions outrank provisioning ones here.
+func materialityForMissing(against Leg) string {
+	if against == LegLedger {
+		return "P1"
+	}
+	return "P2"
+}
+
+func missingDescription(against Leg) string {
+	if against == LegLedger {
+		return "the platform recorded this and the ledger has no entry for it; " +
+			"an effect occurred with no financial record"
+	}
+	return "the platform recorded this and the provider never confirmed it; " +
+		"service may be running unbilled or billed without running"
+}
+
+func orphanDescription(against Leg) string {
+	if against == LegLedger {
+		return "the ledger has an entry the platform has no record of causing; " +
+			"either it came from another path or the platform lost the record"
+	}
+	return "the provider reported this and the platform has no record of it; " +
+		"an effect happened that ZoikoNex did not ask for or did not record"
 }
 
 // amountDiffers compares amounts in native currency first (INT-REC-005).

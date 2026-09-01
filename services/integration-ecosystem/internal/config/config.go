@@ -28,6 +28,19 @@ type Config struct {
 	// stored vault path into usable secret material.
 	VaultAddr  string
 	VaultToken string
+
+	// LedgerURL and LedgerServiceToken back the third leg of INT-REC-001.
+	//
+	// The reconciliation runner is a background process, so there is no inbound
+	// caller whose token it could relay the way billing does when it calls
+	// tax-jurisdiction. It needs a credential of its own.
+	//
+	// Absent either value, the ledger leg reports itself unavailable and a run
+	// compares the two legs it has, recorded INCOMPLETE_COVERAGE rather than
+	// MATCHED. That is deliberate: a deployment that has simply not been given a
+	// token should degrade visibly, not produce a stream of failed runs.
+	LedgerURL          string
+	LedgerServiceToken string
 	// VaultMount is the KV v2 mount credentials are written under. Paths are
 	// derived from tenant + connector + environment, never caller-supplied.
 	VaultMount string
@@ -89,6 +102,8 @@ func Load() Config {
 		GracefulShutdownTimeout: 15 * time.Second,
 
 		VaultAddr:           os.Getenv("VAULT_ADDR"),
+		LedgerURL:           os.Getenv("LEDGER_URL"),
+		LedgerServiceToken:  os.Getenv("LEDGER_SERVICE_TOKEN"),
 		VaultMount:          envOrDefault("VAULT_MOUNT", "zoikonex"),
 		VaultToken:          os.Getenv("VAULT_TOKEN"),
 		AllowDevCredentials: os.Getenv("ALLOW_DEV_CREDENTIALS") == "true",
@@ -206,4 +221,13 @@ func (c Config) IntegrationEnvironment() string {
 	default:
 		return "PRODUCTION"
 	}
+}
+
+// LedgerReadable reports whether the ledger leg of reconciliation can be read.
+//
+// Both values or neither. A URL with no token would fail every call with a 401,
+// and a token with no URL has nothing to authenticate to — either half alone is
+// misconfiguration presenting as a coverage gap.
+func (c Config) LedgerReadable() bool {
+	return strings.TrimSpace(c.LedgerURL) != "" && strings.TrimSpace(c.LedgerServiceToken) != ""
 }
