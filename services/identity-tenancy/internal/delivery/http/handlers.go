@@ -229,6 +229,43 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// tenantSignInBlockedReason reports why tenantID's users may not sign in, or
+// "" when sign-in is allowed.
+//
+// A tenant record exists from the moment it is provisioned, but provisioning
+// only reserves the domain and seeds the first brand — it is not consent to
+// use the platform. Until a platform admin activates the tenant (PATCH
+// /v1/tenants/{id} with ACTIVATE), and for as long as it is suspended or
+// archived, no user of that tenant may hold a session. Without this check the
+// suspend button in the super-admin console changed a string in a table and
+// nothing else: every user of a suspended tenant kept signing in normally,
+// which is precisely the opposite of what the operator was told the button
+// does ("Suspending blocks sign-in for every user in this tenant").
+//
+// The platform tenant itself is seeded Active by migration 000009, so the
+// super-admin console is unaffected.
+func (h *HTTPHandler) tenantSignInBlockedReason(ctx context.Context, tenantID string) (string, error) {
+	t, err := h.tenantUC.GetTenant(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	if t == nil {
+		return "This tenant no longer exists.", nil
+	}
+	switch t.Status {
+	case tenant.StateActive:
+		return "", nil
+	case tenant.StateProvisioned:
+		return "This tenant has not been activated yet. A platform administrator must activate it before its users can sign in.", nil
+	case tenant.StateSuspended:
+		return "This tenant is suspended. Sign-in is blocked until a platform administrator reactivates it.", nil
+	case tenant.StateArchived:
+		return "This tenant has been archived and can no longer be used.", nil
+	default:
+		return "This tenant is not in a state that permits sign-in.", nil
+	}
+}
+
 type loginRequest struct {
 	Email             string `json:"email"`
 	Password          string `json:"password"`
@@ -279,6 +316,23 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	if !verified {
 		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Invalid email or password.")
+		return
+	}
+
+	// 3. Tenant lifecycle gate. Checked against the user's OWN tenant
+	// (u.TenantID) rather than the resolved request tenant, so a session can
+	// never be minted for a tenant that is merely provisioned, suspended or
+	// archived. Deliberately after password verification: answering before it
+	// would tell an unauthenticated caller which tenants exist and what state
+	// they are in.
+	blocked, err := h.tenantSignInBlockedReason(r.Context(), u.TenantID)
+	if err != nil {
+		h.logger.Error("failed to read tenant during login", slog.String("tenant_id", u.TenantID), slog.String("error", err.Error()))
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Tenant status check failed.")
+		return
+	}
+	if blocked != "" {
+		h.respondError(w, http.StatusForbidden, "TENANT_NOT_ACTIVE", blocked)
 		return
 	}
 
@@ -390,6 +444,21 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if refreshedUser == nil {
 		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Session owner no longer exists.")
+		return
+	}
+
+	// Re-check the tenant on every refresh. Access tokens live 15 minutes but
+	// refresh tokens live 24 hours, so without this a user whose tenant is
+	// suspended mid-session simply keeps minting new access tokens for the
+	// rest of the day and the suspension does not bite until tomorrow.
+	blockedReason, err := h.tenantSignInBlockedReason(r.Context(), refreshedUser.TenantID)
+	if err != nil {
+		h.logger.Error("failed to read tenant during refresh", slog.String("tenant_id", refreshedUser.TenantID), slog.String("error", err.Error()))
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Tenant status check failed.")
+		return
+	}
+	if blockedReason != "" {
+		h.respondError(w, http.StatusForbidden, "TENANT_NOT_ACTIVE", blockedReason)
 		return
 	}
 

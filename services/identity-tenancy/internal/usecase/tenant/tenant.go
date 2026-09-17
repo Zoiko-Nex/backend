@@ -17,6 +17,9 @@ type TenantUsecase interface {
 	ReactivateTenant(ctx context.Context, id string) error
 	ArchiveTenant(ctx context.Context, id string) error
 	ListTenants(ctx context.Context) ([]tenant.Tenant, error)
+	// GetTenant reads a single tenant by ID. Returns (nil, nil) when no such
+	// tenant exists, matching the repository's convention.
+	GetTenant(ctx context.Context, id string) (*tenant.Tenant, error)
 	ResolveTenantByDomain(ctx context.Context, domain string) (*tenant.Tenant, error)
 	// AddBrand adds one additional brand to an already-provisioned tenant
 	// (e.g. a multi-brand tenant like "VI Group" adding "Idea" alongside its
@@ -68,6 +71,10 @@ func (u *tenantUsecase) ProvisionTenant(ctx context.Context, id, name, domain st
 
 		return u.outboxRepo.Create(ctx, outboxMsg)
 	})
+}
+
+func (u *tenantUsecase) GetTenant(ctx context.Context, id string) (*tenant.Tenant, error) {
+	return u.repo.GetByID(ctx, id)
 }
 
 func (u *tenantUsecase) ActivateTenant(ctx context.Context, id string) error {
