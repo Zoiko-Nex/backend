@@ -149,10 +149,13 @@ paths:
                     type: string
                     example: Account is temporarily locked.
 
-  /v1/auth/mfa/verify:
+  /v1/sessions/mfa:
     post:
-      summary: Submit MFA Verification Token
-      description: Validates the step-up MFA token and completes session creation.
+      summary: Complete sign-in with a second factor
+      description: >
+        Validates a TOTP code (or a single-use recovery code) against the
+        step-up challenge returned by POST /v1/sessions, and issues the session.
+        The identity is taken from the stored challenge, never from the request.
       requestBody:
         required: true
         content:
@@ -168,7 +171,8 @@ paths:
                   example: sut_a1b2c3d4e5f6...
                 mfa_code:
                   type: string
-                  example: "564890"
+                  description: The current 6-digit code from the authenticator app, or a recovery code.
+                  example: "492013"
       responses:
         "200":
           description: Session created
@@ -418,6 +422,156 @@ paths:
                         is_current:
                           type: boolean
                           example: true
+
+  /v1/me/mfa:
+    get:
+      summary: Own second-factor status
+      description: >
+        Reports whether the caller has an authenticator enrolled, how many
+        recovery codes remain, and whether their tenant requires a second
+        factor. Acts on the JWT subject only.
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  enrolled_at: { type: string, format: date-time }
+                  pending_enrolment: { type: boolean }
+                  recovery_codes_remaining: { type: integer, example: 10 }
+                  required_by_tenant: { type: boolean }
+
+  /v1/me/mfa/enrol:
+    post:
+      summary: Begin authenticator enrolment
+      description: >
+        Generates a TOTP secret and returns the otpauth:// URI to render as a
+        QR code. The secret is stored as PENDING and does not take effect until
+        proved by POST /v1/me/mfa/activate, so an abandoned enrolment cannot
+        lock the account out.
+      responses:
+        "200":
+          description: Enrolment material
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  secret: { type: string, example: JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP }
+                  provisioning_uri: { type: string, example: "otpauth://totp/ZoikoNex:ops@tenant.example?..." }
+                  issuer: { type: string, example: ZoikoNex }
+                  account: { type: string, example: ops@tenant.example }
+        "409":
+          description: A second factor is already active for this account
+
+  /v1/me/mfa/activate:
+    post:
+      summary: Confirm enrolment and receive recovery codes
+      description: >
+        Proves the pending secret with a code from the authenticator app. The
+        recovery codes in the response are shown once and stored only as
+        hashes; they cannot be retrieved again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: "492013" }
+      responses:
+        "200":
+          description: Enrolled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean, example: true }
+                  recovery_codes:
+                    type: array
+                    items: { type: string, example: K7MPQ-R3TXW }
+        "401":
+          description: The code was not valid
+
+  /v1/me/mfa/recovery-codes:
+    post:
+      summary: Replace recovery codes
+      description: >
+        Issues a fresh set and invalidates the previous one. Requires a current
+        TOTP code, so a live session alone cannot mint bypass credentials.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: "492013" }
+      responses:
+        "200":
+          description: New codes issued
+
+  /v1/me/mfa/disable:
+    post:
+      summary: Turn off the second factor
+      description: >
+        Requires the account password, so a stolen session cannot strip the
+        second factor silently. Refused while the tenant requires MFA. POST
+        rather than DELETE because the password travels in the body.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        "200":
+          description: Disabled
+        "403":
+          description: The tenant requires two-factor authentication
+
+  /v1/tenant-security/mfa:
+    get:
+      summary: Tenant second-factor policy and enrolment coverage
+      description: >
+        Returns whether this tenant requires a second factor, plus how many of
+        its users have enrolled — so an admin can see what turning the
+        requirement on would cost before it locks anyone out.
+      responses:
+        "200":
+          description: Policy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tenant_id: { type: string, format: uuid }
+                  require_mfa: { type: boolean }
+                  users_total: { type: integer }
+                  users_enrolled: { type: integer }
+    put:
+      summary: Set the tenant second-factor requirement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [require_mfa]
+              properties:
+                require_mfa: { type: boolean }
+      responses:
+        "200":
+          description: Saved
 
   /v1/roles:
     post:

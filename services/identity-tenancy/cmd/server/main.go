@@ -28,6 +28,7 @@ import (
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
+	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
@@ -135,6 +136,7 @@ func main() {
 	authzUsecase := authzUC.NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, userRepo, saRepo, outboxRepo, txManager)
 	auditUsecase := auditUC.NewAuditUsecase(auditRepo, outboxRepo)
 	inviteUsecase := inviteUC.NewInviteUsecase(inviteRepo, outboxRepo, txManager)
+	mfaUsecase := mfaUC.NewUsecase(pgstore.NewMFARepository(pool), pgstore.NewTenantPolicyRepository(pool), outboxRepo, txManager)
 
 	sessionRepo := redisRepo.NewSessionRepository(redisClient)
 	sessionUsecase := identityUC.NewSessionUsecase(sessionRepo, outboxRepo, txManager)
@@ -193,6 +195,7 @@ func main() {
 		saRepo,
 		sessionRepo,
 		inviteUsecase,
+		mfaUsecase,
 		mailerSvc,
 		cfg.BootstrapPlatformDomainSuffix,
 		cfg.AppBaseURL,

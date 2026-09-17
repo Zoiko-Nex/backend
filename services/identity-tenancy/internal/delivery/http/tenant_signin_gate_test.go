@@ -17,11 +17,11 @@ type fakeTenantUC struct {
 func (f *fakeTenantUC) ProvisionTenant(context.Context, string, string, string, []tenant.Brand) error {
 	return nil
 }
-func (f *fakeTenantUC) ActivateTenant(context.Context, string) error           { return nil }
-func (f *fakeTenantUC) SuspendTenant(context.Context, string, string) error    { return nil }
-func (f *fakeTenantUC) ReactivateTenant(context.Context, string) error         { return nil }
-func (f *fakeTenantUC) ArchiveTenant(context.Context, string) error            { return nil }
-func (f *fakeTenantUC) ListTenants(context.Context) ([]tenant.Tenant, error)   { return nil, nil }
+func (f *fakeTenantUC) ActivateTenant(context.Context, string) error         { return nil }
+func (f *fakeTenantUC) SuspendTenant(context.Context, string, string) error  { return nil }
+func (f *fakeTenantUC) ReactivateTenant(context.Context, string) error       { return nil }
+func (f *fakeTenantUC) ArchiveTenant(context.Context, string) error          { return nil }
+func (f *fakeTenantUC) ListTenants(context.Context) ([]tenant.Tenant, error) { return nil, nil }
 func (f *fakeTenantUC) ResolveTenantByDomain(context.Context, string) (*tenant.Tenant, error) {
 	return nil, nil
 }

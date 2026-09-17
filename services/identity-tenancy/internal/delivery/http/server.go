@@ -32,7 +32,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// ─── Middleware Chains helpers ────────────────────────────────────────────
 	recovery := RecoveryMiddleware(logger)
 	logging := LoggingMiddleware(logger)
-	
+
 	// Helper to chain standard global middlewares (recovery + logging)
 	standardChain := func(h http.Handler) http.Handler {
 		return CorrelationIDMiddleware(recovery(logging(h)))
@@ -117,6 +117,29 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// 4. Session management
 	mux.Handle("GET /v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
 	mux.Handle("GET /v1/me", selfChain(http.HandlerFunc(handler.GetMe)))
+
+	// 4a. Second factor (TOTP / Google Authenticator).
+	//
+	// selfChain, not authChain: these act on the CALLER's own enrolment, taken
+	// from the JWT subject, so there is no scope to check — every
+	// authenticated subject may manage their own second factor, and none of
+	// them may touch anybody else's. Adding a scope here would let an admin
+	// role reach these routes for other users, which is exactly what the
+	// handlers refuse to do.
+	mux.Handle("GET /v1/me/mfa", selfChain(http.HandlerFunc(handler.GetMFAStatus)))
+	mux.Handle("POST /v1/me/mfa/enrol", selfChain(http.HandlerFunc(handler.BeginMFAEnrolment)))
+	mux.Handle("POST /v1/me/mfa/activate", selfChain(http.HandlerFunc(handler.ConfirmMFAEnrolment)))
+	mux.Handle("POST /v1/me/mfa/recovery-codes", selfChain(http.HandlerFunc(handler.RegenerateMFARecoveryCodes)))
+	// POST, not DELETE: turning the factor off requires the password in the
+	// body, and a DELETE carrying a body is dropped or ignored by enough
+	// proxies and clients that it is not worth the purity.
+	mux.Handle("POST /v1/me/mfa/disable", selfChain(http.HandlerFunc(handler.DisableMFA)))
+
+	// Tenant-wide second-factor policy. Tenant-scoped like /v1/roles, and
+	// gated on the same write scope as other tenant security settings: it
+	// decides whether a tenant's whole workforce needs an authenticator.
+	mux.Handle("GET /v1/tenant-security/mfa", authTenantChain(http.HandlerFunc(handler.GetTenantMFAPolicy), "tenant:auth:read"))
+	mux.Handle("PUT /v1/tenant-security/mfa", authTenantChain(http.HandlerFunc(handler.SetTenantMFAPolicy), "tenant:policy:write"))
 
 	// 5. Authorization mappings
 	mux.Handle("POST /v1/roles", authTenantChain(http.HandlerFunc(handler.CreateRole), "tenant:auth:write"))

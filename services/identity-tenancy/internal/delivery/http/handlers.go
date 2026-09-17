@@ -22,6 +22,7 @@ import (
 
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
+	"zoikonex/identity-tenancy/internal/domain/mfa"
 	"zoikonex/identity-tenancy/internal/domain/session"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
 	"zoikonex/identity-tenancy/internal/domain/user"
@@ -30,6 +31,7 @@ import (
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
+	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 )
 
@@ -48,6 +50,7 @@ type HTTPHandler struct {
 	saRepo      user.ServiceAccountRepository
 	sessionRepo session.SessionRepository
 	inviteUC    inviteUC.InviteUsecase
+	mfaUC       mfaUC.Usecase
 	mailer      mailer.Mailer
 	// platformDomainSuffix identifies the synthetic platform tenant (see
 	// migrations/000009) so deriveRoles can tell a platform-wide wildcard
@@ -80,6 +83,7 @@ func NewHTTPHandler(
 	saRepo user.ServiceAccountRepository,
 	sessionRepo session.SessionRepository,
 	inviteUsecase inviteUC.InviteUsecase,
+	mfaUsecase mfaUC.Usecase,
 	mailerSvc mailer.Mailer,
 	platformDomainSuffix string,
 	appBaseURL string,
@@ -102,6 +106,7 @@ func NewHTTPHandler(
 		saRepo:               saRepo,
 		sessionRepo:          sessionRepo,
 		inviteUC:             inviteUsecase,
+		mfaUC:                mfaUsecase,
 		mailer:               mailerSvc,
 		platformDomainSuffix: platformDomainSuffix,
 		appBaseURL:           appBaseURL,
@@ -336,24 +341,82 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Generate tokens and session
+	// 4. Second factor. An enrolled user gets a challenge instead of tokens:
+	// the password proved one factor, and the session is not issued until the
+	// other one is proved too. The step-up token is the only thing tying the
+	// two halves together — POST /v1/sessions/mfa mints a session for the
+	// identity recorded against the challenge, never for one the caller names.
+	enrolled, err := h.mfaUC.IsEnrolled(r.Context(), u.ID)
+	if err != nil {
+		h.logger.Error("failed to read MFA enrolment during login", slog.String("user_id", u.ID), slog.String("error", err.Error()))
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Second-factor check failed.")
+		return
+	}
+	if enrolled {
+		stepUpToken, err := h.mfaUC.CreateChallenge(r.Context(), u.ID, u.TenantID)
+		if err != nil {
+			h.logger.Error("failed to create MFA challenge", slog.String("user_id", u.ID), slog.String("error", err.Error()))
+			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Could not start the second-factor step.")
+			return
+		}
+		// 401 with a step_up_token, not 200: the caller is not authenticated
+		// yet. `error` is carried alongside the envelope's `code` because the
+		// deployed console reads the former.
+		h.respondJSON(w, http.StatusUnauthorized, map[string]any{
+			"code":          "MFA_REQUIRED",
+			"error":         "MFA_REQUIRED",
+			"message":       "Enter the 6-digit code from your authenticator app.",
+			"step_up_token": stepUpToken,
+			"expires_in":    int(mfa.ChallengeTTL.Seconds()),
+			"details":       map[string]any{},
+			"retryable":     false,
+		})
+		return
+	}
+
+	// 5. If this tenant requires a second factor and the user has none, say so
+	// rather than handing out a session: the whole point of the policy is that
+	// an unenrolled account cannot be used until it enrols.
+	required, err := h.mfaUC.RequireMFA(r.Context(), u.TenantID)
+	if err != nil {
+		h.logger.Error("failed to read tenant MFA policy", slog.String("tenant_id", u.TenantID), slog.String("error", err.Error()))
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Second-factor policy check failed.")
+		return
+	}
+	if required {
+		h.respondError(w, http.StatusForbidden, "MFA_ENROLMENT_REQUIRED",
+			"This tenant requires two-factor authentication. Ask an administrator for an enrolment link, or sign in where you can complete enrolment.")
+		return
+	}
+
+	// 6. Generate tokens and session
+	tokens, err := h.issueSession(r.Context(), u, req.DeviceFingerprint)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	h.respondJSON(w, http.StatusOK, tokens)
+}
+
+// issueSession mints the session row, signs the access token and returns the
+// token payload. Login and the MFA step-up both end here, so the two paths
+// cannot drift into issuing subtly different sessions — the previous MFA
+// implementation signed a JWT of its own, for a hardcoded identity.
+func (h *HTTPHandler) issueSession(ctx context.Context, u *user.User, deviceFingerprint string) (map[string]any, error) {
 	sessionID, err := generateSecureToken("ses")
 	if err != nil {
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate session identifier.")
-		return
+		return nil, fmt.Errorf("Failed to generate session identifier.")
 	}
 	refToken, err := generateSecureToken("ref")
 	if err != nil {
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to generate refresh token.")
-		return
+		return nil, fmt.Errorf("Failed to generate refresh token.")
 	}
 	refHash := hashToken(refToken)
 
 	expiresAt := time.Now().Add(24 * time.Hour) // Ephemeral session TTL: 24h
-	s, err := h.sessionUC.CreateSession(r.Context(), sessionID, u.ID, refHash, req.DeviceFingerprint, expiresAt)
+	s, err := h.sessionUC.CreateSession(ctx, sessionID, u.ID, refHash, deviceFingerprint, expiresAt)
 	if err != nil {
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to construct user session.")
-		return
+		return nil, fmt.Errorf("Failed to construct user session.")
 	}
 
 	// Sign RS256 JWT
@@ -370,38 +433,97 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 		IdentityType: "Human",
 		Email:        u.Email,
 		Groups:       []string{"grp_finance_operators"},
-		Roles:        h.deriveRoles(r.Context(), u.TenantID, u.ID),
+		Roles:        h.deriveRoles(ctx, u.TenantID, u.ID),
 	}
 
 	accessToken, err := h.jwtManager.SignToken(claims)
 	if err != nil {
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to sign access token.")
-		return
+		return nil, fmt.Errorf("Failed to sign access token.")
 	}
 
-	h.respondJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"session_id":    s.ID,
 		"access_token":  accessToken,
 		"refresh_token": refToken,
 		"expires_in":    900,
-	})
+	}, nil
 }
 
 type mfaRequest struct {
-	StepUpToken string `json:"step_up_token"`
-	MFACode     string `json:"mfa_code"`
+	StepUpToken       string `json:"step_up_token"`
+	MFACode           string `json:"mfa_code"`
+	DeviceFingerprint string `json:"device_fingerprint"`
 }
 
-// VerifyMFA is intentionally not implemented: it used to accept one of two
-// hardcoded 6-digit codes from any unauthenticated caller (no binding to the
-// login attempt that requested step-up, no per-user secret, no rate limit)
-// and mint a valid tenant-admin JWT for a hardcoded identity unrelated to who
-// actually logged in — a full, unauthenticated MFA/authentication bypass.
-// Login no longer triggers a step-up challenge, so this path is unreachable
-// from the normal flow; it stays a stub (rather than being deleted) so a real
-// per-user MFA secret + TOTP/WebAuthn verification can be built here later.
+// VerifyMFA completes a sign-in that Login left half-finished.
+//
+// This endpoint once accepted one of two hardcoded 6-digit codes from any
+// unauthenticated caller and minted a tenant-admin JWT for a hardcoded
+// identity — a total authentication bypass. Three properties prevent that
+// shape from returning, and each is load-bearing:
+//
+//   - The code is checked against the secret of the identity recorded on the
+//     challenge. The caller never names whose session to mint.
+//   - The challenge is single-use and short-lived, consumed in one statement
+//     so two concurrent requests cannot both succeed.
+//   - Wrong codes are counted against the challenge and capped, because a
+//     six-digit space is small enough to grind down inside five minutes.
+//
+// Success goes through the same issueSession path as an ordinary login, so an
+// MFA session is not a differently-shaped session.
 func (h *HTTPHandler) VerifyMFA(w http.ResponseWriter, r *http.Request) {
-	h.respondError(w, http.StatusNotImplemented, "NOT_IMPLEMENTED", "MFA verification is not yet implemented.")
+	var req mfaRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	if req.StepUpToken == "" || req.MFACode == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "step_up_token and mfa_code are required.")
+		return
+	}
+
+	verified, err := h.mfaUC.VerifyChallenge(r.Context(), req.StepUpToken, req.MFACode)
+	if err != nil {
+		status, code, msg := mfaErrorStatus(err)
+		if status == http.StatusInternalServerError {
+			h.logger.Error("MFA verification failed", slog.String("error", err.Error()))
+		}
+		h.respondError(w, status, code, msg)
+		return
+	}
+
+	u, err := h.userRepo.GetByID(r.Context(), verified.IdentityID)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to look up the account.")
+		return
+	}
+	if u == nil {
+		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "This account no longer exists.")
+		return
+	}
+
+	// The tenant can have been suspended in the seconds between the password
+	// step and this one. Re-checking costs one read and closes the window.
+	blocked, err := h.tenantSignInBlockedReason(r.Context(), u.TenantID)
+	if err != nil {
+		h.logger.Error("failed to read tenant during MFA verification", slog.String("tenant_id", u.TenantID), slog.String("error", err.Error()))
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Tenant status check failed.")
+		return
+	}
+	if blocked != "" {
+		h.respondError(w, http.StatusForbidden, "TENANT_NOT_ACTIVE", blocked)
+		return
+	}
+
+	tokens, err := h.issueSession(r.Context(), u, req.DeviceFingerprint)
+	if err != nil {
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		return
+	}
+	// Signals the console to tell the user a recovery code was spent, since
+	// they have one fewer way back in than they think.
+	tokens["used_recovery_code"] = verified.UsedRecovery
+	h.respondJSON(w, http.StatusOK, tokens)
 }
 
 type refreshRequest struct {
