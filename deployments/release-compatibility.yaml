@@ -57,8 +57,15 @@ services:
     dir: identity-tenancy
     table: identity_schema_migrations
     dsn_var: IDENTITY_MIGRATE_DSN
-    requires_schema: 15
-    ships_schema: 15
+    # 16 adds TOTP multi-factor authentication. requires_schema moves with
+    # ships_schema here rather than lagging it, which is the unusual case and
+    # deliberate: this is not an expand-only release. Every login now reads the
+    # enrolment state (mfa_pending_secret, mfa_enrolled_at) to decide whether to
+    # issue a second-factor challenge, so on schema 15 the very first
+    # authentication attempt fails on the missing columns. There is no window in
+    # which this code serves correctly against the older schema.
+    requires_schema: 16
+    ships_schema: 16
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
