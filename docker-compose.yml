@@ -642,6 +642,9 @@ services:
       GRPC_ADDR:         :50067
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
+      # AI-assisted connector onboarding. Unset leaves the doc-proposal routes
+      # answering 503 and changes nothing else.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     ports:
       - "8097:8097"   # HTTP REST Gateway
       - "50067:50067" # gRPC

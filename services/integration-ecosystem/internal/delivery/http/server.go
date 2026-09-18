@@ -95,6 +95,20 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// registering one: it is the same authority, exercised once instead of
 	// forty-nine times. Everything lands UNCERTIFIED.
 	mux.Handle("POST /v1/connectors/{id}/operations/seed", scoped("integration:connector:write", handler.SeedCapabilityMatrix))
+
+	// AI-assisted onboarding: paste the provider's documentation, review what it
+	// proposes, confirm what is right. Analysis registers nothing — only the
+	// apply step writes to the capability matrix, and only the operations the
+	// reviewer names.
+	// Analysis carries the capability-write scope even though it registers
+	// nothing: it spends platform credentials on a model call, which is the
+	// same reason the other credential-spending routes are scoped.
+	mux.Handle("POST /v1/connectors/{id}/doc-proposals", scoped("integration:capability:write", handler.AnalyseConnectorDocumentation))
+	mux.Handle("GET /v1/connectors/{id}/doc-proposals", scoped("integration:capability:write", handler.ListConnectorDocProposals))
+	mux.Handle("GET /v1/doc-proposals/{id}", scoped("integration:capability:write", handler.GetDocProposal))
+	// Apply is what actually writes the allowlist.
+	mux.Handle("POST /v1/doc-proposals/{id}/apply", scoped("integration:capability:write", handler.ApplyDocProposal))
+	mux.Handle("POST /v1/doc-proposals/{id}/discard", scoped("integration:capability:write", handler.DiscardDocProposal))
 	// Read-only certification report. Left on tenant access rather than scoped:
 	// it discloses what is NOT ready, which is the opposite of sensitive, and an
 	// operator who cannot see it is an operator who will assert readiness from

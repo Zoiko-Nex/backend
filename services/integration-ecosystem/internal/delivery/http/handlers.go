@@ -18,6 +18,7 @@ import (
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+	docproposalUC "zoikonex/integration-ecosystem/internal/usecase/docproposal"
 	inboundUC "zoikonex/integration-ecosystem/internal/usecase/inboundwebhook"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
@@ -73,6 +74,11 @@ type HTTPHandler struct {
 	// mappings backs the INT-ARC-012 registry. Read-and-write with its rules in
 	// the domain, so the handler uses the repository directly.
 	mappings dommap.Repository
+	// docProposalUsecase backs AI-assisted connector onboarding. Nil when no
+	// model is configured, in which case those routes answer 503 — a connector
+	// can always be configured by hand, so the feature is additive and its
+	// absence must not block onboarding.
+	docProposalUsecase docproposalUC.Usecase
 }
 
 func NewHTTPHandler(
@@ -94,6 +100,7 @@ func NewHTTPHandler(
 	externalIDRepo externalid.Repository,
 	capabilitySeeder *capabilityUC.Seeder,
 	mappings dommap.Repository,
+	docProposalUsecase docproposalUC.Usecase,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -115,6 +122,7 @@ func NewHTTPHandler(
 		externalIDRepo:        externalIDRepo,
 		capabilitySeeder:      capabilitySeeder,
 		mappings:              mappings,
+		docProposalUsecase:    docProposalUsecase,
 	}
 }
 

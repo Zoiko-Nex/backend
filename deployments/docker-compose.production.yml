@@ -804,6 +804,13 @@ services:
       # /v1/events/publish are disabled and the dispatcher does not start.
       WEBHOOK_SECRET_ENC_KEY: ${WEBHOOK_SECRET_ENC_KEY:-}
       WEBHOOK_SECRET_KEY_ID:  ${WEBHOOK_SECRET_KEY_ID:-k1}
+      # AI-assisted connector onboarding (paste provider docs -> proposal ->
+      # human review). Opt-in like the two above: left unset, the doc-proposal
+      # routes answer 503 AI_ANALYSIS_NOT_CONFIGURED and every connector is
+      # still configurable by hand.
+      #
+      # Spends money per analysis, so it is deliberately not defaulted on.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # Sandbox certification gate: only CERTIFIED operations may be invoked.
       REQUIRE_CONNECTOR_CERTIFICATION: "true"
       APP_ENV: production

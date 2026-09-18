@@ -253,5 +253,14 @@ services:
     # coverage columns and the INCOMPLETE_COVERAGE status. The engine writes all
     # three on its first run, and the ck_matched_requires_full_coverage
     # constraint is what stops a partial comparison being recorded as a match.
-    requires_schema: 21
-    ships_schema: 21
+    #
+    # 000022 adds doc_proposals and doc_proposal_operations for AI-assisted
+    # connector onboarding, plus source/source_proposal_id provenance on
+    # connector_operations. requires_schema moves with it: the analysis routes
+    # write both tables on their first call, and the apply path records
+    # provenance on the capability-matrix row it registers. The feature is
+    # optional — a deployment with no model configured never reaches these
+    # routes — but "optional" is about configuration, not about whether the code
+    # can serve correctly once it is switched on.
+    requires_schema: 22
+    ships_schema: 22

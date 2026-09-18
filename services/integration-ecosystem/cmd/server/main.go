@@ -15,11 +15,13 @@ import (
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
 
+	"zoikonex/integration-ecosystem/internal/adapter/claude"
 	stripeadapter "zoikonex/integration-ecosystem/internal/adapter/stripe"
 	"zoikonex/integration-ecosystem/internal/config"
 	grpcDelivery "zoikonex/integration-ecosystem/internal/delivery/grpc"
 	httpDelivery "zoikonex/integration-ecosystem/internal/delivery/http"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	"zoikonex/integration-ecosystem/internal/domain/docproposal"
 	"zoikonex/integration-ecosystem/internal/domain/providercontract"
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
@@ -29,6 +31,7 @@ import (
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
+	docproposalUC "zoikonex/integration-ecosystem/internal/usecase/docproposal"
 	inboundwebhookUC "zoikonex/integration-ecosystem/internal/usecase/inboundwebhook"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
@@ -299,6 +302,16 @@ func main() {
 	})
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
+	// AI-assisted connector onboarding. Nil analyser when ANTHROPIC_API_KEY is
+	// unset, which leaves the routes answering 503 rather than blocking startup:
+	// every connector can still be configured by hand, so this is additive.
+	docProposalUsecase := docproposalUC.NewUsecase(
+		pgstore.NewDocProposalRepository(pool),
+		claudeAnalyser(os.Getenv("ANTHROPIC_API_KEY")),
+		capabilityUsecase,
+		connectorRefs{uc: connectorUsecase},
+	)
+
 	httpHandler := httpDelivery.NewHTTPHandler(
 		logger, connectorUsecase, dlqUsecase,
 		capabilityUsecase, invocationUsecase, webhookUsecase, fanoutUsecase,
@@ -311,6 +324,7 @@ func main() {
 		pgstore.NewExternalIDRepository(pool),
 		capabilityUC.NewSeeder(capabilityUsecase, logger),
 		pgstore.NewMappingRepository(pool),
+		docProposalUsecase,
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
@@ -524,4 +538,33 @@ func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason s
 		       failed_at   = NOW()
 		 WHERE id = $1::uuid`, id, reason)
 	return err
+}
+
+// connectorRefs adapts the connector usecase to the narrow view the
+// documentation-proposal usecase needs, so that package does not depend on the
+// whole connector surface to read four fields.
+type connectorRefs struct{ uc connectorUC.ConnectorUsecase }
+
+func (c connectorRefs) GetConnector(ctx context.Context, id string) (*docproposalUC.ConnectorRef, error) {
+	conn, err := c.uc.GetConnector(ctx, id)
+	if err != nil || conn == nil {
+		return nil, err
+	}
+	return &docproposalUC.ConnectorRef{
+		ConnectorID:  conn.ConnectorID,
+		TenantID:     conn.TenantID,
+		ProviderName: conn.ProviderName,
+		BaseURL:      conn.BaseURL,
+	}, nil
+}
+
+// claudeAnalyser returns nil when no key is configured. A nil Analyser is a
+// supported state, not a failure: the usecase reports ErrAnalyserDisabled and
+// the routes answer 503 naming the variable to set.
+func claudeAnalyser(apiKey string) docproposal.Analyser {
+	a := claude.New(apiKey)
+	if a == nil {
+		return nil
+	}
+	return a
 }
