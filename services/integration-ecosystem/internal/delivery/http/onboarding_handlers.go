@@ -65,6 +65,17 @@ func (h *HTTPHandler) SubmitCredential(w http.ResponseWriter, r *http.Request) {
 		// MTLS
 		ClientCert string `json:"client_cert"`
 		ClientKey  string `json:"client_key"`
+		// JWT_PASSWORD_GRANT. Omitting these made the type unusable through this
+		// API: Material.Validate requires all three, so every submission failed
+		// with "username and password are required" no matter what the caller
+		// sent. It is the grant the Nexus MVNE adapter speaks, and Nexus is the
+		// only carrier adapter that ships — so carrier onboarding could not be
+		// completed through the API at all, and the console's onboarding wizard
+		// worked around it by putting the username in header_name, which stored
+		// a username as an HTTP header name and still failed validation.
+		Username string `json:"username"`
+		Password string `json:"password"`
+		LoginURL string `json:"login_url"`
 
 		ExpiresAt *time.Time `json:"expires_at"`
 	}
@@ -89,6 +100,9 @@ func (h *HTTPHandler) SubmitCredential(w http.ResponseWriter, r *http.Request) {
 			Scope:        req.Scope,
 			ClientCert:   req.ClientCert,
 			ClientKey:    req.ClientKey,
+			Username:     req.Username,
+			Password:     req.Password,
+			LoginURL:     req.LoginURL,
 		},
 		ExpiresAt:     req.ExpiresAt,
 		SubmittedBy:   ActorFromContext(r.Context()),
