@@ -256,9 +256,26 @@ func (h *HTTPHandler) ListConnectors(w http.ResponseWriter, r *http.Request) {
 	connType := r.URL.Query().Get("connector_type")
 	status := r.URL.Query().Get("status")
 
+	// Guard: tenantID must be a valid UUID before it reaches the DB. An empty
+	// string or a non-UUID value would cause PostgreSQL's ::uuid cast to fail
+	// with a syntax error, which surfaces as an opaque 500. RequireTenantID
+	// already rejects empty strings; this catches the malformed-but-non-empty
+	// case (e.g. a prefixed ID that normalizeID didn't strip, or a dev token
+	// with a placeholder value).
+	if !isValidUUID(tenantID) {
+		h.logger.WarnContext(r.Context(), "ListConnectors: tenantID is not a valid UUID",
+			slog.String("tenant_id", tenantID))
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT",
+			"Tenant ID from token is not a valid UUID. Please re-authenticate.")
+		return
+	}
+
 	connectors, err := h.connectorUsecase.ListConnectors(r.Context(), tenantID, connType, status)
 	if err != nil {
-		h.logger.ErrorContext(r.Context(), "ListConnectors failed", slog.String("error", err.Error()))
+		h.logger.ErrorContext(r.Context(), "ListConnectors failed",
+			slog.String("error", err.Error()),
+			slog.String("tenant_id", tenantID),
+		)
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list connectors.")
 		return
 	}

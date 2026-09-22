@@ -36,7 +36,15 @@ VALUES
     ('c1000000-0000-4000-8000-000000000004',
      '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', 'us-east-1',
      'Partner ILD Carrier (Tier-1)', 'ILD_CARRIER', 'partner-ild.example.com', 'SUSPENDED',
-     'MTLS', 'secret/integration/ild-carrier/mtls-cert', 10000, 1)
+     'MTLS', 'secret/integration/ild-carrier/mtls-cert', 10000, 1),
+    ('c1000000-0000-4000-8000-000000000005',
+     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', 'us-east-1',
+     'Nexus MVNO Platform (T-Mobile US)', 'MVNE_PLATFORM', 'nexus', 'SANDBOX',
+     'JWT_PASSWORD_GRANT', 'secret/integration/nexus/jwt-pass', 8000, 1),
+    ('c1000000-0000-4000-8000-000000000006',
+     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', 'us-east-1',
+     'DriverX Mobile — Nexus Carrier Hub', 'MVNE_PLATFORM', 'nexus', 'SANDBOX',
+     'JWT_PASSWORD_GRANT', 'secret/integration/nexus-driverx/jwt-pass', 8000, 1)
 ON CONFLICT (connector_id) DO NOTHING;
 
 -- ── DLQ records ─────────────────────────────────────────────────────────────
