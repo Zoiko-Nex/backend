@@ -31,26 +31,26 @@ type RatingUsecase interface {
 }
 
 type RatePostpaidInput struct {
-	TenantID            string
-	BrandID             string
-	NormalisedUsageID   string
-	RawRecordID         string
-	SubscriberID        string
-	AccountID           string
-	CustomerID          string
-	ProductID           string
-	CatalogVersionID    string
-	CurrencyCode        string
-	UsageType           string
-	Quantity            string
-	QuantityUnit        string
-	AmountMinorUnits    int64
-	UsageOccurredAt     time.Time
-	BillCycleID         string
-	EvidenceID          string
-	CausationID         string
-	CorrelationID       string
-	TraceID             string
+	TenantID          string
+	BrandID           string
+	NormalisedUsageID string
+	RawRecordID       string
+	SubscriberID      string
+	AccountID         string
+	CustomerID        string
+	ProductID         string
+	CatalogVersionID  string
+	CurrencyCode      string
+	UsageType         string
+	Quantity          string
+	QuantityUnit      string
+	AmountMinorUnits  int64
+	UsageOccurredAt   time.Time
+	BillCycleID       string
+	EvidenceID        string
+	CausationID       string
+	CorrelationID     string
+	TraceID           string
 }
 
 type ratingUsecase struct {
