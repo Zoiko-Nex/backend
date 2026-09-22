@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -173,7 +174,7 @@ func LoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// TenantContextMiddleware extracts X-Tenant-ID and X-Brand-ID from headers.
+// TenantContextMiddleware extracts X-Tenant-ID and X-Brand-ID from headers or Bearer JWT token fallback.
 func TenantContextMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tenantID := r.Header.Get("X-Tenant-ID")
@@ -183,6 +184,33 @@ func TenantContextMiddleware(next http.Handler) http.Handler {
 		brandID := r.Header.Get("X-Brand-ID")
 		if brandID == "" {
 			brandID = r.Header.Get("x-brand-id")
+		}
+
+		// Fallback: if header is empty, attempt to read tenant_id / brand_id from Bearer token
+		if tenantID == "" || brandID == "" {
+			authHeader := r.Header.Get("Authorization")
+			if authHeader == "" {
+				authHeader = r.Header.Get("authorization")
+			}
+			if strings.HasPrefix(authHeader, "Bearer ") {
+				parts := strings.Split(strings.TrimPrefix(authHeader, "Bearer "), ".")
+				if len(parts) >= 2 {
+					if payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+						var claims struct {
+							TenantID string `json:"tenant_id"`
+							BrandID  string `json:"brand_id"`
+						}
+						if err := json.Unmarshal(payloadBytes, &claims); err == nil {
+							if tenantID == "" && claims.TenantID != "" {
+								tenantID = claims.TenantID
+							}
+							if brandID == "" && claims.BrandID != "" {
+								brandID = claims.BrandID
+							}
+						}
+					}
+				}
+			}
 		}
 		
 		ctx := context.WithValue(r.Context(), postgres.TenantIDKey, tenantID)

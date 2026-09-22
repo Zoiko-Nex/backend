@@ -57,6 +57,29 @@ func normalizeID(id string) string {
 	return id
 }
 
+// isValidUUID reports whether s is a properly formatted UUID (8-4-4-4-12 hex).
+// Used to guard DB calls that rely on a ::uuid cast — PostgreSQL returns an
+// error for any non-UUID string, which surfaces as an opaque 500 if unchecked.
+func isValidUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

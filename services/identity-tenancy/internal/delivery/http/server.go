@@ -98,6 +98,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/tenants", authChain(http.HandlerFunc(handler.ListTenants), "platform:admin:read"))
 	mux.Handle("PATCH /v1/tenants/{id}", authChain(http.HandlerFunc(handler.UpdateTenant), "platform:admin:write"))
 	mux.Handle("POST /v1/tenants/{id}/admin-user", authChain(http.HandlerFunc(handler.CreateTenantAdmin), "platform:admin:write"))
+	mux.Handle("POST /v1/tenants/{id}/send-credentials", authChain(http.HandlerFunc(handler.SendTenantCredentials), "platform:admin:write"))
 	mux.Handle("GET /v1/tenants/resolve", standardChain(http.HandlerFunc(handler.ResolveTenant)))
 
 	// 2a. Brands -- tenant-scoped (own tenant only, via X-Tenant-ID), NOT

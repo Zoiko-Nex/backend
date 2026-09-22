@@ -736,10 +736,12 @@ func (h *HTTPHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 type createTenantAdminRequest struct {
-	Email    string `json:"email"`
-	FullName string `json:"full_name"`
-	Password string `json:"password"`
-	BrandID  string `json:"brand_id"`
+	Email        string `json:"email"`
+	FullName     string `json:"full_name"`
+	Password     string `json:"password"`
+	BrandID      string `json:"brand_id"`
+	DomainSuffix string `json:"domain_suffix"`
+	SendEmail    bool   `json:"send_email"`
 }
 
 // CreateTenantAdmin onboards a tenant's first operator in one call: registers
@@ -808,12 +810,90 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	emailSent := false
+	if req.SendEmail && h.mailer != nil {
+		loginURL := "https://zoikonex.com/login"
+		if req.DomainSuffix != "" {
+			cleanDomain := strings.TrimPrefix(strings.TrimPrefix(req.DomainSuffix, "https://"), "http://")
+			loginURL = fmt.Sprintf("https://%s/login", cleanDomain)
+		}
+		tenantName := "Your Organization"
+		if t, err := h.tenantUC.GetTenant(r.Context(), tenantID); err == nil && t != nil && t.Name != "" {
+			tenantName = t.Name
+		}
+		subject, htmlBody, textBody := mailer.TenantCredentialsEmail(req.FullName, tenantName, loginURL, tenantID, req.Email, req.Password)
+		if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err == nil {
+			emailSent = true
+			h.logger.Info("sent tenant admin credentials email", slog.String("email", req.Email), slog.String("tenant_id", tenantID))
+		} else {
+			h.logger.Warn("failed to send tenant admin credentials email", slog.String("email", req.Email), slog.String("error", err.Error()))
+		}
+	}
+
 	h.respondJSON(w, http.StatusCreated, map[string]any{
 		"user_id":    userID,
 		"email":      req.Email,
 		"tenant_id":  tenantID,
 		"status":     "Active",
+		"email_sent": emailSent,
 		"created_at": time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+type sendTenantCredentialsRequest struct {
+	AdminName    string `json:"admin_name"`
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	DomainSuffix string `json:"domain_suffix"`
+}
+
+// SendTenantCredentials dispatches an email with login credentials to a tenant admin.
+func (h *HTTPHandler) SendTenantCredentials(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.PathValue("id")
+	if tenantID == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Tenant ID path parameter is required.")
+		return
+	}
+
+	var req sendTenantCredentialsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
+		return
+	}
+	if req.Email == "" || req.Password == "" {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "email and password are required.")
+		return
+	}
+
+	tenantName := "Your Organization"
+	if t, err := h.tenantUC.GetTenant(r.Context(), tenantID); err == nil && t != nil && t.Name != "" {
+		tenantName = t.Name
+	}
+
+	loginURL := "https://zoikonex.com/login"
+	if req.DomainSuffix != "" {
+		cleanDomain := strings.TrimPrefix(strings.TrimPrefix(req.DomainSuffix, "https://"), "http://")
+		loginURL = fmt.Sprintf("https://%s/login", cleanDomain)
+	}
+
+	subject, htmlBody, textBody := mailer.TenantCredentialsEmail(req.AdminName, tenantName, loginURL, tenantID, req.Email, req.Password)
+	if h.mailer != nil {
+		if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err != nil {
+			h.logger.Error("failed to send credentials email",
+				slog.String("tenant_id", tenantID),
+				slog.String("email", req.Email),
+				slog.String("error", err.Error()),
+			)
+			h.respondError(w, http.StatusBadGateway, "MAIL_DELIVERY_FAILED", "Credentials email could not be delivered: "+err.Error())
+			return
+		}
+	}
+
+	h.respondJSON(w, http.StatusOK, map[string]any{
+		"status":    "SENT",
+		"email":     req.Email,
+		"tenant_id": tenantID,
+		"sent_at":   time.Now().UTC().Format(time.RFC3339),
 	})
 }
 

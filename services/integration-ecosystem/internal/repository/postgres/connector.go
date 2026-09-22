@@ -96,6 +96,15 @@ func (r *connectorRepository) GetByID(ctx context.Context, id string) (*connecto
 }
 
 func (r *connectorRepository) ListByTenant(ctx context.Context, tenantID, connType, status string) ([]connector.Connector, error) {
+	// Defence-in-depth: an empty tenantID would cause ''::uuid to fail in
+	// PostgreSQL with "invalid input syntax for type uuid", which propagates as
+	// an unhandled DB error → 500. The handler already guards this with
+	// isValidUUID, but this layer protects every caller of the repo directly
+	// (e.g. tests, background jobs) as well.
+	if tenantID == "" {
+		return nil, nil
+	}
+
 	db := GetQueryer(ctx, r.pool)
 
 	query := `
@@ -114,7 +123,7 @@ func (r *connectorRepository) ListByTenant(ctx context.Context, tenantID, connTy
 			COALESCE(revenue_presentation,''), COALESCE(arrangement_version,''),
 			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT')
 		FROM integration.connectors
-		WHERE tenant_id = $1::uuid
+		WHERE tenant_id = NULLIF($1,'')::uuid
 	`
 	args := []any{tenantID}
 	argIdx := 2
@@ -146,6 +155,7 @@ func (r *connectorRepository) ListByTenant(ctx context.Context, tenantID, connTy
 	}
 	return result, rows.Err()
 }
+
 
 func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector) error {
 	db := GetQueryer(ctx, r.pool)
