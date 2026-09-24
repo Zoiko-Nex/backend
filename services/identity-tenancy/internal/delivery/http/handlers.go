@@ -842,8 +842,10 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 
 type sendTenantCredentialsRequest struct {
 	AdminName    string `json:"admin_name"`
+	FullName     string `json:"full_name"`
 	Email        string `json:"email"`
 	Password     string `json:"password"`
+	TenantName   string `json:"tenant_name"`
 	DomainSuffix string `json:"domain_suffix"`
 }
 
@@ -865,9 +867,17 @@ func (h *HTTPHandler) SendTenantCredentials(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	tenantName := "Your Organization"
-	if t, err := h.tenantUC.GetTenant(r.Context(), tenantID); err == nil && t != nil && t.Name != "" {
-		tenantName = t.Name
+	adminName := req.AdminName
+	if adminName == "" {
+		adminName = req.FullName
+	}
+
+	tenantName := req.TenantName
+	if tenantName == "" {
+		tenantName = "Your Organization"
+		if t, err := h.tenantUC.GetTenant(r.Context(), tenantID); err == nil && t != nil && t.Name != "" {
+			tenantName = t.Name
+		}
 	}
 
 	loginURL := "https://zoikonex.com/login"
@@ -876,7 +886,7 @@ func (h *HTTPHandler) SendTenantCredentials(w http.ResponseWriter, r *http.Reque
 		loginURL = fmt.Sprintf("https://%s/login", cleanDomain)
 	}
 
-	subject, htmlBody, textBody := mailer.TenantCredentialsEmail(req.AdminName, tenantName, loginURL, tenantID, req.Email, req.Password)
+	subject, htmlBody, textBody := mailer.TenantCredentialsEmail(adminName, tenantName, loginURL, tenantID, req.Email, req.Password)
 	if h.mailer != nil {
 		if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err != nil {
 			h.logger.Error("failed to send credentials email",

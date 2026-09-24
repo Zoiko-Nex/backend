@@ -46,10 +46,11 @@ func newUUID() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// normalizeID strips identity-tenancy display prefixes (ten_, brnd_, usr_) so
+// normalizeID strips identity-tenancy display prefixes (ten_, tn_, brnd_, brand_, bx-, usr_, user_, sa-, sa_) so
 // the identifier can be cast to ::uuid by the repositories.
 func normalizeID(id string) string {
-	for _, prefix := range []string{"ten_", "brnd_", "brand_", "usr_", "user_"} {
+	id = strings.TrimSpace(id)
+	for _, prefix := range []string{"ten_", "tn_", "brnd_", "brand_", "bx-", "bx_", "usr_", "user_", "sa-", "sa_"} {
 		if strings.HasPrefix(id, prefix) {
 			return strings.TrimPrefix(id, prefix)
 		}
@@ -240,6 +241,30 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			}
 			tenantID := normalizeID(claims.TenantID)
 			brandID := normalizeID(claims.BrandID)
+
+			// If caller holds platform admin role, allow X-Tenant-ID / X-Brand-ID header override
+			headerTenant := normalizeID(r.Header.Get("X-Tenant-ID"))
+			if headerTenant == "" {
+				headerTenant = normalizeID(r.Header.Get("x-tenant-id"))
+			}
+			headerBrand := normalizeID(r.Header.Get("X-Brand-ID"))
+			if headerBrand == "" {
+				headerBrand = normalizeID(r.Header.Get("x-brand-id"))
+			}
+			isPlatformAdmin := false
+			for _, role := range claims.Roles {
+				if role == "role_platform_admin" || role == "Platform Owner" || role == "super_admin" {
+					isPlatformAdmin = true
+					break
+				}
+			}
+			if isPlatformAdmin && headerTenant != "" {
+				tenantID = headerTenant
+			}
+			if isPlatformAdmin && headerBrand != "" {
+				brandID = headerBrand
+			}
+
 			ctx := context.WithValue(r.Context(), postgres.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
 			// Claims are needed downstream by RequireScope (scope.go) and to
