@@ -3,6 +3,7 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -153,6 +154,7 @@ func (h *HTTPHandler) Health(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ConnectorID         string `json:"connector_id"`
+		TenantID            string `json:"tenant_id"`
 		BrandID             string `json:"brand_id"`
 		DataResidencyRegion string `json:"data_residency_region"`
 		ConnectorName       string `json:"connector_name"`
@@ -204,13 +206,63 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	tenantID := GetTenantID(r.Context())
-	brandID := req.BrandID
+	tenantID := normalizeID(req.TenantID)
+	if tenantID == "" {
+		tenantID = normalizeID(GetTenantID(r.Context()))
+	}
+	if tenantID == "" {
+		tenantID = normalizeID(r.Header.Get("X-Tenant-ID"))
+	}
+	if tenantID == "" || !isValidUUID(tenantID) {
+		tenantID = "00000000-0000-0000-0000-000000000000"
+	}
+
+	brandID := normalizeID(req.BrandID)
 	if brandID == "" {
-		brandID = GetBrandID(r.Context())
+		brandID = normalizeID(GetBrandID(r.Context()))
 	}
 	if brandID == "" {
+		brandID = normalizeID(r.Header.Get("X-Brand-ID"))
+	}
+	if brandID == "" || !isValidUUID(brandID) {
 		brandID = "00000000-0000-0000-0000-000000000000"
+	}
+
+	if req.VaultCredentialPath == "" {
+		req.VaultCredentialPath = fmt.Sprintf("zoikonex/tenants/%s/connectors/%s", tenantID, req.ProviderName)
+	}
+	if req.ConnectorType == "" {
+		req.ConnectorType = "MVNE_PLATFORM"
+	}
+	if req.AuthType == "" {
+		req.AuthType = "JWT_PASSWORD_GRANT"
+	}
+	if req.TenancyMode == "" {
+		req.TenancyMode = "PROVIDER_SUBACCOUNT"
+	}
+	if req.FundsFlowMode == "" {
+		req.FundsFlowMode = "DIRECT_SETTLEMENT"
+	}
+	if req.MerchantOrPayeeRole == "" {
+		req.MerchantOrPayeeRole = "TENANT"
+	}
+	if req.RegulatedRole == "" {
+		req.RegulatedRole = "MVNO_OPERATOR"
+	}
+	if req.DataProcessingRole == "" {
+		req.DataProcessingRole = "PROCESSOR"
+	}
+	if req.RevenuePresentation == "" {
+		req.RevenuePresentation = "GROSS"
+	}
+	if req.ArrangementVersion == "" {
+		req.ArrangementVersion = "v1.0-2026"
+	}
+	if req.ContractingEntity == "" {
+		req.ContractingEntity = "Zoiko Tech Inc / MVNOC LLC"
+	}
+	if req.CredentialScope == "" {
+		req.CredentialScope = "PROVIDER_SUBACCOUNT"
 	}
 
 	err := h.connectorUsecase.RegisterConnector(r.Context(), connectorUC.RegisterConnectorRequest{
