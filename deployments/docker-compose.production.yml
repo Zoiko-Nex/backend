@@ -339,6 +339,14 @@ services:
       BOOTSTRAP_SUPERADMIN_FULL_NAME: "${BOOTSTRAP_SUPERADMIN_FULL_NAME}"
       BOOTSTRAP_PLATFORM_DOMAIN_SUFFIX: "${BOOTSTRAP_PLATFORM_DOMAIN_SUFFIX}"
       BOOTSTRAP_PLATFORM_BRAND_CODE: "${BOOTSTRAP_PLATFORM_BRAND_CODE}"
+      # Outbound mail (invites, credentials). Empty SMTP_HOST => log-only mailer.
+      SMTP_HOST:         "${SMTP_HOST}"
+      SMTP_PORT:         "${SMTP_PORT:-465}"
+      SMTP_USE_TLS:      "${SMTP_USE_TLS:-true}"
+      SMTP_USERNAME:     "${SMTP_USERNAME}"
+      SMTP_PASSWORD:     "${SMTP_PASSWORD}"
+      SMTP_FROM_ADDRESS: "${SMTP_FROM_ADDRESS}"
+      SMTP_FROM_NAME:    "${SMTP_FROM_NAME:-ZoikoNex}"
     secrets:
       - jwt_signing_key
     ports:
