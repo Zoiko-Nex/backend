@@ -1,0 +1,141 @@
+package nexus
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"testing"
+
+	"zoikonex/integration-ecosystem/internal/domain/capability"
+	"zoikonex/integration-ecosystem/internal/domain/connector"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
+)
+
+func TestExtractResults(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		want    []resultcode.Result
+		decodes bool
+	}{
+		{"observed flat 105", `{"resultCode":"105","message":"subscriber is not valid"}`,
+			[]resultcode.Result{{Code: "105", Message: "subscriber is not valid"}}, true},
+		{"numeric code stays exact", `{"code":105}`,
+			[]resultcode.Result{{Code: "105"}}, true},
+		{"async activation success", `{"subscriber":{"msisdn":"1234567890","result":[{"result":"100","status":"SUCCESS"}]},"requestType":"ActivateSubscriber"}`,
+			[]resultcode.Result{{Code: "100"}}, true},
+		{"port in progress is pending", `{"subscriber":{"result":[{"result":"100","resultMsg":"CONCURRENCE","status":"INPROGRESS"}]}}`,
+			[]resultcode.Result{{Code: "100", Message: "CONCURRENCE", Pending: true}}, true},
+		{"port resolution required", `{"subscriber":{"result":[{"result":"GENS-0047","resultMsg":"8A-ACCOUNT_NUM_REQ_OR_INCORRECT","status":"ResolutionRequired"}]}}`,
+			[]resultcode.Result{{Code: "GENS-0047", Message: "8A-ACCOUNT_NUM_REQ_OR_INCORRECT"}}, true},
+		{"top-level result array with a warning", `{"result":[{"result":"100"},{"result":"GENS-0268","resultMsg":"Default brand set"}]}`,
+			[]resultcode.Result{{Code: "100"}, {Code: "GENS-0268", Message: "Default brand set"}}, true},
+		{"stray spaces in keys, as in the spec's own samples", `{" result ":[{" result":"100"," status ":"in progress"}]}`,
+			[]resultcode.Result{{Code: "100", Pending: true}}, true},
+		{"string result at top level", `{"result":"GENS-0013","resultMsg":"Invalid MSISDN"}`,
+			[]resultcode.Result{{Code: "GENS-0013", Message: "Invalid MSISDN"}}, true},
+		{"no result at all", `{"msisdn":"1234567890"}`, nil, true},
+		{"empty body", ``, nil, true},
+		{"not JSON", `<html>gateway error</html>`, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, decodes := ExtractResults([]byte(tc.body))
+			if decodes != tc.decodes {
+				t.Fatalf("decodes = %v, want %v", decodes, tc.decodes)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("result %d = %+v, want %+v", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+var txnIDPattern = regexp.MustCompile(`^ZN[A-Z2-7]{20}$`)
+
+func TestPrepareBodyStampsUniqueTransactionIDs(t *testing.T) {
+	in := NewInterpreter(nil, nil)
+
+	seen := map[string]bool{}
+	for range 1000 {
+		out, id, err := in.PrepareBody("PUT", []byte(`{"msisdn":"1234567890"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !txnIDPattern.MatchString(id) {
+			t.Fatalf("id %q is not plain alphanumeric (T-Mobile GENS-0426 rejects other characters)", id)
+		}
+		if seen[id] {
+			t.Fatalf("duplicate partnerTransactionId %q", id)
+		}
+		seen[id] = true
+
+		var sent map[string]string
+		if err := json.Unmarshal(out, &sent); err != nil {
+			t.Fatal(err)
+		}
+		if sent["partnerTransactionId"] != id || sent["msisdn"] != "1234567890" {
+			t.Fatalf("body not stamped correctly: %s", out)
+		}
+	}
+}
+
+func TestPrepareBodyKeepsCallerID(t *testing.T) {
+	in := NewInterpreter(nil, nil)
+	body := []byte(`{"msisdn":"1","partnerTransactionId":"TICKET4471"}`)
+	out, id, err := in.PrepareBody("PUT", body)
+	if err != nil || id != "TICKET4471" || string(out) != string(body) {
+		t.Fatalf("caller-supplied id not kept: id=%q out=%s err=%v", id, out, err)
+	}
+}
+
+func TestPrepareBodyLeavesNonObjectsAndRefusesMalformed(t *testing.T) {
+	in := NewInterpreter(nil, nil)
+	if out, id, err := in.PrepareBody("POST", []byte(`[1,2]`)); err != nil || id != "" || string(out) != `[1,2]` {
+		t.Fatalf("a non-object body must pass through untouched: %s %q %v", out, id, err)
+	}
+	if _, _, err := in.PrepareBody("POST", []byte(`{"msisdn":`)); err == nil {
+		t.Fatal("a malformed JSON object must be refused before it reaches the carrier")
+	}
+}
+
+// fakeCodes is an in-memory registry.
+type fakeCodes struct{ rows map[string][]resultcode.Entry }
+
+func (f fakeCodes) List(context.Context, string) ([]resultcode.Entry, error) { return nil, nil }
+func (f fakeCodes) ForCode(_ context.Context, _ string, code string) ([]resultcode.Entry, error) {
+	return f.rows[code], nil
+}
+func (f fakeCodes) Import(context.Context, string, string, []resultcode.Entry) (resultcode.ImportResult, error) {
+	return resultcode.ImportResult{}, nil
+}
+
+func TestInterpretUsesTheConnectorRegistry(t *testing.T) {
+	codes := fakeCodes{rows: map[string][]resultcode.Entry{
+		"100":       {{Code: "100", Class: resultcode.ClassSuccess, Severity: resultcode.SeverityInfo, IsActive: true}},
+		"GENS-0013": {{Code: "GENS-0013", Class: resultcode.ClassBusinessRejection, Severity: resultcode.SeverityError, IsActive: true, Message: "Invalid MSISDN"}},
+	}}
+	in := NewInterpreter(codes, nil)
+	conn := &connector.Connector{ConnectorID: "c1"}
+	op := &capability.Operation{}
+
+	got := in.Interpret(context.Background(), conn, op, 200, []byte(`{"result":[{"result":"GENS-0013"}]}`), true)
+	if got.Outcome != resultcode.OutcomeProviderRejected || got.Message != "Invalid MSISDN" {
+		t.Fatalf("HTTP 200 carrying GENS-0013 must be a rejection, got %+v", got)
+	}
+
+	got = in.Interpret(context.Background(), conn, op, 200, []byte(`{"result":[{"result":"100","status":"INPROGRESS"}]}`), true)
+	if got.Outcome != resultcode.OutcomePending {
+		t.Fatalf("100 INPROGRESS must be pending, got %+v", got)
+	}
+
+	got = in.Interpret(context.Background(), conn, op, 200, []byte(`not json`), true)
+	if got.Outcome != resultcode.OutcomeOutcomeUnknown {
+		t.Fatalf("an unreadable 200 on a write must be OUTCOME_UNKNOWN, got %+v", got)
+	}
+}

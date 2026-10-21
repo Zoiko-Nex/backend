@@ -58,7 +58,7 @@ type loginServer struct {
 func newLoginServer(t *testing.T) *loginServer {
 	t.Helper()
 	ls := &loginServer{}
-	ls.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ls.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ls.calls.Add(1)
 		var body struct {
 			Username string `json:"username"`
@@ -405,7 +405,7 @@ func TestExtractTokenRefusesWhatIsNotOne(t *testing.T) {
 // TestLoginSuccessWithNoTokenIsAnError: Nexus answers business outcomes with
 // HTTP 200, so a 200 alone must not be taken as having produced a token.
 func TestLoginSuccessWithNoTokenIsAnError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"message":"Login Success"}`))
 	}))
@@ -439,7 +439,7 @@ func TestLoginFailureClassification(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
 			}))
 			defer srv.Close()
@@ -471,7 +471,7 @@ func TestRejectedCredentialIsNotRetried(t *testing.T) {
 // TestLoginErrorDoesNotLeakTheSubmittedCredential (INT-DPR-006). A login
 // response can echo the username, so the body is not carried into the error.
 func TestLoginErrorDoesNotLeakTheSubmittedCredential(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"bad password for zoiko_api_user"}`))
 	}))
@@ -535,7 +535,7 @@ func TestTokenRequiresATenantToScopeIt(t *testing.T) {
 // expired token behind for the next caller.
 func TestFailedLoginLeavesNoStaleToken(t *testing.T) {
 	var fail atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if fail.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -569,4 +569,22 @@ type stubResolver struct{ cred *domcred.Credential }
 
 func (s stubResolver) Resolve(context.Context, string) (*domcred.Credential, error) {
 	return s.cred, nil
+}
+
+// The password is posted to login_url on every refresh, so a plain-HTTP URL is
+// refused before anything is sent — even for a credential stored before
+// submission enforced https.
+func TestLoginRefusesPlainHTTP(t *testing.T) {
+	sent := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { sent = true }))
+	defer srv.Close()
+
+	p := NewTokenProvider(&fakeResolver{loginURL: srv.URL}, srv.Client(), quiet())
+	_, err := p.Token(context.Background(), TokenRequest{TenantID: "t", ConnectorID: "c", VaultPath: "v"})
+	if !errors.Is(err, ErrNoCredential) {
+		t.Fatalf("got %v, want ErrNoCredential", err)
+	}
+	if sent {
+		t.Fatal("the password was sent over plain HTTP")
+	}
 }

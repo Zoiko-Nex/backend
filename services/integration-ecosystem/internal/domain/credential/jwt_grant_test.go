@@ -120,3 +120,12 @@ func TestVaultPathIsTenantScoped(t *testing.T) {
 		t.Fatal("sandbox and production share a vault path")
 	}
 }
+
+func TestJWTPasswordGrantRequiresHTTPSLogin(t *testing.T) {
+	for _, loginURL := range []string{"http://api.nexus.mvnoc.ai/auth/login", "api.nexus.mvnoc.ai/auth/login", "https:///login"} {
+		m := Material{Username: "u", Password: "p", LoginURL: loginURL}
+		if err := m.Validate("JWT_PASSWORD_GRANT"); err == nil {
+			t.Errorf("login_url %q was accepted; the password would not be protected in transit", loginURL)
+		}
+	}
+}

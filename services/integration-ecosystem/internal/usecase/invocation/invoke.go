@@ -89,6 +89,20 @@ type Result struct {
 	Outcome      string            `json:"outcome"`
 	Provider     string            `json:"provider"`
 	DLQID        string            `json:"dlq_id,omitempty"`
+
+	// What the provider said, when an interpreter could read it. Present so an
+	// operator sees "GENS-0013 Invalid MSISDN — verify the MSISDN" rather than a
+	// bare HTTP 200.
+	ProviderCode          string   `json:"provider_code,omitempty"`
+	ProviderMessage       string   `json:"provider_message,omitempty"`
+	OutcomeClass          string   `json:"outcome_class,omitempty"`
+	ActionToFix           string   `json:"action_to_fix,omitempty"`
+	RequiresEscalation    bool     `json:"requires_escalation,omitempty"`
+	WarningCodes          []string `json:"warning_codes,omitempty"`
+	ProviderTransactionID string   `json:"provider_transaction_id,omitempty"`
+	// Retryable reports whether the caller may repeat the call. Never true for a
+	// write against a provider that does not deduplicate.
+	Retryable bool `json:"retryable"`
 }
 
 // Usecase is the outbound gateway port.
@@ -108,6 +122,16 @@ type Options struct {
 	// MaxAttempts bounds retries regardless of the connector's retry policy, so a
 	// bad policy row cannot make one call hammer a provider indefinitely.
 	MaxAttempts int
+	// Interpreters read provider answers that HTTP status cannot, keyed by
+	// connector provider_name. A provider without one keeps 2xx-is-success.
+	Interpreters map[string]ResponseInterpreter
+	// Tokens backs JWT_PASSWORD_GRANT. Nil leaves that auth type unsupported,
+	// which fails loudly rather than calling unauthenticated.
+	Tokens TokenSource
+	// VaultMount is the mount credential paths are derived under. When set, a
+	// JWT_PASSWORD_GRANT login only uses the path derived for this connector and
+	// tenant, so a connector cannot be pointed at another tenant's login.
+	VaultMount string
 }
 
 type usecase struct {
@@ -194,7 +218,7 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 	// ── Rate limit before spending a credential lookup or a socket ───────────
 	if !u.limiter.Allow(conn.ConnectorID, conn.RateLimitPerMinute) {
 		res := u.record(ctx, conn, op, req, targetURL, started, 0, 0, 0, 1, invocation.OutcomeRateLimited,
-			fmt.Sprintf("local limiter refused: %d/min", conn.RateLimitPerMinute), "")
+			fmt.Sprintf("local limiter refused: %d/min", conn.RateLimitPerMinute), "", nil)
 		return res, ErrRateLimited
 	}
 
@@ -214,35 +238,122 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 		timeout = time.Duration(op.TimeoutMs) * time.Millisecond
 	}
 
+	interpreter := u.opts.Interpreters[strings.ToLower(strings.TrimSpace(conn.ProviderName))]
+	writes := mutates(op)
+	if interpreter != nil {
+		writes = interpreter.Mutates(op)
+	}
+	// A write is attempted once and never dead-lettered for replay, whatever
+	// is_retryable says (INT-API-015).
+	replayable := op.IsRetryable && !writes
+
 	maxAttempts := 1
-	if op.IsRetryable {
+	if replayable {
 		maxAttempts = u.retryAttempts(conn)
 	}
 
+	// Auth types that log in first get their bearer token here, once per call.
+	var bearer string
+	if conn.AuthType == authJWTPasswordGrant {
+		if u.opts.VaultMount != "" {
+			want := domcred.VaultPathFor(u.opts.VaultMount, conn.TenantID, conn.ConnectorID, credentialEnvProduction)
+			if conn.VaultCredentialPath != want {
+				return u.reject(ctx, conn, req, op.HTTPMethod, started,
+					fmt.Errorf("credential path is not the one derived for this connector; submit the credential through onboarding"))
+			}
+		}
+		if u.opts.Tokens == nil {
+			return u.reject(ctx, conn, req, op.HTTPMethod, started,
+				fmt.Errorf("%w: %s requires a token source, and none is configured", ErrUnsupportedAuth, authJWTPasswordGrant))
+		}
+		if bearer, err = u.opts.Tokens.Token(ctx, conn, conn.VaultCredentialPath); err != nil {
+			return u.reject(ctx, conn, req, op.HTTPMethod, started,
+				fmt.Errorf("login to %s failed: %w", conn.ProviderName, err))
+		}
+	}
+
 	var (
-		lastStatus   int
-		lastBody     []byte
-		lastHeaders  map[string]string
-		lastErr      error
-		attemptsMade int
+		lastStatus      int
+		lastBody        []byte
+		lastHeaders     map[string]string
+		lastErr         error
+		lastSentBytes   = len(req.Body)
+		lastReading     *providerReading
+		attemptsMade    int
+		reauthenticated bool
 	)
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		attemptsMade = attempt
 
-		status, body, headers, err := u.doAttempt(ctx, conn, op, req, targetURL, cred, timeout)
-		lastStatus, lastBody, lastHeaders, lastErr = status, body, headers, err
-
-		if err == nil && status >= 200 && status < 300 {
-			res := u.record(ctx, conn, op, req, targetURL, started, status, len(req.Body), len(body),
-				attempt, invocation.OutcomeSuccess, "", "")
-			res.Body = body
-			res.Headers = headers
-			return res, nil
+		// Each attempt is a new request to the provider and carries its own
+		// transaction id. Nexus confirmed (2026-10-21) the id is for tracing, not
+		// deduplication, so reusing one across attempts would only make two calls
+		// indistinguishable in its logs and in callbacks.
+		send := req
+		var txnID string
+		if interpreter != nil && len(req.Body) > 0 && op.HTTPMethod != http.MethodGet {
+			prepared, id, perr := interpreter.PrepareBody(op.HTTPMethod, req.Body)
+			if perr != nil {
+				return u.reject(ctx, conn, req, op.HTTPMethod, started, fmt.Errorf("prepare request: %w", perr))
+			}
+			send.Body, txnID = prepared, id
 		}
 
-		if attempt == maxAttempts || !u.shouldRetry(status, err) {
-			break
+		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
+
+		// A refused bearer token is renewed once. The provider rejected the call
+		// before acting on it, so repeating it is safe even for a write — unlike
+		// every other failure on a write.
+		if err == nil && status == http.StatusUnauthorized && bearer != "" && !reauthenticated {
+			reauthenticated = true
+			u.opts.Tokens.Invalidate(conn)
+			fresh, terr := u.opts.Tokens.Token(ctx, conn, conn.VaultCredentialPath)
+			if terr != nil {
+				// The original 401 stands and is what gets recorded; the reason the
+				// re-login failed is only here.
+				u.logger.WarnContext(ctx, "re-login after 401 failed",
+					slog.String("connector_id", conn.ConnectorID), slog.String("tenant_id", conn.TenantID),
+					slog.String("correlation_id", correlationFrom(ctx)), slog.String("error", terr.Error()))
+			} else {
+				bearer = fresh
+				status, body, headers, err = u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
+			}
+		}
+		lastStatus, lastBody, lastHeaders, lastErr = status, body, headers, err
+		lastSentBytes = len(send.Body)
+
+		if interpreter != nil && err == nil {
+			reading := &providerReading{
+				interpreted: true,
+				interp:      interpreter.Interpret(ctx, conn, op, status, body, writes),
+				txnID:       txnID,
+			}
+			lastReading = reading
+			if reading.interp.Outcome == invocation.OutcomeSuccess || reading.interp.Outcome == invocation.OutcomePending {
+				res := u.record(ctx, conn, op, req, targetURL, started, status, len(send.Body), len(body),
+					attempt, reading.interp.Outcome, "", "", reading)
+				res.Body = body
+				res.Headers = headers
+				return res, nil
+			}
+			if attempt == maxAttempts || !reading.interp.Retryable {
+				break
+			}
+		} else {
+			if interpreter != nil {
+				lastReading = &providerReading{txnID: txnID}
+			}
+			if err == nil && status >= 200 && status < 300 {
+				res := u.record(ctx, conn, op, req, targetURL, started, status, len(send.Body), len(body),
+					attempt, invocation.OutcomeSuccess, "", "", nil)
+				res.Body = body
+				res.Headers = headers
+				return res, nil
+			}
+			if attempt == maxAttempts || !u.shouldRetry(status, err) {
+				break
+			}
 		}
 
 		// Back off, but never past the caller's deadline.
@@ -257,18 +368,30 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 
 finished:
 	outcome, summary := classify(lastStatus, lastErr, lastBody)
+	switch {
+	case lastReading != nil && lastReading.interpreted:
+		outcome, summary = lastReading.interp.Outcome, describe(lastReading.interp)
+	case interpreter != nil && lastErr != nil && writes && mayHaveReachedProvider(lastErr):
+		// The connection failed after the request may have been delivered. A
+		// provider that answers business outcomes in the body gives no other
+		// signal, so the effect of this write is unknown and must be established
+		// by a status query, never by a retry (INT-API-016).
+		outcome = invocation.OutcomeOutcomeUnknown
+		summary = invocation.TruncateError("the request may have reached " + conn.ProviderName +
+			" before the connection failed; query provider state before retrying: " + summary)
+	}
 
 	// Terminal failure on a retryable operation is exactly what the DLQ is for:
 	// the work is not lost, and an operator can replay it once the provider is
 	// healthy. A non-retryable operation is not enqueued — replaying it is the
 	// double-charge we are trying to avoid.
 	dlqID := ""
-	if op.IsRetryable {
+	if replayable {
 		dlqID = u.enqueueDLQ(ctx, conn, op, req, summary)
 	}
 
-	res := u.record(ctx, conn, op, req, targetURL, started, lastStatus, len(req.Body), len(lastBody),
-		attemptsMade, outcome, summary, dlqID)
+	res := u.record(ctx, conn, op, req, targetURL, started, lastStatus, lastSentBytes, len(lastBody),
+		attemptsMade, outcome, summary, dlqID, lastReading)
 	res.Body = lastBody
 	res.Headers = lastHeaders
 	if lastErr != nil {
@@ -288,6 +411,7 @@ func (u *usecase) doAttempt(
 	req Request,
 	targetURL string,
 	cred *domcred.Credential,
+	bearer string,
 	timeout time.Duration,
 ) (int, []byte, map[string]string, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -326,7 +450,7 @@ func (u *usecase) doAttempt(
 		httpReq.Header.Set("X-Correlation-ID", corr)
 	}
 
-	if err := applyAuth(httpReq, conn, cred, req.Body); err != nil {
+	if err := applyAuth(httpReq, conn, cred, bearer, req.Body); err != nil {
 		return 0, nil, nil, err
 	}
 
@@ -353,8 +477,17 @@ func (u *usecase) doAttempt(
 }
 
 // applyAuth attaches connector credentials to the outbound request.
-func applyAuth(httpReq *http.Request, conn *connector.Connector, cred *domcred.Credential, body []byte) error {
+func applyAuth(httpReq *http.Request, conn *connector.Connector, cred *domcred.Credential, bearer string, body []byte) error {
 	switch conn.AuthType {
+	case authJWTPasswordGrant:
+		// The login happened before the attempt loop; the password itself never
+		// travels on a business call.
+		if bearer == "" {
+			return fmt.Errorf("%s connector %s has no bearer token", authJWTPasswordGrant, conn.ConnectorID)
+		}
+		httpReq.Header.Set("Authorization", "Bearer "+bearer)
+		return nil
+
 	case "API_KEY":
 		if cred.Value == "" {
 			return fmt.Errorf("API_KEY connector %s resolved an empty credential", conn.ConnectorID)
@@ -584,6 +717,7 @@ func (u *usecase) record(
 	started time.Time,
 	status, reqBytes, respBytes, attempts int,
 	outcome, summary, dlqID string,
+	reading *providerReading,
 ) *Result {
 	res := &Result{
 		InvocationID: u.newID(),
@@ -593,6 +727,18 @@ func (u *usecase) record(
 		Outcome:      outcome,
 		Provider:     conn.ProviderName,
 		DLQID:        dlqID,
+	}
+	if reading != nil {
+		res.ProviderTransactionID = reading.txnID
+		if reading.interpreted {
+			res.ProviderCode = reading.interp.Code
+			res.ProviderMessage = reading.interp.Message
+			res.OutcomeClass = string(reading.interp.Class)
+			res.ActionToFix = reading.interp.ActionToFix
+			res.RequiresEscalation = reading.interp.RequiresEscalation
+			res.WarningCodes = reading.interp.WarningCodes
+			res.Retryable = reading.interp.Retryable
+		}
 	}
 	rec := &invocation.Record{
 		InvocationID: res.InvocationID, ConnectorID: conn.ConnectorID, TenantID: conn.TenantID,
@@ -604,6 +750,9 @@ func (u *usecase) record(
 		Outcome: outcome, ErrorSummary: summary, DLQID: dlqID,
 		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlationFrom(ctx),
 		CreatedAt: time.Now().UTC(),
+
+		ProviderResultCode: res.ProviderCode, ProviderResultClass: res.OutcomeClass,
+		ProviderWarningCodes: res.WarningCodes, ProviderTransactionID: res.ProviderTransactionID,
 	}
 	if err := u.ledger.Create(ctx, rec); err != nil {
 		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))

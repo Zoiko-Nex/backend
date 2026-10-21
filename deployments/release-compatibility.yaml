@@ -262,5 +262,12 @@ services:
     # optional — a deployment with no model configured never reaches these
     # routes — but "optional" is about configuration, not about whether the code
     # can serve correctly once it is switched on.
-    requires_schema: 22
-    ships_schema: 22
+    #
+    # 000023 adds provider_result_codes and the invocation ledger's provider
+    # columns (result code, class, warnings, transaction id) and widens the
+    # outcome constraint with PENDING, PROVIDER_REJECTED and OUTCOME_UNKNOWN.
+    # requires_schema moves with it: every invocation writes the new columns,
+    # and a Nexus answer recorded with the new outcomes would be rejected by the
+    # old constraint.
+    requires_schema: 23
+    ships_schema: 23

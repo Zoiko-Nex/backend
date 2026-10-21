@@ -101,8 +101,26 @@ All `/v1` routes require `Authorization: Bearer <token>`.
 
 `connector_type` ∈ `TAX_PROVIDER`, `PAYMENT_GATEWAY`, `MOBILE_MONEY`,
 `ILD_CARRIER`, `ESIM_RSP`, `KYC_VENDOR`, `ROAMING_CLEARING`, `DEVICE_PROTECTION`,
-`CRM`, `ERP`, `ANALYTICS`. `auth_type` ∈ `OAUTH2_CLIENT_CREDENTIALS`, `API_KEY`,
-`MTLS`, `HMAC`.
+`CRM`, `ERP`, `ANALYTICS`, `MVNE_PLATFORM`. `auth_type` ∈ `OAUTH2_CLIENT_CREDENTIALS`, `API_KEY`,
+`MTLS`, `HMAC`, `JWT_PASSWORD_GRANT`. Both are required; nothing is defaulted.
+
+**Tenant.** The connector is created in the authenticated tenant. Platform staff
+choose a tenant with the `X-Tenant-ID` header (honoured for platform admins only).
+A `tenant_id` in the body is accepted only if it equals that tenant, else
+`403 TENANT_MISMATCH`. `brand_id` names a brand under the tenant, or is omitted
+for a tenant-wide connector; a malformed one is `422`.
+
+**Credential path is never caller-supplied.** `vault_credential_path` in the body
+is ignored; the connector points at its derived Vault path once a credential is
+submitted (`POST /v1/connectors/{id}/credentials`). A `JWT_PASSWORD_GRANT`
+`login_url` must be an absolute `https` URL — the password is posted to it.
+
+**Topology is declared, never defaulted.** `tenancy_mode`, `contracting_entity`,
+`credential_scope`, `funds_flow_mode`, `merchant_or_payee_role`, `regulated_role`,
+`data_processing_role`, `revenue_presentation` and `arrangement_version` may be
+omitted at registration (the connector is DRAFT), but production activation
+answers `ACTIVATION_NOT_READY` until all of them are declared. The server never
+fills them in.
 
 **`base_url` is what makes a connector callable.** Registered without it, a
 connector is a catalogue entry that `POST /v1/connectors/{id}/invoke` will reject
@@ -206,10 +224,44 @@ curl -X POST "$BASE/v1/connectors/$CONNECTOR_ID/invoke" \
   -d '{"operation":"calculate_tax","payload":{"jurisdiction":"US-CA","amount":"0.35"}}'
 ```
 
-Response carries `invocation_id`, `provider`, `status`, `outcome`, `attempts`,
-`duration_ms`, the provider's `response`, and `dlq_id` when a terminal failure was
-queued for replay. The credential is resolved server-side from the connector's
-vault path and never appears in the request or the response.
+Response carries `invocation_id`, `provider`, `status` (the provider's HTTP
+status), `outcome`, `attempts`, `duration_ms`, the provider's `response`, and
+`dlq_id` when a terminal failure was queued for replay. The credential is
+resolved server-side from the connector's vault path and never appears in the
+request or the response. `JWT_PASSWORD_GRANT` connectors log in server-side and
+reuse the token until it nears expiry; a 401 triggers one re-login.
+
+**`outcome` is the answer, not `status`.** Some providers — Nexus among them —
+answer a refused request with HTTP 200 and a result code in the body. For a
+connector with a registered interpreter the response is classified against the
+connector's result-code registry (below) and also carries:
+
+| Field | Meaning |
+|---|---|
+| `outcome_class` | `SUCCESS`, `PENDING`, `BUSINESS_REJECTION`, `NOT_FOUND`, `IN_PROGRESS_CONFLICT`, `RATE_LIMITED`, `TRANSIENT`, `PROVIDER_FAULT`, `UNMAPPED`, `AUTH_FAILURE` |
+| `provider_code`, `provider_message` | What the provider said, e.g. `GENS-0013 Invalid MSISDN` |
+| `action_to_fix` | The provider's own remedy, for display to the operator |
+| `requires_escalation` | The provider says to raise a ticket |
+| `warning_codes` | Warnings on an otherwise successful answer |
+| `provider_transaction_id` | The id we sent (Nexus `partnerTransactionId`); fresh per request, and the key callbacks are matched on |
+
+| `outcome` | HTTP | Meaning |
+|---|---|---|
+| `SUCCESS` | `200` | Applied |
+| `PENDING` | `202` | Accepted, not yet applied; completed by callback or status query. Do not bill against it. |
+| `PROVIDER_REJECTED` | `422` · `429` (provider quota) · `409` (subscriber busy) | The provider refused; fix the request (`action_to_fix`), or back off. |
+| `OUTCOME_UNKNOWN` | `502` | A write whose effect is unknown. **Query provider state before retrying** — a retried activation can allocate a second number. |
+| `PROVIDER_ERROR`, `TIMEOUT`, `TRANSPORT_ERROR` | `502` | The provider failed or did not answer. |
+
+Every non-2xx response also carries the standard error envelope fields (`code`
+= the outcome, `message`, `details`, `correlation_id`, `retryable`). Identifiers
+the provider echoes into its message are masked in the ledger.
+
+State-changing operations are never retried automatically: Nexus confirmed its
+transaction id is not deduplicated, so a repeat is a second write. Whether an
+operation is a write comes from the provider's catalogue, not from the
+operation's `is_retryable` flag: a Nexus write registered as retryable is still
+attempted once and never dead-lettered.
 
 `Authorization`, `Cookie`, `Host`, framing headers and any `X-ZoikoNex-*` header
 supplied in `headers` are stripped: a caller must not be able to override the
@@ -496,6 +548,28 @@ says (INT-MAP-006). Changing a pair means deactivating it and adding a new one.
 | `STATUS` | canonical service state ↔ provider status string |
 | `RESULT_CODE` | canonical error class ↔ provider result code |
 
+
+### Provider result-code registry — ZN-INT-IDD-001 §8
+
+What each provider result code means is data, imported per connector from the
+provider's own documents. The Nexus reference file — MVNOC's codes, T-Mobile's
+GENS table and the port reason codes — is
+`reference-data/nexus/result-codes.json`.
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `GET /v1/connectors/{id}/result-codes` | tenant | — | `200 {result_codes, count}` |
+| `POST /v1/connectors/{id}/result-codes/import` | `integration:mapping:write` | `{source_document, source_version?, result_codes:[{code, message_match?, code_family, severity, outcome_class, provider_resubmittable?, requires_escalation?, message, reason?, action_to_fix?}]}` | `200 {created, updated, unchanged}` · `422` names the failing row · `404` |
+
+An import upserts by `(code, message_match)` and is all-or-nothing. Unchanged
+rows are not rewritten, so a row's `version` and `updated_at` mean "when this
+code's meaning last changed". Rows absent from an import are left alone.
+`message_match` distinguishes one code with several meanings (T-Mobile
+`GENS-0322` is an error for an incompatible product and a warning for an
+auto-added SLO). A `WARNING` row must classify as `SUCCESS` or `PENDING`.
+
+T-Mobile's "Retriable" column means *correct the request and resubmit*; it is
+kept as `provider_resubmittable` and never drives automatic retry.
 
 ### Provider certification readiness — §31
 

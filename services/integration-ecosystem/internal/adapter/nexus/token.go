@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -242,6 +243,11 @@ func (p *TokenProvider) login(ctx context.Context, req TokenRequest) (string, ti
 	if cred == nil || cred.Username == "" || cred.Password == "" || cred.LoginURL == "" {
 		return "", time.Time{}, fmt.Errorf(
 			"%w: username, password and login_url are all required", ErrNoCredential)
+	}
+	// Checked again here, not only at submission: a credential stored before
+	// submission enforced it must still never send the password in clear.
+	if u, err := url.Parse(cred.LoginURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", time.Time{}, fmt.Errorf("%w: login_url must be an absolute https URL", ErrNoCredential)
 	}
 
 	body, err := json.Marshal(map[string]string{

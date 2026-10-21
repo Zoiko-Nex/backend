@@ -23,6 +23,20 @@ import (
 // behaviour.
 const apiVersion = "v1"
 
+// ProviderName is the connectors.provider_name this adapter serves. It is how
+// the gateway, the seeder and the readiness report recognise a Nexus connector.
+const ProviderName = "nexus"
+
+// IsProvider reports whether a connector's provider_name names Nexus. The name
+// is operator-entered data, so case and surrounding space do not matter: a
+// connector registered as "Nexus" is still a Nexus connector.
+func IsProvider(providerName string) bool { return NormalizeProviderName(providerName) == ProviderName }
+
+// NormalizeProviderName is the comparison form of a provider_name.
+func NormalizeProviderName(providerName string) string {
+	return strings.ToLower(strings.TrimSpace(providerName))
+}
+
 // Operation names in the capability matrix. Naming one here only says which
 // operation this adapter needs; registering it in the matrix is what authorises
 // the call and maps it to a path, so an adapter cannot reach an unregistered
@@ -64,7 +78,7 @@ type Adapter struct {
 // a plan mapping fails rather than guessing one.
 func New(plans PlanMapper) *Adapter { return &Adapter{plans: plans} }
 
-func (a *Adapter) Provider() string          { return "nexus" }
+func (a *Adapter) Provider() string          { return ProviderName }
 func (a *Adapter) Capability() pc.Capability { return pc.CapabilityProvisioning }
 func (a *Adapter) APIVersion() string        { return apiVersion }
 

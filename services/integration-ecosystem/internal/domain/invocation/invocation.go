@@ -30,6 +30,16 @@ const (
 	// OutcomeRejected — refused before dialling: connector inactive, operation
 	// uncertified, missing credential, bad parameters.
 	OutcomeRejected = "REJECTED"
+	// OutcomePending — the provider accepted the request but has not applied it
+	// yet (Nexus "100" with status INPROGRESS). A callback or status query
+	// completes it; nothing may bill against it before then.
+	OutcomePending = "PENDING"
+	// OutcomeProviderRejected — the provider answered with a business refusal,
+	// often under HTTP 200. The effect was not applied.
+	OutcomeProviderRejected = "PROVIDER_REJECTED"
+	// OutcomeOutcomeUnknown — a write whose effect cannot be determined. It must
+	// be resolved by querying provider state, never by retrying (INT-API-016).
+	OutcomeOutcomeUnknown = "OUTCOME_UNKNOWN"
 )
 
 // maxErrorSummary bounds what we keep of a provider error.
@@ -57,6 +67,12 @@ type Record struct {
 	IdempotencyKey      string    `json:"idempotency_key,omitempty"`
 	CorrelationID       string    `json:"correlation_id,omitempty"`
 	CreatedAt           time.Time `json:"created_at"`
+
+	// What the provider said, when its answer could be read (migration 000023).
+	ProviderResultCode    string   `json:"provider_result_code,omitempty"`
+	ProviderResultClass   string   `json:"provider_result_class,omitempty"`
+	ProviderWarningCodes  []string `json:"provider_warning_codes,omitempty"`
+	ProviderTransactionID string   `json:"provider_transaction_id,omitempty"`
 }
 
 // ellipsis marks a truncated summary. It is multi-byte, so its own length has to

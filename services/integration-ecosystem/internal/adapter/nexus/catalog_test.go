@@ -231,28 +231,27 @@ func TestLoginIsNotRegistrable(t *testing.T) {
 // TestUnverifiedPathsAreFlaggedRatherThanCorrected.
 //
 // The source document gives /subscriber/subscriber/sim/batch/id/{id} with
-// "subscriber" doubled, where every sibling batch-status path has it once. It is
-// registered exactly as documented and flagged: silently "fixing" it would fail
-// as a 404 that looks like a missing batch, and silently keeping it without a
-// flag would leave the next reader to rediscover the oddity.
-func TestUnverifiedPathsAreFlaggedRatherThanCorrected(t *testing.T) {
-	summary := Summarise()
-	if len(summary.Unverified) == 0 {
-		t.Fatal("no path is flagged unverified; the doubled batch-status path should be")
-	}
-
+// "subscriber" doubled, where every sibling batch-status path has it once. It was
+// registered exactly as documented and flagged unverified rather than "fixed";
+// MVNOC confirmed on 2026-10-21 that the doubled path is correct. The flag is
+// therefore cleared, and this test now guards against the path being "corrected"
+// by someone who reads it as a typo.
+func TestConfirmedDoubledPathIsKeptAsDocumented(t *testing.T) {
 	entry, ok := Lookup("nexus_subscriber_sim_batch_status")
 	if !ok {
 		t.Fatal("the activation batch-status operation is missing")
 	}
-	if !entry.PathUnverified {
-		t.Error("the doubled path is not flagged as unverified")
-	}
 	if entry.Path != "/subscriber/subscriber/sim/batch/id/{id}" {
-		t.Errorf("the path was silently altered to %q", entry.Path)
+		t.Errorf("the confirmed path was altered to %q", entry.Path)
 	}
-	if !strings.Contains(entry.Description, "UNVERIFIED") {
-		t.Error("the description does not warn a reader that the path is unconfirmed")
+	if entry.PathUnverified {
+		t.Error("MVNOC confirmed this path; it should no longer be flagged unverified")
+	}
+	if !strings.Contains(entry.Description, "confirmed") {
+		t.Error("the description should record that the doubled segment is confirmed, so it is not 'fixed' later")
+	}
+	if got := Summarise().Unverified; len(got) != 0 {
+		t.Errorf("unexpected unverified paths: %v", got)
 	}
 }
 

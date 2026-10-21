@@ -611,7 +611,19 @@ paths:
             schema: { $ref: "#/components/schemas/InvokeRequest" }
       responses:
         "200":
-          description: Provider responded 2xx
+          description: Applied (outcome SUCCESS)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvokeResult" }
+        "202":
+          description: Accepted by the provider but not yet applied (outcome PENDING); completed by callback or status query
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvokeResult" }
+        "422":
+          description: |
+            The provider refused the request (outcome PROVIDER_REJECTED) — often
+            under HTTP 200, as Nexus does. See provider_code and action_to_fix.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/InvokeResult" }
@@ -634,10 +646,71 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
         "502":
-          description: Provider returned non-2xx, timed out, or was unreachable
+          description: |
+            Provider returned non-2xx, timed out, or was unreachable — or a write's
+            effect is unknown (outcome OUTCOME_UNKNOWN): query provider state before
+            retrying.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/InvokeResult" }
+
+  /v1/connectors/{id}/result-codes:
+    get:
+      summary: The connector's provider result-code registry
+      operationId: listResultCodes
+      tags: [Invocation]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Active rows
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result_codes: { type: array, items: { $ref: "#/components/schemas/ResultCode" } }
+                  count: { type: integer }
+
+  /v1/connectors/{id}/result-codes/import:
+    post:
+      summary: Import a provider document's result codes
+      description: |
+        Upserts by (code, message_match), all or nothing. Requires
+        `integration:mapping:write`. The Nexus reference document is
+        reference-data/nexus/result-codes.json.
+      operationId: importResultCodes
+      tags: [Invocation]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [result_codes]
+              properties:
+                source_document: { type: string }
+                source_version: { type: string }
+                result_codes: { type: array, maxItems: 2000, items: { $ref: "#/components/schemas/ResultCode" } }
+      responses:
+        "200":
+          description: Applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  created: { type: integer }
+                  updated: { type: integer }
+                  unchanged: { type: integer }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: A row failed validation; the message names it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   /v1/invocations:
     get:
@@ -1311,10 +1384,42 @@ components:
         response_headers:
           type: object
           additionalProperties: { type: string }
+        outcome_class:
+          type: string
+          enum: [SUCCESS, PENDING, BUSINESS_REJECTION, NOT_FOUND, IN_PROGRESS_CONFLICT, RATE_LIMITED, TRANSIENT, PROVIDER_FAULT, UNMAPPED, AUTH_FAILURE]
+          description: Present when the provider's answer was classified against the result-code registry.
+        provider_code: { type: string, example: GENS-0013 }
+        provider_message: { type: string, example: Invalid MSISDN }
+        action_to_fix: { type: string, description: The provider's remedy, for the operator }
+        requires_escalation: { type: boolean }
+        warning_codes: { type: array, items: { type: string } }
+        provider_transaction_id:
+          type: string
+          description: The per-request id sent to the provider (Nexus partnerTransactionId); callbacks are matched on it.
+
+    ResultCode:
+      type: object
+      required: [code, code_family, severity, outcome_class, message]
+      properties:
+        code: { type: string, example: GENS-0322 }
+        message_match: { type: string, description: Applies only when the provider message contains this text }
+        code_family: { type: string, example: CARRIER }
+        severity: { type: string, enum: [INFO, WARNING, ERROR] }
+        outcome_class:
+          type: string
+          enum: [SUCCESS, PENDING, BUSINESS_REJECTION, NOT_FOUND, IN_PROGRESS_CONFLICT, RATE_LIMITED, TRANSIENT, PROVIDER_FAULT]
+        provider_resubmittable: { type: boolean, description: "The provider's own 'retriable' column, verbatim. Never drives automatic retry." }
+        requires_escalation: { type: boolean }
+        message: { type: string }
+        reason: { type: string }
+        action_to_fix: { type: string }
+        source_document: { type: string }
+        source_version: { type: string }
+        version: { type: integer, readOnly: true }
 
     InvocationOutcome:
       type: string
-      enum: [SUCCESS, PROVIDER_ERROR, TIMEOUT, TRANSPORT_ERROR, RATE_LIMITED, REJECTED]
+      enum: [SUCCESS, PENDING, PROVIDER_REJECTED, OUTCOME_UNKNOWN, PROVIDER_ERROR, TIMEOUT, TRANSPORT_ERROR, RATE_LIMITED, REJECTED]
       description: |
         RATE_LIMITED is our own limiter refusing before the call left the process —
         distinct from a provider 429, which is a PROVIDER_ERROR, because the fix

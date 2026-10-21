@@ -65,6 +65,7 @@ var eventNames = map[string]string{
 	"ConnectorOperationCertified":         "integration.connector.operation_certified.v1",
 	"ConnectorOperationRevoked":           "integration.connector.operation_revoked.v1",
 	"ConnectorInvocationFailed":           "integration.connector.invocation_failed.v1",
+	"ConnectorResultCodesImported":        "integration.connector.result_codes_imported.v1",
 	"WebhookSubscriptionRegistered":       "integration.webhook.subscription_registered.v1",
 	"WebhookSubscriptionSecretRotated":    "integration.webhook.subscription_secret_rotated.v1",
 	"WebhookSubscriptionPaused":           "integration.webhook.subscription_paused.v1",

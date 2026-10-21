@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.7.0"
+const iddVersion = "0.9.0"
 
 // Assess computes readiness.
 //
@@ -92,15 +92,18 @@ const (
 	CredentialsCompromised CredentialState = "COMPROMISED"
 )
 
-func Assess(fixtureDir string, credentials CredentialState) Readiness {
+// registeredResultCodes is how many active rows the connector's result-code
+// registry holds (ZN-INT-IDD-001 §8). The classification table is data now, so
+// the report reads it rather than counting a table in code.
+func Assess(fixtureDir string, credentials CredentialState, registeredResultCodes int) Readiness {
 	coverage := Summarise()
 	fixtures := countFixtures(fixtureDir)
-	verifiedCodes := len(KnownResultCodes())
+	verifiedCodes := registeredResultCodes
 
 	r := Readiness{
 		IDD:        "ZN-INT-IDD-001",
 		IDDVersion: iddVersion,
-		Provider:   "nexus",
+		Provider:   ProviderName,
 
 		OperationsCatalogued:            coverage.Total,
 		OperationsWithCanonicalContract: coverage.WithCanonical,
@@ -116,11 +119,16 @@ func Assess(fixtureDir string, credentials CredentialState) Readiness {
 	}}
 	if fixtures == 0 {
 		g1.Blockers = append(g1.Blockers,
-			"no provider responses captured — testdata/ is empty, so the contract is unverified")
+			"no provider responses captured — testdata/ is empty, so the contract is unverified "+
+				"(priority 1: GET /result_code/all_result_code_examples, Nexus's own codes beyond 100 and 105)")
 	}
-	if verifiedCodes <= 1 {
+	if verifiedCodes == 0 {
 		g1.Blockers = append(g1.Blockers,
-			"result-code taxonomy not pulled: "+strconv.Itoa(verifiedCodes)+" code verified, so most codes classify as UNMAPPED")
+			"no result codes imported for this connector, so every Nexus answer classifies as UNMAPPED — "+
+				"import reference-data/nexus/result-codes.json with POST /v1/connectors/{id}/result-codes/import")
+	} else {
+		g1.Done = append(g1.Done,
+			strconv.Itoa(verifiedCodes)+" result codes in this connector's registry, including MVNOC's T-Mobile GENS table")
 	}
 	if len(coverage.Unverified) > 0 {
 		g1.Blockers = append(g1.Blockers,
@@ -158,8 +166,9 @@ func Assess(fixtureDir string, credentials CredentialState) Readiness {
 			"credential state was not supplied to this report, so G2 cannot be assessed")
 	}
 	g2.Blockers = append(g2.Blockers,
-		"egress from the deployed pods is unconfirmed as 136.114.16.250; anything "+
-			"else is refused at T-Mobile's edge regardless of a valid token")
+		"MVNOC has whitelisted 136.114.16.250 (2026-10-21), but the deployed pods' egress "+
+			"is not yet confirmed to present as that address; anything else is refused at "+
+			"T-Mobile's edge regardless of a valid token")
 	g2.Status = statusFrom(g2.Done, g2.Blockers)
 	r.Gates = append(r.Gates, g2)
 
@@ -168,10 +177,15 @@ func Assess(fixtureDir string, credentials CredentialState) Readiness {
 		"outbound resolution is by construction: ZoikoNex initiates, so the tenant is already established",
 		"tokens and credentials are keyed per tenant, with tests for cross-tenant isolation",
 		"MSISDN and ICCID registered as external identifiers rather than treated as keys",
+		"one Nexus account and credential per parent brand (MVNOC, 2026-10-21); sub-brands share their parent's",
+		"MVNOC confirmed asynchronous callbacks (async spec v1.6): activation, porting, renewal, " +
+			"usage, port-out validation and deactivation, device swap, roaming, SMS reply, batch",
 	}, Blockers: []string{
-		"inbound direction undecided: whether Nexus pushes any asynchronous callback " +
-			"is unknown, and the answer decides whether §17.1 applies or provisioning " +
-			"state must be polled",
+		"no Nexus callback receiver yet: the inbound gateway accepts only signed webhooks and " +
+			"Nexus does not sign, so every callback would be refused; Nexus's source IPs for the " +
+			"allowlist have also not been provided",
+		"sub-brands need T-Mobile Third-Party Reseller approval before they may provision, and " +
+			"that approval is not yet recorded or enforced",
 	}}
 	g3.Status = statusFrom(g3.Done, g3.Blockers)
 	r.Gates = append(r.Gates, g3)
@@ -198,10 +212,13 @@ func Assess(fixtureDir string, credentials CredentialState) Readiness {
 		"uncertain writes classify OUTCOME_UNKNOWN and are never retried automatically",
 		"a 5xx on a write is OUTCOME_UNKNOWN, not PROVIDER_UNAVAILABLE",
 		"single-flight login prevents a stampede on a cold cache",
+		"MVNOC confirmed partnerTransactionId is not deduplicated (2026-10-21): writes stay " +
+			"non-retryable and every request carries a fresh id",
+		"HTTP 200 answers are classified by result code against the connector's registry, " +
+			"never recorded as success on the status alone",
 	}, Blockers: []string{
-		"partnerTransactionId semantics unconfirmed — whether Nexus deduplicates on " +
-			"it or merely echoes it decides whether any of the 32 mutating operations " +
-			"can ever be retried (INT-API-015)",
+		"MVNOC's limits are not yet enforced: bulk at most 4 TPS; provisioning at most 20 " +
+			"calls per hour per subscriber, with 3–5 s between calls for one subscriber",
 	}}
 	g5.Status = statusFrom(g5.Done, g5.Blockers)
 	r.Gates = append(r.Gates, g5)
@@ -227,8 +244,10 @@ func Assess(fixtureDir string, credentials CredentialState) Readiness {
 		"this readiness report, computed from code rather than maintained by hand",
 		"runbook section in services/integration-ecosystem/RUNBOOK.md",
 	}, Blockers: []string{
-		"alert thresholds not set: the provider's rate limits are undocumented, so " +
-			"there is no number to alert against",
+		"alert thresholds not yet set against MVNOC's documented limits (4 TPS bulk, " +
+			"20 provisioning calls per hour per subscriber)",
+		"MVNOC has no UAT environment (2026-10-21): UAT runs on production with Zoiko's test " +
+			"SIMs, so calls before ACTIVE must be confined to registered test subscribers — not yet enforced",
 	}}
 	g7.Status = statusFrom(g7.Done, g7.Blockers)
 	r.Gates = append(r.Gates, g7)

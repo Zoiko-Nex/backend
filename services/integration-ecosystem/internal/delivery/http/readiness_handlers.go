@@ -50,7 +50,7 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if connector.ProviderName != "nexus" {
+	if !nexus.IsProvider(connector.ProviderName) {
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "NO_READINESS_REPORT",
 			"no readiness assessment is implemented for provider "+connector.ProviderName)
 		return
@@ -74,7 +74,23 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	readiness := nexus.Assess(fixtureDir("nexus"), credentialState)
+	// The result-code registry is the connector's own; an unreadable registry is
+	// reported as empty rather than guessed at.
+	registeredCodes := 0
+	if h.resultCodes != nil {
+		codes, err := h.resultCodes.List(r.Context(), connectorID)
+		if err != nil {
+			// Reporting zero would show "no result codes imported", which is a
+			// different and wrong instruction to the operator.
+			h.logger.ErrorContext(r.Context(), "CertificationReadiness: result-code registry read failed",
+				slog.String("error", err.Error()))
+			respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not read the result-code registry")
+			return
+		}
+		registeredCodes = len(codes)
+	}
+
+	readiness := nexus.Assess(fixtureDir(nexus.ProviderName), credentialState, registeredCodes)
 
 	// The registered operations are the other half: a gate report that ignored
 	// how many operations are actually certified would describe the adapter

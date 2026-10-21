@@ -19,7 +19,7 @@ func TestNoGateCanBeReportedPassed(t *testing.T) {
 		}
 	}
 
-	for _, gate := range Assess("testdata", CredentialsActive).Gates {
+	for _, gate := range Assess("testdata", CredentialsActive, 0).Gates {
 		switch gate.Status {
 		case GateBlocked, GatePartial, GateReady:
 		default:
@@ -31,7 +31,7 @@ func TestNoGateCanBeReportedPassed(t *testing.T) {
 // TestNexusIsNotActivatable. Every gate has an open blocker today, and the report
 // must say so rather than produce a percentage that reads like progress.
 func TestNexusIsNotActivatable(t *testing.T) {
-	r := Assess("testdata", CredentialsActive)
+	r := Assess("testdata", CredentialsActive, 0)
 
 	if r.Activatable {
 		t.Fatal("the integration reports itself activatable while gates are open")
@@ -49,7 +49,7 @@ func TestNexusIsNotActivatable(t *testing.T) {
 // TestEveryGateIsAssessed. A missing gate would silently narrow the report, and
 // INT-LCM-004 requires all applicable gates to pass before ACTIVE.
 func TestEveryGateIsAssessed(t *testing.T) {
-	r := Assess("testdata", CredentialsActive)
+	r := Assess("testdata", CredentialsActive, 0)
 
 	want := []string{"G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"}
 	if len(r.Gates) != len(want) {
@@ -68,7 +68,7 @@ func TestEveryGateIsAssessed(t *testing.T) {
 // TestEveryOpenGateNamesItsBlocker. A gate that is not ready and cannot say why
 // is worse than no report: it looks like diligence.
 func TestEveryOpenGateNamesItsBlocker(t *testing.T) {
-	for _, gate := range Assess("testdata", CredentialsActive).Gates {
+	for _, gate := range Assess("testdata", CredentialsActive, 0).Gates {
 		if gate.Status == GateReady {
 			if len(gate.Blockers) != 0 {
 				t.Errorf("%s is READY_TO_ASSESS but lists blockers", gate.ID)
@@ -123,14 +123,14 @@ func TestG2ReflectsCredentialStateRatherThanAssertingIt(t *testing.T) {
 		CredentialsUnknown:     "not supplied",
 	}
 	for state, want := range cases {
-		joined := strings.ToLower(strings.Join(gateByID(t, Assess("testdata", state), "G2").Blockers, " "))
+		joined := strings.ToLower(strings.Join(gateByID(t, Assess("testdata", state, 0), "G2").Blockers, " "))
 		if !strings.Contains(joined, want) {
 			t.Errorf("%s: G2 does not mention %q — got %q", state, want, joined)
 		}
 	}
 
 	// A rotated, active credential must stop G2 claiming a compromise.
-	active := strings.ToLower(strings.Join(gateByID(t, Assess("testdata", CredentialsActive), "G2").Blockers, " "))
+	active := strings.ToLower(strings.Join(gateByID(t, Assess("testdata", CredentialsActive, 0), "G2").Blockers, " "))
 	if strings.Contains(active, "compromised") {
 		t.Error("G2 still reports a compromise for an active credential")
 	}
@@ -145,7 +145,7 @@ func TestG2ReflectsCredentialStateRatherThanAssertingIt(t *testing.T) {
 // inferred.
 func TestCompromisedCredentialCitesItsWindow(t *testing.T) {
 	joined := strings.ToLower(strings.Join(
-		gateByID(t, Assess("testdata", CredentialsCompromised), "G2").Blockers, " "))
+		gateByID(t, Assess("testdata", CredentialsCompromised, 0), "G2").Blockers, " "))
 	if !strings.Contains(joined, "int-lcm-005") {
 		t.Error("G2 does not cite the requirement that sets the revocation window")
 	}
@@ -158,10 +158,10 @@ func TestCompromisedCredentialCitesItsWindow(t *testing.T) {
 // mistaken for a captured provider response, or G1 would unblock itself by
 // having been documented.
 func TestFixtureCountReflectsRealityNotDocumentation(t *testing.T) {
-	if got := Assess("testdata", CredentialsActive).CapturedFixtures; got != 0 {
+	if got := Assess("testdata", CredentialsActive, 0).CapturedFixtures; got != 0 {
 		t.Fatalf("want 0 captured fixtures, got %d — the README should not count", got)
 	}
-	if got := Assess("no/such/directory", CredentialsActive).CapturedFixtures; got != 0 {
+	if got := Assess("no/such/directory", CredentialsActive, 0).CapturedFixtures; got != 0 {
 		t.Errorf("a missing directory reported %d fixtures", got)
 	}
 }
@@ -169,10 +169,10 @@ func TestFixtureCountReflectsRealityNotDocumentation(t *testing.T) {
 // TestG1UnblocksAsEvidenceArrives: the report is computed, so capturing fixtures
 // and populating the taxonomy must visibly move it.
 func TestG1UnblocksAsEvidenceArrives(t *testing.T) {
-	before := gateByID(t, Assess("testdata", CredentialsActive), "G1")
+	before := gateByID(t, Assess("testdata", CredentialsActive, 0), "G1")
 
 	// A directory with files in it stands in for a captured corpus.
-	after := gateByID(t, Assess(".", CredentialsActive), "G1")
+	after := gateByID(t, Assess(".", CredentialsActive, 0), "G1")
 
 	if len(after.Blockers) >= len(before.Blockers) {
 		t.Errorf("capturing fixtures did not reduce G1's blockers: %d before, %d after",
@@ -187,7 +187,7 @@ func TestG1UnblocksAsEvidenceArrives(t *testing.T) {
 // TestCoverageFiguresComeFromTheCatalogue rather than being restated, so the
 // report cannot disagree with the code it describes.
 func TestCoverageFiguresComeFromTheCatalogue(t *testing.T) {
-	r := Assess("testdata", CredentialsActive)
+	r := Assess("testdata", CredentialsActive, 0)
 	coverage := Summarise()
 
 	if r.OperationsCatalogued != coverage.Total {
@@ -197,9 +197,8 @@ func TestCoverageFiguresComeFromTheCatalogue(t *testing.T) {
 		t.Errorf("report says %d canonical, catalogue has %d",
 			r.OperationsWithCanonicalContract, coverage.WithCanonical)
 	}
-	if r.VerifiedResultCodes != len(KnownResultCodes()) {
-		t.Errorf("report says %d verified codes, table has %d",
-			r.VerifiedResultCodes, len(KnownResultCodes()))
+	if got := Assess("testdata", CredentialsActive, 376).VerifiedResultCodes; got != 376 {
+		t.Errorf("report says %d result codes, the registry has 376", got)
 	}
 	if r.OperationsWithCanonicalContract >= r.OperationsCatalogued {
 		t.Error("the report claims a canonical contract for every operation")
@@ -209,7 +208,7 @@ func TestCoverageFiguresComeFromTheCatalogue(t *testing.T) {
 // TestReadinessSerialises — it is served over HTTP, and a gate that marshals to
 // nothing useful is a report nobody reads.
 func TestReadinessSerialises(t *testing.T) {
-	encoded, err := json.Marshal(Assess("testdata", CredentialsActive))
+	encoded, err := json.Marshal(Assess("testdata", CredentialsActive, 0))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
@@ -236,4 +235,15 @@ func gateByID(t *testing.T, r Readiness, id string) Gate {
 	}
 	t.Fatalf("%s not in the report", id)
 	return Gate{}
+}
+
+// TestImportingResultCodesMovesG1 — the taxonomy blocker is about the
+// connector's registry, so importing the reference file must clear it.
+func TestImportingResultCodesMovesG1(t *testing.T) {
+	empty := gateByID(t, Assess("testdata", CredentialsActive, 0), "G1")
+	imported := gateByID(t, Assess("testdata", CredentialsActive, 376), "G1")
+	if len(imported.Blockers) != len(empty.Blockers)-1 {
+		t.Fatalf("importing result codes should clear exactly one G1 blocker: %d before, %d after",
+			len(empty.Blockers), len(imported.Blockers))
+	}
 }

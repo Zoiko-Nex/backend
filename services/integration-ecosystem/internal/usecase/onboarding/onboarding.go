@@ -172,6 +172,12 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 		Scope:        req.Material.Scope,
 		ClientCert:   req.Material.ClientCert,
 		ClientKey:    req.Material.ClientKey,
+		// JWT_PASSWORD_GRANT material. Omitting these stored an empty login for
+		// every Nexus credential: the submission validated and fingerprinted the
+		// password, then wrote nothing a login could use.
+		Username: req.Material.Username,
+		Password: req.Material.Password,
+		LoginURL: req.Material.LoginURL,
 	}); err != nil {
 		// Deliberately does not wrap the provider error verbatim into a returned
 		// message a tenant might see, in case a backend echoes submitted content.

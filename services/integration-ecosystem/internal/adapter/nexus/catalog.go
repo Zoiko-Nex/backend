@@ -174,11 +174,9 @@ var catalog = []CatalogEntry{
 	},
 	{
 		Name: "nexus_subscriber_sim_batch_status", Method: "GET", Path: "/subscriber/subscriber/sim/batch/id/{id}",
-		Effect: EffectRead, PathUnverified: true,
-		Description: "Activation batch status. PATH UNVERIFIED: the source document gives " +
-			"/subscriber/subscriber/sim/batch/id/{id}, with 'subscriber' doubled, where every sibling " +
-			"batch-status path has it once. Registered exactly as documented rather than silently " +
-			"corrected — a guess here fails as a 404 that looks like a missing batch.",
+		Effect: EffectRead,
+		Description: "Activation batch status. The doubled 'subscriber' segment is correct: MVNOC " +
+			"confirmed on 2026-10-21 that this is the real path and not a documentation error.",
 	},
 
 	// ── Reversible service state ─────────────────────────────────────────────

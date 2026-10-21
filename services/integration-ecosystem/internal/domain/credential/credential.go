@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -157,6 +158,10 @@ func (m Material) Validate(credentialType string) error {
 		}
 		if m.LoginURL == "" {
 			return errors.New("login_url is required for JWT_PASSWORD_GRANT")
+		}
+		// The password is posted to this URL on every token refresh.
+		if u, err := url.Parse(m.LoginURL); err != nil || u.Scheme != "https" || u.Host == "" {
+			return errors.New("login_url must be an absolute https URL: the password is sent to it")
 		}
 	default:
 		return fmt.Errorf("unsupported credential type %q", credentialType)

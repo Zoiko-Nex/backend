@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
+	dominv "zoikonex/integration-ecosystem/internal/domain/invocation"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
@@ -225,6 +226,21 @@ func (h *HTTPHandler) InvokeConnector(w http.ResponseWriter, r *http.Request) {
 	if result.DLQID != "" {
 		out["dlq_id"] = result.DLQID
 	}
+	// What the provider actually said. Without these an operator sees HTTP 200
+	// for an activation the carrier refused.
+	if result.OutcomeClass != "" {
+		out["outcome_class"] = result.OutcomeClass
+		out["provider_code"] = result.ProviderCode
+		out["provider_message"] = result.ProviderMessage
+		out["action_to_fix"] = result.ActionToFix
+		out["requires_escalation"] = result.RequiresEscalation
+		if len(result.WarningCodes) > 0 {
+			out["warning_codes"] = result.WarningCodes
+		}
+	}
+	if result.ProviderTransactionID != "" {
+		out["provider_transaction_id"] = result.ProviderTransactionID
+	}
 	if len(result.Body) > 0 {
 		if json.Valid(result.Body) {
 			out["response"] = json.RawMessage(result.Body)
@@ -238,11 +254,61 @@ func (h *HTTPHandler) InvokeConnector(w http.ResponseWriter, r *http.Request) {
 
 	// A provider error is reported with its own status so the caller can react,
 	// but as a 502 at our boundary: the call reached us fine, the upstream failed.
-	statusCode := http.StatusOK
-	if result.Status == 0 || result.Status >= 400 {
-		statusCode = http.StatusBadGateway
+	statusCode := invokeStatusCode(result)
+	if statusCode >= 300 {
+		// §9: every non-2xx carries the error envelope. The invocation fields stay
+		// alongside it, because they are what an operator acts on.
+		out["code"] = result.Outcome
+		out["message"] = invokeMessage(result)
+		out["details"] = map[string]any{}
+		out["correlation_id"] = GetCorrelationID(r.Context())
+		out["retryable"] = result.Retryable
 	}
 	respond(w, statusCode, out)
+}
+
+// invokeMessage is the envelope message for a failed invocation.
+func invokeMessage(result *invocationUC.Result) string {
+	parts := []string{}
+	if result.ProviderCode != "" {
+		parts = append(parts, result.ProviderCode)
+	}
+	if result.ProviderMessage != "" {
+		parts = append(parts, result.ProviderMessage)
+	}
+	if len(parts) == 0 {
+		return result.Provider + " call ended " + result.Outcome
+	}
+	return strings.Join(parts, " ")
+}
+
+// invokeStatusCode maps an invocation to our own HTTP status. The body's
+// outcome is authoritative; the status keeps a generic client from reading a
+// refused activation as a 200.
+func invokeStatusCode(result *invocationUC.Result) int {
+	switch result.Outcome {
+	case dominv.OutcomePending:
+		// Accepted by the provider, completed later by callback or status query.
+		return http.StatusAccepted
+	case dominv.OutcomeProviderRejected:
+		switch result.OutcomeClass {
+		case "RATE_LIMITED":
+			// The provider's quota: back off, do not "fix" the request.
+			return http.StatusTooManyRequests
+		case "IN_PROGRESS_CONFLICT":
+			// Another transaction for the subscriber is in flight.
+			return http.StatusConflict
+		}
+		// The provider understood and refused: the request content needs fixing,
+		// not the provider. 502 would send an operator looking for an outage.
+		return http.StatusUnprocessableEntity
+	case dominv.OutcomeOutcomeUnknown:
+		return http.StatusBadGateway
+	}
+	if result.Status == 0 || result.Status >= 400 {
+		return http.StatusBadGateway
+	}
+	return http.StatusOK
 }
 
 func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, result *invocationUC.Result, err error) {

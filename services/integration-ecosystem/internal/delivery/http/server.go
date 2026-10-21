@@ -209,6 +209,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/mappings/{id}/register", scoped("integration:mapping:approve", handler.RegisterMapping))
 	mux.Handle("DELETE /v1/mapping-entries/{id}", scoped("integration:mapping:write", handler.DeactivateMappingEntry))
 
+	// ZN-INT-IDD-001 §8 result-code registry. Same write scope as mappings: both
+	// decide what a provider value means here, and a wrong class turns a refused
+	// activation into a recorded success.
+	mux.HandleFunc("GET /v1/connectors/{id}/result-codes", handler.ListResultCodes)
+	mux.Handle("POST /v1/connectors/{id}/result-codes/import", scoped("integration:mapping:write", handler.ImportResultCodes))
+
 	// §36 — SLA & Rate Limit Profiles (INT-API-018)
 	mux.HandleFunc("GET /v1/sla-profiles", handler.ListSLAProfiles)
 	mux.HandleFunc("GET /v1/rate-limit-profiles", handler.ListRateLimitProfiles)

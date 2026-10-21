@@ -15,8 +15,8 @@ import (
 // A provider absent from here has no catalogue to seed, which is a different
 // answer from "the seed produced nothing" and is reported as such.
 func providerCatalogs(provider string) ([]capabilityUC.CatalogOperation, bool) {
-	switch provider {
-	case "nexus":
+	switch nexus.NormalizeProviderName(provider) {
+	case nexus.ProviderName:
 		entries := nexus.Catalog()
 		out := make([]capabilityUC.CatalogOperation, 0, len(entries))
 		for _, e := range entries {

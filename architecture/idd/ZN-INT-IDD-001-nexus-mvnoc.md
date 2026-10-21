@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.8.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.9.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -18,6 +18,24 @@
 > **This is a subordinate document.** Per INT-GOV-002 it carries provider-specific
 > detail only and never alters canonical ZoikoNex domain semantics. The v3.0
 > locked baseline and accepted ADRs prevail over it.
+
+### MVNOC's answers — 2026-10-21
+
+MVNOC answered the open questions in writing and sent the T-Mobile GENS error
+table and the Nexus Async Document v1.6. Each answer is folded into the section
+it settles; in summary:
+
+| # | Question | Answer | Where |
+|---|---|---|---|
+| 1 | Result-code contract | `GET /result_code/all_result_code_examples` has Nexus's codes; `GENS-xxxx` come straight from T-Mobile (table supplied) | §8 |
+| 2 | `partnerTransactionId` | Not deduplicated; reusable; regenerated if absent. MVNOC recommends one per request | §6 |
+| 3 | Long-running operations | Callbacks for activation, porting, roaming and more; partner supplies endpoints and whitelists MVNOC's source IPs | §7, Appendix A |
+| 4 | Rate limits | Bulk ≤ 4 TPS; provisioning ≤ 20/hour per subscriber; calls 3–5 s apart for one subscriber may fail | §9 |
+| 5 | UAT | No test environment: UAT runs on production with Zoiko's inventory SIMs; test-plan requests by Zohodesk ticket | §15 |
+| 6 | Brand / tenant scope | Zoiko and DriverX are separate brands under separate MSAs, one account and credential each; sub-brands need T-Mobile Third-Party Reseller approval and share the parent's credential | §3 |
+| 7 | Doubled batch path | Correct as documented | §6 |
+| 8 | eSIM RSP version | Not applicable at API level | §6 |
+| 9 | Service codes, IP allowlist | Access in place; `136.114.16.250` whitelisted | §5 |
 
 ---
 
@@ -98,10 +116,18 @@ Credentials live at
 `zoikonex/tenants/{tenant_id}/connectors/{connector_id}/{environment}` — the path
 is derived, never supplied by a caller, so one tenant cannot read another's.
 
-⛔ **Open:** does Nexus expose any subaccount or brand dimension? Nothing in the
-endpoint catalogue suggests one; everything keys off MSISDN/ICCID. If it does
-not, a shared credential across sub-brands is only safe for **outbound** calls,
-where ZoikoNex initiates and therefore already knows the tenant. See §7.
+✅ **Answered (2026-10-21):** there is no brand dimension below the account. Zoiko
+and DriverX are separate brands under separate MSAs, each with one account and
+one credential. A sub-brand added under either needs **T-Mobile approval through
+a Third-Party Reseller application** and then uses its parent's account and
+credential — MVNOC will not issue sub-brand credentials.
+
+So the model is **one connector per parent brand** (each in its own tenant), and
+sub-brands provision through their parent's connector. Two consequences:
+- a sub-brand must not provision until its reseller approval is recorded — not
+  yet enforced (G3);
+- callbacks carry no brand at all, so the sub-brand a callback concerns is
+  resolved from the subscriber (§7), never from the payload.
 
 ### Token lifecycle — implemented (phase 2)
 
@@ -157,10 +183,12 @@ replaces cryptographic authentication. Here the allowlist runs the other way —
 constrains *our* egress — which makes it an availability dependency rather than a
 security control on its own.
 
-⛔ **Open:** confirm the pods' egress actually presents as `136.114.16.250`. This
-is NAT/gateway configuration, not something the application-level egress guard
-controls, and it will fail as an opaque connection reset rather than a clear
-error if wrong.
+✅ MVNOC confirmed `136.114.16.250` is whitelisted (2026-10-21).
+
+⛔ **Still open (ops):** confirm the pods' egress actually presents as
+`136.114.16.250`. This is NAT/gateway configuration, not something the
+application-level egress guard controls, and it will fail as an opaque
+connection reset rather than a clear error if wrong.
 
 ## 6. Endpoint surface
 
@@ -197,9 +225,9 @@ operations that look harmless:
 | `BATCH_SUBMIT` | 4 | no | blast radius is the batch, not one subscriber |
 
 INT-API-015 permits an automatic retry of a state-changing call only where
-idempotency is proven, and §6's `partnerTransactionId` question is still open. So
-nothing that mutates may be retryable yet. **Confirming Nexus deduplicates can
-relax this; it cannot make it stricter.**
+idempotency is proven. ✅ MVNOC confirmed (2026-10-21) that Nexus does **not**
+deduplicate on `partnerTransactionId`, so this is now settled rather than
+provisional: **no state-changing operation is ever retried automatically.**
 
 The effect class is recorded in the catalogue alongside the resulting
 `is_retryable`, so a later reader can tell whether a `false` was reasoned about
@@ -208,12 +236,10 @@ or merely copied.
 ### One path is registered as documented, not as it probably should be
 
 `GET /subscriber/subscriber/sim/batch/id/{id}` — "subscriber" doubled, where every
-sibling batch-status path has it once. It is registered **exactly as the source
-document gives it** and flagged `PathUnverified`.
-
-Silently correcting it would fail as a 404 that looks like a missing batch;
-silently keeping it without a flag would leave the next reader to rediscover the
-oddity. ⛔ Confirm against the live spec.
+sibling batch-status path has it once. It was registered exactly as documented
+and flagged unverified rather than "fixed". ✅ MVNOC confirmed (2026-10-21) the
+doubled path is correct; the flag is cleared and a test now guards the path
+against being "corrected".
 
 ### Certification ordering
 
@@ -254,19 +280,31 @@ this integration, not optional**, for every state-changing operation
 (INT-API-009). It carries the ZoikoNex idempotency key, so a retry is attributable
 on both sides of the boundary.
 
-⛔ **Open:** confirm with MVNOC whether Nexus actually *deduplicates* on
-`partnerTransactionId` or merely echoes it for tracing. This decides INT-API-015:
-a state-changing call may be retried automatically **only** where idempotency is
-proven by ZoikoNex or by provider contract. If Nexus only echoes it, every
-state-changing operation is classified non-retryable and an ambiguous outcome
-must go to `OUTCOME_UNKNOWN` and be resolved by a status query.
+✅ **Answered (2026-10-21):** Nexus does not deduplicate. The same id may be sent
+on several requests, and Nexus generates one if none is sent; MVNOC recommends a
+unique id per request. Every state-changing operation is therefore
+non-retryable, and an ambiguous outcome goes to `OUTCOME_UNKNOWN`, resolved by a
+status query.
+
+**Implemented:** the gateway stamps a fresh `partnerTransactionId` on every
+request — not the idempotency key, which a replay would reuse — and records it
+on the invocation ledger (`provider_transaction_id`, migration 000023). It is
+the key a callback is matched back on (§7).
+
+**Write or read is the catalogue's call.** The gateway asks the adapter whether
+an operation mutates, from its effect class; an unknown operation name counts as
+a write. `is_retryable` on the registered operation is set by an operator and
+cannot turn a write into something that is retried or dead-lettered. Format: `ZN` + 20 base32 characters.
+⚠ The allowed pattern and maximum length are undocumented; T-Mobile answers
+`GENS-0426 Invalid pattern for partner-transaction-id` for a bad one, and every
+MVNOC sample is short and alphanumeric. Confirm on the first live call.
 
 ### eSIM specification pinning
 
 INT-TEL-007 requires the exact contracted RSP version to be pinned, not
 "latest". The eSIM endpoints imply consumer RSP (SGP.22).
 
-⛔ **Open:** get the exact SGP.22 version MVNOC implements and record it in
+✅ **Answered (2026-10-21):** not applicable at the API level. Previously: get the exact SGP.22 version MVNOC implements and record it in
 `integration.telecom_gateways.rsp_spec_version`.
 
 ### Number portability
@@ -295,9 +333,34 @@ Each is registered in `integration.external_identifiers`:
 This is what lets a shared credential serve sub-brands safely: the MSISDN → tenant
 mapping is owned by ZoikoNex, not inferred from anything Nexus says.
 
-⛔ **Open — decides whether §17.1 applies:** does Nexus push any asynchronous
-callback (port completion, eSIM install confirmation, suspension)? Nothing in the
-catalogue is a webhook.
+✅ **Answered (2026-10-21): yes.** Nexus pushes callbacks for activation, port-in
+(including with change-MSISDN and update), auto-renewal, usage thresholds,
+port-out validation and deactivation, device swap, roaming, SMS replies and batch
+completion. Payloads and expected replies are in **Appendix A**. So §17.1
+applies, and the bullet below marked "If yes" is the design. Points the spec
+settles:
+
+- **Tenant resolution.** No callback carries a partner or brand id. Resolution
+  order: `partner-transaction-id` → the invocation ledger row that sent it (its
+  tenant) → else MSISDN/ICCID via the external-identifier registry → else
+  `batchId` for batch notifications. Unresolvable callbacks are quarantined,
+  never guessed.
+- **Authentication.** The spec shows no signature or auth header. INT-SEC-017
+  forbids a source-IP allowlist as the only control, so until MVNOC supports an
+  auth header the receiver uses an unguessable per-connector URL token *and*
+  MVNOC's source IPs. ⛔ MVNOC's source IPs have not been provided.
+- **Port-out validation is synchronous and inbound.** When another carrier asks
+  for one of our numbers, Nexus asks *us* to validate the account number and PIN
+  and expects a result code (`7A` MDN_OK, `8A`, `8C`, …) in the reply. That check
+  belongs to customer-account, which must expose it.
+- **Reply shape.** Every other notification expects
+  `{"Timestamp":"YYYYMMDDHHmmZ","message":"success"}`.
+- **Key hygiene.** The spec's own samples carry stray spaces in keys and values
+  (`" batchId"`, `"requestType": " BatchCompleteNotification"`); the parser trims
+  both.
+
+⛔ **Not yet built:** the receiver itself. Until it is, the existing gateway
+refuses Nexus callbacks (it accepts signed webhooks only).
 
 - **If yes:** an inbound endpoint is registered and tenant resolution goes through
   the routing-key resolver. INT-TEN-003 then requires a *trusted routing
@@ -360,15 +423,55 @@ invites a retry, and a retried activation allocates a second number. INT-API-016
 requires provider state to be queried instead, and `OUTCOME_UNKNOWN` is
 non-retryable precisely so nothing does it automatically.
 
-⛔ **Still open:** pull the live taxonomy from
-`GET /result_code/all_result_code_examples` and populate the table. G1 cannot pass
-until the codes an operator will actually see are classified rather than
-unmapped.
+### Registry — implemented (migration 000023)
+
+The verified table is no longer code. What each code means is a row in
+`integration.provider_result_codes`, imported per connector from the provider's
+own documents (`POST /v1/connectors/{id}/result-codes/import`). The Nexus
+reference document is `services/integration-ecosystem/reference-data/nexus/result-codes.json`:
+`100`, `105`, all 322 T-Mobile GENS codes, and the port reason codes. Code
+decides how a class is treated; the registry decides which class a code is.
+
+- **`100` is success; `100` with status `INPROGRESS` is `PENDING`** (async spec).
+  A pending answer is accepted, not applied, and must not be billed against.
+- **One code, several meanings.** `GENS-0322` is an error ("Product cannot be
+  added…") and a warning ("SLO is auto added for …"); `GENS-0403` is a timeout
+  and a quota refusal. A row's optional `message_match` selects by message.
+- **Port reasons** (`8A-…`, `6P-…`, `MPE…`) arrive in `GENS-0047`'s message and
+  are stored as message-specific rows of that code, each with its remedy.
+- **T-Mobile's "Retriable: Yes" means "correct and resubmit".** It is kept
+  verbatim as `provider_resubmittable` and never drives automatic retry.
+- **Warnings ride on success.** A response may carry several results; the most
+  severe decides, so a warning never masks a refusal.
+
+**The live gateway now uses it.** Until 2026-10-21 the outbound gateway recorded
+any HTTP 2xx as `SUCCESS` and the classifier above was not wired in at all, so a
+refused activation was logged as a successful one. The gateway now interprets
+every Nexus answer against the connector's registry and records
+`PROVIDER_REJECTED`, `PENDING` or `OUTCOME_UNKNOWN` with the provider's code,
+remedy and warnings. `TestNexusOnboardingFlow` guards it.
+
+⛔ **Still open:** Nexus's own codes beyond `100` and `105`, from
+`GET /result_code/all_result_code_examples` (needs a live credential). Until they
+are imported, an unrecognised Nexus code is `UNMAPPED` — `OUTCOME_UNKNOWN` on a
+write — which is loud and safe.
+
+⚠ The adapter's canonical-contract `Parse` path (`resultcode.go`) still uses its
+own one-code table. It is not wired into the provider gateway today; it must be
+moved onto the registry before it is.
 
 ## 9. Rate limits, timeouts, bulkheads
 
-⛔ **Open — every value below is a placeholder pending MVNOC confirmation.** They
-are recorded as data on the connector row (INT-API-018), not as code constants.
+✅ **MVNOC's limits (2026-10-21):**
+- bulk requests: **at most 4 TPS**;
+- provisioning (activation, deactivation, plan change, …) for one subscriber:
+  **at most 20 per hour**;
+- provisioning calls for one subscriber **3–5 seconds apart** may fail.
+
+⛔ **Not yet enforced.** They must be enforced client-side, before dispatch, as
+data on the connector (INT-API-018) and across replicas — the existing
+per-connector limiter is per process. The remaining values below are still
+placeholders.
 
 | Control | Placeholder | Standard |
 |---|---|---|
@@ -415,13 +518,13 @@ gap**, not a defect in this IDD.
 
 | Gate | Status | Blocker |
 |---|---|---|
-| G1 Contract | ◐ | All 49 operations catalogued with retryability derived from effect class (phase 4). Still blocked on the result-code taxonomy (§8) and `partnerTransactionId` semantics |
+| G1 Contract | ◐ | All 49 operations catalogued; doubled path confirmed; result codes are a per-connector registry with the GENS table as reference data (§8). Still blocked on captured fixtures and Nexus's own codes beyond 100/105 |
 | G2 Security | ◐ | Credentials reported rotated 31 Aug (unverified from here — the readiness report reads recorded credential state rather than asserting either way). Egress IP still unconfirmed (§5) |
-| G3 Tenancy | ◐ | Outbound resolution ready; inbound undecided (§7) |
+| G3 Tenancy | ◐ | Outbound resolution ready; callbacks confirmed and the resolution order decided (§7), but the receiver is not built and sub-brand reseller approval is not enforced (§3) |
 | G4 Canonical | ◐ | Contract, ACL and mapping registry all implemented. Needs the actual T-Mobile plan codes and SOCs entered and attested by a second identity — the registry refuses to resolve through an unregistered mapping, so an activation still cannot resolve a plan until they are |
-| G5 Reliability | ◐ | Classification implemented and conservative: writes are non-retryable and uncertain writes are `OUTCOME_UNKNOWN`. Confirming `partnerTransactionId` deduplicates could relax this; it cannot make it stricter |
+| G5 Reliability | ◐ | The live gateway classifies every Nexus answer against the registry; writes are non-retryable (confirmed: no deduplication) and uncertain writes are `OUTCOME_UNKNOWN`. MVNOC's limits (§9) are not yet enforced |
 | G6 Reconciliation | ◐ | All three legs implemented. finance-fabric-ledger now exposes `GET /v1/reconciliation/journal-entries`, and the ledger pairing matches on `correlation_id` since the ledger has never seen an idempotency key. Full coverage requires `LEDGER_URL` and `LEDGER_SERVICE_TOKEN` in the deployment; without them the leg reports unavailable and a run records INCOMPLETE_COVERAGE |
-| G7 Operations | ◐ | Runbook §8 written; independent disablement available (kill switch, per-operation revocation); readiness computed from code. Alert thresholds still impossible — the provider's rate limits are undocumented, so there is no number to alert against |
+| G7 Operations | ◐ | Runbook §8 written; independent disablement available (kill switch, per-operation revocation); readiness computed from code. Alert thresholds not yet set against MVNOC's limits; the UAT-on-production guard (§15) not yet enforced |
 | G8 Resilience | ⛔ | Dependency-failure and restart behaviour |
 
 **No gate can pass today.** The connector may be registered and may enter
@@ -466,22 +569,44 @@ and is the largest single unblock available.
 
 **Blocking (ops):**
 1. Rotate both passwords — 1-hour window, INT-LCM-005. ⛔
-2. Confirm pod egress presents as `136.114.16.250`. ⛔
-3. Test MSISDN + ICCID from MVNOC. ⛔
+2. Confirm pod egress presents as `136.114.16.250` (MVNOC has whitelisted it). ⛔
+3. ~~Test MSISDN + ICCID from MVNOC~~ — MVNOC provides no UAT environment; UAT
+   uses Zoiko's own inventory SIMs on production (§15). Register them. ⛔
 4. Confirm Zoiko Mobile and DriverX Mobile tenants exist in `identity-tenancy`. ⛔
 
-**Blocking (questions for MVNOC):**
-5. Does `partnerTransactionId` deduplicate, or only trace? ⛔ *(decides retryability of every write)*
-6. Any asynchronous callbacks? ⛔ *(decides poll vs webhook)*
-7. Any subaccount / brand dimension? ⛔
-8. Exact SGP.22 version. ⛔
-9. Documented rate limits. ⛔
+**Answered by MVNOC (2026-10-21):**
+5. ✅ `partnerTransactionId` traces only — writes stay non-retryable (§6).
+6. ✅ Callbacks exist — receiver still to build (§7, Appendix A).
+7. ✅ No brand dimension; one account per parent brand (§3).
+8. ✅ SGP.22: not applicable at API level.
+9. ✅ Limits documented — still to enforce (§9).
+12. ✅ Doubled batch path is correct (§6).
+
+**New, from the answers:**
+13. MVNOC's callback source IPs, for the allowlist. ⛔ *(ask MVNOC)*
+14. Whether MVNOC can send an auth header on callbacks. ⛔ *(ask MVNOC)*
+15. Nexus callback receiver and port-out validation (customer-account). ⛔
+16. Enforce the §9 limits and the §15 UAT guard. ⛔
+17. Record and enforce T-Mobile reseller approval for sub-brands (§3). ⛔
+18. Confirm the `partnerTransactionId` pattern and length on the first live call (§6). ⚠
 
 **Blocking (internal):**
-10. Result-code taxonomy → classification map. ⛔
+10. ✅ Result-code taxonomy → registry (§8). Nexus's own codes beyond 100/105
+    still to capture. ◐
 11. Named compliance owner for US portability. ⛔
-12. Confirm `GET /subscriber/subscriber/sim/batch/id/{id}` — the doubled path
-    segment (§6). ⛔
+
+## 15. UAT on production
+
+✅ **MVNOC (2026-10-21):** there is no dedicated test environment. UAT happens on
+production, using SIMs from Zoiko's own inventory; requests for new test plans go
+to MVNOC as Zohodesk tickets.
+
+That inverts the usual safety argument: a "test" activation is a real one on the
+T-Mobile network. So before a connector is ACTIVE, state-changing calls must be
+confined to **registered test subscribers** — a list held as data per connector,
+not in code — and every UAT call recorded as such. ⛔ Not yet enforced; today an
+operation cannot be invoked at all before the connector is ACTIVE, which also
+means UAT cannot run.
 
 ## 14. Revision history
 
@@ -495,3 +620,4 @@ and is the largest single unblock available.
 | 0.6.0 | 2026-09-01 | Mapping registry implemented (migration 000020): versioned MappingDefinitions with entries, second-identity registration, bidirectional uniqueness, deactivation rather than deletion. Closes the code half of G4; what remains there is data — the plan codes themselves. |
 | 0.7.0 | 2026-09-01 | Reconciliation engine implemented (migration 000021): two legs, coverage recorded so a partial comparison cannot be reported as a match, exceptions with materiality and aging. G6 moves to partial. Readiness stops asserting credential state and reads it instead, after the rotation made the hardcoded claim wrong. |
 | 0.8.0 | 2026-09-01 | Third reconciliation leg: finance-fabric-ledger exposes a windowed read and integration-ecosystem consumes it over HTTP. Per-pairing join keys, since the three legs share none. G6's remaining blocker becomes deployment configuration rather than missing code. |
+| 0.9.0 | 2026-10-21 | MVNOC's written answers, GENS table and async spec v1.6 folded in (§3, §5–§9, §13, §15, Appendix A). Result codes become data: per-connector registry (migration 000023) and reference file. The live gateway interprets Nexus answers instead of recording every 2xx as success, logs in for `JWT_PASSWORD_GRANT` (it could not before), and stamps a fresh `partnerTransactionId` per request. Credential submission stores the login it was given (it dropped it). Doubled batch path confirmed. |

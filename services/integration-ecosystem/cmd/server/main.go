@@ -16,6 +16,7 @@ import (
 	googlegrpc "google.golang.org/grpc"
 
 	"zoikonex/integration-ecosystem/internal/adapter/claude"
+	nexusadapter "zoikonex/integration-ecosystem/internal/adapter/nexus"
 	stripeadapter "zoikonex/integration-ecosystem/internal/adapter/stripe"
 	"zoikonex/integration-ecosystem/internal/config"
 	grpcDelivery "zoikonex/integration-ecosystem/internal/delivery/grpc"
@@ -37,6 +38,7 @@ import (
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
 	providergatewayUC "zoikonex/integration-ecosystem/internal/usecase/providergateway"
 	reconciliationUC "zoikonex/integration-ecosystem/internal/usecase/reconciliation"
+	resultcodeUC "zoikonex/integration-ecosystem/internal/usecase/resultcode"
 	webhookUC "zoikonex/integration-ecosystem/internal/usecase/webhook"
 
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
@@ -176,8 +178,13 @@ func main() {
 
 	// Each subsystem is left nil when its prerequisite secret is absent; the HTTP
 	// layer turns that into a 503 on those routes only.
+	// The result-code registry (ZN-INT-IDD-001 §8): what each provider code means
+	// is data, imported per connector, not compiled in.
+	resultCodeRepo := pgstore.NewResultCodeRepository(pool)
+
 	var invocationUsecase invocationUC.Usecase
 	if cfg.GatewayEnabled() {
+		nexusTokens := nexusadapter.NewTokenProvider(credResolver, outboundClient, logger)
 		invocationUsecase = invocationUC.NewUsecase(
 			connectorRepo, operationRepo, invocationRepo, credResolver, dlqUsecase,
 			invocationUC.NewRateLimiter(), outboundClient, logger,
@@ -185,6 +192,13 @@ func main() {
 				RequireCertification: cfg.RequireConnectorCertification,
 				DefaultTimeout:       cfg.ConnectorDefaultTimeout,
 				MaxAttempts:          cfg.ConnectorMaxAttempts,
+				// Nexus answers business failures with HTTP 200; without its
+				// interpreter a refused activation is recorded as a success.
+				Interpreters: map[string]invocationUC.ResponseInterpreter{
+					nexusadapter.ProviderName: nexusadapter.NewInterpreter(resultCodeRepo, logger),
+				},
+				Tokens:     nexusadapter.GatewayTokens{Provider: nexusTokens},
+				VaultMount: cfg.VaultMount,
 			},
 			newUUID,
 		)
@@ -325,6 +339,7 @@ func main() {
 		capabilityUC.NewSeeder(capabilityUsecase, logger),
 		pgstore.NewMappingRepository(pool),
 		docProposalUsecase,
+		resultcodeUC.NewUsecase(resultCodeRepo, outboxRepo, txManager),
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

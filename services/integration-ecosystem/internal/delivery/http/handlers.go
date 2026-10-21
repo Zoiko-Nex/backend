@@ -80,6 +80,9 @@ type HTTPHandler struct {
 	// can always be configured by hand, so the feature is additive and its
 	// absence must not block onboarding.
 	docProposalUsecase docproposalUC.Usecase
+	// resultCodes backs the §8 result-code registry. Writes go through a usecase
+	// because each change emits an evidence event.
+	resultCodes resultCodeService
 }
 
 func NewHTTPHandler(
@@ -102,6 +105,7 @@ func NewHTTPHandler(
 	capabilitySeeder *capabilityUC.Seeder,
 	mappings dommap.Repository,
 	docProposalUsecase docproposalUC.Usecase,
+	resultCodes resultCodeService,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -124,6 +128,7 @@ func NewHTTPHandler(
 		capabilitySeeder:      capabilitySeeder,
 		mappings:              mappings,
 		docProposalUsecase:    docProposalUsecase,
+		resultCodes:           resultCodes,
 	}
 }
 
@@ -206,64 +211,49 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	tenantID := normalizeID(req.TenantID)
-	if tenantID == "" {
-		tenantID = normalizeID(GetTenantID(r.Context()))
-	}
-	if tenantID == "" {
-		tenantID = normalizeID(r.Header.Get("X-Tenant-ID"))
-	}
+	// The tenant is the authenticated one. The auth middleware has already applied
+	// the platform-admin X-Tenant-ID override, so the context is the single
+	// answer. A tenant_id in the body is accepted only when it agrees: trusting it
+	// let any tenant admin create a connector inside another tenant.
+	tenantID := normalizeID(GetTenantID(r.Context()))
 	if tenantID == "" || !isValidUUID(tenantID) {
-		tenantID = "00000000-0000-0000-0000-000000000000"
+		respondHTTPError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "no tenant on the authenticated request")
+		return
+	}
+	if bodyTenant := normalizeID(req.TenantID); bodyTenant != "" && bodyTenant != tenantID {
+		respondHTTPError(w, r, http.StatusForbidden, "TENANT_MISMATCH",
+			"tenant_id in the body does not match the authenticated tenant; platform staff select a tenant with the X-Tenant-ID header")
+		return
 	}
 
+	// brand_id may name a brand under the tenant (a sub-brand's connector) or be
+	// omitted for a tenant-wide one. An unparseable id is refused rather than
+	// silently becoming the all-zero brand.
 	brandID := normalizeID(req.BrandID)
 	if brandID == "" {
 		brandID = normalizeID(GetBrandID(r.Context()))
 	}
 	if brandID == "" {
-		brandID = normalizeID(r.Header.Get("X-Brand-ID"))
-	}
-	if brandID == "" || !isValidUUID(brandID) {
 		brandID = "00000000-0000-0000-0000-000000000000"
+	} else if !isValidUUID(brandID) {
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "brand_id is not a valid UUID")
+		return
 	}
 
-	if req.VaultCredentialPath == "" {
-		req.VaultCredentialPath = fmt.Sprintf("zoikonex/tenants/%s/connectors/%s", tenantID, req.ProviderName)
-	}
-	if req.ConnectorType == "" {
-		req.ConnectorType = "MVNE_PLATFORM"
-	}
-	if req.AuthType == "" {
-		req.AuthType = "JWT_PASSWORD_GRANT"
-	}
-	if req.TenancyMode == "" {
-		req.TenancyMode = "PROVIDER_SUBACCOUNT"
-	}
-	if req.FundsFlowMode == "" {
-		req.FundsFlowMode = "DIRECT_SETTLEMENT"
-	}
-	if req.MerchantOrPayeeRole == "" {
-		req.MerchantOrPayeeRole = "TENANT"
-	}
-	if req.RegulatedRole == "" {
-		req.RegulatedRole = "MVNO_OPERATOR"
-	}
-	if req.DataProcessingRole == "" {
-		req.DataProcessingRole = "PROCESSOR"
-	}
-	if req.RevenuePresentation == "" {
-		req.RevenuePresentation = "GROSS"
-	}
-	if req.ArrangementVersion == "" {
-		req.ArrangementVersion = "v1.0-2026"
-	}
-	if req.ContractingEntity == "" {
-		req.ContractingEntity = "Zoiko Tech Inc / MVNOC LLC"
-	}
-	if req.CredentialScope == "" {
-		req.CredentialScope = "PROVIDER_SUBACCOUNT"
-	}
+	// Never caller-supplied. A path from the body would let a tenant aim its
+	// connector at another tenant's secrets; the derived path is set when the
+	// credential is submitted (POST /v1/connectors/{id}/credentials), and until
+	// then this placeholder resolves nothing.
+	req.VaultCredentialPath = fmt.Sprintf("zoikonex/pending/tenants/%s/connectors/%s", tenantID, req.ConnectorID)
+
+	// No other field is defaulted here. Connector type and auth type are
+	// validated by the domain; the §4.1 topology (contracting entity, funds flow,
+	// regulated role, revenue presentation, …) is a legal and financial
+	// declaration. Defaulting it — this handler used to fill in "GROSS" revenue
+	// presentation and a contracting entity — produced declarations nobody made
+	// and satisfied the production-activation gate with them. Left empty, the
+	// connector registers as DRAFT and production activation stays blocked until
+	// the topology is declared.
 
 	err := h.connectorUsecase.RegisterConnector(r.Context(), connectorUC.RegisterConnectorRequest{
 		ConnectorID:         req.ConnectorID,
