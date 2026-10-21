@@ -600,6 +600,12 @@ paths:
         `X-ZoikoNex-*` header passed in `headers` are stripped.
       operationId: invokeConnector
       tags: [Invocation]
+      x-idempotency: |
+        One provider call per Idempotency-Key, whatever the outcome. A retry of
+        the same request replays the recorded result (same status, header
+        Idempotent-Replay: true; the provider's raw body is not replayed); a
+        different request with the key is 422 IDEMPOTENCY_KEY_REUSED. A call
+        refused before anything was sent frees its key.
       parameters:
         - { $ref: "#/components/parameters/PathID" }
         - { $ref: "#/components/parameters/XCorrelationID" }
@@ -631,15 +637,26 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: Connector is not ACTIVE, or has no base_url
+          description: |
+            The provider reported the subscriber busy (outcome PROVIDER_REJECTED,
+            outcome_class IN_PROGRESS_CONFLICT; InvokeResult body), or — with an
+            ErrorResponse body — the connector is not invocable
+            (CONNECTOR_NOT_INVOCABLE) or the first request with this
+            Idempotency-Key is still running (IDEMPOTENCY_IN_PROGRESS).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/InvokeResult" }
+                  - { $ref: "#/components/schemas/ErrorResponse" }
         "429":
-          description: Refused by the connector's own rate limit, before dialling
+          description: |
+            Provider quota (outcome_class RATE_LIMITED) or a rate policy refused
+            the call before it was sent (code RATE_LIMITED, Retry-After header).
+            Carries the invocation whenever a ledger row was written.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              schema: { $ref: "#/components/schemas/InvokeResult" }
         "501":
           description: Connector auth_type not yet supported (OAUTH2_CLIENT_CREDENTIALS, MTLS)
           content:
@@ -982,6 +999,485 @@ paths:
         "400": { $ref: "#/components/responses/InvalidInput" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  # ─── Connector setup, governance and callbacks ──────────────────────────────
+  /v1/connector-vocabulary:
+    get:
+      summary: The values the connector, activation and test-subscriber APIs accept
+      operationId: getConnectorVocabulary
+      tags: [Connectors]
+      responses:
+        "200":
+          description: Each a list of accepted values, from the lists validation uses
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connector_types: { $ref: "#/components/schemas/StringList" }
+                  auth_types: { $ref: "#/components/schemas/StringList" }
+                  tenancy_modes: { $ref: "#/components/schemas/StringList" }
+                  credential_scopes: { $ref: "#/components/schemas/StringList" }
+                  revenue_presentations: { $ref: "#/components/schemas/StringList" }
+                  merchant_or_payee_roles: { $ref: "#/components/schemas/StringList" }
+                  data_processing_roles: { $ref: "#/components/schemas/StringList" }
+                  uat_modes: { $ref: "#/components/schemas/StringList" }
+                  approval_roles: { $ref: "#/components/schemas/StringList" }
+                  environments: { $ref: "#/components/schemas/StringList" }
+                  subscriber_identifier_types: { $ref: "#/components/schemas/StringList" }
+
+  /v1/connectors/{id}/credentials:
+    post:
+      summary: Submit or rotate a credential (stored in Vault; metadata only returned)
+      description: Requires `integration:credential:write`.
+      operationId: submitCredential
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [environment, credential_type]
+              properties:
+                environment: { type: string, enum: [SANDBOX, PRODUCTION], description: Required; never defaulted }
+                credential_type: { type: string }
+                value: { type: string, description: API_KEY / HMAC }
+                header_name: { type: string }
+                scheme: { type: string }
+                client_id: { type: string }
+                client_secret: { type: string }
+                token_url: { type: string }
+                scope: { type: string }
+                client_cert: { type: string }
+                client_key: { type: string }
+                username: { type: string, description: JWT_PASSWORD_GRANT }
+                password: { type: string, description: JWT_PASSWORD_GRANT }
+                login_url: { type: string, description: "JWT_PASSWORD_GRANT; https only" }
+                expires_at: { type: string, format: date-time }
+      responses:
+        "201":
+          description: Credential metadata (fingerprint, hint — never the secret)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Credential" }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "422": { $ref: "#/components/responses/BusinessError" }
+    get:
+      summary: The connector's credentials (metadata only)
+      operationId: listCredentials
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Credential metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credentials: { type: array, items: { $ref: "#/components/schemas/Credential" } }
+
+  /v1/credentials/{id}:
+    delete:
+      summary: Revoke a credential, or mark it compromised
+      description: Requires `integration:credential:write`.
+      operationId: revokeCredential
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - name: compromised
+          in: query
+          schema: { type: boolean }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credential_id: { type: string }
+                  status: { type: string, enum: [REVOKED, COMPROMISED] }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/connectors/{id}/certification-readiness:
+    get:
+      summary: Certification gates G1–G8, computed from configuration
+      description: No gate can be reported PASSED from code; it takes evidence recorded against the provider.
+      operationId: getCertificationReadiness
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Readiness report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  connector_id: { type: string }
+                  connector_status: { type: string }
+                  readiness: { type: object, additionalProperties: true }
+                  operations_registered: { type: integer }
+                  operations_certified: { type: integer }
+                  note: { type: string }
+
+  /v1/connectors/{id}/operations/seed:
+    post:
+      summary: Register the provider's operation catalogue (every operation UNCERTIFIED)
+      description: Requires `integration:connector:write`.
+      operationId: seedOperations
+      tags: [Capability]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Seeded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SeedResult" }
+        "207":
+          description: Partly seeded; error names what failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SeedResult" }
+
+  /v1/connectors/{id}/rate-policies:
+    get:
+      summary: The provider's rate policies for this connector
+      operationId: listRatePolicies
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Policies
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rate_policies: { type: array, items: { type: object, additionalProperties: true } }
+    put:
+      summary: Apply a rate-policy document (budgets already spent are kept)
+      operationId: applyRatePolicies
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true, description: "reference-data/<provider>/rate-policies.json" }
+      responses:
+        "200":
+          description: Applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rate_policies: { type: array, items: { type: object, additionalProperties: true } }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/connectors/{id}/test-subscribers:
+    get:
+      summary: UAT test subscribers (last four digits only)
+      operationId: listTestSubscribers
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Test subscribers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  test_subscribers: { type: array, items: { type: object, additionalProperties: true } }
+    post:
+      summary: Register a UAT test subscriber (stored as a keyed HMAC + last four)
+      operationId: registerTestSubscriber
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier_type, identifier, label]
+              properties:
+                identifier_type: { type: string, description: "One of subscriber_identifier_types" }
+                identifier: { type: string }
+                label: { type: string }
+                expires_at: { type: string, format: date-time }
+      responses:
+        "201": { description: Registered }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+
+  /v1/connectors/{id}/brand-authorizations:
+    get:
+      summary: Sub-brands approved to transact through this connector
+      operationId: listBrandAuthorizations
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Authorizations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  brand_authorizations: { type: array, items: { type: object, additionalProperties: true } }
+    post:
+      summary: Record a carrier's approval of a sub-brand
+      operationId: recordBrandAuthorization
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [authorized_brand, authorization_reference, authorized_on]
+              properties:
+                authorized_brand: { type: string, format: uuid }
+                authorization_reference: { type: string }
+                authorized_on: { type: string, format: date }
+                expires_on: { type: string, format: date }
+      responses:
+        "201": { description: Recorded }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/connectors/{id}/activation-requests:
+    post:
+      summary: Open a maker–checker activation request
+      description: Requires `integration:connector:write`. A SANDBOX request opens UAT; PRODUCTION puts the connector into service once qualified, approved and activated by a checker.
+      operationId: requestActivation
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [environment]
+              properties:
+                environment: { type: string, enum: [SANDBOX, PRODUCTION] }
+                adapter_version: { type: string }
+      responses:
+        "201":
+          description: Opened
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activation: { $ref: "#/components/schemas/Activation" }
+                  required_approvals: { $ref: "#/components/schemas/StringList" }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "409": { $ref: "#/components/responses/BusinessError" }
+        "422": { $ref: "#/components/responses/BusinessError" }
+    get:
+      summary: The connector's activation requests
+      operationId: listActivations
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Requests, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activations: { type: array, items: { $ref: "#/components/schemas/Activation" } }
+                  required_approvals: { $ref: "#/components/schemas/StringList" }
+
+  /v1/activations/{id}/qualification:
+    post:
+      summary: Record the qualification evidence (not by the maker)
+      operationId: recordQualification
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [suite, digest, passed]
+              properties:
+                suite: { type: string }
+                digest: { type: string }
+                passed: { type: boolean }
+      responses:
+        "200": { description: Recorded, content: { application/json: { schema: { $ref: "#/components/schemas/Activation" } } } }
+        "409": { $ref: "#/components/responses/BusinessError" }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/activations/{id}/approvals:
+    post:
+      summary: Decide one approval role (final; one role per identity)
+      operationId: decideApproval
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, decision]
+              properties:
+                role: { type: string, description: "One of approval_roles" }
+                decision: { type: string, enum: [APPROVED, REJECTED], description: Required; never defaulted }
+                note: { type: string }
+      responses:
+        "200": { description: Decided, content: { application/json: { schema: { $ref: "#/components/schemas/Activation" } } } }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "409": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/activations/{id}/activate:
+    post:
+      summary: Activate (checker — neither the maker nor an approver)
+      operationId: activateActivation
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200": { description: Activated, content: { application/json: { schema: { $ref: "#/components/schemas/Activation" } } } }
+        "409": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/activations/{id}/withdraw:
+    post:
+      summary: Withdraw an open request
+      operationId: withdrawActivation
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        "200": { description: Withdrawn, content: { application/json: { schema: { $ref: "#/components/schemas/Activation" } } } }
+        "409": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/connectors/{id}/callback-endpoints:
+    post:
+      summary: Create (or, with rotate, replace) the connector's provider callback endpoint
+      description: |
+        Requires `integration:connector:activate`. The URL embeds a secret and is
+        returned once. Creating while an endpoint is active is 409
+        CALLBACK_ENDPOINT_EXISTS unless `rotate` is true.
+      operationId: createCallbackEndpoint
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/CallbackEndpointSettings" }
+                - type: object
+                  properties:
+                    rotate: { type: boolean }
+      responses:
+        "201":
+          description: Created; the url (or url_path) carries the secret and is not shown again
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  endpoint: { $ref: "#/components/schemas/CallbackEndpoint" }
+                  url_path: { type: string }
+                  url: { type: string }
+                  note: { type: string }
+        "409": { $ref: "#/components/responses/BusinessError" }
+        "422": { $ref: "#/components/responses/BusinessError" }
+    get:
+      summary: The active callback endpoint (never the secret)
+      operationId: getCallbackEndpoint
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200": { description: Endpoint, content: { application/json: { schema: { $ref: "#/components/schemas/CallbackEndpoint" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/connectors/{id}/callback-endpoints/{endpoint_id}:
+    put:
+      summary: Change endpoint settings (a field not sent keeps its value)
+      operationId: updateCallbackEndpoint
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - name: endpoint_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CallbackEndpointSettings" }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/CallbackEndpoint" } } } }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
+  /v1/connectors/{id}/callbacks:
+    get:
+      summary: Notifications received from the provider
+      operationId: listProviderCallbacks
+      tags: [Connectors]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        "200":
+          description: Newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  callbacks: { type: array, items: { $ref: "#/components/schemas/ProviderCallback" } }
+
 components:
   parameters:
     PathID:
@@ -997,8 +1493,13 @@ components:
     IdempotencyKey:
       name: Idempotency-Key
       in: header
-      required: false
-      description: Replay-safe key for mutating requests; a reused key returns 409.
+      required: true
+      description: |
+        Required where referenced (400 MISSING_IDEMPOTENCY_KEY otherwise). A retry
+        with the same key and request replays the recorded 2xx with
+        Idempotent-Replay: true; the same key with a different request is
+        422 IDEMPOTENCY_KEY_REUSED; while the first is still running,
+        409 IDEMPOTENCY_IN_PROGRESS.
       schema: { type: string }
 
   responses:
@@ -1024,6 +1525,110 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   schemas:
+    StringList:
+      type: array
+      items: { type: string }
+    Credential:
+      type: object
+      properties:
+        credential_id: { type: string }
+        connector_id: { type: string }
+        environment: { type: string }
+        credential_type: { type: string }
+        fingerprint: { type: string }
+        hint: { type: string }
+        status: { type: string }
+        submitted_by: { type: string }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+        rotated_at: { type: string, format: date-time }
+        compromised_at: { type: string, format: date-time }
+        compromise_note: { type: string }
+    SeedResult:
+      type: object
+      properties:
+        status: { type: string, enum: [SEEDED, PARTIAL] }
+        result:
+          type: object
+          properties:
+            connector_id: { type: string }
+            registered: { type: array, items: { type: string } }
+            already_present: { type: array, items: { type: string } }
+            failed: { type: object, additionalProperties: { type: string } }
+        note: { type: string }
+        error: { type: string }
+    Approval:
+      type: object
+      properties:
+        approval_id: { type: string }
+        activation_id: { type: string }
+        approval_role: { type: string }
+        approver_identity: { type: string }
+        decision: { type: string, enum: [APPROVED, REJECTED] }
+        note: { type: string }
+        evidence_ref: { type: string }
+        decided_at: { type: string, format: date-time }
+    Activation:
+      type: object
+      properties:
+        activation_id: { type: string }
+        connector_id: { type: string }
+        environment: { type: string }
+        maker_identity: { type: string }
+        maker_at: { type: string, format: date-time }
+        adapter_version: { type: string }
+        qualification_status: { type: string }
+        qualification_suite: { type: string }
+        qualification_digest: { type: string }
+        qualification_at: { type: string, format: date-time }
+        approvals_complete: { type: boolean }
+        checker_identity: { type: string }
+        checked_at: { type: string, format: date-time }
+        state: { type: string }
+        reject_reason: { type: string }
+        evidence_ref: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        version: { type: integer }
+        approvals: { type: array, items: { $ref: "#/components/schemas/Approval" } }
+    CallbackEndpointSettings:
+      type: object
+      description: Every field optional; an absent field keeps its value. An empty allowed_source_cidrs accepts from nowhere.
+      properties:
+        allowed_source_cidrs: { type: array, items: { type: string } }
+        enforce_source_allowlist: { type: boolean }
+        port_out_unavailable_code: { type: string, description: "A listed port-out code; never 7A" }
+        redelivery_window_seconds: { type: integer, minimum: 1, maximum: 604800 }
+    CallbackEndpoint:
+      type: object
+      properties:
+        callback_endpoint_id: { type: string }
+        allowed_source_cidrs: { type: array, items: { type: string } }
+        enforce_source_allowlist: { type: boolean }
+        port_out_unavailable_code: { type: string }
+        redelivery_window_seconds: { type: integer }
+        url_path_template: { type: string }
+        created_at: { type: string, format: date-time }
+        created_by: { type: string }
+        updated_at: { type: string, format: date-time }
+    ProviderCallback:
+      type: object
+      properties:
+        callback_id: { type: string }
+        connector_id: { type: string }
+        request_type: { type: string }
+        provider_transaction_id: { type: string }
+        batch_id: { type: string }
+        result_code: { type: string }
+        result_class: { type: string }
+        outcome: { type: string }
+        outcome_final: { type: boolean }
+        matched_invocation_id: { type: string }
+        status: { type: string, enum: [APPLIED, UNMATCHED, SUPERSEDED, RECORDED, UNKNOWN_TYPE, ANSWERED] }
+        answered_code: { type: string }
+        received_at: { type: string, format: date-time }
+        delivery_count: { type: integer }
     DLQActionRequest:
       type: object
       required: [reason, case_reference]

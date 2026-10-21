@@ -62,7 +62,8 @@ This service **verifies** RS256 JWTs issued by identity-tenancy against its JWKS
 |---|---|---|
 | `Authorization: Bearer <token>` | Every route except `/health`, `/swagger*` | JWT from identity-tenancy |
 | `X-Correlation-ID: <uuid>` | Optional | Echoed back; auto-generated if omitted |
-| `Idempotency-Key: <key>` | Optional, on mutations | Replayed key → `409 IDEMPOTENCY_KEY_USED` |
+| `Idempotency-Key: <key>` | **Required** on `POST /v1/connectors`, `…/callback-endpoints`, `…/activation-requests`, `…/invoke`, `/v1/providers/*`, `/v1/events/publish`, `/v1/dlq/{id}/reprocess` (else `400 MISSING_IDEMPOTENCY_KEY`); ignored elsewhere | Scoped per tenant. A retry with the same key and request replays the recorded `2xx` with `Idempotent-Replay: true`; same key, different request → `422 IDEMPOTENCY_KEY_REUSED`; first request still running → `409 IDEMPOTENCY_IN_PROGRESS`. Invoke goes further — see Gateway. |
+| `X-Tenant-ID: <uuid>`, `X-Brand-ID: <uuid>` | Platform admins only (`role_platform_admin`) | Acts for that tenant/brand instead of the token's own. Ignored for anyone else. The super-admin console sends it on every call. |
 
 Missing/invalid token → `401`. Mint a dev/admin token:
 
@@ -77,8 +78,13 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 ## 4. State machines
 
 ```
-Connector:  DRAFT ──activate──▶ ACTIVE ──suspend──▶ SUSPENDED ──retire──▶ RETIRED
-                                   ▲___________________│  (activate = reactivate)
+Connector:  DRAFT ─▶ CONTRACTED ─▶ SANDBOX            (a SANDBOX activation request opens UAT)
+            DRAFT | CONTRACTED | SANDBOX ─▶ CERTIFIED  (only the governed activation flow:
+                                                         qualification, approvals, a checker)
+            CERTIFIED ─activate─▶ ACTIVE ─suspend─▶ SUSPENDED ─activate─▶ ACTIVE
+            ACTIVE | SUSPENDED | CERTIFIED ─▶ DECOMMISSIONING ─▶ ARCHIVED;  ─retire─▶ RETIRED
+
+POST /v1/connectors/{id}/activate accepts only CERTIFIED or SUSPENDED.
 
 DLQ record: PENDING ──reprocess──▶ REPROCESSED
                     ↘ write-off ──▶ WRITTEN_OFF
@@ -95,7 +101,7 @@ All `/v1` routes require `Authorization: Bearer <token>`.
 ### Connectors
 | Method & Path | Body | Success |
 |---|---|---|
-| `POST /v1/connectors` | `{connector_name, connector_type, provider_name, auth_type, vault_credential_path, base_url?, api_version?, health_check_url?, contract_version?, timeout_ms?, rate_limit_per_minute?, retry_policy?, brand_id?, data_residency_region?}` | `201 {connector_id}` (DRAFT) |
+| `POST /v1/connectors` | `{connector_name, connector_type, provider_name, auth_type, uat_mode?, connector_id?, base_url?, api_version?, health_check_url?, contract_version?, timeout_ms?, rate_limit_per_minute?, retry_policy?, brand_id?, data_residency_region?}` plus the §4.1 topology `{tenancy_mode?, contracting_entity?, credential_scope?, funds_flow_mode?, merchant_or_payee_role?, regulated_role?, data_processing_role?, revenue_presentation?, arrangement_version?}` (production activation is refused until all nine are set). The tenant comes from the token (or `X-Tenant-ID`), never the body; `vault_credential_path` is ignored — it is derived when a credential is submitted. `Idempotency-Key` required. | `201 {connector_id}` (DRAFT) |
 | `GET /v1/connectors` | `?connector_type&status` | `200 {connectors}` |
 | `GET /v1/connectors/{id}` | — | `200` · `404` |
 | `GET /v1/connector-vocabulary` | — | `200 {connector_types, auth_types, tenancy_modes, credential_scopes, revenue_presentations, merchant_or_payee_roles, data_processing_roles, uat_modes, approval_roles, environments, subscriber_identifier_types}` — each a list of strings; the exact values the connector, activation and test-subscriber APIs accept, served from the lists validation uses. Build option lists from it, never from constants in the client. |
@@ -607,8 +613,8 @@ kept as `provider_resubmittable` and never drives automatic retry.
 
 | Method & Path | Scope | Success |
 |---|---|---|
-| `GET /v1/connectors/{id}/certification-readiness` | tenant | `200 {readiness, operations_registered, operations_certified}` |
-| `POST /v1/connectors/{id}/operations/seed` | `integration:connector:write` | `200 {result}` · `207 PARTIAL` |
+| `GET /v1/connectors/{id}/certification-readiness` | tenant | `200 {connector_id, connector_status, readiness, operations_registered, operations_certified, note}` |
+| `POST /v1/connectors/{id}/operations/seed` | `integration:connector:write` | `200 {status: "SEEDED", result: {connector_id, registered[], already_present[], failed?}, note}` · `207 {status: "PARTIAL", result, error}` |
 
 Reports gate G1–G8 status for a connector, **computed from the state of the code**
 rather than maintained by hand. Hand-maintained readiness lists drift, and they
@@ -641,12 +647,13 @@ tenant-scoped; every write emits an evidence event.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|
-| `POST /v1/connectors/{id}/credentials` | `integration:credential:write` | `{environment, credential_type, …material}` — `JWT_PASSWORD_GRANT`: `{username, password, login_url}` (https) | `201` metadata only |
+| `POST /v1/connectors/{id}/credentials` | `integration:credential:write` | `{environment, credential_type, …material}` — `environment` (`SANDBOX`/`PRODUCTION`) required, never defaulted (`400`); `JWT_PASSWORD_GRANT`: `{username, password, login_url}` (https) | `201` metadata only |
+| `DELETE /v1/credentials/{id}[?compromised=true]` | `integration:credential:write` | `{note}` | `200 {credential_id, status}` — `REVOKED`, or `COMPROMISED` with `?compromised=true` (the note is kept as `compromise_note`) |
 | `GET /v1/connectors/{id}/credentials` | tenant | — | `200 {credentials}` (fingerprint, hint; never the secret) |
-| `POST /v1/connectors/{id}/activation-requests` | `integration:connector:write` | `{environment, adapter_version?}` | `201 {activation, required_approvals}` · `409` one already open · `422` no credential / no test subscribers / topology incomplete |
-| `GET /v1/connectors/{id}/activation-requests` | tenant | — | `200 {activations}` with `approvals[{approval_role, approver_identity, decision, note}]` |
+| `POST /v1/connectors/{id}/activation-requests` | `integration:connector:write` | `{environment, adapter_version?}` — `environment` required (`400`); `Idempotency-Key` required | `201 {activation, required_approvals}` · `409` one already open · `422` no credential / no test subscribers / topology incomplete |
+| `GET /v1/connectors/{id}/activation-requests` | tenant | — | `200 {activations, required_approvals}` with `approvals[{approval_role, approver_identity, decision, note}]` |
 | `POST /v1/activations/{id}/qualification` | `integration:connector:qualify` | `{suite, digest, passed}` — all required | `200` · `409` the maker may not record it · `422` |
-| `POST /v1/activations/{id}/approvals` | per role | `{role, decision, note}` | `200` · `409` role already decided, or this identity already signed another role |
+| `POST /v1/activations/{id}/approvals` | per role | `{role, decision, note?}` — `decision` is required and must be `APPROVED` or `REJECTED`; it is never defaulted (`400`) | `200` · `409` role already decided, or this identity already signed another role |
 | `POST /v1/activations/{id}/activate` | `integration:connector:activate` | `{}` | `200` · `409` |
 | `POST /v1/activations/{id}/withdraw` | `integration:connector:write` | `{reason}` | `200` WITHDRAWN · `409` already closed |
 
@@ -968,7 +975,9 @@ may carry personal data. Headers kept alongside it are an allowlist —
 | `403` | `NOT_CERTIFIED` | Operation is not `CERTIFIED`, or has been `REVOKED`. |
 | `404` | `NOT_FOUND` | No such connector / operation / subscription / DLQ record. |
 | `404` | `OPERATION_NOT_REGISTERED` | Not in the capability matrix for this connector. |
-| `409` | `IDEMPOTENCY_KEY_USED` | Replayed `Idempotency-Key`. |
+| `400` | `MISSING_IDEMPOTENCY_KEY` | A route that requires `Idempotency-Key` was called without one. |
+| `409` | `IDEMPOTENCY_IN_PROGRESS` | The first request with this key has not finished. |
+| `422` | `IDEMPOTENCY_KEY_REUSED` | The key was first used for a different request. |
 | `409` | `CONNECTOR_NOT_INVOCABLE` | Connector is not ACTIVE, or has no `base_url`. |
 | `422` | `VALIDATION_ERROR` | Invalid transition or validation failure (e.g. unknown connector_type, missing vault path). |
 | `429` | `RATE_LIMITED` | Refused by the connector's own `rate_limit_per_minute`, before dialling. |
@@ -1029,10 +1038,11 @@ Stated plainly so nobody discovers them in production:
 - **Secret rotation has no overlap window.** A rotated signing secret invalidates
   the previous one immediately. Supporting both for a grace period needs a second
   ciphertext column.
-- **`Idempotency-Key` replay returns `409`, not the cached response.** This is
-  pre-existing behaviour of the service-wide idempotency middleware and applies to
-  every mutating route, not just the gateway. P1-4 asks for the original response
-  to be replayed, which needs the middleware to store responses rather than just
-  keys — worth fixing centrally rather than per route.
+- **The service-wide idempotency middleware replays only `2xx` responses.** A
+  non-`2xx` answer is not recorded, so a retry with the same key runs again. That
+  is harmless for the control-plane routes (a refused registration did nothing),
+  and invoke closes the gap itself by claiming the key in the gateway (see
+  Gateway). Recording non-`2xx` centrally would let other effectful routes do the
+  same.
 
 See [`seed/SEED.md`](seed/SEED.md) for fixed IDs and copy-paste curl examples.
