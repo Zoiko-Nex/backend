@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	dominv "zoikonex/integration-ecosystem/internal/domain/invocation"
@@ -86,7 +87,7 @@ func (h *HTTPHandler) RegisterOperation(w http.ResponseWriter, r *http.Request) 
 		h.writeCapabilityError(w, r, "RegisterOperation", err)
 		return
 	}
-	respond(w, http.StatusCreated, op)
+	respond(w, http.StatusCreated, mapper.MapOperation(op))
 }
 
 // ListOperations godoc
@@ -106,7 +107,7 @@ func (h *HTTPHandler) ListOperations(w http.ResponseWriter, r *http.Request) {
 	if ops == nil {
 		ops = []domcap.Operation{}
 	}
-	respond(w, http.StatusOK, map[string]any{"operations": ops})
+	respond(w, http.StatusOK, map[string]any{"operations": mapper.MapOperations(ops)})
 }
 
 // CertifyOperation godoc
@@ -130,7 +131,7 @@ func (h *HTTPHandler) CertifyOperation(w http.ResponseWriter, r *http.Request) {
 		h.writeCapabilityError(w, r, "CertifyOperation", err)
 		return
 	}
-	respond(w, http.StatusOK, op)
+	respond(w, http.StatusOK, mapper.MapOperation(op))
 }
 
 // DeleteOperation godoc
@@ -412,7 +413,7 @@ func (h *HTTPHandler) ListInvocations(w http.ResponseWriter, r *http.Request) {
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to list invocations.")
 		return
 	}
-	respond(w, http.StatusOK, map[string]any{"invocations": records})
+	respond(w, http.StatusOK, map[string]any{"invocations": mapper.MapInvocations(records)})
 }
 
 // ─── Webhook hub (TMF688-style) ───────────────────────────────────────────────

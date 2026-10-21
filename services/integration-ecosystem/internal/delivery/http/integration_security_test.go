@@ -7,9 +7,13 @@ import (
 	"time"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
+	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	"zoikonex/integration-ecosystem/internal/domain/dlq"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
+	"zoikonex/integration-ecosystem/internal/domain/invocation"
+	"zoikonex/integration-ecosystem/internal/domain/onboarding"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
 func TestIntegrationDenylist(t *testing.T) {
@@ -37,8 +41,19 @@ func TestIntegrationDenylist(t *testing.T) {
 
 	dlqWire, _ := json.Marshal(mapper.MapToDLQRecordResponse(r))
 
-	// 3. Combined scan logic
-	auditWire := string(connectorWire) + string(dlqWire)
+	// 3. Activations, operations, invocations and result codes: each domain
+	// record carries scoping and correlation the wire must not.
+	registryWire, _ := json.Marshal([]any{
+		mapper.MapActivation(&onboarding.Activation{ActivationID: "a", TenantID: "forbidden_tenant", CorrelationID: "forbidden_correlation",
+			Approvals: []onboarding.Approval{{ApprovalID: "ap", TenantID: "forbidden_tenant"}}}),
+		mapper.MapOperations([]capability.Operation{{OperationID: "o", TenantID: "forbidden_tenant", CorrelationID: "forbidden_correlation"}}),
+		mapper.MapInvocations([]invocation.Record{{InvocationID: "i", TenantID: "forbidden_tenant", BrandID: "forbidden_brand",
+			DataResidencyRegion: "forbidden_region", RequestURL: "forbidden_url", IdempotencyKey: "forbidden_key", CorrelationID: "forbidden_correlation"}}),
+		mapper.MapResultCodes([]resultcode.Entry{{ResultCodeID: "rc", TenantID: "forbidden_tenant"}}),
+	})
+
+	// 4. Combined scan logic
+	auditWire := string(connectorWire) + string(dlqWire) + string(registryWire)
 
 	// 4. Mandatory ZN-ADR-018 Denylist Audit
 	denylist := []string{
@@ -50,6 +65,8 @@ func TestIntegrationDenylist(t *testing.T) {
 		"sandbox_vault_path",
 		"webhook_secret_vault_path",
 		"correlation_id",
+		"request_url",
+		"idempotency_key",
 	}
 
 	for _, field := range denylist {

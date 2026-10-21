@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	domonb "zoikonex/integration-ecosystem/internal/domain/onboarding"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
@@ -235,7 +236,7 @@ func (h *HTTPHandler) RequestActivation(w http.ResponseWriter, r *http.Request) 
 	}
 	required, _ := h.onboardingUsecase.RequiredApprovals(r.Context(), connectorID)
 	respond(w, http.StatusCreated, map[string]any{
-		"activation":         act,
+		"activation":         mapper.MapActivation(act),
 		"required_approvals": required,
 	})
 }
@@ -272,7 +273,7 @@ func (h *HTTPHandler) RecordQualification(w http.ResponseWriter, r *http.Request
 		h.writeOnboardingError(w, r, "RecordQualification", err)
 		return
 	}
-	respond(w, http.StatusOK, act)
+	respond(w, http.StatusOK, mapper.MapActivation(act))
 }
 
 // WithdrawActivation godoc
@@ -296,7 +297,7 @@ func (h *HTTPHandler) WithdrawActivation(w http.ResponseWriter, r *http.Request)
 		h.writeOnboardingError(w, r, "WithdrawActivation", err)
 		return
 	}
-	respond(w, http.StatusOK, act)
+	respond(w, http.StatusOK, mapper.MapActivation(act))
 }
 
 // ApproveActivation godoc
@@ -326,7 +327,7 @@ func (h *HTTPHandler) ApproveActivation(w http.ResponseWriter, r *http.Request) 
 		h.writeOnboardingError(w, r, "ApproveActivation", err)
 		return
 	}
-	respond(w, http.StatusOK, act)
+	respond(w, http.StatusOK, mapper.MapActivation(act))
 }
 
 // ActivateConnection godoc
@@ -344,7 +345,7 @@ func (h *HTTPHandler) ActivateConnection(w http.ResponseWriter, r *http.Request)
 		h.writeOnboardingError(w, r, "ActivateConnection", err)
 		return
 	}
-	respond(w, http.StatusOK, act)
+	respond(w, http.StatusOK, mapper.MapActivation(act))
 }
 
 // ListActivations godoc
@@ -362,7 +363,7 @@ func (h *HTTPHandler) ListActivations(w http.ResponseWriter, r *http.Request) {
 	}
 	required, _ := h.onboardingUsecase.RequiredApprovals(r.Context(), connectorID)
 	respond(w, http.StatusOK, map[string]any{
-		"activations":        acts,
+		"activations":        mapper.MapActivations(acts),
 		"required_approvals": required,
 	})
 }

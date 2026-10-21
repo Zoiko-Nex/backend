@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	resultcodeUC "zoikonex/integration-ecosystem/internal/usecase/resultcode"
 )
@@ -40,7 +41,7 @@ func (h *HTTPHandler) ListResultCodes(w http.ResponseWriter, r *http.Request) {
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not list result codes")
 		return
 	}
-	respond(w, http.StatusOK, map[string]any{"result_codes": rows, "count": len(rows)})
+	respond(w, http.StatusOK, map[string]any{"result_codes": mapper.MapResultCodes(rows), "count": len(rows)})
 }
 
 // ImportResultCodes godoc
