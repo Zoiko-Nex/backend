@@ -112,8 +112,8 @@ func (r *credentialRepository) MarkStatus(ctx context.Context, credentialID, sta
 
 	tag, err := db.Exec(ctx, `
 		UPDATE integration.connector_credentials SET
-			status          = $1,
-			revoked_by      = CASE WHEN $1 IN ('REVOKED','COMPROMISED') THEN NULLIF($2,'') ELSE revoked_by END,
+			status          = $1::text,
+			revoked_by      = CASE WHEN $1::text IN ('REVOKED','COMPROMISED') THEN NULLIF($2,'') ELSE revoked_by END,
 			compromise_note = COALESCE(NULLIF($3,''), compromise_note),
 			compromised_at  = COALESCE($4, compromised_at),
 			rotated_at      = COALESCE($5, rotated_at),

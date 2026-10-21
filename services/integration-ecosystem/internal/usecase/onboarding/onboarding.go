@@ -99,6 +99,13 @@ var ErrQualificationAfterApproval = errors.New("qualification cannot change once
 // ErrWithdrawReason requires a reason for withdrawing a request.
 var ErrWithdrawReason = errors.New("a withdrawal needs a reason")
 
+// ErrInvalidCredentialMaterial wraps whatever is wrong with submitted
+// credential material, so the caller is told what to fix.
+var ErrInvalidCredentialMaterial = errors.New("invalid credential")
+
+// ErrInvalidDecision is an approval decision other than APPROVED or REJECTED.
+var ErrInvalidDecision = errors.New("decision must be APPROVED or REJECTED")
+
 // ErrQualificationEvidence refuses a qualification with nothing behind it.
 var ErrQualificationEvidence = errors.New("qualification needs the suite that ran and the digest of its results")
 
@@ -150,7 +157,7 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 		return nil, err
 	}
 	if err := req.Material.Validate(req.CredentialType); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidCredentialMaterial, err)
 	}
 
 	conn, err := u.connectors.GetByID(ctx, req.ConnectorID)
@@ -458,7 +465,7 @@ func (u *usecase) Approve(ctx context.Context, activationID, role, approver, dec
 		return nil, err
 	}
 	if decision != "APPROVED" && decision != "REJECTED" {
-		return nil, errors.New("decision must be APPROVED or REJECTED")
+		return nil, ErrInvalidDecision
 	}
 
 	var out *dom.Activation

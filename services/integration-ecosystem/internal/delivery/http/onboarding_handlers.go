@@ -414,11 +414,15 @@ func (h *HTTPHandler) writeOnboardingError(w http.ResponseWriter, r *http.Reques
 		errors.Is(err, onboardingUC.ErrRevenueUnderReview),
 		errors.Is(err, onboardingUC.ErrNoCredential),
 		errors.Is(err, domonb.ErrInvalidEnvironment),
-		errors.Is(err, domonb.ErrInvalidApprovalRole):
+		errors.Is(err, domonb.ErrInvalidApprovalRole),
+		errors.Is(err, onboardingUC.ErrInvalidCredentialMaterial):
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+	case errors.Is(err, onboardingUC.ErrInvalidDecision):
+		respondHTTPError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 	default:
-		// Logged without the request body, which may have carried a secret.
+		// The server's fault, not the caller's: logged in full (without the
+		// request body, which may carry a secret), answered without internals.
 		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
-		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "the request could not be completed; it has been logged")
 	}
 }
