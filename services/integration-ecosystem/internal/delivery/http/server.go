@@ -74,7 +74,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// control the auth chain applies is applied inside the handler.
 
 	// Connectors
-	mux.HandleFunc("POST /v1/connectors", handler.RegisterConnector)
+	// A retried registration must not leave a second DRAFT connector.
+	mux.Handle("POST /v1/connectors", idem(http.HandlerFunc(handler.RegisterConnector)))
 	mux.HandleFunc("GET /v1/connectors", handler.ListConnectors)
 	mux.HandleFunc("GET /v1/connectors/{id}", handler.GetConnector)
 	// The values the connector and activation APIs accept, for the console's
@@ -129,7 +130,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/connectors/{id}/credentials", handler.ListCredentials)
 	mux.Handle("DELETE /v1/credentials/{id}", scoped("integration:credential:write", handler.RevokeCredential))
 
-	mux.Handle("POST /v1/connectors/{id}/activation-requests", scoped("integration:connector:write", handler.RequestActivation))
+	mux.Handle("POST /v1/connectors/{id}/activation-requests", idem(scoped("integration:connector:write", handler.RequestActivation)))
 	mux.HandleFunc("GET /v1/connectors/{id}/activation-requests", handler.ListActivations)
 	mux.Handle("POST /v1/activations/{id}/qualification", scoped("integration:connector:qualify", handler.RecordQualification))
 	mux.Handle("POST /v1/activations/{id}/withdraw", scoped("integration:connector:write", handler.WithdrawActivation))
@@ -231,7 +232,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("DELETE /v1/connectors/{id}/rate-policies/{policy_id}", scoped("integration:connector:write", handler.RemoveRatePolicy))
 	// Provider callback endpoints: creating one hands out a secret URL, so it is
 	// an activation-level action.
-	mux.Handle("POST /v1/connectors/{id}/callback-endpoints", scoped("integration:connector:activate", handler.CreateCallbackEndpoint))
+	// A retried rotation must not rotate twice and kill the URL MVNOC holds.
+	mux.Handle("POST /v1/connectors/{id}/callback-endpoints", idem(scoped("integration:connector:activate", handler.CreateCallbackEndpoint)))
 	mux.HandleFunc("GET /v1/connectors/{id}/callback-endpoints", handler.GetCallbackEndpoint)
 	mux.Handle("PUT /v1/connectors/{id}/callback-endpoints/{endpoint_id}", scoped("integration:connector:activate", handler.UpdateCallbackEndpoint))
 	mux.HandleFunc("GET /v1/connectors/{id}/callbacks", handler.ListProviderCallbacks)

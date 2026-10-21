@@ -50,6 +50,9 @@ req() {
 status() { printf '%s' "$1" | tail -n1; }
 body()   { printf '%s' "$1" | sed '$d'; }
 field()  { printf '%s' "$1" | grep -o "\"$2\":\"[^\"]*\"" | head -n1 | sed 's/.*:"//;s/"$//'; }
+# Registration is idempotent by key (a retry must not leave a second DRAFT
+# connector), so every create sends a fresh one.
+idem()   { printf 'Idempotency-Key: smoke-%s-%s' "$$" "$RANDOM$RANDOM"; }
 
 echo "${DIM}── integration-ecosystem smoke test ──────────────────────────${RST}"
 echo "${DIM}Target: $BASE_URL  Identity: $IDENTITY_URL${RST}"
@@ -82,12 +85,12 @@ check "GET /v1/connectors (no token => 401)" "401" "$(status "$(req GET '/v1/con
 check "POST /v1/connectors (no token => 401)" "401" "$(status "$(req POST '/v1/connectors' '{}')")"
 
 # ── 4. Connector lifecycle (fresh connector, deterministic) ─────────────────────
-REG_RAW="$(req POST '/v1/connectors' '{"connector_name":"Smoke Analytics","connector_type":"ANALYTICS","provider_name":"smoke.test","auth_type":"API_KEY","vault_credential_path":"secret/smoke/key"}' "${AUTH[@]}")"
+REG_RAW="$(req POST '/v1/connectors' '{"connector_name":"Smoke Analytics","connector_type":"ANALYTICS","provider_name":"smoke.test","auth_type":"API_KEY","vault_credential_path":"secret/smoke/key"}' "${AUTH[@]}" -H "$(idem)")"
 check "POST /v1/connectors (register)" "201" "$(status "$REG_RAW")"
 CONN="$(field "$(body "$REG_RAW")" connector_id)"; [ -n "$CONN" ] || CONN="$SEED_DRAFT_CONNECTOR"
 
 check "POST /v1/connectors (bad type => 422)" "422" \
-  "$(status "$(req POST '/v1/connectors' '{"connector_name":"X","connector_type":"NONSENSE","provider_name":"p","auth_type":"API_KEY","vault_credential_path":"secret/x"}' "${AUTH[@]}")")"
+  "$(status "$(req POST '/v1/connectors' '{"connector_name":"X","connector_type":"NONSENSE","provider_name":"p","auth_type":"API_KEY","vault_credential_path":"secret/x"}' "${AUTH[@]}" -H "$(idem)")")"
 check "GET /v1/connectors (list)"        "200" "$(status "$(req GET '/v1/connectors' '' "${AUTH[@]}")")"
 check "GET /v1/connectors/{id} (seeded)" "200" "$(status "$(req GET "/v1/connectors/$SEED_CONNECTOR" '' "${AUTH[@]}")")"
 check "GET /v1/connectors/{id} (404)"    "404" "$(status "$(req GET "/v1/connectors/$ZERO_UUID" '' "${AUTH[@]}")")"
@@ -112,7 +115,7 @@ DLQ2="$(field "$(body "$DLQ2_RAW")" dlq_id)"; [ -n "$DLQ2" ] || DLQ2="$ZERO_UUID
 check "POST write-off (PENDING => 200)" "200" "$(status "$(req POST "/v1/dlq/$DLQ2/write-off" '' "${AUTH[@]}")")"
 
 # ── 6. Negative: malformed JSON => 400 ──────────────────────────────────────────
-check "POST /v1/connectors (bad json => 400)" "400" "$(status "$(req POST '/v1/connectors' '{not-json' "${AUTH[@]}")")"
+check "POST /v1/connectors (bad json => 400)" "400" "$(status "$(req POST '/v1/connectors' '{not-json' "${AUTH[@]}" -H "$(idem)")")"
 
 # ── Report ─────────────────────────────────────────────────────────────────────
 echo

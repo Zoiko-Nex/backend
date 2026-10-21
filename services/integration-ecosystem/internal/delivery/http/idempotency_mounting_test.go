@@ -174,3 +174,42 @@ func callWithTenant(h http.Handler, tenantID, key, body string) *httptest.Respon
 	h.ServeHTTP(rec, req)
 	return rec
 }
+
+// A retried registration, endpoint creation or activation request must replay,
+// not repeat: a second DRAFT connector, a second rotation that kills the URL
+// MVNOC holds, or a second activation request. The middleware refusing a
+// request without a key is the observable proof it is mounted.
+func TestCreatesThatMustNotRepeatRequireAnIdempotencyKey(t *testing.T) {
+	t.Setenv("ALLOW_DEV_JWT", "true")
+	verifier, err := NewJWTVerifier("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	token, err := verifier.SignToken(JWTClaims{
+		Sub: "ops@example.test", TenantID: "11111111-1111-1111-1111-111111111111",
+		BrandID: "22222222-2222-2222-2222-222222222222",
+		Iat:     now.Unix(), Nbf: now.Unix(), Exp: now.Add(time.Minute).Unix(),
+		Roles: []string{"role_platform_admin"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewHTTPServer(config.Config{HTTPAddr: ":0"}, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		&HTTPHandler{}, verifier, idempotency.NewMemoryStore(time.Hour),
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+
+	for _, path := range []string{
+		"/v1/connectors",
+		"/v1/connectors/33333333-3333-3333-3333-333333333333/callback-endpoints",
+		"/v1/connectors/33333333-3333-3333-3333-333333333333/activation-requests",
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.server.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "IDEMPOTENCY") {
+			t.Errorf("POST %s without a key: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
