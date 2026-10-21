@@ -88,8 +88,8 @@ CREATE TABLE IF NOT EXISTS integration.provider_callbacks (
     payload_digest        VARCHAR(64)  NOT NULL,
     -- The fields this integration knows each notification type to carry, and
     -- nothing else: no SMS text (its digest and length instead), no port-out
-    -- account number, password, name or address. Still holds MSISDN/ICCID:
-    -- RESTRICTED personal data.
+    -- account number, password, name or address, no IMSI; an MSISDN or ICCID
+    -- only as <field>Hmac (SUBSCRIBER_HASH_KEY) and <field>Last4.
     payload_json          JSONB        NOT NULL,
     result_code           VARCHAR(40),
     result_class          VARCHAR(30),
