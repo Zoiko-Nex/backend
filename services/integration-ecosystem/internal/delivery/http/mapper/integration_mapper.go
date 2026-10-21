@@ -27,6 +27,13 @@ func MapToConnectorResponse(c *connector.Connector) dto.ConnectorResponse {
 		DataProcessingRole:  c.DataProcessingRole,
 		RevenuePresentation: c.RevenuePresentation,
 		ArrangementVersion:  c.ArrangementVersion,
+		ScopeType:           c.ScopeType,
+		UATMode:             c.UATMode,
+		APIVersion:          c.APIVersion,
+		TimeoutMs:           c.TimeoutMs,
+		RateLimitPerMinute:  c.RateLimitPerMinute,
+		CertifiedAt:         c.CertifiedAt,
+		CertifiedBy:         c.CertifiedBy,
 		CreatedAt:           c.CreatedAt,
 		UpdatedAt:           c.UpdatedAt,
 	}

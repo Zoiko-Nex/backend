@@ -52,6 +52,15 @@ curl -X POST "$BASE/v1/connectors/$CONNECTOR_ID/result-codes/import" \
 Re-importing is safe: unchanged rows are left untouched, and the response says
 how many rows were created, updated and unchanged.
 
+## `nexus/rate-policies.json`
+
+MVNOC's limits (answer #4, 2026-10-21) as rate policies: bulk operations at most
+4 per second across the connector, and state-changing calls at most 20 per hour
+and 5 s apart per subscriber. Interpretations are recorded in each policy's
+`source_reference`. Apply with `PUT /v1/connectors/{id}/rate-policies` (the file
+is the request body); `go test ./internal/adapter/nexus/ -run Reference` checks
+it names only effect classes the catalogue has.
+
 **Still missing:** Nexus's own result codes beyond `100` and `105`. They come
 from `GET /result_code/all_result_code_examples`, which needs a live credential.
 Add them here once captured.

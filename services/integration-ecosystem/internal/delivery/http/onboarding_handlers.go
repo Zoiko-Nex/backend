@@ -253,16 +253,47 @@ func (h *HTTPHandler) RecordQualification(w http.ResponseWriter, r *http.Request
 	var req struct {
 		Suite  string `json:"suite"`
 		Digest string `json:"digest"`
-		Passed bool   `json:"passed"`
+		// A pointer so an omitted result is refused, not read as false: an empty
+		// body used to record a FAILED qualification while the caller was told
+		// it had been recorded.
+		Passed *bool `json:"passed"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
 		return
 	}
+	if req.Passed == nil {
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "passed is required (true or false)")
+		return
+	}
 	act, err := h.onboardingUsecase.RecordQualification(r.Context(), r.PathValue("id"),
-		req.Suite, req.Digest, req.Passed)
+		req.Suite, req.Digest, *req.Passed, ActorFromContext(r.Context()))
 	if err != nil {
 		h.writeOnboardingError(w, r, "RecordQualification", err)
+		return
+	}
+	respond(w, http.StatusOK, act)
+}
+
+// WithdrawActivation godoc
+// POST /v1/activations/{id}/withdraw
+//
+// Closes an open request without activating it — the way out of a request that
+// can no longer complete, which otherwise blocks the environment.
+func (h *HTTPHandler) WithdrawActivation(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	act, err := h.onboardingUsecase.Withdraw(r.Context(), r.PathValue("id"), ActorFromContext(r.Context()), req.Reason)
+	if err != nil {
+		h.writeOnboardingError(w, r, "WithdrawActivation", err)
 		return
 	}
 	respond(w, http.StatusOK, act)
@@ -271,8 +302,8 @@ func (h *HTTPHandler) RecordQualification(w http.ResponseWriter, r *http.Request
 // ApproveActivation godoc
 // POST /v1/activations/{id}/approvals
 //
-// Stages 3 to 5. One decision per role; a resubmission for the same role replaces
-// it, so the latest decision is authoritative.
+// Stages 3 to 5. One decision per role, and final: a role cannot be re-decided,
+// and one identity cannot sign two roles. A change of mind needs a new request.
 func (h *HTTPHandler) ApproveActivation(w http.ResponseWriter, r *http.Request) {
 	if !h.onboardingReady(w, r) {
 		return
@@ -344,6 +375,16 @@ func (h *HTTPHandler) writeOnboardingError(w http.ResponseWriter, r *http.Reques
 		errors.Is(err, domonb.ErrCredentialNotFound),
 		errors.Is(err, domonb.ErrActivationNotFound):
 		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, domonb.ErrRoleAlreadyDecided),
+		errors.Is(err, domonb.ErrApproverAlreadySigned),
+		errors.Is(err, domonb.ErrActivationAlreadyOpen),
+		errors.Is(err, onboardingUC.ErrQualificationRecorder),
+		errors.Is(err, onboardingUC.ErrQualificationAfterApproval),
+		errors.Is(err, onboardingUC.ErrUATNotFromLive):
+		respondHTTPError(w, r, http.StatusConflict, "GOVERNANCE_CONFLICT", err.Error())
+	case errors.Is(err, onboardingUC.ErrNoTestSubscribers), errors.Is(err, onboardingUC.ErrQualificationEvidence),
+		errors.Is(err, onboardingUC.ErrWithdrawReason):
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
 	case errors.Is(err, domonb.ErrMakerCannotCheck):
 		// 409 rather than 403: the caller may well be authorised in general — this
 		// specific request needs a different person.

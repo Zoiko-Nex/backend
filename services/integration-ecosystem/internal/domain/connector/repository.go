@@ -41,6 +41,10 @@ type Connector struct {
 	// declared, never inferred, and INT-ARC-016 means a shared scope still
 	// carries no cross-tenant data authority on its own.
 	ScopeType string `json:"scope_type,omitempty"`
+	// UATMode is how UAT runs before ACTIVE (ZN-INT-IDD-001 §15):
+	// PROVIDER_SANDBOX, or PRODUCTION_TEST_SUBSCRIBERS where the provider has no
+	// sandbox and UAT is production confined to registered test subscribers.
+	UATMode string `json:"uat_mode,omitempty"`
 	// CertifiedAt is INT-LCM-004 evidence that the applicable G1-G8 gates passed.
 	// Nil means the connector has never been certified and cannot be activated.
 	CertifiedAt *time.Time `json:"certified_at,omitempty"`

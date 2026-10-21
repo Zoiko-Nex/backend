@@ -76,6 +76,24 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 
 	// The result-code registry is the connector's own; an unreadable registry is
 	// reported as empty rather than guessed at.
+	state := nexus.ConnectorState{UATMode: connector.UATMode}
+	if h.guardrails != nil {
+		// A failed read is reported as a failure, not as "none configured", which
+		// would tell the operator to configure something already there.
+		policies, err := h.guardrails.ListRatePolicies(r.Context(), connectorID)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "CertificationReadiness: rate policies read failed", slog.String("error", err.Error()))
+			respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not read rate policies")
+			return
+		}
+		subs, err := h.guardrails.ListTestSubscribers(r.Context(), connectorID)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "CertificationReadiness: test subscribers read failed", slog.String("error", err.Error()))
+			respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not read test subscribers")
+			return
+		}
+		state.RatePolicies, state.TestSubscribers = len(policies), len(subs)
+	}
 	registeredCodes := 0
 	if h.resultCodes != nil {
 		codes, err := h.resultCodes.List(r.Context(), connectorID)
@@ -90,7 +108,8 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		registeredCodes = len(codes)
 	}
 
-	readiness := nexus.Assess(fixtureDir(nexus.ProviderName), credentialState, registeredCodes)
+	state.ResultCodes = registeredCodes
+	readiness := nexus.Assess(fixtureDir(nexus.ProviderName), credentialState, state)
 
 	// The registered operations are the other half: a gate report that ignored
 	// how many operations are actually certified would describe the adapter

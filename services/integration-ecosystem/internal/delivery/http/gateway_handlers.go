@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
 
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	dominv "zoikonex/integration-ecosystem/internal/domain/invocation"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
@@ -330,8 +332,24 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 	case errors.Is(err, domcap.ErrUnknownPlaceholder), errors.Is(err, domcap.ErrInvalidPathParam):
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 	case errors.Is(err, invocationUC.ErrRateLimited):
-		w.Header().Set("Retry-After", "1")
+		// The provider's own limit says how long; our per-process limiter does not.
+		retryAfter := 1
+		var refusal *guardrail.Refusal
+		if errors.As(err, &refusal) && refusal.RetryAfter > 0 {
+			retryAfter = int(math.Ceil(refusal.RetryAfter.Seconds()))
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		respondHTTPError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", err.Error())
+	case errors.Is(err, guardrail.ErrNotATestSubscriber), errors.Is(err, guardrail.ErrNoSubscriberInCall):
+		// UAT on production: the call would have touched a real subscriber.
+		respondHTTPError(w, r, http.StatusForbidden, "UAT_SUBSCRIBER_NOT_ALLOWED", err.Error())
+	case errors.Is(err, invocationUC.ErrUATUnreadableRequest):
+		respondHTTPError(w, r, http.StatusForbidden, "UAT_REQUEST_UNREADABLE", err.Error())
+	case errors.Is(err, guardrail.ErrBrandNotAuthorized):
+		respondHTTPError(w, r, http.StatusForbidden, "BRAND_NOT_AUTHORIZED", err.Error())
+	case errors.Is(err, invocationUC.ErrGuardrailMisconfigured), errors.Is(err, guardrail.ErrNoHasher):
+		h.logger.ErrorContext(r.Context(), "InvokeConnector guardrail misconfigured", logArgs...)
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "MISCONFIGURED", err.Error())
 	case errors.Is(err, invocationUC.ErrUnsupportedAuth):
 		h.logger.ErrorContext(r.Context(), "InvokeConnector unsupported auth", logArgs...)
 		respondHTTPError(w, r, http.StatusNotImplemented, "UNSUPPORTED_AUTH", err.Error())

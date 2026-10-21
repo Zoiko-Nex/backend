@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.9.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.10.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -124,8 +124,10 @@ credential — MVNOC will not issue sub-brand credentials.
 
 So the model is **one connector per parent brand** (each in its own tenant), and
 sub-brands provision through their parent's connector. Two consequences:
-- a sub-brand must not provision until its reseller approval is recorded — not
-  yet enforced (G3);
+- a sub-brand must not provision until its reseller approval is recorded —
+  **enforced** (0.10.0): `connector_brand_authorizations` holds the approval
+  reference and dates, and a write made in a sub-brand's context without an
+  active one is refused (`BRAND_NOT_AUTHORIZED`);
 - callbacks carry no brand at all, so the sub-brand a callback concerns is
   resolved from the subscriber (§7), never from the payload.
 
@@ -468,9 +470,14 @@ moved onto the registry before it is.
   **at most 20 per hour**;
 - provisioning calls for one subscriber **3–5 seconds apart** may fail.
 
-⛔ **Not yet enforced.** They must be enforced client-side, before dispatch, as
-data on the connector (INT-API-018) and across replicas — the existing
-per-connector limiter is per process. The remaining values below are still
+✅ **Enforced (0.10.0).** As data: `connector_rate_policies`, scoped per
+connector or per subscriber, matched on the catalogue's effect class or
+`ANY_WRITE`. Enforced before dispatch and across replicas: each call reserves a
+slot in `rate_policy_usage` under a transaction-scoped advisory lock on the
+bucket, all of a call's policies or none, and a refusal answers `429` with the
+real `Retry-After`. MVNOC's values are `reference-data/nexus/rate-policies.json`;
+"3–5 s" is applied as 5 s and "bulk" as the catalogue's `BATCH_SUBMIT`
+operations — both recorded in the data. The remaining values below are still
 placeholders.
 
 | Control | Placeholder | Standard |
@@ -586,8 +593,8 @@ and is the largest single unblock available.
 13. MVNOC's callback source IPs, for the allowlist. ⛔ *(ask MVNOC)*
 14. Whether MVNOC can send an auth header on callbacks. ⛔ *(ask MVNOC)*
 15. Nexus callback receiver and port-out validation (customer-account). ⛔
-16. Enforce the §9 limits and the §15 UAT guard. ⛔
-17. Record and enforce T-Mobile reseller approval for sub-brands (§3). ⛔
+16. ✅ Enforce the §9 limits and the §15 UAT guard (0.10.0). Register Zoiko's UAT SIMs and apply the rate-policy file per connector. ◐ (data)
+17. ✅ Record and enforce T-Mobile reseller approval for sub-brands (0.10.0). Record each approval as it is granted. ◐ (data)
 18. Confirm the `partnerTransactionId` pattern and length on the first live call (§6). ⚠
 
 **Blocking (internal):**
@@ -604,9 +611,22 @@ to MVNOC as Zohodesk tickets.
 That inverts the usual safety argument: a "test" activation is a real one on the
 T-Mobile network. So before a connector is ACTIVE, state-changing calls must be
 confined to **registered test subscribers** — a list held as data per connector,
-not in code — and every UAT call recorded as such. ⛔ Not yet enforced; today an
-operation cannot be invoked at all before the connector is ACTIVE, which also
-means UAT cannot run.
+not in code — and every UAT call recorded as such.
+
+✅ **Implemented (0.10.0):**
+- `connectors.uat_mode = PRODUCTION_TEST_SUBSCRIBERS` declares a provider with
+  no sandbox. A `SANDBOX` activation request for such a connector qualifies with
+  the production credential and needs at least one registered test subscriber;
+  once activated it moves the connector to `SANDBOX` — never `ACTIVE`, which it
+  used to do.
+- A `SANDBOX` connector in that mode can be invoked: every MSISDN/ICCID the call
+  names (anywhere in the body, including `newIccid` and batch lists) must be in
+  `connector_test_subscribers`; a write naming none is refused; certification is
+  not yet required (`REVOKED` still is refused).
+- Test subscribers are stored as an HMAC under `SUBSCRIBER_HASH_KEY` with the
+  last four digits; the number itself is never stored, logged or evented.
+- Every UAT call is `is_uat` on the invocation ledger, so a test activation is
+  never billed or reconciled as a customer's.
 
 ## 14. Revision history
 
@@ -620,4 +640,5 @@ means UAT cannot run.
 | 0.6.0 | 2026-09-01 | Mapping registry implemented (migration 000020): versioned MappingDefinitions with entries, second-identity registration, bidirectional uniqueness, deactivation rather than deletion. Closes the code half of G4; what remains there is data — the plan codes themselves. |
 | 0.7.0 | 2026-09-01 | Reconciliation engine implemented (migration 000021): two legs, coverage recorded so a partial comparison cannot be reported as a match, exceptions with materiality and aging. G6 moves to partial. Readiness stops asserting credential state and reads it instead, after the rotation made the hardcoded claim wrong. |
 | 0.8.0 | 2026-09-01 | Third reconciliation leg: finance-fabric-ledger exposes a windowed read and integration-ecosystem consumes it over HTTP. Per-pairing join keys, since the three legs share none. G6's remaining blocker becomes deployment configuration rather than missing code. |
+| 0.10.0 | 2026-10-21 | Phase 2 (migration 000024): UAT on production confined to registered test subscribers and flagged on the ledger; MVNOC's rate limits enforced as data across replicas; sub-brand carrier authorizations recorded and enforced; a SANDBOX activation opens UAT instead of going live; approvals made independent and final; qualification needs evidence and a recorder other than the maker; one open activation request per environment. |
 | 0.9.0 | 2026-10-21 | MVNOC's written answers, GENS table and async spec v1.6 folded in (§3, §5–§9, §13, §15, Appendix A). Result codes become data: per-connector registry (migration 000023) and reference file. The live gateway interprets Nexus answers instead of recording every 2xx as success, logs in for `JWT_PASSWORD_GRANT` (it could not before), and stamps a fresh `partnerTransactionId` per request. Credential submission stores the login it was given (it dropped it). Doubled batch path confirmed. |

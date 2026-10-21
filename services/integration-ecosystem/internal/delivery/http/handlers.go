@@ -20,6 +20,7 @@ import (
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 	docproposalUC "zoikonex/integration-ecosystem/internal/usecase/docproposal"
+	guardrailUC "zoikonex/integration-ecosystem/internal/usecase/guardrail"
 	inboundUC "zoikonex/integration-ecosystem/internal/usecase/inboundwebhook"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
@@ -83,6 +84,9 @@ type HTTPHandler struct {
 	// resultCodes backs the §8 result-code registry. Writes go through a usecase
 	// because each change emits an evidence event.
 	resultCodes resultCodeService
+	// guardrails manages UAT test subscribers, rate policies and brand
+	// authorizations. Nil answers 503 on those routes.
+	guardrails *guardrailUC.Usecase
 }
 
 func NewHTTPHandler(
@@ -106,6 +110,7 @@ func NewHTTPHandler(
 	mappings dommap.Repository,
 	docProposalUsecase docproposalUC.Usecase,
 	resultCodes resultCodeService,
+	guardrails *guardrailUC.Usecase,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -129,6 +134,7 @@ func NewHTTPHandler(
 		mappings:              mappings,
 		docProposalUsecase:    docProposalUsecase,
 		resultCodes:           resultCodes,
+		guardrails:            guardrails,
 	}
 }
 
@@ -192,6 +198,7 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 		DataProcessingRole  string `json:"data_processing_role"`
 		RevenuePresentation string `json:"revenue_presentation"`
 		ArrangementVersion  string `json:"arrangement_version"`
+		UATMode             string `json:"uat_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
@@ -281,6 +288,7 @@ func (h *HTTPHandler) RegisterConnector(w http.ResponseWriter, r *http.Request) 
 		DataProcessingRole:  req.DataProcessingRole,
 		RevenuePresentation: req.RevenuePresentation,
 		ArrangementVersion:  req.ArrangementVersion,
+		UATMode:             req.UATMode,
 	})
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "RegisterConnector failed", slog.String("error", err.Error()))

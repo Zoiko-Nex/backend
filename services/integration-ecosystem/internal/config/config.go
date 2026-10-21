@@ -44,6 +44,10 @@ type Config struct {
 	// VaultMount is the KV v2 mount credentials are written under. Paths are
 	// derived from tenant + connector + environment, never caller-supplied.
 	VaultMount string
+	// SubscriberHashKey keys the HMAC under which subscriber identifiers
+	// (MSISDN, ICCID) are stored for the UAT allowlist and per-subscriber rate
+	// limits. At least 32 bytes. Absent, those checks refuse rather than pass.
+	SubscriberHashKey string
 	// AllowDevCredentials permits the environment-variable credential resolver.
 	// Local development only — there is no insecure default.
 	AllowDevCredentials bool
@@ -105,6 +109,7 @@ func Load() Config {
 		LedgerURL:           os.Getenv("LEDGER_URL"),
 		LedgerServiceToken:  os.Getenv("LEDGER_SERVICE_TOKEN"),
 		VaultMount:          envOrDefault("VAULT_MOUNT", "zoikonex"),
+		SubscriberHashKey:   os.Getenv("SUBSCRIBER_HASH_KEY"),
 		VaultToken:          os.Getenv("VAULT_TOKEN"),
 		AllowDevCredentials: os.Getenv("ALLOW_DEV_CREDENTIALS") == "true",
 		// Opt-out rather than opt-in: forgetting to set a variable must not quietly
@@ -182,6 +187,9 @@ func (c Config) Validate() error {
 	// Misconfiguration, as opposed to absent configuration, is still fatal:
 	if c.VaultAddr != "" && c.VaultToken == "" {
 		return errors.New("VAULT_TOKEN is required when VAULT_ADDR is set")
+	}
+	if c.SubscriberHashKey != "" && len(c.SubscriberHashKey) < 32 {
+		return errors.New("SUBSCRIBER_HASH_KEY must be at least 32 bytes")
 	}
 	if c.WebhookAllowInsecure && os.Getenv("APP_ENV") == "production" {
 		return errors.New("WEBHOOK_ALLOW_INSECURE_CALLBACKS must not be enabled in production")

@@ -6,12 +6,14 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
@@ -47,6 +49,12 @@ func (i *Interpreter) PrepareBody(_ string, body []byte) ([]byte, string, error)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return body, "", nil
 	}
+	// Duplicate keys are refused: which one a parser keeps is implementation
+	// defined, so a body with two "msisdn" keys could be checked against one
+	// subscriber and applied to the other.
+	if err := rejectDuplicateKeys(trimmed); err != nil {
+		return nil, "", err
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &fields); err != nil {
 		// Refused here rather than sent: a malformed body earns an answer we could
@@ -54,23 +62,79 @@ func (i *Interpreter) PrepareBody(_ string, body []byte) ([]byte, string, error)
 		// reason.
 		return nil, "", fmt.Errorf("request body is not a valid JSON object: %w", err)
 	}
+	id := ""
 	if raw, ok := fields[transactionIDField]; ok {
 		var existing string
-		if json.Unmarshal(raw, &existing) == nil && strings.TrimSpace(existing) != "" {
-			return body, strings.TrimSpace(existing), nil
+		if json.Unmarshal(raw, &existing) == nil {
+			id = strings.TrimSpace(existing)
 		}
 	}
-	id := i.newTxnID()
+	if id == "" {
+		id = i.newTxnID()
+	}
 	encoded, err := json.Marshal(id)
 	if err != nil {
 		return nil, "", err
 	}
 	fields[transactionIDField] = encoded
+	// Always re-encoded, never forwarded as received, so what is sent is exactly
+	// what the guardrails inspected.
 	out, err := json.Marshal(fields)
 	if err != nil {
 		return nil, "", err
 	}
 	return out, id, nil
+}
+
+// errDuplicateKey is a JSON object naming the same key twice.
+var errDuplicateKey = errors.New("request body repeats a key, so which value applies is ambiguous")
+
+// rejectDuplicateKeys walks the JSON token stream and refuses any object, at
+// any depth, that repeats a key.
+func rejectDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for dec.More() {
+				keyTok, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key, _ := keyTok.(string)
+				norm := strings.ToLower(strings.TrimSpace(key))
+				if seen[norm] {
+					return fmt.Errorf("%w: %q", errDuplicateKey, key)
+				}
+				seen[norm] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token() // closing brace
+			return err
+		case '[':
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	return walk()
 }
 
 // Mutates reports whether a Nexus operation changes provider state, from the
@@ -247,4 +311,109 @@ func NewPartnerTransactionID() string {
 		panic("nexus: crypto/rand unavailable: " + err.Error())
 	}
 	return "ZN" + base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b[:])[:20]
+}
+
+// Effect is the operation's effect class from the catalogue, the vocabulary
+// rate policies are written in (BATCH_SUBMIT, MUTATE_IRREVERSIBLE, …). Empty for
+// an operation the catalogue does not hold; Mutates already treats that as a
+// write, so ANY_WRITE policies still apply.
+func (i *Interpreter) Effect(op *capability.Operation) string {
+	if entry, ok := Lookup(op.OperationName); ok {
+		return string(entry.Effect)
+	}
+	return ""
+}
+
+// Subscribers lists every subscriber identifier a request names, anywhere in
+// the body: msisdn and iccid, their variants such as newIccid on a SIM change,
+// and every value under such a key — a string, a number, or each element of a
+// list or nested object (a batch's "msisdns": [...]). The UAT guardrail checks
+// all of them: a batch that includes one real customer must not pass because
+// one test SIM is also named.
+//
+// complete is false when the body could not be read in full — not JSON, or a
+// repeated key — in which case nothing can be concluded about whom it targets.
+func (i *Interpreter) Subscribers(body []byte) (refs []guardrail.SubscriberRef, complete bool) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, true
+	}
+	if rejectDuplicateKeys(trimmed) != nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var root any
+	if dec.Decode(&root) != nil {
+		return nil, false
+	}
+	seen := map[guardrail.SubscriberRef]bool{}
+	add := func(t guardrail.IdentifierType, v string) {
+		ref := guardrail.SubscriberRef{Type: t, Value: v}
+		if v != "" && !seen[ref] {
+			seen[ref] = true
+			refs = append(refs, ref)
+		}
+	}
+	// collectAll takes every scalar beneath an identifier key.
+	var collectAll func(t guardrail.IdentifierType, v any)
+	collectAll = func(t guardrail.IdentifierType, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for _, el := range x {
+				collectAll(t, el)
+			}
+		case []any:
+			for _, el := range x {
+				collectAll(t, el)
+			}
+		default:
+			add(t, scalarString(x))
+		}
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			for k, val := range t {
+				if idType := identifierKey(k); idType != "" {
+					collectAll(idType, val)
+					continue
+				}
+				walk(val)
+			}
+		case []any:
+			for _, el := range t {
+				walk(el)
+			}
+		}
+	}
+	walk(root)
+	return refs, true
+}
+
+// identifierKey reports which identifier a JSON key names, if any.
+func identifierKey(key string) guardrail.IdentifierType {
+	k := strings.ToLower(strings.TrimSpace(key))
+	switch {
+	case strings.Contains(k, "msisdn"):
+		return guardrail.IdentifierMSISDN
+	case strings.Contains(k, "iccid"):
+		return guardrail.IdentifierICCID
+	}
+	return ""
+}
+
+// IsIdentifierName reports whether a parameter name names a subscriber
+// identifier.
+func IsIdentifierName(name string) bool { return identifierKey(name) != "" }
+
+func scalarString(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case json.Number:
+		return t.String()
+	}
+	return ""
 }

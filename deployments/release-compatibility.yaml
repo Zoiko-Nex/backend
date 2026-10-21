@@ -269,5 +269,10 @@ services:
     # requires_schema moves with it: every invocation writes the new columns,
     # and a Nexus answer recorded with the new outcomes would be rejected by the
     # old constraint.
-    requires_schema: 23
-    ships_schema: 23
+    #
+    # 000024 adds connectors.uat_mode, connector_invocations.is_uat, the
+    # one-open-activation-request index, and the guardrail tables (test
+    # subscribers, rate policies and their usage, brand authorizations). Every
+    # invocation reads uat_mode and writes is_uat, so requires_schema moves too.
+    requires_schema: 24
+    ships_schema: 24

@@ -6,15 +6,22 @@ import (
 	"errors"
 
 	"zoikonex/integration-ecosystem/internal/domain/connector"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
 )
 
 // ConnectorUsecase orchestrates all connector lifecycle operations.
+// ErrInvalidUATMode is an unknown uat_mode value.
+var ErrInvalidUATMode = errors.New("uat_mode must be PROVIDER_SANDBOX or PRODUCTION_TEST_SUBSCRIBERS")
+
 type ConnectorUsecase interface {
 	RegisterConnector(ctx context.Context, req RegisterConnectorRequest) error
 	ActivateConnector(ctx context.Context, id string) error
 	CertifyConnector(ctx context.Context, id, certifiedBy string) error
+	// OpenSandbox moves a connector into SANDBOX (UAT). Reached only through a
+	// governed SANDBOX activation request.
+	OpenSandbox(ctx context.Context, id string) error
 	SuspendConnector(ctx context.Context, id, reason string) error
 	RetireConnector(ctx context.Context, id string) error
 	GetConnector(ctx context.Context, id string) (*connector.Connector, error)
@@ -57,6 +64,8 @@ type RegisterConnectorRequest struct {
 	DataProcessingRole  string
 	RevenuePresentation string
 	ArrangementVersion  string
+	// UATMode — see connector.Connector.UATMode. Empty means PROVIDER_SANDBOX.
+	UATMode string
 }
 
 type connectorUsecase struct {
@@ -97,6 +106,13 @@ func (u *connectorUsecase) RegisterConnector(ctx context.Context, req RegisterCo
 			req.TimeoutMs, req.RateLimitPerMinute, req.RetryPolicy,
 		); err != nil {
 			return err
+		}
+
+		if req.UATMode != "" {
+			if !guardrail.ValidUATMode(req.UATMode) {
+				return ErrInvalidUATMode
+			}
+			c.UATMode = req.UATMode
 		}
 
 		if err := c.ApplyTopology(
@@ -169,6 +185,59 @@ func (u *connectorUsecase) CertifyConnector(ctx context.Context, id, certifiedBy
 			PayloadJSON:   string(payload),
 			Status:        "PENDING",
 		})
+	})
+}
+
+// OpenSandbox takes a DRAFT or CONTRACTED connector to SANDBOX, where UAT runs.
+// Idempotent for a connector already in SANDBOX. A connector already CERTIFIED
+// or live is refused: dropping a live connection back into UAT mode would
+// silently narrow who it may serve.
+func (u *connectorUsecase) OpenSandbox(ctx context.Context, id string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		c, err := u.repo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return errors.New("connector not found")
+		}
+		if c.Status == connector.StatusSandbox {
+			return nil
+		}
+
+		var events []*connector.ConnectorEvent
+		if c.Status == connector.StatusDraft {
+			event, err := c.Contract()
+			if err != nil {
+				return err
+			}
+			events = append(events, event)
+		}
+		event, err := c.EnterSandbox()
+		if err != nil {
+			return err
+		}
+		events = append(events, event)
+
+		if err := u.repo.Update(ctx, c); err != nil {
+			return err
+		}
+		for _, event := range events {
+			payload, err := json.Marshal(event)
+			if err != nil {
+				return err
+			}
+			if err := u.outboxRepo.Create(ctx, &outbox.Outbox{
+				AggregateType: "Connector",
+				AggregateID:   c.ConnectorID,
+				EventType:     event.EventType,
+				PayloadJSON:   string(payload),
+				Status:        "PENDING",
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

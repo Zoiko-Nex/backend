@@ -129,6 +129,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/connectors/{id}/activation-requests", scoped("integration:connector:write", handler.RequestActivation))
 	mux.HandleFunc("GET /v1/connectors/{id}/activation-requests", handler.ListActivations)
 	mux.Handle("POST /v1/activations/{id}/qualification", scoped("integration:connector:qualify", handler.RecordQualification))
+	mux.Handle("POST /v1/activations/{id}/withdraw", scoped("integration:connector:write", handler.WithdrawActivation))
 	mux.Handle("POST /v1/activations/{id}/approvals", scoped("integration:connector:approve", handler.ApproveActivation))
 	mux.Handle("POST /v1/activations/{id}/activate", scoped("integration:connector:activate", handler.ActivateConnection))
 
@@ -214,6 +215,20 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// activation into a recorded success.
 	mux.HandleFunc("GET /v1/connectors/{id}/result-codes", handler.ListResultCodes)
 	mux.Handle("POST /v1/connectors/{id}/result-codes/import", scoped("integration:mapping:write", handler.ImportResultCodes))
+
+	// ZN-INT-IDD-001 §15 / §9 / §3 pre-dispatch guardrails. Test subscribers and
+	// rate policies decide which real subscribers a connector may touch and how
+	// fast; a brand authorization records a carrier's approval, so it carries the
+	// activation scope rather than plain write.
+	mux.HandleFunc("GET /v1/connectors/{id}/test-subscribers", handler.ListTestSubscribers)
+	mux.Handle("POST /v1/connectors/{id}/test-subscribers", scoped("integration:connector:write", handler.AddTestSubscriber))
+	mux.Handle("DELETE /v1/connectors/{id}/test-subscribers/{subscriber_id}", scoped("integration:connector:write", handler.RemoveTestSubscriber))
+	mux.HandleFunc("GET /v1/connectors/{id}/rate-policies", handler.ListRatePolicies)
+	mux.Handle("PUT /v1/connectors/{id}/rate-policies", scoped("integration:connector:write", handler.SetRatePolicies))
+	mux.Handle("DELETE /v1/connectors/{id}/rate-policies/{policy_id}", scoped("integration:connector:write", handler.RemoveRatePolicy))
+	mux.HandleFunc("GET /v1/connectors/{id}/brand-authorizations", handler.ListBrandAuthorizations)
+	mux.Handle("POST /v1/connectors/{id}/brand-authorizations", scoped("integration:connector:activate", handler.AddBrandAuthorization))
+	mux.Handle("DELETE /v1/connectors/{id}/brand-authorizations/{authorization_id}", scoped("integration:connector:activate", handler.RevokeBrandAuthorization))
 
 	// §36 — SLA & Rate Limit Profiles (INT-API-018)
 	mux.HandleFunc("GET /v1/sla-profiles", handler.ListSLAProfiles)

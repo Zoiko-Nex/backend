@@ -23,6 +23,7 @@ import (
 	httpDelivery "zoikonex/integration-ecosystem/internal/delivery/http"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/docproposal"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/providercontract"
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
@@ -33,6 +34,7 @@ import (
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 	docproposalUC "zoikonex/integration-ecosystem/internal/usecase/docproposal"
+	guardrailUC "zoikonex/integration-ecosystem/internal/usecase/guardrail"
 	inboundwebhookUC "zoikonex/integration-ecosystem/internal/usecase/inboundwebhook"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
@@ -182,6 +184,21 @@ func main() {
 	// is data, imported per connector, not compiled in.
 	resultCodeRepo := pgstore.NewResultCodeRepository(pool)
 
+	// Pre-dispatch guardrails (ZN-INT-IDD-001 §3, §9, §15): UAT confinement,
+	// provider rate limits and sub-brand authorizations, all held as data.
+	guardrails := pgstore.NewGuardrailRepository(pool)
+	var subscriberHasher *guardrail.Hasher
+	if cfg.SubscriberHashKey != "" {
+		h, err := guardrail.NewHasher([]byte(cfg.SubscriberHashKey))
+		if err != nil {
+			logger.Error("invalid SUBSCRIBER_HASH_KEY", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		subscriberHasher = h
+	} else {
+		logger.Warn("SUBSCRIBER_HASH_KEY not set: UAT test subscribers and per-subscriber rate limits cannot be checked, so calls that need them are refused")
+	}
+
 	var invocationUsecase invocationUC.Usecase
 	if cfg.GatewayEnabled() {
 		nexusTokens := nexusadapter.NewTokenProvider(credResolver, outboundClient, logger)
@@ -199,6 +216,13 @@ func main() {
 				},
 				Tokens:     nexusadapter.GatewayTokens{Provider: nexusTokens},
 				VaultMount: cfg.VaultMount,
+				Guardrails: &invocationUC.Guardrails{
+					TestSubscribers:     guardrails.TestSubscribers(),
+					RatePolicies:        guardrails.RatePolicies(),
+					Limiter:             guardrails.Limiter(),
+					BrandAuthorizations: guardrails.BrandAuthorizations(),
+					Hasher:              subscriberHasher,
+				},
 			},
 			newUUID,
 		)
@@ -212,6 +236,7 @@ func main() {
 		onboardingUsecase = onboardingUC.NewUsecase(
 			credentialRepo, activationRepo, connectorRepo, connectorUsecase,
 			credWriter, outboxRepo, txManager, cfg.VaultMount, newUUID,
+			guardrails.TestSubscribers(),
 		)
 		logger.Info("connector onboarding ready", slog.String("vault_mount", cfg.VaultMount))
 	} else {
@@ -340,6 +365,8 @@ func main() {
 		pgstore.NewMappingRepository(pool),
 		docProposalUsecase,
 		resultcodeUC.NewUsecase(resultCodeRepo, outboxRepo, txManager),
+		guardrailUC.NewUsecase(guardrails.TestSubscribers(), guardrails.RatePolicies(),
+			guardrails.BrandAuthorizations(), subscriberHasher, outboxRepo, txManager),
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

@@ -47,6 +47,7 @@ starting point — never commit real values from `.env`.
 | `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow self-minted/self-trusted JWTs when `IDENTITY_JWKS_URL` is empty. Fails closed otherwise (auth-bypass guard) — local dev only. |
 | `KAFKA_BROKERS` | No | `""` | Comma-separated Kafka broker list for the transactional outbox relay (P1-10). Empty disables publish + the optional Kafka health check. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No | `""` | OTLP HTTP trace exporter endpoint. Empty = traces print to stdout. |
+| `SUBSCRIBER_HASH_KEY` | For UAT / per-subscriber limits | `""` | ≥ 32-byte secret keying the HMAC under which MSISDN/ICCID are stored for test subscribers and per-subscriber rate limits. Unset: those checks refuse calls rather than pass them. Shorter than 32 bytes: fatal at boot. Rotating it invalidates registered test subscribers and in-flight rate buckets. |
 
 ---
 
@@ -121,6 +122,12 @@ submitted (`POST /v1/connectors/{id}/credentials`). A `JWT_PASSWORD_GRANT`
 omitted at registration (the connector is DRAFT), but production activation
 answers `ACTIVATION_NOT_READY` until all of them are declared. The server never
 fills them in.
+
+`uat_mode` ∈ `PROVIDER_SANDBOX` (default) or `PRODUCTION_TEST_SUBSCRIBERS` — set
+`PRODUCTION_TEST_SUBSCRIBERS` for a provider with no sandbox, such as MVNOC Nexus
+(see "Onboarding, UAT and guardrails" below). Responses also carry `scope_type`,
+`uat_mode`, `api_version`, `timeout_ms`, `rate_limit_per_minute`, `certified_at`
+and `certified_by`; `tenant_id`/`brand_id` are deliberately not returned (ZN-ADR-018).
 
 **`base_url` is what makes a connector callable.** Registered without it, a
 connector is a catalogue entry that `POST /v1/connectors/{id}/invoke` will reject
@@ -599,6 +606,96 @@ The seed route bulk-registers the adapter's whole catalogue, everything
 `UNCERTIFIED`. There is no parameter to change that: certification means a gate
 was exercised against the provider, and a bulk registration exercises nothing.
 
+
+### Onboarding, UAT and guardrails — ZN-INT-IDD-001 §3, §9, §15
+
+The governed path from a registered connector to live service. Every route is
+tenant-scoped; every write emits an evidence event.
+
+**Credentials and activation**
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `POST /v1/connectors/{id}/credentials` | `integration:credential:write` | `{environment, credential_type, …material}` — `JWT_PASSWORD_GRANT`: `{username, password, login_url}` (https) | `201` metadata only |
+| `GET /v1/connectors/{id}/credentials` | tenant | — | `200 {credentials}` (fingerprint, hint; never the secret) |
+| `POST /v1/connectors/{id}/activation-requests` | `integration:connector:write` | `{environment, adapter_version?}` | `201 {activation, required_approvals}` · `409` one already open · `422` no credential / no test subscribers / topology incomplete |
+| `GET /v1/connectors/{id}/activation-requests` | tenant | — | `200 {activations}` with `approvals[{approval_role, approver_identity, decision, note}]` |
+| `POST /v1/activations/{id}/qualification` | `integration:connector:qualify` | `{suite, digest, passed}` — all required | `200` · `409` the maker may not record it · `422` |
+| `POST /v1/activations/{id}/approvals` | per role | `{role, decision, note}` | `200` · `409` role already decided, or this identity already signed another role |
+| `POST /v1/activations/{id}/activate` | `integration:connector:activate` | `{}` | `200` · `409` |
+| `POST /v1/activations/{id}/withdraw` | `integration:connector:write` | `{reason}` | `200` WITHDRAWN · `409` already closed |
+
+- **One request open** per connector and environment; withdraw one that can no
+  longer complete. A `SANDBOX` request needs the connector in `DRAFT`,
+  `CONTRACTED` or `SANDBOX`.
+- **Qualification, then approvals.** Approvals are refused until qualification
+  has passed, and qualification cannot be re-recorded once anyone has approved —
+  approvers sign off specific evidence.
+- **Approvals are independent and final.** Each role is decided once, by a
+  different identity from every other role; the maker cannot approve, and
+  neither the maker nor any approver can be the checker.
+- **`SANDBOX` opens UAT; it never goes live.** A sandbox request, once activated,
+  moves the connector to `SANDBOX`. Only a `PRODUCTION` request certifies and
+  activates, and it re-checks the topology at activation time.
+- **`uat_mode`** (set at registration) says how UAT runs:
+  `PROVIDER_SANDBOX` (the provider has a sandbox — sandbox credential) or
+  `PRODUCTION_TEST_SUBSCRIBERS` (MVNOC Nexus — no sandbox: UAT uses the
+  production credential and needs at least one registered test subscriber).
+
+**UAT on production.** A `SANDBOX` connector with
+`uat_mode: PRODUCTION_TEST_SUBSCRIBERS` can be invoked, but:
+every subscriber a call names (MSISDN/ICCID anywhere in the body, including
+`newIccid` and batch lists) must be a registered test subscriber; a
+state-changing call naming none is refused; operations need not be certified
+yet (`REVOKED` is still refused); and every call is flagged `is_uat` on the
+ledger so billing and revenue assurance never mistake it for a customer's.
+Anything the gateway cannot read in full is refused in UAT: query parameters,
+path parameters named like an identifier, repeated JSON keys, non-JSON bodies.
+Outside UAT, a Nexus body with a repeated key is refused too, and every body is
+re-encoded before sending, so what is sent is exactly what was checked.
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `GET /v1/connectors/{id}/test-subscribers` | tenant | — | `200 {test_subscribers[{test_subscriber_id, identifier_type, identifier_last4, label, expires_at}]}` |
+| `POST /v1/connectors/{id}/test-subscribers` | `integration:connector:write` | `{identifier_type: MSISDN\|ICCID, identifier, label, expires_at?}` | `201` · `409` already registered |
+| `DELETE /v1/connectors/{id}/test-subscribers/{subscriber_id}` | `integration:connector:write` | — | `204` |
+
+The identifier is accepted once and never returned or logged: it is stored as an
+HMAC under `SUBSCRIBER_HASH_KEY` plus the last four digits.
+
+**Rate policies** — the provider's limits as data, enforced across replicas (a
+Postgres reservation under an advisory lock, timed by the database clock). Each
+attempt that will reach the provider takes a slot immediately before it is sent,
+so a call refused locally spends nothing. Budgets are kept per (connector,
+policy name), so re-applying a policy file does not reset them. MVNOC's are in
+`reference-data/nexus/rate-policies.json`.
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `GET /v1/connectors/{id}/rate-policies` | tenant | — | `200 {rate_policies}` |
+| `PUT /v1/connectors/{id}/rate-policies` | `integration:connector:write` | `{rate_policies:[{policy_name, scope: CONNECTOR\|SUBSCRIBER, applies_to:[effect class\|ANY_WRITE], max_requests, window_seconds, min_interval_seconds, source_reference}]}` | `200` — creates or replaces by name, all or nothing; a replaced limit is kept as history |
+| `DELETE /v1/connectors/{id}/rate-policies/{policy_id}` | `integration:connector:write` | — | `204` |
+
+**Brand authorizations** — a sub-brand writes through its parent brand's
+connector only once the carrier's approval (T-Mobile Third-Party Reseller
+application) is recorded. Writes made in a sub-brand's context without one are
+refused.
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `GET /v1/connectors/{id}/brand-authorizations` | tenant | — | `200 {brand_authorizations}` |
+| `POST /v1/connectors/{id}/brand-authorizations` | `integration:connector:activate` | `{authorized_brand, authorization_reference, authorized_on: YYYY-MM-DD, expires_on?}` | `201` · `409` already authorised |
+| `DELETE /v1/connectors/{id}/brand-authorizations/{authorization_id}` | `integration:connector:activate` | — | `204` |
+
+**Invoke refusals from the guardrails**
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| `403` | `UAT_SUBSCRIBER_NOT_ALLOWED` | UAT call names a subscriber that is not a registered test subscriber, or names none |
+| `403` | `UAT_REQUEST_UNREADABLE` | UAT call whose targets cannot be read in full (query parameters, repeated keys, non-JSON) |
+| `403` | `BRAND_NOT_AUTHORIZED` | Sub-brand without a recorded carrier authorization |
+| `429` | `RATE_LIMITED` | A rate policy refused; `Retry-After` says when the bucket has room |
+| `503` | `MISCONFIGURED` | A guardrail cannot run (e.g. `SUBSCRIBER_HASH_KEY` unset); the call is refused, never let through unchecked |
 
 ### Connector lifecycle — §11
 

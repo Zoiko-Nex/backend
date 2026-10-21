@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
@@ -92,5 +93,38 @@ func TestReferenceResultCodesClassifyRealResponses(t *testing.T) {
 				t.Fatalf("a refusal must tell the operator what to do: %+v", got)
 			}
 		})
+	}
+}
+
+// The rate-policy reference file must pass the policy validation, and every
+// effect class it names must exist in the catalogue — a typo would make a
+// policy silently match nothing.
+func TestReferenceRatePoliciesAreValid(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "reference-data", "nexus", "rate-policies.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		RatePolicies []guardrail.RatePolicy `json:"rate_policies"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.RatePolicies) == 0 {
+		t.Fatal("no policies")
+	}
+	effects := map[string]bool{guardrail.AppliesAnyWrite: true}
+	for _, e := range Catalog() {
+		effects[string(e.Effect)] = true
+	}
+	for _, p := range doc.RatePolicies {
+		if err := p.Validate(); err != nil {
+			t.Fatalf("%s: %v", p.PolicyName, err)
+		}
+		for _, a := range p.AppliesTo {
+			if !effects[a] {
+				t.Errorf("%s applies to %q, which no catalogued operation has", p.PolicyName, a)
+			}
+		}
 	}
 }

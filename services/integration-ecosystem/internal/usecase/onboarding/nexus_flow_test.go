@@ -17,6 +17,7 @@ package onboarding_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -28,8 +29,11 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	domconn "zoikonex/integration-ecosystem/internal/domain/connector"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	dominv "zoikonex/integration-ecosystem/internal/domain/invocation"
+	domonb "zoikonex/integration-ecosystem/internal/domain/onboarding"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
+	"zoikonex/integration-ecosystem/internal/repository/postgres"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
@@ -316,5 +320,301 @@ func TestNexusLoginRefusesAForeignCredentialPath(t *testing.T) {
 	}
 	if h.nexus.logins != 0 {
 		t.Fatalf("%d login(s) were attempted with a foreign credential", h.nexus.logins)
+	}
+}
+
+// uatHarness is a Nexus connector in UAT on production (ZN-INT-IDD-001 §15):
+// SANDBOX status, uat_mode PRODUCTION_TEST_SUBSCRIBERS, guardrails wired, and
+// one registered test SIM.
+func uatHarness(t *testing.T, answers []string, policies []guardrail.RatePolicy) (*nexusHarness, *memBrandAuthorizations) {
+	t.Helper()
+	hasher, err := guardrail.NewHasher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := newMemTestSubscribers()
+	brands := &memBrandAuthorizations{authorized: map[string]bool{}}
+	rates := &memRatePolicies{}
+	for _, p := range policies {
+		if _, err := rates.Upsert(context.Background(), "", "", p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newNexusHarness(t, answers, false, func(o *invocationUC.Options) {
+		o.Guardrails = &invocationUC.Guardrails{
+			TestSubscribers: subs, RatePolicies: rates, Limiter: &memLimiter{},
+			BrandAuthorizations: brands, Hasher: hasher,
+		}
+	})
+	h.s.connectors.mu.Lock()
+	c := h.s.connectors.byID[h.connectorID]
+	c.Status, c.UATMode = domconn.StatusSandbox, guardrail.UATProductionTestSubscribers
+	h.s.connectors.mu.Unlock()
+
+	for _, ref := range []guardrail.SubscriberRef{
+		{Type: guardrail.IdentifierMSISDN, Value: "2065550100"},
+		{Type: guardrail.IdentifierICCID, Value: "8901240180144139000"},
+	} {
+		k, _ := hasher.Key(ref)
+		if _, err := subs.Add(context.Background(), h.connectorID, "ops", "UAT SIM 1", k, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h, brands
+}
+
+func (h *nexusHarness) invoke(ctx context.Context, body string) (*invocationUC.Result, error) {
+	return h.gateway.Invoke(ctx, invocationUC.Request{
+		ConnectorID: h.connectorID, Operation: "nexus_subscriber_sim", Body: []byte(body),
+	})
+}
+
+func TestNexusUATOnProductionOnlyTouchesTestSubscribers(t *testing.T) {
+	ok := `{"result":[{"result":"100","status":"INPROGRESS"}]}`
+	h, _ := uatHarness(t, []string{ok}, nil)
+	ctx := context.Background()
+
+	// A real customer's SIM: refused before anything reaches Nexus.
+	_, err := h.invoke(ctx, `{"msisdn":"2065559999","iccid":"8901240180144139999","zip":"98101"}`)
+	if !errors.Is(err, guardrail.ErrNotATestSubscriber) {
+		t.Fatalf("UAT reached a real subscriber: %v", err)
+	}
+	// One real SIM hidden in an otherwise valid request: refused too.
+	_, err = h.invoke(ctx, `{"msisdn":"2065550100","iccid":"8901240180144139000","newIccid":"8901240180144130001"}`)
+	if !errors.Is(err, guardrail.ErrNotATestSubscriber) {
+		t.Fatalf("a non-test ICCID inside a test call got through: %v", err)
+	}
+	// A write that names nobody cannot prove it targets a test SIM.
+	_, err = h.invoke(ctx, `{"zip":"98101"}`)
+	if !errors.Is(err, guardrail.ErrNoSubscriberInCall) {
+		t.Fatalf("an untargeted write ran in UAT: %v", err)
+	}
+	if h.nexus.logins != 0 || len(h.nexus.txnIDs) != 0 {
+		t.Fatalf("refused UAT calls reached Nexus (%d logins, %d calls)", h.nexus.logins, len(h.nexus.txnIDs))
+	}
+
+	// The registered test SIM goes through — uncertified, because certification
+	// is what UAT produces — and is flagged UAT on the ledger.
+	res, err := h.invoke(ctx, `{"msisdn":"+1 (206) 555-0100","iccid":"8901240180144139000","zip":"98101"}`)
+	if err != nil {
+		t.Fatalf("test subscriber refused: %v", err)
+	}
+	if res.Outcome != dominv.OutcomePending || !res.UAT {
+		t.Fatalf("got %+v", res)
+	}
+	recs := h.s.invocations.records
+	if !recs[len(recs)-1].IsUAT {
+		t.Fatal("the UAT call was not flagged on the ledger; billing could treat a test activation as a customer's")
+	}
+}
+
+func TestNexusRatePolicyRefusesBeforeDispatch(t *testing.T) {
+	ok := `{"result":[{"result":"100"}]}`
+	perSubscriber := guardrail.RatePolicy{
+		PolicyName: "provisioning per subscriber", Scope: guardrail.ScopeSubscriber,
+		AppliesTo: []string{guardrail.AppliesAnyWrite}, MaxRequests: 1, WindowSeconds: 3600,
+		SourceReference: "MVNOC answer #4 (test budget of 1)",
+	}
+	h, _ := uatHarness(t, []string{ok, ok}, []guardrail.RatePolicy{perSubscriber})
+	ctx := context.Background()
+	body := `{"msisdn":"2065550100","iccid":"8901240180144139000"}`
+
+	if _, err := h.invoke(ctx, body); err != nil {
+		t.Fatal(err)
+	}
+	_, err := h.invoke(ctx, body)
+	var refusal *guardrail.Refusal
+	if !errors.Is(err, invocationUC.ErrRateLimited) || !errors.As(err, &refusal) || refusal.RetryAfter <= 0 {
+		t.Fatalf("the second call for the subscriber should be refused with a retry-after: %v", err)
+	}
+	if len(h.nexus.txnIDs) != 1 {
+		t.Fatalf("a rate-limited call reached Nexus (%d calls)", len(h.nexus.txnIDs))
+	}
+}
+
+func TestNexusSubBrandNeedsCarrierApproval(t *testing.T) {
+	ok := `{"result":[{"result":"100"}]}`
+	h, brands := uatHarness(t, []string{ok}, nil)
+	subBrand := "44444444-4444-4444-8444-444444444444"
+	ctx := context.WithValue(context.Background(), postgres.BrandIDKey, subBrand)
+	body := `{"msisdn":"2065550100","iccid":"8901240180144139000"}`
+
+	if _, err := h.invoke(ctx, body); !errors.Is(err, guardrail.ErrBrandNotAuthorized) {
+		t.Fatalf("a sub-brand without T-Mobile reseller approval provisioned: %v", err)
+	}
+	brands.authorized[subBrand] = true
+	if _, err := h.invoke(ctx, body); err != nil {
+		t.Fatalf("an approved sub-brand was refused: %v", err)
+	}
+}
+
+// A SANDBOX activation request opens UAT and must never put the connector into
+// live service. Before 2026-10-21 it certified and activated the connector
+// exactly like a production request.
+func TestSandboxActivationOpensUATAndNeverGoesLive(t *testing.T) {
+	s := newStack(t, "https://nexus.invalid")
+	ctx := context.Background()
+	connectorID := nextID()
+	if err := s.connectorUC.RegisterConnector(ctx, connectorUC.RegisterConnectorRequest{
+		ConnectorID: connectorID, TenantID: tenantID, ConnectorName: "Nexus — Zoiko Mobile",
+		ProviderName: "nexus", ConnectorType: "MVNE_PLATFORM", AuthType: "JWT_PASSWORD_GRANT",
+		VaultCredentialPath: pendingNexusPath, BaseURL: "https://nexus.invalid",
+		UATMode: guardrail.UATProductionTestSubscribers,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// MVNOC has no sandbox: the only credential is the production one.
+	if _, err := s.onboardingUC.SubmitCredential(ctx, onboardingUC.SubmitCredentialRequest{
+		ConnectorID: connectorID, Environment: "PRODUCTION", CredentialType: "JWT_PASSWORD_GRANT",
+		Material:    domcred.Material{Username: nexusUser, Password: nexusPassword, LoginURL: "https://nexus.invalid/auth/login"},
+		SubmittedBy: makerID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.onboardingUC.RequestActivation(ctx, connectorID, "SANDBOX", "v1", makerID, "c1"); !errors.Is(err, onboardingUC.ErrNoTestSubscribers) {
+		t.Fatalf("UAT was opened with no test SIMs to run it against: %v", err)
+	}
+	hasher, _ := guardrail.NewHasher([]byte("0123456789abcdef0123456789abcdef"))
+	k, _ := hasher.Key(guardrail.SubscriberRef{Type: guardrail.IdentifierMSISDN, Value: "2065550100"})
+	if _, err := s.testSubs.Add(ctx, connectorID, "ops", "UAT SIM 1", k, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	act, err := s.onboardingUC.RequestActivation(ctx, connectorID, "SANDBOX", "v1", makerID, "c2")
+	if err != nil {
+		t.Fatalf("UAT request with the production credential and a test SIM: %v", err)
+	}
+
+	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "uat-v1", "sha256:a", true, makerID); !errors.Is(err, onboardingUC.ErrQualificationRecorder) {
+		t.Fatalf("the maker qualified their own request: %v", err)
+	}
+	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "", "", true, qualifierID); !errors.Is(err, onboardingUC.ErrQualificationEvidence) {
+		t.Fatalf("a qualification with no evidence was accepted: %v", err)
+	}
+	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "uat-v1", "sha256:a", true, qualifierID); err != nil {
+		t.Fatal(err)
+	}
+	required, _ := s.onboardingUC.RequiredApprovals(ctx, connectorID)
+	for _, role := range required {
+		if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, role, approverFor(role), "APPROVED", ""); err != nil {
+			t.Fatalf("approve %s: %v", role, err)
+		}
+	}
+	if _, err := s.onboardingUC.Activate(ctx, act.ActivationID, checkerID); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+
+	conn, _ := s.connectors.GetByID(ctx, connectorID)
+	if conn.Status != domconn.StatusSandbox {
+		t.Fatalf("a SANDBOX activation left the connector %s; it must be SANDBOX, never ACTIVE", conn.Status)
+	}
+}
+
+// Approvers sign off specific qualification evidence: they cannot approve
+// before there is any, and it cannot change after they have.
+func TestApprovalsAreBoundToTheQualification(t *testing.T) {
+	s := newStack(t, "https://nexus.invalid")
+	ctx := context.Background()
+	connectorID := nextID()
+	if err := s.connectorUC.RegisterConnector(ctx, connectorUC.RegisterConnectorRequest{
+		ConnectorID: connectorID, TenantID: tenantID, ConnectorName: "Nexus", ProviderName: "nexus",
+		ConnectorType: "MVNE_PLATFORM", AuthType: "JWT_PASSWORD_GRANT", VaultCredentialPath: pendingNexusPath,
+		BaseURL: "https://nexus.invalid", UATMode: guardrail.UATProductionTestSubscribers,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.onboardingUC.SubmitCredential(ctx, onboardingUC.SubmitCredentialRequest{
+		ConnectorID: connectorID, Environment: "PRODUCTION", CredentialType: "JWT_PASSWORD_GRANT",
+		Material:    domcred.Material{Username: nexusUser, Password: nexusPassword, LoginURL: "https://nexus.invalid/auth/login"},
+		SubmittedBy: makerID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hasher, _ := guardrail.NewHasher([]byte("0123456789abcdef0123456789abcdef"))
+	k, _ := hasher.Key(guardrail.SubscriberRef{Type: guardrail.IdentifierMSISDN, Value: "2065550100"})
+	_, _ = s.testSubs.Add(ctx, connectorID, "ops", "UAT SIM", k, nil)
+
+	act, err := s.onboardingUC.RequestActivation(ctx, connectorID, "SANDBOX", "v1", makerID, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	required, _ := s.onboardingUC.RequiredApprovals(ctx, connectorID)
+	if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, required[0], approverFor(required[0]), "APPROVED", ""); !errors.Is(err, domonb.ErrQualificationNeeded) {
+		t.Fatalf("an approval was accepted before any qualification: %v", err)
+	}
+	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "uat", "sha256:D1", true, qualifierID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, required[0], approverFor(required[0]), "APPROVED", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "uat", "sha256:D2", true, qualifierID); !errors.Is(err, onboardingUC.ErrQualificationAfterApproval) {
+		t.Fatalf("the evidence changed under an existing approval: %v", err)
+	}
+
+	// The way out of a request that should not proceed.
+	if _, err := s.onboardingUC.Withdraw(ctx, act.ActivationID, "ops", ""); !errors.Is(err, onboardingUC.ErrWithdrawReason) {
+		t.Fatalf("withdrawal without a reason: %v", err)
+	}
+	w, err := s.onboardingUC.Withdraw(ctx, act.ActivationID, "ops", "evidence superseded")
+	if err != nil || w.State != domonb.ActWithdrawn {
+		t.Fatalf("withdraw: %v %+v", err, w)
+	}
+}
+
+// UAT cannot be reopened under a live connection.
+func TestSandboxRequestRefusedForALiveConnector(t *testing.T) {
+	s := newStack(t, "https://nexus.invalid")
+	ctx := context.Background()
+	connectorID := nextID()
+	_ = s.connectorUC.RegisterConnector(ctx, connectorUC.RegisterConnectorRequest{
+		ConnectorID: connectorID, TenantID: tenantID, ConnectorName: "Nexus", ProviderName: "nexus",
+		ConnectorType: "MVNE_PLATFORM", AuthType: "JWT_PASSWORD_GRANT", VaultCredentialPath: pendingNexusPath,
+		BaseURL: "https://nexus.invalid", UATMode: guardrail.UATProductionTestSubscribers,
+	})
+	s.connectors.mu.Lock()
+	s.connectors.byID[connectorID].Status = domconn.StatusActive
+	s.connectors.mu.Unlock()
+	if _, err := s.onboardingUC.RequestActivation(ctx, connectorID, "SANDBOX", "v1", makerID, "c"); !errors.Is(err, onboardingUC.ErrUATNotFromLive) {
+		t.Fatalf("a SANDBOX request was opened on a live connector: %v", err)
+	}
+}
+
+// The reviewer's probes: identifiers in lists, nested objects, duplicate keys,
+// query parameters and unreadable bodies must all be caught in UAT.
+func TestUATCannotBeSmuggledPastTheAllowlist(t *testing.T) {
+	ok := `{"result":[{"result":"100"}]}`
+	h, _ := uatHarness(t, []string{ok}, nil)
+	ctx := context.Background()
+	test := `"iccid":"8901240180144139000"`
+
+	for name, body := range map[string]string{
+		"real MSISDNs in a list":       `{` + test + `,"msisdns":["2065550100","2065559999"]}`,
+		"list under the bare key":      `{"msisdn":["2065559999"]}`,
+		"object under the key":         `{"msisdn":{"value":"2065559999"}}`,
+		"nested batch entries":         `{"subscribers":[{"msisdn":"2065550100"},{"msisdn":"2065559999"}]}`,
+		"real number as a JSON number": `{` + test + `,"msisdn":2065559999}`,
+	} {
+		if _, err := h.invoke(ctx, body); !errors.Is(err, guardrail.ErrNotATestSubscriber) {
+			t.Errorf("%s: got %v, want ErrNotATestSubscriber", name, err)
+		}
+	}
+	for name, body := range map[string]string{
+		"duplicate key":  `{"partnerTransactionId":"x","msisdn":"2065559999","msisdn":"2065550100"}`,
+		"form-encoded":   `msisdn=2065559999`,
+		"truncated JSON": `{"msisdn":"2065550100"`,
+	} {
+		if _, err := h.invoke(ctx, body); !errors.Is(err, invocationUC.ErrUATUnreadableRequest) {
+			t.Errorf("%s: got %v, want ErrUATUnreadableRequest", name, err)
+		}
+	}
+	_, err := h.gateway.Invoke(ctx, invocationUC.Request{ConnectorID: h.connectorID, Operation: "nexus_subscriber_sim",
+		Body: []byte(`{"msisdn":"2065550100","iccid":"8901240180144139000"}`), Query: map[string]string{"msisdn": "2065559999"}})
+	if !errors.Is(err, invocationUC.ErrUATUnreadableRequest) {
+		t.Errorf("query parameters in UAT: got %v", err)
+	}
+	if len(h.nexus.txnIDs) != 0 {
+		t.Fatalf("%d smuggled call(s) reached Nexus", len(h.nexus.txnIDs))
 	}
 }

@@ -73,6 +73,10 @@ type Record struct {
 	ProviderResultClass   string   `json:"provider_result_class,omitempty"`
 	ProviderWarningCodes  []string `json:"provider_warning_codes,omitempty"`
 	ProviderTransactionID string   `json:"provider_transaction_id,omitempty"`
+	// IsUAT marks a call made in UAT on production (ZN-INT-IDD-001 §15). It was a
+	// real provider call; billing and revenue assurance must not treat it as a
+	// customer's.
+	IsUAT bool `json:"is_uat"`
 }
 
 // ellipsis marks a truncated summary. It is multi-byte, so its own length has to

@@ -15,10 +15,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	dom "zoikonex/integration-ecosystem/internal/domain/onboarding"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
@@ -49,7 +51,9 @@ type Usecase interface {
 	RevokeCredential(ctx context.Context, credentialID, actor, note string, compromised bool) error
 
 	RequestActivation(ctx context.Context, connectorID, environment, adapterVersion, maker, correlationID string) (*dom.Activation, error)
-	RecordQualification(ctx context.Context, activationID, suite, digest string, passed bool) (*dom.Activation, error)
+	RecordQualification(ctx context.Context, activationID, suite, digest string, passed bool, recordedBy string) (*dom.Activation, error)
+	// Withdraw closes an open request without activating it.
+	Withdraw(ctx context.Context, activationID, actor, reason string) (*dom.Activation, error)
 	Approve(ctx context.Context, activationID, role, approver, decision, note string) (*dom.Activation, error)
 	Activate(ctx context.Context, activationID, checker string) (*dom.Activation, error)
 	GetActivation(ctx context.Context, activationID string) (*dom.Activation, error)
@@ -60,23 +64,51 @@ type Usecase interface {
 }
 
 type usecase struct {
-	creds       dom.CredentialRepository
-	activations dom.ActivationRepository
-	connectors  connector.ConnectorRepository
-	connectorUC ConnectorActivator
-	writer      domcred.Writer
-	outboxRepo  outbox.OutboxRepository
-	txManager   postgres.TxManager
-	vaultMount  string
-	newID       func() string
+	creds           dom.CredentialRepository
+	activations     dom.ActivationRepository
+	connectors      connector.ConnectorRepository
+	connectorUC     ConnectorActivator
+	writer          domcred.Writer
+	outboxRepo      outbox.OutboxRepository
+	txManager       postgres.TxManager
+	vaultMount      string
+	newID           func() string
+	testSubscribers TestSubscriberLister
 }
 
 // ConnectorActivator is the narrow slice of the connector usecase this package
 // needs. Declared here rather than importing the whole usecase so onboarding
 // cannot accidentally drive other connector lifecycle transitions.
+// TestSubscriberLister reads a connector's registered UAT subscribers.
+type TestSubscriberLister interface {
+	List(ctx context.Context, connectorID string) ([]guardrail.TestSubscriber, error)
+}
+
+// ErrNoTestSubscribers refuses a UAT request that could test nothing.
+var ErrNoTestSubscribers = errors.New("this connector runs UAT on production and has no registered test subscribers; register the UAT SIMs first (ZN-INT-IDD-001 §15)")
+
+// ErrUATNotFromLive refuses a SANDBOX request for a connector already certified
+// or live: UAT cannot be reopened under a live connection, and the request
+// could never complete.
+var ErrUATNotFromLive = errors.New("a SANDBOX request needs a connector in DRAFT, CONTRACTED or SANDBOX")
+
+// ErrQualificationAfterApproval refuses re-qualifying a request someone has
+// already approved: they approved the evidence that was there.
+var ErrQualificationAfterApproval = errors.New("qualification cannot change once approvals have been recorded; withdraw the request and open a new one")
+
+// ErrWithdrawReason requires a reason for withdrawing a request.
+var ErrWithdrawReason = errors.New("a withdrawal needs a reason")
+
+// ErrQualificationEvidence refuses a qualification with nothing behind it.
+var ErrQualificationEvidence = errors.New("qualification needs the suite that ran and the digest of its results")
+
+// ErrQualificationRecorder refuses a maker recording their own qualification.
+var ErrQualificationRecorder = errors.New("the identity that opened the activation request cannot record its qualification (ED-2026-08 §10)")
+
 type ConnectorActivator interface {
 	ActivateConnector(ctx context.Context, id string) error
 	CertifyConnector(ctx context.Context, id, certifiedBy string) error
+	OpenSandbox(ctx context.Context, id string) error
 }
 
 func NewUsecase(
@@ -89,11 +121,13 @@ func NewUsecase(
 	txManager postgres.TxManager,
 	vaultMount string,
 	newID func() string,
+	testSubscribers TestSubscriberLister,
 ) Usecase {
 	return &usecase{
 		creds: creds, activations: activations, connectors: connectors,
 		connectorUC: connectorUC, writer: writer, outboxRepo: outboxRepo,
 		txManager: txManager, vaultMount: vaultMount, newID: newID,
+		testSubscribers: testSubscribers,
 	}
 }
 
@@ -302,9 +336,31 @@ func (u *usecase) RequestActivation(ctx context.Context, connectorID, environmen
 			return nil, err
 		}
 	}
+	if env == dom.EnvSandbox && conn.Status != connector.StatusDraft &&
+		conn.Status != connector.StatusContracted && conn.Status != connector.StatusSandbox {
+		return nil, ErrUATNotFromLive
+	}
+	// Where UAT runs on production (no provider sandbox), a SANDBOX request is
+	// qualified with the production credential — there is no other — and only
+	// makes sense once there are test subscribers to run it against.
+	credentialEnv := env
+	if env == dom.EnvSandbox && conn.UATMode == guardrail.UATProductionTestSubscribers {
+		credentialEnv = dom.EnvProduction
+		if u.testSubscribers == nil {
+			return nil, ErrNoTestSubscribers
+		}
+		subs, err := u.testSubscribers.List(ctx, connectorID)
+		if err != nil {
+			return nil, err
+		}
+		if len(subs) == 0 {
+			return nil, ErrNoTestSubscribers
+		}
+	}
+
 	// A connection with no credential cannot pass qualification, so opening the
 	// request would only produce a request that must be rejected.
-	cred, err := u.creds.GetActive(ctx, connectorID, env)
+	cred, err := u.creds.GetActive(ctx, connectorID, credentialEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +403,10 @@ func (u *usecase) RequestActivation(ctx context.Context, connectorID, environmen
 }
 
 // RecordQualification is stage 2: the automated suite result.
-func (u *usecase) RecordQualification(ctx context.Context, activationID, suite, digest string, passed bool) (*dom.Activation, error) {
+func (u *usecase) RecordQualification(ctx context.Context, activationID, suite, digest string, passed bool, recordedBy string) (*dom.Activation, error) {
+	if strings.TrimSpace(suite) == "" || strings.TrimSpace(digest) == "" {
+		return nil, ErrQualificationEvidence
+	}
 	var out *dom.Activation
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		act, err := u.activations.GetByID(ctx, activationID)
@@ -359,6 +418,12 @@ func (u *usecase) RecordQualification(ctx context.Context, activationID, suite, 
 		}
 		if act.State == dom.ActActivated || act.State == dom.ActRejected || act.State == dom.ActWithdrawn {
 			return dom.ErrAlreadyActivated
+		}
+		if recordedBy == "" || equalFold(recordedBy, act.MakerIdentity) {
+			return ErrQualificationRecorder
+		}
+		if len(act.Approvals) > 0 {
+			return ErrQualificationAfterApproval
 		}
 
 		now := time.Now().UTC()
@@ -412,6 +477,13 @@ func (u *usecase) Approve(ctx context.Context, activationID, role, approver, dec
 		// independent review, not a form the same person fills in twice.
 		if equalFold(approver, act.MakerIdentity) {
 			return dom.ErrMakerCannotCheck
+		}
+		// Approvers sign off the qualification evidence, so there must be some.
+		if act.QualificationStatus != dom.QualPassed {
+			return dom.ErrQualificationNeeded
+		}
+		if err := act.CanRecordApproval(role, approver); err != nil {
+			return err
 		}
 
 		if err := u.activations.AddApproval(ctx, &dom.Approval{
@@ -482,6 +554,21 @@ func (u *usecase) Activate(ctx context.Context, activationID, checker string) (*
 			return err
 		}
 
+		// A production activation re-checks the §4.1 topology here, not only when
+		// the request was opened: it can have been edited since.
+		if act.Environment == dom.EnvProduction {
+			conn, err := u.connectors.GetByID(ctx, act.ConnectorID)
+			if err != nil {
+				return err
+			}
+			if conn == nil {
+				return ErrConnectorNotFound
+			}
+			if err := assertTopologyComplete(conn); err != nil {
+				return err
+			}
+		}
+
 		now := time.Now().UTC()
 		act.CheckerIdentity = checker
 		act.CheckedAt = &now
@@ -489,6 +576,28 @@ func (u *usecase) Activate(ctx context.Context, activationID, checker string) (*
 		act.ApprovalsComplete = true
 		if err := u.activations.Update(ctx, act); err != nil {
 			return err
+		}
+
+		// A SANDBOX request opens the connector for UAT and nothing more. It used
+		// to certify and activate the connector exactly like a production request,
+		// so approving a sandbox request put a connector into live service.
+		//
+		// MVNOC has no test environment (2026-10-21): UAT runs against production,
+		// and a SANDBOX connector can only reach registered test subscribers.
+		if act.Environment == dom.EnvSandbox {
+			if err := u.connectorUC.OpenSandbox(ctx, act.ConnectorID); err != nil {
+				return err
+			}
+			out = act
+			// Distinct from the connector's own sandbox_opened event (emitted by
+			// OpenSandbox): this one records the governed request that opened it.
+			return u.emit(ctx, "ConnectorUATOpened", activationID, map[string]string{
+				"connector_id": act.ConnectorID,
+				"tenant_id":    act.TenantID,
+				"environment":  act.Environment,
+				"maker":        act.MakerIdentity,
+				"checker":      checker,
+			})
 		}
 		// The connector transition runs inside the same transaction, so a failure
 		// to activate cannot leave an ACTIVATED request pointing at a DRAFT
@@ -515,6 +624,38 @@ func (u *usecase) Activate(ctx context.Context, activationID, checker string) (*
 			"environment":  act.Environment,
 			"maker":        act.MakerIdentity,
 			"checker":      checker,
+		})
+	})
+	return out, err
+}
+
+// Withdraw closes an open request. Any identity with write scope may do it —
+// the maker abandoning it, or ops clearing a stuck one — and the reason is kept.
+func (u *usecase) Withdraw(ctx context.Context, activationID, actor, reason string) (*dom.Activation, error) {
+	if strings.TrimSpace(reason) == "" {
+		return nil, ErrWithdrawReason
+	}
+	var out *dom.Activation
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		act, err := u.activations.GetByID(ctx, activationID)
+		if err != nil {
+			return err
+		}
+		if act == nil {
+			return dom.ErrActivationNotFound
+		}
+		if act.State == dom.ActActivated || act.State == dom.ActRejected || act.State == dom.ActWithdrawn {
+			return dom.ErrAlreadyActivated
+		}
+		act.State = dom.ActWithdrawn
+		act.RejectReason = "withdrawn by " + actor + ": " + reason
+		if err := u.activations.Update(ctx, act); err != nil {
+			return err
+		}
+		out = act
+		return u.emit(ctx, "ConnectorActivationWithdrawn", activationID, map[string]string{
+			"connector_id": act.ConnectorID, "tenant_id": act.TenantID,
+			"environment": act.Environment, "actor": actor, "reason": reason,
 		})
 	})
 	return out, err

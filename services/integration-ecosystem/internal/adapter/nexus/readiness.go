@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.9.0"
+const iddVersion = "0.10.0"
 
 // Assess computes readiness.
 //
@@ -92,13 +92,20 @@ const (
 	CredentialsCompromised CredentialState = "COMPROMISED"
 )
 
-// registeredResultCodes is how many active rows the connector's result-code
-// registry holds (ZN-INT-IDD-001 §8). The classification table is data now, so
-// the report reads it rather than counting a table in code.
-func Assess(fixtureDir string, credentials CredentialState, registeredResultCodes int) Readiness {
+// ConnectorState is the connector's own configuration, read by the caller. The
+// report cannot see the database, and configuration that is data must be read,
+// not assumed.
+type ConnectorState struct {
+	ResultCodes     int    // active rows in the result-code registry (§8)
+	RatePolicies    int    // active rate policies (§9)
+	TestSubscribers int    // registered UAT subscribers (§15)
+	UATMode         string // connectors.uat_mode
+}
+
+func Assess(fixtureDir string, credentials CredentialState, state ConnectorState) Readiness {
 	coverage := Summarise()
 	fixtures := countFixtures(fixtureDir)
-	verifiedCodes := registeredResultCodes
+	verifiedCodes := state.ResultCodes
 
 	r := Readiness{
 		IDD:        "ZN-INT-IDD-001",
@@ -180,12 +187,12 @@ func Assess(fixtureDir string, credentials CredentialState, registeredResultCode
 		"one Nexus account and credential per parent brand (MVNOC, 2026-10-21); sub-brands share their parent's",
 		"MVNOC confirmed asynchronous callbacks (async spec v1.6): activation, porting, renewal, " +
 			"usage, port-out validation and deactivation, device swap, roaming, SMS reply, batch",
+		"a sub-brand's writes are refused unless its carrier authorization (T-Mobile Third-Party " +
+			"Reseller approval) is recorded on the connector",
 	}, Blockers: []string{
 		"no Nexus callback receiver yet: the inbound gateway accepts only signed webhooks and " +
 			"Nexus does not sign, so every callback would be refused; Nexus's source IPs for the " +
 			"allowlist have also not been provided",
-		"sub-brands need T-Mobile Third-Party Reseller approval before they may provision, and " +
-			"that approval is not yet recorded or enforced",
 	}}
 	g3.Status = statusFrom(g3.Done, g3.Blockers)
 	r.Gates = append(r.Gates, g3)
@@ -216,10 +223,16 @@ func Assess(fixtureDir string, credentials CredentialState, registeredResultCode
 			"non-retryable and every request carries a fresh id",
 		"HTTP 200 answers are classified by result code against the connector's registry, " +
 			"never recorded as success on the status alone",
-	}, Blockers: []string{
-		"MVNOC's limits are not yet enforced: bulk at most 4 TPS; provisioning at most 20 " +
-			"calls per hour per subscriber, with 3–5 s between calls for one subscriber",
 	}}
+	if state.RatePolicies == 0 {
+		g5.Blockers = append(g5.Blockers,
+			"no rate policies on this connector, so MVNOC's limits (4 TPS bulk; 20 provisioning calls "+
+				"per hour per subscriber, 5 s apart) are not enforced — apply reference-data/nexus/rate-policies.json "+
+				"with PUT /v1/connectors/{id}/rate-policies")
+	} else {
+		g5.Done = append(g5.Done,
+			strconv.Itoa(state.RatePolicies)+" rate policies enforced before dispatch, across replicas")
+	}
 	g5.Status = statusFrom(g5.Done, g5.Blockers)
 	r.Gates = append(r.Gates, g5)
 
@@ -246,9 +259,20 @@ func Assess(fixtureDir string, credentials CredentialState, registeredResultCode
 	}, Blockers: []string{
 		"alert thresholds not yet set against MVNOC's documented limits (4 TPS bulk, " +
 			"20 provisioning calls per hour per subscriber)",
-		"MVNOC has no UAT environment (2026-10-21): UAT runs on production with Zoiko's test " +
-			"SIMs, so calls before ACTIVE must be confined to registered test subscribers — not yet enforced",
 	}}
+	switch {
+	case state.UATMode != "PRODUCTION_TEST_SUBSCRIBERS":
+		g7.Blockers = append(g7.Blockers,
+			"uat_mode is not PRODUCTION_TEST_SUBSCRIBERS: MVNOC has no test environment, so UAT must run "+
+				"on production confined to registered test SIMs")
+	case state.TestSubscribers == 0:
+		g7.Blockers = append(g7.Blockers,
+			"no UAT test subscribers registered — register Zoiko's inventory SIMs before opening UAT")
+	default:
+		g7.Done = append(g7.Done,
+			"UAT runs on production confined to "+strconv.Itoa(state.TestSubscribers)+
+				" registered test subscriber identifiers, flagged UAT on the ledger")
+	}
 	g7.Status = statusFrom(g7.Done, g7.Blockers)
 	r.Gates = append(r.Gates, g7)
 

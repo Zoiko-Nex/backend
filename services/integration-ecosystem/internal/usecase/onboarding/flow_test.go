@@ -43,11 +43,12 @@ import (
 )
 
 const (
-	tenantID   = "22222222-2222-2222-2222-222222222222"
-	makerID    = "engineer@zoiko.com"
-	approverID = "sre@zoiko.com"
-	checkerID  = "release@zoiko.com"
-	stripeKey  = "sk_live_TESTONLY_51ABCdefGHIjklMNOpqrs"
+	tenantID    = "22222222-2222-2222-2222-222222222222"
+	makerID     = "engineer@zoiko.com"
+	approverID  = "sre@zoiko.com"
+	checkerID   = "release@zoiko.com"
+	qualifierID = "ci-qualification@zoiko.com"
+	stripeKey   = "sk_live_TESTONLY_51ABCdefGHIjklMNOpqrs"
 )
 
 // ─── Fake Vault: one map, shared by the writer and the resolver ───────────────
@@ -379,6 +380,7 @@ type stack struct {
 	capabilityUC capabilityUC.Usecase
 	onboardingUC onboardingUC.Usecase
 	invocationUC invocationUC.Usecase
+	testSubs     *memTestSubscribers
 }
 
 var idCounter int
@@ -414,6 +416,7 @@ func newStack(t *testing.T, providerURL string) *stack {
 		vault:       newFakeVault(),
 		outbox:      &memOutbox{},
 		dlq:         &memDLQ{},
+		testSubs:    newMemTestSubscribers(),
 	}
 	tx := memTx{}
 
@@ -421,7 +424,7 @@ func newStack(t *testing.T, providerURL string) *stack {
 	s.capabilityUC = capabilityUC.NewUsecase(s.operations, s.connectors, s.outbox, tx, nextID)
 	s.onboardingUC = onboardingUC.NewUsecase(
 		s.credentials, s.activations, s.connectors, s.connectorUC,
-		s.vault, s.outbox, tx, "zoikonex", nextID,
+		s.vault, s.outbox, tx, "zoikonex", nextID, s.testSubs,
 	)
 	s.invocationUC = invocationUC.NewUsecase(
 		s.connectors, s.operations, s.invocations, s.vault, s.dlq,
@@ -569,7 +572,7 @@ func TestStripeOnboardingFlow(t *testing.T) {
 		t.Fatalf("activation was permitted before qualification: %v", err)
 	}
 
-	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "connector-qual-v1", "sha256:abc", true); err != nil {
+	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "connector-qual-v1", "sha256:abc", true, qualifierID); err != nil {
 		t.Fatalf("record qualification: %v", err)
 	}
 
@@ -583,9 +586,22 @@ func TestStripeOnboardingFlow(t *testing.T) {
 		t.Fatalf("the maker was allowed to approve: %v", err)
 	}
 
-	for _, role := range required {
-		if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, role, approverID, "APPROVED", "ok"); err != nil {
+	for i, role := range required {
+		if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, role, approverFor(role), "APPROVED", "ok"); err != nil {
 			t.Fatalf("approve %s: %v", role, err)
+		}
+		if i == 0 {
+			// One identity signs one role: the first approver cannot also sign
+			// the next role…
+			if len(required) > 1 {
+				if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, required[1], approverFor(role), "APPROVED", ""); !errors.Is(err, domonb.ErrApproverAlreadySigned) {
+					t.Fatalf("one identity signed two roles: %v", err)
+				}
+			}
+			// …and a decided role is final, so nobody can overwrite it.
+			if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, role, "someone-else@zoiko.com", "REJECTED", ""); !errors.Is(err, domonb.ErrRoleAlreadyDecided) {
+				t.Fatalf("a decided role was overwritten: %v", err)
+			}
 		}
 	}
 
@@ -594,7 +610,7 @@ func TestStripeOnboardingFlow(t *testing.T) {
 		t.Fatalf("the maker was allowed to activate: %v", err)
 	}
 	// Nor can an approver.
-	if _, err := s.onboardingUC.Activate(ctx, act.ActivationID, approverID); !errors.Is(err, domonb.ErrMakerCannotCheck) {
+	if _, err := s.onboardingUC.Activate(ctx, act.ActivationID, approverFor(required[0])); !errors.Is(err, domonb.ErrMakerCannotCheck) {
 		t.Fatalf("an approver was allowed to activate: %v", err)
 	}
 
@@ -847,12 +863,12 @@ func activeConnectorWithOperation(t *testing.T, s *stack, baseURL string, retrya
 	if err != nil {
 		t.Fatalf("helper activation request: %v", err)
 	}
-	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "qual-v1", "sha256:x", true); err != nil {
+	if _, err := s.onboardingUC.RecordQualification(ctx, act.ActivationID, "qual-v1", "sha256:x", true, qualifierID); err != nil {
 		t.Fatalf("helper qualification: %v", err)
 	}
 	required, _ := s.onboardingUC.RequiredApprovals(ctx, connectorID)
 	for _, role := range required {
-		if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, role, approverID, "APPROVED", ""); err != nil {
+		if _, err := s.onboardingUC.Approve(ctx, act.ActivationID, role, approverFor(role), "APPROVED", ""); err != nil {
 			t.Fatalf("helper approve %s: %v", role, err)
 		}
 	}
@@ -870,3 +886,6 @@ func contains(list []string, want string) bool {
 	}
 	return false
 }
+
+// approverFor gives each approval role its own identity, as §10 requires.
+func approverFor(role string) string { return strings.ToLower(role) + "-approver@zoiko.com" }

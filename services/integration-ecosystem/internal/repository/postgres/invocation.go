@@ -24,7 +24,7 @@ const invocationColumns = `
 	outcome, COALESCE(error_summary,''), COALESCE(dlq_id::text,''),
 	COALESCE(idempotency_key,''), COALESCE(correlation_id,''), created_at,
 	COALESCE(provider_result_code,''), COALESCE(provider_result_class,''),
-	COALESCE(provider_warning_codes, '{}'), COALESCE(provider_transaction_id,'')`
+	COALESCE(provider_warning_codes, '{}'), COALESCE(provider_transaction_id,''), is_uat`
 
 // Create writes the ledger row. It runs on the pool rather than the ambient
 // transaction: the record must survive even when the surrounding unit of work
@@ -37,19 +37,22 @@ func (r *invocationRepository) Create(ctx context.Context, rec *invocation.Recor
 			operation_name, provider_name, http_method, request_url, request_bytes,
 			response_status, response_bytes, attempts, duration_ms,
 			outcome, error_summary, dlq_id, idempotency_key, correlation_id, created_at,
-			provider_result_code, provider_result_class, provider_warning_codes, provider_transaction_id
+			provider_result_code, provider_result_class, provider_warning_codes, provider_transaction_id,
+			is_uat
 		) VALUES (
 			$1::uuid, $2::uuid, $3::uuid, COALESCE(NULLIF($4,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid), $5,
 			$6, $7, $8, $9, $10,
 			NULLIF($11,0), $12, $13, $14,
 			$15, NULLIF($16,''), NULLIF($17,'')::uuid, NULLIF($18,''), NULLIF($19,''), $20,
-			NULLIF($21,''), NULLIF($22,''), $23, NULLIF($24,'')
+			NULLIF($21,''), NULLIF($22,''), $23, NULLIF($24,''),
+			$25
 		)`,
 		rec.InvocationID, rec.ConnectorID, rec.TenantID, rec.BrandID, rec.DataResidencyRegion,
 		rec.OperationName, rec.ProviderName, rec.HTTPMethod, rec.RequestURL, rec.RequestBytes,
 		rec.ResponseStatus, rec.ResponseBytes, rec.Attempts, rec.DurationMs,
 		rec.Outcome, rec.ErrorSummary, rec.DLQID, rec.IdempotencyKey, rec.CorrelationID, rec.CreatedAt,
 		rec.ProviderResultCode, rec.ProviderResultClass, warningCodesOrNil(rec.ProviderWarningCodes), rec.ProviderTransactionID,
+		rec.IsUAT,
 	)
 	return err
 }
@@ -95,6 +98,7 @@ func scanInvocation(s scanner) (*invocation.Record, error) {
 		&rec.Outcome, &rec.ErrorSummary, &rec.DLQID,
 		&rec.IdempotencyKey, &rec.CorrelationID, &rec.CreatedAt,
 		&rec.ProviderResultCode, &rec.ProviderResultClass, &rec.ProviderWarningCodes, &rec.ProviderTransactionID,
+		&rec.IsUAT,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

@@ -1,0 +1,23 @@
+{
+  "$comment": "MVNOC's limits (answer #4, received 2026-10-21). Apply with PUT /v1/connectors/{id}/rate-policies. Interpretations are recorded in each source_reference; correct the data here, not the code, if MVNOC clarifies.",
+  "rate_policies": [
+    {
+      "policy_name": "bulk-requests",
+      "scope": "CONNECTOR",
+      "applies_to": ["BATCH_SUBMIT"],
+      "max_requests": 4,
+      "window_seconds": 1,
+      "min_interval_seconds": 0,
+      "source_reference": "MVNOC answer #4 (2026-10-21): 'limit any bulk API requests to a maximum of 4 TPS'. Applied to the catalogue's BATCH_SUBMIT operations."
+    },
+    {
+      "policy_name": "provisioning-per-subscriber",
+      "scope": "SUBSCRIBER",
+      "applies_to": ["ANY_WRITE"],
+      "max_requests": 20,
+      "window_seconds": 3600,
+      "min_interval_seconds": 5,
+      "source_reference": "MVNOC answer #4 (2026-10-21): 'provisioning API requests (activation, deactivation, plan change, etc.) for a single subscriber are limited to 20 per hour', and calls 3-5 s apart 'may see issues' — spacing set to the conservative 5 s."
+    }
+  ]
+}

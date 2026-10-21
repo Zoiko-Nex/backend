@@ -202,6 +202,9 @@ func (r *activationRepository) Create(ctx context.Context, a *onboarding.Activat
 		a.QualificationStatus, a.State, a.CorrelationID,
 		a.CreatedAt, a.UpdatedAt, a.Version,
 	)
+	if isUniqueViolation(err) {
+		return onboarding.ErrActivationAlreadyOpen
+	}
 	return err
 }
 

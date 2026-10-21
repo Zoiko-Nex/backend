@@ -38,6 +38,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 )
@@ -103,6 +104,8 @@ type Result struct {
 	// Retryable reports whether the caller may repeat the call. Never true for a
 	// write against a provider that does not deduplicate.
 	Retryable bool `json:"retryable"`
+	// UAT marks a call made in UAT on production.
+	UAT bool `json:"uat,omitempty"`
 }
 
 // Usecase is the outbound gateway port.
@@ -128,6 +131,9 @@ type Options struct {
 	// Tokens backs JWT_PASSWORD_GRANT. Nil leaves that auth type unsupported,
 	// which fails loudly rather than calling unauthenticated.
 	Tokens TokenSource
+	// Guardrails are the per-connector pre-dispatch checks. Nil disables them,
+	// except that UAT then refuses to run at all.
+	Guardrails *Guardrails
 	// VaultMount is the mount credential paths are derived under. When set, a
 	// JWT_PASSWORD_GRANT login only uses the path derived for this connector and
 	// tenant, so a connector cannot be pointed at another tenant's login.
@@ -192,9 +198,21 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 	if conn == nil {
 		return nil, ErrConnectorNotFound
 	}
-	if conn.Status != connector.StatusActive {
+	interpreter := u.opts.Interpreters[strings.ToLower(strings.TrimSpace(conn.ProviderName))]
+
+	// ACTIVE serves everyone. A SANDBOX connector whose provider has no sandbox
+	// (uat_mode PRODUCTION_TEST_SUBSCRIBERS — MVNOC Nexus) is in UAT on
+	// production: it runs, but only against registered test subscribers, and
+	// every call is flagged UAT on the ledger. Anything else is refused.
+	uat := false
+	switch {
+	case conn.Status == connector.StatusActive:
+	case conn.Status == connector.StatusSandbox && conn.UATMode == guardrail.UATProductionTestSubscribers && interpreter != nil:
+		uat = true
+	default:
 		return u.reject(ctx, conn, req, "", started, fmt.Errorf("%w (status %s)", ErrConnectorInactive, conn.Status))
 	}
+	ctx = withUAT(ctx, uat)
 	if strings.TrimSpace(conn.BaseURL) == "" {
 		return u.reject(ctx, conn, req, "", started, ErrNoBaseURL)
 	}
@@ -206,8 +224,15 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 	if op == nil {
 		return u.reject(ctx, conn, req, "", started, ErrOperationNotFound)
 	}
-	if err := op.IsInvocable(u.opts.RequireCertification); err != nil {
+	// Certification is what UAT exists to produce, so it is not required during
+	// UAT — but a REVOKED operation is refused in every state.
+	if err := op.IsInvocable(u.opts.RequireCertification && !uat); err != nil {
 		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
+	}
+
+	writes := mutates(op)
+	if interpreter != nil {
+		writes = interpreter.Mutates(op)
 	}
 
 	targetURL, err := u.buildURL(conn, op, req)
@@ -220,6 +245,18 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 		res := u.record(ctx, conn, op, req, targetURL, started, 0, 0, 0, 1, invocation.OutcomeRateLimited,
 			fmt.Sprintf("local limiter refused: %d/min", conn.RateLimitPerMinute), "", nil)
 		return res, ErrRateLimited
+	}
+
+	// ── Guardrails: UAT confinement and brand authorization ──────────────────
+	// The provider's rate budget is taken later, per attempt, immediately before
+	// each request leaves.
+	var inspector RequestInspector
+	if ri, ok := interpreter.(RequestInspector); ok {
+		inspector = ri
+	}
+	callTarget, err := u.opts.Guardrails.check(ctx, conn, inspector, req, writes, uat)
+	if err != nil {
+		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}
 
 	cred, err := u.creds.Resolve(ctx, conn.VaultCredentialPath)
@@ -238,11 +275,6 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 		timeout = time.Duration(op.TimeoutMs) * time.Millisecond
 	}
 
-	interpreter := u.opts.Interpreters[strings.ToLower(strings.TrimSpace(conn.ProviderName))]
-	writes := mutates(op)
-	if interpreter != nil {
-		writes = interpreter.Mutates(op)
-	}
 	// A write is attempted once and never dead-lettered for replay, whatever
 	// is_retryable says (INT-API-015).
 	replayable := op.IsRetryable && !writes
@@ -300,6 +332,22 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 			send.Body, txnID = prepared, id
 		}
 
+		// Every attempt that will reach the provider counts against its limits.
+		if rerr := u.opts.Guardrails.reserve(ctx, conn, op, inspector, callTarget, writes); rerr != nil {
+			var refusal *guardrail.Refusal
+			if attempt == 1 && errors.As(rerr, &refusal) {
+				res := u.record(ctx, conn, op, req, targetURL, started, 0, 0, 0, 1, invocation.OutcomeRateLimited,
+					invocation.TruncateError(refusal.Error()), "", nil)
+				return res, fmt.Errorf("%w: %w", ErrRateLimited, refusal)
+			}
+			if attempt == 1 {
+				return u.reject(ctx, conn, req, op.HTTPMethod, started, rerr)
+			}
+			// A later retry is not sent; the previous attempt's answer stands.
+			attemptsMade = attempt - 1
+			break
+		}
+
 		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
 
 		// A refused bearer token is renewed once. The provider rejected the call
@@ -315,6 +363,11 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 				u.logger.WarnContext(ctx, "re-login after 401 failed",
 					slog.String("connector_id", conn.ConnectorID), slog.String("tenant_id", conn.TenantID),
 					slog.String("correlation_id", correlationFrom(ctx)), slog.String("error", terr.Error()))
+			} else if rerr := u.opts.Guardrails.reserve(ctx, conn, op, inspector, callTarget, writes); rerr != nil {
+				// The resend is a provider call like any other; out of budget, the
+				// 401 stands.
+				u.logger.WarnContext(ctx, "re-send after re-login refused by rate policy",
+					slog.String("connector_id", conn.ConnectorID), slog.String("error", rerr.Error()))
 			} else {
 				bearer = fresh
 				status, body, headers, err = u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
@@ -699,7 +752,7 @@ func (u *usecase) reject(ctx context.Context, conn *connector.Connector, req Req
 		Attempts: 0, DurationMs: res.DurationMs, Outcome: invocation.OutcomeRejected,
 		ErrorSummary:   invocation.TruncateError(cause.Error()),
 		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlationFrom(ctx),
-		CreatedAt: time.Now().UTC(),
+		CreatedAt: time.Now().UTC(), IsUAT: isUAT(ctx),
 	}
 	if err := u.ledger.Create(ctx, rec); err != nil {
 		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))
@@ -727,6 +780,7 @@ func (u *usecase) record(
 		Outcome:      outcome,
 		Provider:     conn.ProviderName,
 		DLQID:        dlqID,
+		UAT:          isUAT(ctx),
 	}
 	if reading != nil {
 		res.ProviderTransactionID = reading.txnID
@@ -753,6 +807,7 @@ func (u *usecase) record(
 
 		ProviderResultCode: res.ProviderCode, ProviderResultClass: res.OutcomeClass,
 		ProviderWarningCodes: res.WarningCodes, ProviderTransactionID: res.ProviderTransactionID,
+		IsUAT: res.UAT,
 	}
 	if err := u.ledger.Create(ctx, rec); err != nil {
 		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))

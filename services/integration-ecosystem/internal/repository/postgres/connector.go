@@ -43,7 +43,8 @@ func (r *connectorRepository) Create(ctx context.Context, c *connector.Connector
 			created_at, updated_at, version,
 			tenancy_mode, contracting_entity, credential_scope,
 			funds_flow_mode, merchant_or_payee_role, regulated_role,
-			data_processing_role, revenue_presentation, arrangement_version
+			data_processing_role, revenue_presentation, arrangement_version,
+			uat_mode
 		) VALUES (
 			$1::uuid, $2::uuid, $3::uuid, $4,
 			$5, $6, $7, $8,
@@ -54,7 +55,8 @@ func (r *connectorRepository) Create(ctx context.Context, c *connector.Connector
 			$22, $23, $24,
 			NULLIF($25,''), NULLIF($26,''), NULLIF($27,''),
 			NULLIF($28,''), NULLIF($29,''), NULLIF($30,''),
-			NULLIF($31,''), NULLIF($32,''), NULLIF($33,'')
+			NULLIF($31,''), NULLIF($32,''), NULLIF($33,''),
+			COALESCE(NULLIF($34,''), 'PROVIDER_SANDBOX')
 		)`,
 		c.ConnectorID, c.TenantID, c.BrandID, c.DataResidencyRegion,
 		c.ConnectorName, c.ConnectorType, c.ProviderName, c.Status,
@@ -66,6 +68,7 @@ func (r *connectorRepository) Create(ctx context.Context, c *connector.Connector
 		c.TenancyMode, c.ContractingEntity, c.CredentialScope,
 		c.FundsFlowMode, c.MerchantOrPayeeRole, c.RegulatedRole,
 		c.DataProcessingRole, c.RevenuePresentation, c.ArrangementVersion,
+		c.UATMode,
 	)
 	return err
 }
@@ -87,7 +90,7 @@ func (r *connectorRepository) GetByID(ctx context.Context, id string) (*connecto
 			COALESCE(funds_flow_mode,''), COALESCE(merchant_or_payee_role,''),
 			COALESCE(regulated_role,''), COALESCE(data_processing_role,''),
 			COALESCE(revenue_presentation,''), COALESCE(arrangement_version,''),
-			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT')
+			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT'), uat_mode
 		FROM integration.connectors
 		WHERE connector_id = $1::uuid AND tenant_id = $2::uuid
 	`, id, GetTenantID(ctx))
@@ -121,7 +124,7 @@ func (r *connectorRepository) ListByTenant(ctx context.Context, tenantID, connTy
 			COALESCE(funds_flow_mode,''), COALESCE(merchant_or_payee_role,''),
 			COALESCE(regulated_role,''), COALESCE(data_processing_role,''),
 			COALESCE(revenue_presentation,''), COALESCE(arrangement_version,''),
-			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT')
+			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT'), uat_mode
 		FROM integration.connectors
 		WHERE tenant_id = NULLIF($1,'')::uuid
 	`
@@ -201,6 +204,7 @@ func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector
 			certified_at            = COALESCE(certified_at, $25),
 			certified_by            = COALESCE(certified_by, NULLIF($26,'')),
 			scope_type              = COALESCE(NULLIF($27,''), scope_type),
+			uat_mode                = COALESCE(NULLIF($28,''), uat_mode),
 			version                 = version + 1
 		WHERE connector_id = $11::uuid AND tenant_id = $12::uuid AND version = $13
 	`,
@@ -214,7 +218,7 @@ func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector
 		c.FundsFlowMode, c.MerchantOrPayeeRole, c.RegulatedRole,
 		c.DataProcessingRole, c.RevenuePresentation, c.ArrangementVersion,
 		c.VaultCredentialPath, c.SandboxVaultPath,
-		c.CertifiedAt, c.CertifiedBy, c.ScopeType,
+		c.CertifiedAt, c.CertifiedBy, c.ScopeType, c.UATMode,
 	)
 	if err != nil {
 		return err
@@ -246,7 +250,7 @@ func scanConnector(s scanner) (*connector.Connector, error) {
 		&c.TenancyMode, &c.ContractingEntity, &c.CredentialScope,
 		&c.FundsFlowMode, &c.MerchantOrPayeeRole, &c.RegulatedRole,
 		&c.DataProcessingRole, &c.RevenuePresentation, &c.ArrangementVersion,
-		&c.CertifiedAt, &c.CertifiedBy, &c.ScopeType,
+		&c.CertifiedAt, &c.CertifiedBy, &c.ScopeType, &c.UATMode,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

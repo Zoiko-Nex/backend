@@ -9,6 +9,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	"zoikonex/integration-ecosystem/internal/domain/dlq"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 )
 
 func TestIntegrationDenylist(t *testing.T) {
@@ -54,6 +55,24 @@ func TestIntegrationDenylist(t *testing.T) {
 	for _, field := range denylist {
 		if strings.Contains(auditWire, field) {
 			t.Errorf("SECURITY VIOLATION (ZN-ADR-018): internal field '%s' detected in public Integration API wire: %s", field, auditWire)
+		}
+	}
+}
+
+// TestGuardrailWireDenylist — the guardrail registries hold subscriber HMACs and
+// sit next to tenant and brand scoping; none of it may reach the wire.
+func TestGuardrailWireDenylist(t *testing.T) {
+	now := time.Now()
+	wire, _ := json.Marshal([]any{
+		mapper.MapTestSubscriber(guardrail.TestSubscriber{TestSubscriberID: "ts", ConnectorID: "forbidden_connector",
+			IdentifierType: guardrail.IdentifierMSISDN, Last4: "0100", Label: "UAT SIM", CreatedAt: now}),
+		mapper.MapRatePolicy(guardrail.RatePolicy{RatePolicyID: "rp", ConnectorID: "forbidden_connector", PolicyName: "p"}),
+		mapper.MapBrandAuthorization(guardrail.BrandAuthorization{BrandAuthorizationID: "ba", ConnectorID: "forbidden_connector",
+			BrandID: "sub-brand", AuthorizedOn: now}),
+	})
+	for _, field := range []string{"forbidden", "tenant_id", "brand_id", "hmac", "data_residency_region"} {
+		if strings.Contains(string(wire), field) {
+			t.Errorf("SECURITY VIOLATION (ZN-ADR-018): %q in guardrail wire: %s", field, wire)
 		}
 	}
 }

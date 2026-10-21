@@ -145,6 +145,16 @@ var (
 	ErrApprovalsIncomplete = errors.New("mandatory approvals are incomplete")
 	ErrAlreadyActivated    = errors.New("activation request has already been actioned")
 	ErrInvalidApprovalRole = errors.New("unknown approval role")
+	// ErrRoleAlreadyDecided: a recorded decision is final. Letting a role be
+	// re-decided let one approver silently overwrite another's decision.
+	// ErrActivationAlreadyOpen: one open request per connector and environment.
+	// Two staff (or the wizard and the modal) used to open parallel requests.
+	ErrActivationAlreadyOpen = errors.New("an activation request for this connector and environment is already open")
+	ErrRoleAlreadyDecided    = errors.New("this approval role has already been decided; a change needs a new activation request")
+	// ErrApproverAlreadySigned: one identity signs one role. Otherwise a single
+	// platform admin could sign every role and the approval set would be one
+	// person's opinion recorded six times.
+	ErrApproverAlreadySigned = errors.New("this identity has already signed another approval role on this request (ED-2026-08 §10)")
 )
 
 // Activation is one maker–checker run for one connector in one environment.
@@ -281,6 +291,20 @@ func (a *Activation) CanActivate(required []string) error {
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("%w: awaiting %s", ErrApprovalsIncomplete, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// CanRecordApproval enforces independent review at stages 3–5: each role is
+// decided once, and by a different identity from every other role.
+func (a *Activation) CanRecordApproval(role, approverIdentity string) error {
+	for _, ap := range a.Approvals {
+		if ap.ApprovalRole == role {
+			return fmt.Errorf("%w: %s was %s by %s", ErrRoleAlreadyDecided, role, strings.ToLower(ap.Decision), ap.ApproverIdentity)
+		}
+		if strings.EqualFold(ap.ApproverIdentity, approverIdentity) {
+			return fmt.Errorf("%w: %s already signed %s", ErrApproverAlreadySigned, approverIdentity, ap.ApprovalRole)
+		}
 	}
 	return nil
 }
