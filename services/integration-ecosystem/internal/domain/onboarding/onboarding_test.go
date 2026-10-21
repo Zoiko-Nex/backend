@@ -214,8 +214,8 @@ func TestRequiredApprovals_ConditionalDomainApprovers(t *testing.T) {
 func TestValidateEnvironment(t *testing.T) {
 	// Defaulting to PRODUCTION is the safe direction: a caller who omits it gets
 	// the stricter path, not the sandbox.
-	if env, err := ValidateEnvironment(""); err != nil || env != EnvProduction {
-		t.Errorf("empty should default to PRODUCTION, got %q / %v", env, err)
+	if _, err := ValidateEnvironment(""); !errors.Is(err, ErrInvalidEnvironment) {
+		t.Errorf("an unstated environment must be refused, got %v", err)
 	}
 	if env, err := ValidateEnvironment("sandbox"); err != nil || env != EnvSandbox {
 		t.Errorf("lowercase sandbox should normalise, got %q / %v", env, err)

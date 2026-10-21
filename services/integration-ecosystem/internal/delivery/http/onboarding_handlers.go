@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
@@ -84,6 +85,12 @@ func (h *HTTPHandler) SubmitCredential(w http.ResponseWriter, r *http.Request) {
 		// The decode error is not echoed: a malformed body can contain a partial
 		// secret, and Go's decoder quotes offending input.
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	// Which environment a credential authenticates to is stated, never assumed:
+	// an absent value used to become PRODUCTION.
+	if strings.TrimSpace(req.Environment) == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "environment is required: SANDBOX or PRODUCTION.")
 		return
 	}
 
@@ -225,7 +232,14 @@ func (h *HTTPHandler) RequestActivation(w http.ResponseWriter, r *http.Request) 
 		Environment    string `json:"environment"`
 		AdapterVersion string `json:"adapter_version"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	if strings.TrimSpace(req.Environment) == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "environment is required: SANDBOX or PRODUCTION.")
+		return
+	}
 
 	act, err := h.onboardingUsecase.RequestActivation(r.Context(), connectorID,
 		req.Environment, req.AdapterVersion,
@@ -318,8 +332,10 @@ func (h *HTTPHandler) ApproveActivation(w http.ResponseWriter, r *http.Request) 
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
 		return
 	}
-	if req.Decision == "" {
-		req.Decision = "APPROVED"
+	// A decision is a signature: never inferred from an absent field.
+	if req.Decision != "APPROVED" && req.Decision != "REJECTED" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "decision is required: APPROVED or REJECTED.")
+		return
 	}
 	act, err := h.onboardingUsecase.Approve(r.Context(), r.PathValue("id"),
 		req.Role, ActorFromContext(r.Context()), req.Decision, req.Note)

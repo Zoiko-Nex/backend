@@ -87,10 +87,12 @@ var environments = []string{EnvSandbox, EnvProduction}
 // Environments lists the accepted environment values.
 func Environments() []string { return slices.Clone(environments) }
 
-// ValidateEnvironment normalises and checks the environment.
+// ValidateEnvironment normalises and checks the environment. An empty value is
+// refused: defaulting it to PRODUCTION let an unstated environment reach live
+// credentials and live activation.
 func ValidateEnvironment(env string) (string, error) {
 	switch strings.ToUpper(strings.TrimSpace(env)) {
-	case "", EnvProduction:
+	case EnvProduction:
 		return EnvProduction, nil
 	case EnvSandbox:
 		return EnvSandbox, nil
