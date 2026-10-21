@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -54,30 +55,52 @@ const (
 // passed.
 var ErrNotCertified = errors.New("connector is not certified: only the governed activation flow can certify it, and only a CERTIFIED or SUSPENDED connector can be activated (INT-LCM-004)")
 
-var validConnectorTypes = map[string]bool{
-	"TAX_PROVIDER": true, "PAYMENT_GATEWAY": true, "MOBILE_MONEY": true,
-	"ILD_CARRIER": true, "ESIM_RSP": true, "KYC_VENDOR": true,
-	"ROAMING_CLEARING": true, "DEVICE_PROTECTION": true, "CRM": true,
-	"ERP": true, "ANALYTICS": true,
+// The connector vocabularies below are the single source of truth for both
+// validation and the console's option lists (GET /v1/connector-vocabulary).
+
+var connectorTypes = []string{
+	"TAX_PROVIDER", "PAYMENT_GATEWAY", "MOBILE_MONEY",
+	"ILD_CARRIER", "ESIM_RSP", "KYC_VENDOR",
+	"ROAMING_CLEARING", "DEVICE_PROTECTION", "CRM",
+	"ERP", "ANALYTICS",
 	// An MVNE / MVNO-enablement platform: the southbound provider that activates
 	// a SIM, ports a number and reports usage. Distinct from ESIM_RSP, which is
 	// only the profile-download subset of what such a platform does.
-	"MVNE_PLATFORM": true,
+	"MVNE_PLATFORM",
 }
 
-var validAuthTypes = map[string]bool{
-	"OAUTH2_CLIENT_CREDENTIALS": true,
-	"API_KEY":                   true,
-	"MTLS":                      true,
-	"HMAC":                      true,
+var authTypes = []string{
+	"OAUTH2_CLIENT_CREDENTIALS",
+	"API_KEY",
+	"MTLS",
+	"HMAC",
 	// A username and password exchanged for a short-lived bearer token. Recorded
 	// as its own mechanism rather than folded into one of the above: it is not
 	// OAuth 2.0 (no token endpoint, no grant_type, no scope), and it is not an
 	// API key either, because an API key does not expire on a timer — which is
 	// the entire reason a refresher has to exist. INT-SEC-002 wants a
 	// provider-forced constraint recorded, not disguised.
-	"JWT_PASSWORD_GRANT": true,
+	"JWT_PASSWORD_GRANT",
 }
+
+var (
+	validConnectorTypes = setOf(connectorTypes)
+	validAuthTypes      = setOf(authTypes)
+)
+
+func setOf(values []string) map[string]bool {
+	out := make(map[string]bool, len(values))
+	for _, v := range values {
+		out[v] = true
+	}
+	return out
+}
+
+// ConnectorTypes lists the accepted connector_type values.
+func ConnectorTypes() []string { return slices.Clone(connectorTypes) }
+
+// AuthTypes lists the accepted auth_type values.
+func AuthTypes() []string { return slices.Clone(authTypes) }
 
 // ConnectorEvent carries the domain event emitted on every state transition.
 type ConnectorEvent struct {
@@ -210,22 +233,33 @@ func (c *Connector) ApplyCallableConfig(baseURL, apiVersion, healthCheckURL, con
 
 // Valid values for the ED-2026-08 §4.1 topology attributes.
 var (
-	validTenancyModes = map[string]bool{
-		"ZOIKO_MANAGED": true, "TENANT_MANAGED": true, "PROVIDER_SUBACCOUNT": true,
-	}
-	validRevenuePresentations = map[string]bool{
-		"GROSS": true, "NET": true, "N-A": true, "UNDER_REVIEW": true,
-	}
-	validCredentialScopes = map[string]bool{
-		"PLATFORM": true, "TENANT": true, "PROVIDER_SUBACCOUNT": true,
-	}
-	validProcessingRoles = map[string]bool{
-		"CONTROLLER": true, "PROCESSOR": true, "SUBPROCESSOR": true, "INDEPENDENT_CONTROLLER": true,
-	}
-	validPayeeRoles = map[string]bool{
-		"TENANT": true, "ZOIKO": true, "PROVIDER": true, "N-A": true,
-	}
+	tenancyModes         = []string{"ZOIKO_MANAGED", "TENANT_MANAGED", "PROVIDER_SUBACCOUNT"}
+	revenuePresentations = []string{"GROSS", "NET", "N-A", "UNDER_REVIEW"}
+	credentialScopes     = []string{"PLATFORM", "TENANT", "PROVIDER_SUBACCOUNT"}
+	processingRoles      = []string{"CONTROLLER", "PROCESSOR", "SUBPROCESSOR", "INDEPENDENT_CONTROLLER"}
+	payeeRoles           = []string{"TENANT", "ZOIKO", "PROVIDER", "N-A"}
+
+	validTenancyModes         = setOf(tenancyModes)
+	validRevenuePresentations = setOf(revenuePresentations)
+	validCredentialScopes     = setOf(credentialScopes)
+	validProcessingRoles      = setOf(processingRoles)
+	validPayeeRoles           = setOf(payeeRoles)
 )
+
+// TenancyModes lists the accepted tenancy_mode values.
+func TenancyModes() []string { return slices.Clone(tenancyModes) }
+
+// RevenuePresentations lists the accepted revenue_presentation values.
+func RevenuePresentations() []string { return slices.Clone(revenuePresentations) }
+
+// CredentialScopes lists the accepted credential_scope values.
+func CredentialScopes() []string { return slices.Clone(credentialScopes) }
+
+// DataProcessingRoles lists the accepted data_processing_role values.
+func DataProcessingRoles() []string { return slices.Clone(processingRoles) }
+
+// MerchantOrPayeeRoles lists the accepted merchant_or_payee_role values.
+func MerchantOrPayeeRoles() []string { return slices.Clone(payeeRoles) }
 
 var (
 	ErrInvalidTenancyMode     = errors.New("tenancy_mode must be ZOIKO_MANAGED, TENANT_MANAGED or PROVIDER_SUBACCOUNT")

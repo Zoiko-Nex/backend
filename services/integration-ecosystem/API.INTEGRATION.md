@@ -98,6 +98,7 @@ All `/v1` routes require `Authorization: Bearer <token>`.
 | `POST /v1/connectors` | `{connector_name, connector_type, provider_name, auth_type, vault_credential_path, base_url?, api_version?, health_check_url?, contract_version?, timeout_ms?, rate_limit_per_minute?, retry_policy?, brand_id?, data_residency_region?}` | `201 {connector_id}` (DRAFT) |
 | `GET /v1/connectors` | `?connector_type&status` | `200 {connectors}` |
 | `GET /v1/connectors/{id}` | — | `200` · `404` |
+| `GET /v1/connector-vocabulary` | — | `200 {connector_types, auth_types, tenancy_modes, credential_scopes, revenue_presentations, merchant_or_payee_roles, data_processing_roles, uat_modes, approval_roles, environments}` — each a list of strings; the exact values the connector and activation APIs accept, served from the lists validation uses. Build option lists from it, never from constants in the client. |
 | `POST /v1/connectors/{id}/activate` | — | `200` ACTIVE · `422` |
 | `POST /v1/connectors/{id}/suspend` | `{reason?}` | `200` SUSPENDED · `422` |
 | `POST /v1/connectors/{id}/retire` | — | `200` RETIRED · `422` |

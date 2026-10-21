@@ -3,6 +3,7 @@ package guardrail
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,10 +18,13 @@ const (
 	UATProductionTestSubscribers = "PRODUCTION_TEST_SUBSCRIBERS"
 )
 
+var uatModes = []string{UATProviderSandbox, UATProductionTestSubscribers}
+
+// UATModes lists the accepted uat_mode values.
+func UATModes() []string { return slices.Clone(uatModes) }
+
 // ValidUATMode reports whether a uat_mode value is known.
-func ValidUATMode(mode string) bool {
-	return mode == UATProviderSandbox || mode == UATProductionTestSubscribers
-}
+func ValidUATMode(mode string) bool { return slices.Contains(uatModes, mode) }
 
 // ─── Test subscribers (§15) ──────────────────────────────────────────────────
 

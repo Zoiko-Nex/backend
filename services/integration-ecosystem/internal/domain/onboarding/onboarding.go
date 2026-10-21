@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -80,6 +81,11 @@ func (c *Credential) PublicFingerprint() string {
 	}
 	return c.Fingerprint[:16]
 }
+
+var environments = []string{EnvSandbox, EnvProduction}
+
+// Environments lists the accepted environment values.
+func Environments() []string { return slices.Clone(environments) }
 
 // ValidateEnvironment normalises and checks the environment.
 func ValidateEnvironment(env string) (string, error) {
@@ -249,15 +255,19 @@ func appendUnique(list []string, v string) []string {
 	return append(list, v)
 }
 
+var approvalRoles = []string{ApprovalOperational, ApprovalBusiness, ApprovalSecurity,
+	ApprovalPrivacy, ApprovalFinance, ApprovalLegal, ApprovalCompliance}
+
+// ApprovalRoles lists every approval role. Which are required for a given
+// request depends on what the connection touches.
+func ApprovalRoles() []string { return slices.Clone(approvalRoles) }
+
 // ValidateApprovalRole guards the role vocabulary.
 func ValidateApprovalRole(role string) error {
-	switch strings.ToUpper(strings.TrimSpace(role)) {
-	case ApprovalOperational, ApprovalBusiness, ApprovalSecurity,
-		ApprovalPrivacy, ApprovalFinance, ApprovalLegal, ApprovalCompliance:
+	if slices.Contains(approvalRoles, strings.ToUpper(strings.TrimSpace(role))) {
 		return nil
-	default:
-		return fmt.Errorf("%w: %s", ErrInvalidApprovalRole, role)
 	}
+	return fmt.Errorf("%w: %s", ErrInvalidApprovalRole, role)
 }
 
 // CanActivate reports whether a checker may activate this request.
