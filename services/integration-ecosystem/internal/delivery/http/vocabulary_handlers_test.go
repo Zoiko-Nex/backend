@@ -25,9 +25,19 @@ func TestConnectorVocabularyOffersOnlyAcceptedValues(t *testing.T) {
 	}
 	for _, key := range []string{"connector_types", "auth_types", "tenancy_modes", "credential_scopes",
 		"revenue_presentations", "merchant_or_payee_roles", "data_processing_roles", "uat_modes",
-		"approval_roles", "environments"} {
+		"approval_roles", "environments", "subscriber_identifier_types"} {
 		if len(v[key]) == 0 {
 			t.Errorf("%s missing or empty", key)
+		}
+	}
+
+	hasher, err := guardrail.NewHasher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range v["subscriber_identifier_types"] {
+		if _, err := hasher.Key(guardrail.SubscriberRef{Type: guardrail.IdentifierType(it), Value: "8901240180000000001"}); err != nil {
+			t.Errorf("subscriber_identifier_type %s offered but refused: %v", it, err)
 		}
 	}
 

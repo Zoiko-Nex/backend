@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -24,6 +25,20 @@ const (
 	IdentifierMSISDN IdentifierType = "MSISDN"
 	IdentifierICCID  IdentifierType = "ICCID"
 )
+
+// identifierTypes is every identifier a test subscriber can be registered by,
+// in display order.
+var identifierTypes = []IdentifierType{IdentifierMSISDN, IdentifierICCID}
+
+// IdentifierTypes lists the identifier types Key accepts (GET
+// /v1/connector-vocabulary serves it to the console).
+func IdentifierTypes() []string {
+	out := make([]string, len(identifierTypes))
+	for i, t := range identifierTypes {
+		out[i] = string(t)
+	}
+	return out
+}
 
 // SubscriberRef is a subscriber identifier as it appears in a request.
 type SubscriberRef struct {
@@ -65,7 +80,7 @@ func NewHasher(key []byte) (*Hasher, error) {
 // 555-0100" and "2065550100" are the same subscriber.
 func (h *Hasher) Key(ref SubscriberRef) (SubscriberKey, error) {
 	value := Normalize(ref.Type, ref.Value)
-	if value == "" || (ref.Type != IdentifierMSISDN && ref.Type != IdentifierICCID) {
+	if value == "" || !slices.Contains(identifierTypes, ref.Type) {
 		return SubscriberKey{}, ErrInvalidReference
 	}
 	mac := hmac.New(sha256.New, h.key)

@@ -22,20 +22,23 @@ type connectorVocabulary struct {
 	UATModes             []string `json:"uat_modes"`
 	ApprovalRoles        []string `json:"approval_roles"`
 	Environments         []string `json:"environments"`
+	// SubscriberIdentifierTypes are what a UAT test subscriber is registered by.
+	SubscriberIdentifierTypes []string `json:"subscriber_identifier_types"`
 }
 
 func currentVocabulary() connectorVocabulary {
 	return connectorVocabulary{
-		ConnectorTypes:       connector.ConnectorTypes(),
-		AuthTypes:            connector.AuthTypes(),
-		TenancyModes:         connector.TenancyModes(),
-		CredentialScopes:     connector.CredentialScopes(),
-		RevenuePresentations: connector.RevenuePresentations(),
-		MerchantOrPayeeRoles: connector.MerchantOrPayeeRoles(),
-		DataProcessingRoles:  connector.DataProcessingRoles(),
-		UATModes:             guardrail.UATModes(),
-		ApprovalRoles:        onboarding.ApprovalRoles(),
-		Environments:         onboarding.Environments(),
+		ConnectorTypes:            connector.ConnectorTypes(),
+		AuthTypes:                 connector.AuthTypes(),
+		TenancyModes:              connector.TenancyModes(),
+		CredentialScopes:          connector.CredentialScopes(),
+		RevenuePresentations:      connector.RevenuePresentations(),
+		MerchantOrPayeeRoles:      connector.MerchantOrPayeeRoles(),
+		DataProcessingRoles:       connector.DataProcessingRoles(),
+		UATModes:                  guardrail.UATModes(),
+		ApprovalRoles:             onboarding.ApprovalRoles(),
+		Environments:              onboarding.Environments(),
+		SubscriberIdentifierTypes: guardrail.IdentifierTypes(),
 	}
 }
 
