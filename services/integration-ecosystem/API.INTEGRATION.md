@@ -766,8 +766,12 @@ Receiving:
   password, name and address; the text of an SMS reply (its SHA-256 and length
   instead). Fields not on the list are dropped and only their paths are kept
   (`_omitted`, storage only), so a new MVNOC field is visible without its value
-  being stored. Of an unknown type only the routing fields are kept. MSISDN and
-  ICCID are stored and published (RESTRICTED).
+  being stored. Of an unknown type only the routing fields are kept. No IMSI is
+  kept. An MSISDN or ICCID, at any depth, is stored and published only as
+  `<field>Hmac` (HMAC-SHA256 under `SUBSCRIBER_HASH_KEY`, the same key and
+  normalisation as UAT test subscribers) and `<field>Last4`; without the key,
+  only `<field>Last4`. A consumer that needs the number itself must get it from
+  the domain that owns the subscriber, not from this event.
 - **Port-out validation is answered synchronously and never approved blindly.**
   Only a port-out validator (owned by customer-account) can answer `7A`; with no
   validator, a validator error, or an unlisted answer, the reply is the

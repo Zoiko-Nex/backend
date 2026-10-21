@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 )
 
 // Samples verbatim from MVNOC Nexus Async Document v1.6 (ZN-INT-IDD-001
@@ -119,10 +121,10 @@ func TestPortOutValidationNeverPersistsThePassword(t *testing.T) {
 	if n.PortOut == nil || n.PortOut.AccountNumber != "1067387" || n.PortOut.AccountPassword != "9710" || n.PortOut.ZIP != "91763" {
 		t.Fatalf("port-out fields: %+v", n.PortOut)
 	}
-	if strings.Contains(string(n.Stored()), "9710") {
-		t.Fatalf("the account password would be stored: %s", n.Stored())
+	if strings.Contains(string(n.Stored(testHasher)), "9710") {
+		t.Fatalf("the account password would be stored: %s", n.Stored(testHasher))
 	}
-	event, _ := json.Marshal(n.EventPayload())
+	event, _ := json.Marshal(n.EventPayload(testHasher))
 	if strings.Contains(string(event), "9710") || strings.Contains(string(event), "1067387") {
 		t.Fatalf("port-out account details would be evented: %s", event)
 	}
@@ -134,7 +136,7 @@ func TestPortOutValidationNeverPersistsThePassword(t *testing.T) {
 
 func TestSMSReplyContentIsNotEvented(t *testing.T) {
 	n, _ := ParseNotification([]byte(asyncSMSReply))
-	event, _ := json.Marshal(n.EventPayload())
+	event, _ := json.Marshal(n.EventPayload(testHasher))
 	if strings.Contains(string(event), "Insulin") {
 		t.Fatalf("a subscriber's SMS content would be evented: %s", event)
 	}
@@ -174,7 +176,7 @@ func TestStoredNotificationIsAnAllowlist(t *testing.T) {
 	}{
 		{"port-out validation", asyncPortOutValidation,
 			[]string{"9710", "1067387", "FRANK", "BANDERA", "MONTCLAIR", "91763"},
-			[]string{`"msisdn":"9098964000"`, `"port"`}},
+			[]string{`"msisdnLast4":"4000"`, `"port"`}},
 		{"port-out password spelt differently", `{"requestType":"PortoutValidation","subscriber":{"msisdn":"9098964000"},
 			"OspAccountPassword":"9710","port":{"OSPACCOUNTPASSWORD":"9710"}}`,
 			[]string{"9710"}, []string{"OspAccountPassword"}},
@@ -194,8 +196,8 @@ func TestStoredNotificationIsAnAllowlist(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored := string(n.Stored())
-			event, _ := json.Marshal(n.EventPayload())
+			stored := string(n.Stored(testHasher))
+			event, _ := json.Marshal(n.EventPayload(testHasher))
 			for _, s := range tc.absent {
 				if strings.Contains(stored, s) || strings.Contains(string(event), s) {
 					t.Errorf("%q kept: stored %s event %s", s, stored, event)
@@ -210,5 +212,64 @@ func TestStoredNotificationIsAnAllowlist(t *testing.T) {
 				t.Errorf("bookkeeping published: %s", event)
 			}
 		})
+	}
+}
+
+var testHasher = func() *guardrail.Hasher {
+	h, err := guardrail.NewHasher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		panic(err)
+	}
+	return h
+}()
+
+// Subscriber identifiers are kept the way the rest of the platform keeps them
+// (test subscribers, the invocation ledger): a keyed HMAC to match on and the
+// last four digits to show. A plain value — or a plain hash of a ten-digit
+// number — would be reversible.
+func TestSubscriberIdentifiersAreNeverStoredInClear(t *testing.T) {
+	msisdn, _ := testHasher.Key(guardrail.SubscriberRef{Type: guardrail.IdentifierMSISDN, Value: "1234567890"})
+	iccid, _ := testHasher.Key(guardrail.SubscriberRef{Type: guardrail.IdentifierICCID, Value: "8901240180144139000"})
+	n, err := ParseNotification([]byte(asyncActivation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := string(n.Stored(testHasher))
+	event, _ := json.Marshal(n.EventPayload(testHasher))
+	for _, out := range []string{stored, string(event)} {
+		for _, clear := range []string{"1234567890", "8901240180144139000", "310240184413000"} {
+			if strings.Contains(out, clear) {
+				t.Errorf("%s kept in clear: %s", clear, out)
+			}
+		}
+		for _, want := range []string{`"msisdnHmac":"` + msisdn.HMAC + `"`, `"msisdnLast4":"7890"`,
+			`"iccidHmac":"` + iccid.HMAC + `"`, `"iccidLast4":"9000"`} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s missing from %s", want, out)
+			}
+		}
+	}
+
+	// Without a hashing key only the last four digits survive: nothing to
+	// match on is better than something reversible.
+	unkeyed := string(n.Stored(nil))
+	if strings.Contains(unkeyed, "1234567890") || strings.Contains(unkeyed, "Hmac") || !strings.Contains(unkeyed, `"msisdnLast4":"7890"`) {
+		t.Errorf("unkeyed storage: %s", unkeyed)
+	}
+
+	// Every request type that names a subscriber, at any depth.
+	for _, body := range []string{asyncPortInProgress, asyncPortOutValidation, asyncSMSReply,
+		`{"requestType":"UsageNotification","subscriberInfo":{"msisdn":"2065550100","iccid":"8901240180000000001"}}`,
+		`{"requestType":"DeviceSwapNotification","msisdn":"2065550100","iccid":"8901240180000000001","imei":"490154203237518"}`} {
+		n, err := ParseNotification([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := string(n.Stored(testHasher))
+		for _, clear := range []string{"9296787000", "9098964000", "4158089000", "2065550100", "8901240180143580000", "8901240187144820000", "8901240180000000001"} {
+			if strings.Contains(out, clear) {
+				t.Errorf("%s: %s kept in clear: %s", n.RequestType, clear, out)
+			}
+		}
 	}
 }

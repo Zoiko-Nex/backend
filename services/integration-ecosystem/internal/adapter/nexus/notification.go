@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
@@ -119,7 +120,7 @@ type keep map[string]keep
 
 var (
 	resultFields     = keep{"result": nil, "resultMsg": nil, "status": nil}
-	subscriberFields = keep{"msisdn": nil, "iccid": nil, "imsi": nil, "accountId": nil,
+	subscriberFields = keep{"msisdn": nil, "iccid": nil, "accountId": nil,
 		"isMultiline": nil, "result": resultFields}
 	// portFields answer one of our port requests.
 	portFields = keep{"subscriber": subscriberFields, "requestType": nil,
@@ -132,21 +133,23 @@ var (
 // notification: the fields Appendix A shows it carrying, minus what must never
 // be kept. A field not listed — including one MVNOC adds later, or a known one
 // spelt differently — is dropped and only its path is recorded. Notably:
-// port-out validations keep no account number, password, name or address, and
-// an SMS reply keeps a digest and length of its text, not the text.
+// port-out validations keep no account number, password, name or address; an
+// SMS reply keeps a digest and length of its text, not the text; no IMSI is
+// kept; and an MSISDN or ICCID is kept only as a keyed HMAC and last four
+// digits (see pseudonymise).
 var storedFields = map[string]keep{
 	"ActivateSubscriber":     portFields,
 	"PortinMsisdn":           portFields,
 	"PortinWithChangeMsisdn": portFields,
 	"UpdatePortin":           portFields,
-	"AutoRenewNotification": {"msisdn": nil, "iccid": nil, "imsi": nil, "accountId": nil, "requestType": nil,
+	"AutoRenewNotification": {"msisdn": nil, "iccid": nil, "accountId": nil, "requestType": nil,
 		"product": keep{"productId": nil, "messageCode": nil, "usage": keep{
 			"category": nil, "type": nil, "bucketValue": nil, "bucketValueUnit": nil,
 			"bucketValueBefore": nil, "bucketValueBeforeUnit": nil, "renewalDateTime": nil,
 			"autRenewalInfo": keep{"renewalInfo": keep{"autoRenew": nil, "periodType": nil, "periodValue": nil, "renewalDay": nil}},
 		}}},
 	"UsageNotification": {"requestType": nil, "subscriberInfo": keep{
-		"msisdn": nil, "iccid": nil, "imsi": nil, "accountId": nil, "isMultiline": nil, "subscriberStatus": nil,
+		"msisdn": nil, "iccid": nil, "accountId": nil, "isMultiline": nil, "subscriberStatus": nil,
 		"product": keep{"productId": nil, "description": nil, "usage": keep{
 			"limit": keep{"category": nil, "type": nil, "bucketValue": nil, "bucketValueUnit": nil,
 				"thresholds": keep{"thresholdType": nil, "thresholdValue": nil, "behavior": nil}},
@@ -154,7 +157,7 @@ var storedFields = map[string]keep{
 		}},
 	}},
 	RequestPortOutValidation: {"subscriber": keep{"msisdn": nil, "iccid": nil}, "requestType": nil},
-	"PortoutDeactivation": {"msisdn": nil, "iccid": nil, "imsi": nil, "newServiceProviderId": nil,
+	"PortoutDeactivation": {"msisdn": nil, "iccid": nil, "newServiceProviderId": nil,
 		"providerName": nil, "requestType": nil},
 	"DeviceSwapNotification":       {"msisdn": nil, "iccid": nil, "imei": nil, "requestType": nil},
 	"RoamingNotification":          {"msisdn": nil, "iccid": nil, "roamingCountry": nil, "timestamp": nil, "requestType": nil},
@@ -169,14 +172,16 @@ var unknownTypeFields = keep{"requestType": nil, "partner-transaction-id": nil, 
 
 // Stored is the notification as it may be persisted: only allowlisted fields,
 // plus "_omitted" — the paths of everything dropped, so a new field shows up
-// without its value ever being stored.
-func (n Notification) Stored() []byte {
+// without its value ever being stored. h keys subscriber identifiers; without
+// it only their last four digits are kept.
+func (n Notification) Stored(h *guardrail.Hasher) []byte {
 	fields, ok := storedFields[n.RequestType]
 	if !ok {
 		fields = unknownTypeFields
 	}
 	var omitted []string
 	out := project(n.Normalised, fields, "", &omitted)
+	pseudonymise(out, h)
 	if text, ok := n.Normalised["smsText"].(string); ok && n.RequestType == "SMSReplyNotification" {
 		sum := sha256.Sum256([]byte(text))
 		out["smsTextSha256"] = hex.EncodeToString(sum[:])
@@ -192,11 +197,55 @@ func (n Notification) Stored() []byte {
 
 // EventPayload is the notification as other domains may see it: the stored
 // projection, without the bookkeeping of what was dropped.
-func (n Notification) EventPayload() map[string]any {
+func (n Notification) EventPayload(h *guardrail.Hasher) map[string]any {
 	var out map[string]any
-	_ = json.Unmarshal(n.Stored(), &out) // Stored always marshals a map
+	_ = json.Unmarshal(n.Stored(h), &out) // Stored always marshals a map
 	delete(out, "_omitted")
 	return out
+}
+
+// subscriberIdentifiers are the fields that name a subscriber, by the type the
+// platform hashes them under.
+var subscriberIdentifiers = map[string]guardrail.IdentifierType{
+	"msisdn": guardrail.IdentifierMSISDN,
+	"iccid":  guardrail.IdentifierICCID,
+}
+
+// pseudonymise replaces every MSISDN and ICCID, at any depth, with <field>Hmac
+// and <field>Last4 — the form test subscribers and the invocation ledger use,
+// so a notification can still be matched to a subscriber the platform knows.
+// The space of phone numbers is small enough that a plain value, or a plain
+// hash, would be read back by anyone holding the row or the event.
+func pseudonymise(obj map[string]any, h *guardrail.Hasher) {
+	for k, v := range obj {
+		if t, ok := subscriberIdentifiers[k]; ok {
+			delete(obj, k)
+			raw, isString := v.(string)
+			if !isString {
+				continue
+			}
+			value := guardrail.Normalize(t, raw)
+			if len(value) >= 4 {
+				obj[k+"Last4"] = value[len(value)-4:]
+			}
+			if h != nil {
+				if key, err := h.Key(guardrail.SubscriberRef{Type: t, Value: raw}); err == nil {
+					obj[k+"Hmac"] = key.HMAC
+				}
+			}
+			continue
+		}
+		switch t := v.(type) {
+		case map[string]any:
+			pseudonymise(t, h)
+		case []any:
+			for _, el := range t {
+				if m, ok := el.(map[string]any); ok {
+					pseudonymise(m, h)
+				}
+			}
+		}
+	}
 }
 
 // project copies the allowlisted part of obj. Paths are recorded without array

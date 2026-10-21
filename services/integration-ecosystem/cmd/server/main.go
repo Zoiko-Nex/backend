@@ -187,11 +187,26 @@ func main() {
 	// is data, imported per connector, not compiled in.
 	resultCodeRepo := pgstore.NewResultCodeRepository(pool)
 
+	// Subscriber identifiers are kept as a keyed HMAC plus last four digits
+	// everywhere this service stores them: test subscribers, per-subscriber
+	// rate budgets and provider callbacks.
+	var subscriberHasher *guardrail.Hasher
+	if cfg.SubscriberHashKey != "" {
+		h, err := guardrail.NewHasher([]byte(cfg.SubscriberHashKey))
+		if err != nil {
+			logger.Error("invalid SUBSCRIBER_HASH_KEY", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		subscriberHasher = h
+	} else {
+		logger.Warn("SUBSCRIBER_HASH_KEY not set: UAT test subscribers and per-subscriber rate limits cannot be checked, so calls that need them are refused and callbacks keep only last four digits")
+	}
+
 	// Provider callbacks (ZN-INT-IDD-001 §7). Port-out validation needs a
 	// validator from the domain that holds customer accounts; until one exists
 	// every validation is answered with the endpoint's fallback code (never 7A)
 	// and logged as an error.
-	callbackUsecase := callbackUC.New(pgstore.NewCallbackRepository(pool), resultCodeRepo, nexusadapter.CallbackParser{},
+	callbackUsecase := callbackUC.New(pgstore.NewCallbackRepository(pool), resultCodeRepo, nexusadapter.CallbackParser{Hasher: subscriberHasher},
 		nil, outboxRepo, txManager, logger)
 
 	var trustedProxies []netip.Prefix
@@ -202,17 +217,6 @@ func main() {
 	// Pre-dispatch guardrails (ZN-INT-IDD-001 §3, §9, §15): UAT confinement,
 	// provider rate limits and sub-brand authorizations, all held as data.
 	guardrails := pgstore.NewGuardrailRepository(pool)
-	var subscriberHasher *guardrail.Hasher
-	if cfg.SubscriberHashKey != "" {
-		h, err := guardrail.NewHasher([]byte(cfg.SubscriberHashKey))
-		if err != nil {
-			logger.Error("invalid SUBSCRIBER_HASH_KEY", slog.String("error", err.Error()))
-			os.Exit(1)
-		}
-		subscriberHasher = h
-	} else {
-		logger.Warn("SUBSCRIBER_HASH_KEY not set: UAT test subscribers and per-subscriber rate limits cannot be checked, so calls that need them are refused")
-	}
 
 	var invocationUsecase invocationUC.Usecase
 	if cfg.GatewayEnabled() {
