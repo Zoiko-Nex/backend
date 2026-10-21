@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.10.0"
+const iddVersion = "0.11.1"
 
 // Assess computes readiness.
 //
@@ -100,6 +100,11 @@ type ConnectorState struct {
 	RatePolicies    int    // active rate policies (§9)
 	TestSubscribers int    // registered UAT subscribers (§15)
 	UATMode         string // connectors.uat_mode
+	// Callback endpoint (§7): whether one is active, how many source CIDRs it
+	// allows, and whether port-out validation has a validator behind it.
+	CallbackEndpoint      bool
+	CallbackSourceCIDRs   int
+	PortOutValidatorWired bool
 }
 
 func Assess(fixtureDir string, credentials CredentialState, state ConnectorState) Readiness {
@@ -189,11 +194,26 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 			"usage, port-out validation and deactivation, device swap, roaming, SMS reply, batch",
 		"a sub-brand's writes are refused unless its carrier authorization (T-Mobile Third-Party " +
 			"Reseller approval) is recorded on the connector",
-	}, Blockers: []string{
-		"no Nexus callback receiver yet: the inbound gateway accepts only signed webhooks and " +
-			"Nexus does not sign, so every callback would be refused; Nexus's source IPs for the " +
-			"allowlist have also not been provided",
+		"Nexus callback receiver implemented for all 13 notification types (async spec v1.6): URL " +
+			"secret plus source allowlist, stored before acknowledgement, de-duplicated, and each " +
+			"callback completes the invocation it answers",
 	}}
+	switch {
+	case !state.CallbackEndpoint:
+		g3.Blockers = append(g3.Blockers,
+			"no callback endpoint for this connector: create one (POST /v1/connectors/{id}/callback-endpoints) "+
+				"and give MVNOC the URL it returns")
+	case state.CallbackSourceCIDRs == 0:
+		g3.Blockers = append(g3.Blockers,
+			"the callback endpoint allows no source addresses, so every MVNOC callback is refused — "+
+				"MVNOC has not yet provided the IPs it sends from")
+	}
+	if !state.PortOutValidatorWired {
+		g3.Blockers = append(g3.Blockers,
+			"port-out validation has no validator: customer-account holds no port-out account number/PIN, "+
+				"so every validation is answered with the endpoint's fallback code (never 7A) — a customer's "+
+				"legitimate port-out cannot complete until one exists")
+	}
 	g3.Status = statusFrom(g3.Done, g3.Blockers)
 	r.Gates = append(r.Gates, g3)
 

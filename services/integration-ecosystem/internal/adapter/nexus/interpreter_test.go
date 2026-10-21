@@ -27,7 +27,7 @@ func TestExtractResults(t *testing.T) {
 		{"port in progress is pending", `{"subscriber":{"result":[{"result":"100","resultMsg":"CONCURRENCE","status":"INPROGRESS"}]}}`,
 			[]resultcode.Result{{Code: "100", Message: "CONCURRENCE", Pending: true}}, true},
 		{"port resolution required", `{"subscriber":{"result":[{"result":"GENS-0047","resultMsg":"8A-ACCOUNT_NUM_REQ_OR_INCORRECT","status":"ResolutionRequired"}]}}`,
-			[]resultcode.Result{{Code: "GENS-0047", Message: "8A-ACCOUNT_NUM_REQ_OR_INCORRECT"}}, true},
+			[]resultcode.Result{{Code: "GENS-0047", Message: "8A-ACCOUNT_NUM_REQ_OR_INCORRECT", AwaitingResolution: true}}, true},
 		{"top-level result array with a warning", `{"result":[{"result":"100"},{"result":"GENS-0268","resultMsg":"Default brand set"}]}`,
 			[]resultcode.Result{{Code: "100"}, {Code: "GENS-0268", Message: "Default brand set"}}, true},
 		{"stray spaces in keys, as in the spec's own samples", `{" result ":[{" result":"100"," status ":"in progress"}]}`,

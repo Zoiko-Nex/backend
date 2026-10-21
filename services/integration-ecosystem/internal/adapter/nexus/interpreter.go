@@ -232,9 +232,10 @@ func collect(obj map[string]any, out *[]resultcode.Result) {
 	case string:
 		if strings.TrimSpace(r) != "" {
 			*out = append(*out, resultcode.Result{
-				Code:    strings.TrimSpace(r),
-				Message: firstString(obj, "resultMsg", "message", "resultMessage"),
-				Pending: isPending(firstString(obj, "status")),
+				Code:               strings.TrimSpace(r),
+				Message:            firstString(obj, "resultMsg", "message", "resultMessage"),
+				Pending:            isPending(firstString(obj, "status")),
+				AwaitingResolution: isAwaitingResolution(firstString(obj, "status")),
 			})
 			return
 		}
@@ -250,9 +251,10 @@ func resultFrom(m map[string]any, codeKeys ...string) (resultcode.Result, bool) 
 		return resultcode.Result{}, false
 	}
 	return resultcode.Result{
-		Code:    code,
-		Message: firstString(m, "resultMsg", "message", "resultMessage"),
-		Pending: isPending(firstString(m, "status")),
+		Code:               code,
+		Message:            firstString(m, "resultMsg", "message", "resultMessage"),
+		Pending:            isPending(firstString(m, "status")),
+		AwaitingResolution: isAwaitingResolution(firstString(m, "status")),
 	}, true
 }
 
@@ -261,6 +263,12 @@ func resultFrom(m map[string]any, codeKeys ...string) (resultcode.Result, bool) 
 func isPending(status string) bool {
 	s := strings.ToUpper(strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(status), "_", ""), " ", ""))
 	return s == "INPROGRESS" || s == "PENDING"
+}
+
+// isAwaitingResolution reads Nexus's status field. "ResolutionRequired" on a
+// port is a hold: the port stays open and can still complete.
+func isAwaitingResolution(status string) bool {
+	return strings.EqualFold(strings.ReplaceAll(strings.TrimSpace(status), " ", ""), "ResolutionRequired")
 }
 
 func firstString(m map[string]any, keys ...string) string {

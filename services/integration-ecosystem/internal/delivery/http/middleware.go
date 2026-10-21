@@ -152,7 +152,7 @@ func RecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 					logger.ErrorContext(r.Context(), "HTTP handler panic recovered",
 						slog.String("panic", fmt.Sprintf("%v", err)),
 						slog.String("stack", string(stack)),
-						slog.String("path", r.URL.Path),
+						slog.String("path", loggablePath(r.URL.Path)),
 						slog.String("method", r.Method),
 					)
 					respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred.")
@@ -176,7 +176,7 @@ func LoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 			}
 			logger.InfoContext(r.Context(), "HTTP request completed",
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", loggablePath(r.URL.Path)),
 				slog.Int("status", status),
 				slog.Duration("duration", dur),
 				slog.String("ip", r.RemoteAddr),

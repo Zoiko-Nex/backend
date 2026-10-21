@@ -138,6 +138,16 @@ type Options struct {
 	// JWT_PASSWORD_GRANT login only uses the path derived for this connector and
 	// tenant, so a connector cannot be pointed at another tenant's login.
 	VaultMount string
+	// Completions applies provider notifications that arrived before the
+	// ledger row of the call they answer. Nil leaves such a notification
+	// waiting for the provider to redeliver it.
+	Completions CompletionMatcher
+}
+
+// CompletionMatcher applies stored provider notifications to an invocation
+// that has just been written (the callback receiver implements it).
+type CompletionMatcher interface {
+	MatchPending(ctx context.Context, tenantID, connectorID, providerTransactionID string) error
 }
 
 type usecase struct {
@@ -811,6 +821,14 @@ func (u *usecase) record(
 	}
 	if err := u.ledger.Create(ctx, rec); err != nil {
 		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))
+		return res
+	}
+	if u.opts.Completions != nil && rec.ProviderTransactionID != "" {
+		if err := u.opts.Completions.MatchPending(ctx, rec.TenantID, rec.ConnectorID, rec.ProviderTransactionID); err != nil {
+			// The notification stays UNMATCHED and is applied on redelivery.
+			u.logger.ErrorContext(ctx, "could not apply notifications waiting for this invocation",
+				slog.String("invocation_id", rec.InvocationID), slog.String("error", err.Error()))
+		}
 	}
 	return res
 }

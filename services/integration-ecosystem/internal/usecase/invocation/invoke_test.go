@@ -18,6 +18,7 @@ import (
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	dlqdom "zoikonex/integration-ecosystem/internal/domain/dlq"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 )
 
@@ -420,5 +421,45 @@ func TestTruncateError_BoundsLengthOnRuneBoundary(t *testing.T) {
 		if r == '�' {
 			t.Fatal("truncation split a multi-byte rune")
 		}
+	}
+}
+
+// stampingInterpreter stamps a transaction id, as Nexus does.
+type stampingInterpreter struct{}
+
+func (stampingInterpreter) PrepareBody(_ string, body []byte) ([]byte, string, error) {
+	return body, "ZNTESTTXN0099", nil
+}
+func (stampingInterpreter) Interpret(context.Context, *connector.Connector, *capability.Operation, int, []byte, bool) resultcode.Interpretation {
+	return resultcode.Interpretation{Outcome: invocation.OutcomePending, Class: resultcode.ClassPending}
+}
+func (stampingInterpreter) Mutates(*capability.Operation) bool { return true }
+
+type recordingMatcher struct{ calls []string }
+
+func (m *recordingMatcher) MatchPending(_ context.Context, tenantID, connectorID, txnID string) error {
+	m.calls = append(m.calls, tenantID+"/"+connectorID+"/"+txnID)
+	return nil
+}
+
+// A provider can call back before the ledger row is written; writing the row
+// must pick up whatever is waiting for its transaction id.
+func TestInvoke_WritingTheLedgerAppliesWaitingCallbacks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	conn := activeConnector(srv.URL)
+	matcher := &recordingMatcher{}
+	h := newHarness(t, conn, certifiedOp(false), Options{
+		Interpreters: map[string]ResponseInterpreter{conn.ProviderName: stampingInterpreter{}},
+		Completions:  matcher,
+	})
+	if _, err := h.uc.Invoke(context.Background(), Request{ConnectorID: conn.ConnectorID, Operation: "calculate_tax", Body: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	want := conn.TenantID + "/" + conn.ConnectorID + "/ZNTESTTXN0099"
+	if len(matcher.calls) != 1 || matcher.calls[0] != want {
+		t.Fatalf("waiting callbacks were not matched after the ledger write: %v", matcher.calls)
 	}
 }

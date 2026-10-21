@@ -226,6 +226,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/connectors/{id}/rate-policies", handler.ListRatePolicies)
 	mux.Handle("PUT /v1/connectors/{id}/rate-policies", scoped("integration:connector:write", handler.SetRatePolicies))
 	mux.Handle("DELETE /v1/connectors/{id}/rate-policies/{policy_id}", scoped("integration:connector:write", handler.RemoveRatePolicy))
+	// Provider callback endpoints: creating one hands out a secret URL, so it is
+	// an activation-level action.
+	mux.Handle("POST /v1/connectors/{id}/callback-endpoints", scoped("integration:connector:activate", handler.CreateCallbackEndpoint))
+	mux.HandleFunc("GET /v1/connectors/{id}/callback-endpoints", handler.GetCallbackEndpoint)
+	mux.Handle("PUT /v1/connectors/{id}/callback-endpoints/{endpoint_id}", scoped("integration:connector:activate", handler.UpdateCallbackEndpoint))
+	mux.HandleFunc("GET /v1/connectors/{id}/callbacks", handler.ListProviderCallbacks)
 	mux.HandleFunc("GET /v1/connectors/{id}/brand-authorizations", handler.ListBrandAuthorizations)
 	mux.Handle("POST /v1/connectors/{id}/brand-authorizations", scoped("integration:connector:activate", handler.AddBrandAuthorization))
 	mux.Handle("DELETE /v1/connectors/{id}/brand-authorizations/{authorization_id}", scoped("integration:connector:activate", handler.RevokeBrandAuthorization))
@@ -275,6 +281,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// from routes that must not be.
 	inboundMux := http.NewServeMux()
 	inboundMux.HandleFunc("POST "+inboundWebhookPrefix+"{connection_id}", handler.ReceiveInboundWebhook)
+	// Provider callbacks (ZN-INT-IDD-001 §7): public, authenticated by the URL
+	// secret and the endpoint's source allowlist inside the handler.
+	inboundMux.HandleFunc("POST "+providerCallbackPrefix+"{endpoint_id}/{token}", handler.ReceiveProviderCallback)
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Public routes — no auth. Everything else falls through to the JWT chain.
@@ -291,7 +300,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 			_, _ = w.Write(openapiYAML)
 			return
 		}
-		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, inboundWebhookPrefix) {
+		if r.Method == http.MethodPost && (strings.HasPrefix(r.URL.Path, inboundWebhookPrefix) ||
+			strings.HasPrefix(r.URL.Path, providerCallbackPrefix)) {
 			inboundMux.ServeHTTP(w, r)
 			return
 		}

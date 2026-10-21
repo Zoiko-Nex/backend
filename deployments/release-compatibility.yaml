@@ -274,5 +274,9 @@ services:
     # one-open-activation-request index, and the guardrail tables (test
     # subscribers, rate policies and their usage, brand authorizations). Every
     # invocation reads uat_mode and writes is_uat, so requires_schema moves too.
-    requires_schema: 24
-    ships_schema: 24
+    #
+    # 000025 adds provider callback endpoints, received provider notifications
+    # and the invocation completion columns. The callback route and the
+    # readiness report read them, so requires_schema moves too.
+    requires_schema: 25
+    ships_schema: 25

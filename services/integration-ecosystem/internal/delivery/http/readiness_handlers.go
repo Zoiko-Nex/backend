@@ -1,11 +1,13 @@
 package http
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
 
 	"zoikonex/integration-ecosystem/internal/adapter/nexus"
+	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
 )
 
 // fixtureDir is where captured provider responses live at runtime.
@@ -109,6 +111,21 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 	}
 
 	state.ResultCodes = registeredCodes
+	if h.callbacks != nil {
+		ep, err := h.callbacks.ActiveEndpoint(r.Context(), connectorID)
+		switch {
+		case err == nil:
+			state.CallbackEndpoint, state.CallbackSourceCIDRs = true, len(ep.AllowedSourceCIDRs)
+			if !ep.EnforceSourceAllowlist {
+				state.CallbackSourceCIDRs = -1 // enforcement off: not "no addresses"
+			}
+		case !errors.Is(err, domcb.ErrEndpointNotFound):
+			h.logger.ErrorContext(r.Context(), "CertificationReadiness: callback endpoint read failed", slog.String("error", err.Error()))
+			respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not read the callback endpoint")
+			return
+		}
+		state.PortOutValidatorWired = h.callbacks.HasPortOutValidator()
+	}
 	readiness := nexus.Assess(fixtureDir(nexus.ProviderName), credentialState, state)
 
 	// The registered operations are the other half: a gate report that ignored

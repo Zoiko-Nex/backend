@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -48,6 +50,12 @@ type Config struct {
 	// (MSISDN, ICCID) are stored for the UAT allowlist and per-subscriber rate
 	// limits. At least 32 bytes. Absent, those checks refuse rather than pass.
 	SubscriberHashKey string
+	// PublicCallbackBaseURL is the externally reachable base for provider
+	// callback URLs (e.g. https://api.zoikonex.com).
+	PublicCallbackBaseURL string
+	// CallbackTrustedProxyCIDRs are our own proxies; X-Forwarded-For is
+	// honoured only from them.
+	CallbackTrustedProxyCIDRs []string
 	// AllowDevCredentials permits the environment-variable credential resolver.
 	// Local development only — there is no insecure default.
 	AllowDevCredentials bool
@@ -105,13 +113,15 @@ func Load() Config {
 		OutboxBatchSize:         100,
 		GracefulShutdownTimeout: 15 * time.Second,
 
-		VaultAddr:           os.Getenv("VAULT_ADDR"),
-		LedgerURL:           os.Getenv("LEDGER_URL"),
-		LedgerServiceToken:  os.Getenv("LEDGER_SERVICE_TOKEN"),
-		VaultMount:          envOrDefault("VAULT_MOUNT", "zoikonex"),
-		SubscriberHashKey:   os.Getenv("SUBSCRIBER_HASH_KEY"),
-		VaultToken:          os.Getenv("VAULT_TOKEN"),
-		AllowDevCredentials: os.Getenv("ALLOW_DEV_CREDENTIALS") == "true",
+		VaultAddr:                 os.Getenv("VAULT_ADDR"),
+		LedgerURL:                 os.Getenv("LEDGER_URL"),
+		LedgerServiceToken:        os.Getenv("LEDGER_SERVICE_TOKEN"),
+		VaultMount:                envOrDefault("VAULT_MOUNT", "zoikonex"),
+		SubscriberHashKey:         os.Getenv("SUBSCRIBER_HASH_KEY"),
+		PublicCallbackBaseURL:     os.Getenv("PUBLIC_CALLBACK_BASE_URL"),
+		CallbackTrustedProxyCIDRs: splitNonEmpty(os.Getenv("CALLBACK_TRUSTED_PROXY_CIDRS")),
+		VaultToken:                os.Getenv("VAULT_TOKEN"),
+		AllowDevCredentials:       os.Getenv("ALLOW_DEV_CREDENTIALS") == "true",
 		// Opt-out rather than opt-in: forgetting to set a variable must not quietly
 		// disable the production certification gate.
 		RequireConnectorCertification: os.Getenv("REQUIRE_CONNECTOR_CERTIFICATION") != "false",
@@ -187,6 +197,20 @@ func (c Config) Validate() error {
 	// Misconfiguration, as opposed to absent configuration, is still fatal:
 	if c.VaultAddr != "" && c.VaultToken == "" {
 		return errors.New("VAULT_TOKEN is required when VAULT_ADDR is set")
+	}
+	for _, cidr := range c.CallbackTrustedProxyCIDRs {
+		p, err := netip.ParsePrefix(strings.TrimSpace(cidr))
+		if err != nil {
+			return fmt.Errorf("CALLBACK_TRUSTED_PROXY_CIDRS: %q is not a CIDR", cidr)
+		}
+		if p.Bits() == 0 {
+			// Trusting every address as a proxy lets any caller choose the
+			// source the callback allowlist checks.
+			return fmt.Errorf("CALLBACK_TRUSTED_PROXY_CIDRS: %q trusts every address", cidr)
+		}
+	}
+	if c.PublicCallbackBaseURL != "" && !strings.HasPrefix(c.PublicCallbackBaseURL, "https://") {
+		return errors.New("PUBLIC_CALLBACK_BASE_URL must be https")
 	}
 	if c.SubscriberHashKey != "" && len(c.SubscriberHashKey) < 32 {
 		return errors.New("SUBSCRIBER_HASH_KEY must be at least 32 bytes")

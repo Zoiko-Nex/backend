@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.10.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.11.1` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -361,8 +361,25 @@ settles:
   (`" batchId"`, `"requestType": " BatchCompleteNotification"`); the parser trims
   both.
 
-⛔ **Not yet built:** the receiver itself. Until it is, the existing gateway
-refuses Nexus callbacks (it accepts signed webhooks only).
+✅ **Built (0.11.0, migration 000025).** `POST /v1/callbacks/nexus/{endpoint_id}/{token}`:
+per-connector endpoint (one connector per parent brand, DEC-004, so the
+endpoint establishes the tenant), URL secret stored as a hash, source allowlist
+as data, redeliveries recognised by body digest (always, for a notification
+answering our request; within the endpoint's window otherwise), stored before
+acknowledgement, the `partner-transaction-id` completes the invocation that
+sent it — a hold awaiting resolution is non-final, and a notification that
+beats its invocation is applied when the invocation is written — and every
+notification published as `integration.nexus.<type>.received.v1`. Only an
+allowlist of each type's fields is stored or published (0.11.1). Tenant
+resolution by transaction id or MSISDN is therefore not needed for routing;
+it remains available for consumers.
+
+⛔ **Still open:** MVNOC's source IPs (until supplied the allowlist is empty and
+every callback is refused); whether MVNOC can send an auth header instead of a
+URL secret; whether and how MVNOC retries a callback we answer non-200; the
+`status` value for a port-out answer other than `7A`; the timezone of batch
+`completionDateTime`; and a port-out validator in customer-account, without
+which every port-out validation is answered `6H` and no customer can port out.
 
 - **If yes:** an inbound endpoint is registered and tenant resolution goes through
   the routing-key resolver. INT-TEN-003 then requires a *trusted routing
@@ -592,10 +609,20 @@ and is the largest single unblock available.
 **New, from the answers:**
 13. MVNOC's callback source IPs, for the allowlist. ⛔ *(ask MVNOC)*
 14. Whether MVNOC can send an auth header on callbacks. ⛔ *(ask MVNOC)*
-15. Nexus callback receiver and port-out validation (customer-account). ⛔
+15. ✅ Nexus callback receiver (0.11.0). ⛔ Port-out validator in customer-account — product decision: ZoikoNex holds no port-out account number/PIN today.
 16. ✅ Enforce the §9 limits and the §15 UAT guard (0.10.0). Register Zoiko's UAT SIMs and apply the rate-policy file per connector. ◐ (data)
 17. ✅ Record and enforce T-Mobile reseller approval for sub-brands (0.10.0). Record each approval as it is granted. ◐ (data)
 18. Confirm the `partnerTransactionId` pattern and length on the first live call (§6). ⚠
+19. MVNOC's callback redelivery behaviour (retry on non-200? how often, for how
+    long, ordering) — sets the default `redelivery_window_seconds` (900 s until
+    answered). ⛔ *(ask MVNOC)*
+20. Whether a port held with `status: ResolutionRequired` (incl. the `1x`/`6x`
+    delay reasons) is later completed under the **same**
+    `partner-transaction-id`, and whether delays carry that status. The receiver
+    assumes yes: a hold is a non-final refusal the next notification replaces.
+    ⛔ *(ask MVNOC)*
+21. The `status` value expected in a port-out validation answer for codes other
+    than `7A` (`FAILURE` is sent until confirmed). ⛔ *(ask MVNOC)*
 
 **Blocking (internal):**
 10. ✅ Result-code taxonomy → registry (§8). Nexus's own codes beyond 100/105
@@ -640,5 +667,7 @@ not in code — and every UAT call recorded as such.
 | 0.6.0 | 2026-09-01 | Mapping registry implemented (migration 000020): versioned MappingDefinitions with entries, second-identity registration, bidirectional uniqueness, deactivation rather than deletion. Closes the code half of G4; what remains there is data — the plan codes themselves. |
 | 0.7.0 | 2026-09-01 | Reconciliation engine implemented (migration 000021): two legs, coverage recorded so a partial comparison cannot be reported as a match, exceptions with materiality and aging. G6 moves to partial. Readiness stops asserting credential state and reads it instead, after the rotation made the hardcoded claim wrong. |
 | 0.8.0 | 2026-09-01 | Third reconciliation leg: finance-fabric-ledger exposes a windowed read and integration-ecosystem consumes it over HTTP. Per-pairing join keys, since the three legs share none. G6's remaining blocker becomes deployment configuration rather than missing code. |
+| 0.11.0 | 2026-10-21 | Phase 3 (migration 000025): Nexus callback receiver for all 13 notification types; per-connector endpoints with URL secret and source allowlist; callbacks complete their invocations; port-out validation answered synchronously and never approved without a validator. |
+| 0.11.1 | 2026-10-21 | Phase 3 review: callback secret redacted from logs; a callback arriving before its invocation is applied when the invocation is written (or on redelivery); a port held for resolution is non-final and replaced by the next notification, a late one recorded `SUPERSEDED`; redelivery is "forever" only for notifications answering our requests and windowed (per endpoint) otherwise; every port-out validation recorded, and an approval that cannot be recorded not given; stored and evented payloads are a per-type allowlist (no SMS text, no port-out account details); explicit rotation; baseline columns and `ON DELETE RESTRICT`. Open items 19–21. |
 | 0.10.0 | 2026-10-21 | Phase 2 (migration 000024): UAT on production confined to registered test subscribers and flagged on the ledger; MVNOC's rate limits enforced as data across replicas; sub-brand carrier authorizations recorded and enforced; a SANDBOX activation opens UAT instead of going live; approvals made independent and final; qualification needs evidence and a recorder other than the maker; one open activation request per environment. |
 | 0.9.0 | 2026-10-21 | MVNOC's written answers, GENS table and async spec v1.6 folded in (§3, §5–§9, §13, §15, Appendix A). Result codes become data: per-connector registry (migration 000023) and reference file. The live gateway interprets Nexus answers instead of recording every 2xx as success, logs in for `JWT_PASSWORD_GRANT` (it could not before), and stamps a fresh `partnerTransactionId` per request. Credential submission stores the login it was given (it dropped it). Doubled batch path confirmed. |

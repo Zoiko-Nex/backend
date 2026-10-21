@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,6 +32,7 @@ import (
 	ledgerrepo "zoikonex/integration-ecosystem/internal/repository/ledger"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	"zoikonex/integration-ecosystem/internal/repository/secretseal"
+	callbackUC "zoikonex/integration-ecosystem/internal/usecase/callback"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
@@ -184,6 +187,18 @@ func main() {
 	// is data, imported per connector, not compiled in.
 	resultCodeRepo := pgstore.NewResultCodeRepository(pool)
 
+	// Provider callbacks (ZN-INT-IDD-001 §7). Port-out validation needs a
+	// validator from the domain that holds customer accounts; until one exists
+	// every validation is answered with the endpoint's fallback code (never 7A)
+	// and logged as an error.
+	callbackUsecase := callbackUC.New(pgstore.NewCallbackRepository(pool), resultCodeRepo, nexusadapter.CallbackParser{},
+		nil, outboxRepo, txManager, logger)
+
+	var trustedProxies []netip.Prefix
+	for _, cidr := range cfg.CallbackTrustedProxyCIDRs {
+		trustedProxies = append(trustedProxies, netip.MustParsePrefix(strings.TrimSpace(cidr)))
+	}
+
 	// Pre-dispatch guardrails (ZN-INT-IDD-001 §3, §9, §15): UAT confinement,
 	// provider rate limits and sub-brand authorizations, all held as data.
 	guardrails := pgstore.NewGuardrailRepository(pool)
@@ -216,6 +231,8 @@ func main() {
 				},
 				Tokens:     nexusadapter.GatewayTokens{Provider: nexusTokens},
 				VaultMount: cfg.VaultMount,
+				// A fast provider can call back before the ledger row exists.
+				Completions: callbackUsecase,
 				Guardrails: &invocationUC.Guardrails{
 					TestSubscribers:     guardrails.TestSubscribers(),
 					RatePolicies:        guardrails.RatePolicies(),
@@ -367,6 +384,8 @@ func main() {
 		resultcodeUC.NewUsecase(resultCodeRepo, outboxRepo, txManager),
 		guardrailUC.NewUsecase(guardrails.TestSubscribers(), guardrails.RatePolicies(),
 			guardrails.BrandAuthorizations(), subscriberHasher, outboxRepo, txManager),
+		callbackUsecase,
+		httpDelivery.CallbackConfig{PublicBaseURL: cfg.PublicCallbackBaseURL, TrustedProxies: trustedProxies},
 	)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

@@ -23,6 +23,10 @@ type Result struct {
 	// Nexus, "100" with status INPROGRESS. A success code that is still pending
 	// has not taken effect, and billing must not act on it.
 	Pending bool
+	// AwaitingResolution is the provider saying the request is held, not
+	// finished — for Nexus, status "ResolutionRequired" on a port. The refusal
+	// it carries is not final: the same request can still complete.
+	AwaitingResolution bool
 }
 
 // Lookup finds the registry rows for a code. Returning an error makes the

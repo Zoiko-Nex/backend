@@ -16,6 +16,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/repository/egress"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	"zoikonex/integration-ecosystem/internal/scheduler"
+	callbackUC "zoikonex/integration-ecosystem/internal/usecase/callback"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 	connectorUC "zoikonex/integration-ecosystem/internal/usecase/connector"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
@@ -87,6 +88,9 @@ type HTTPHandler struct {
 	// guardrails manages UAT test subscribers, rate policies and brand
 	// authorizations. Nil answers 503 on those routes.
 	guardrails *guardrailUC.Usecase
+	// callbacks receives provider notifications and manages their endpoints.
+	callbacks      *callbackUC.Usecase
+	callbackConfig CallbackConfig
 }
 
 func NewHTTPHandler(
@@ -111,6 +115,8 @@ func NewHTTPHandler(
 	docProposalUsecase docproposalUC.Usecase,
 	resultCodes resultCodeService,
 	guardrails *guardrailUC.Usecase,
+	callbacks *callbackUC.Usecase,
+	callbackConfig CallbackConfig,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:            logger,
@@ -135,6 +141,8 @@ func NewHTTPHandler(
 		docProposalUsecase:    docProposalUsecase,
 		resultCodes:           resultCodes,
 		guardrails:            guardrails,
+		callbacks:             callbacks,
+		callbackConfig:        callbackConfig,
 	}
 }
 

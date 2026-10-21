@@ -47,6 +47,8 @@ starting point — never commit real values from `.env`.
 | `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow self-minted/self-trusted JWTs when `IDENTITY_JWKS_URL` is empty. Fails closed otherwise (auth-bypass guard) — local dev only. |
 | `KAFKA_BROKERS` | No | `""` | Comma-separated Kafka broker list for the transactional outbox relay (P1-10). Empty disables publish + the optional Kafka health check. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No | `""` | OTLP HTTP trace exporter endpoint. Empty = traces print to stdout. |
+| `PUBLIC_CALLBACK_BASE_URL` | For provider callbacks | `""` | Externally reachable https base (e.g. `https://api.zoikonex.com`) used to compose the callback URL handed to the provider. Empty: only the path is returned. |
+| `CALLBACK_TRUSTED_PROXY_CIDRS` | Behind a load balancer | `""` | Our own proxies. `X-Forwarded-For` (every line of it) is honoured only from these; otherwise the TCP peer is the source checked against an endpoint's allowlist. A catch-all range (`0.0.0.0/0`, `::/0`) is refused at startup. |
 | `SUBSCRIBER_HASH_KEY` | For UAT / per-subscriber limits | `""` | ≥ 32-byte secret keying the HMAC under which MSISDN/ICCID are stored for test subscribers and per-subscriber rate limits. Unset: those checks refuse calls rather than pass them. Shorter than 32 bytes: fatal at boot. Rotating it invalidates registered test subscribers and in-flight rate buckets. |
 
 ---
@@ -696,6 +698,83 @@ refused.
 | `403` | `BRAND_NOT_AUTHORIZED` | Sub-brand without a recorded carrier authorization |
 | `429` | `RATE_LIMITED` | A rate policy refused; `Retry-After` says when the bucket has room |
 | `503` | `MISCONFIGURED` | A guardrail cannot run (e.g. `SUBSCRIBER_HASH_KEY` unset); the call is refused, never let through unchecked |
+
+### Provider callbacks — ZN-INT-IDD-001 §7, Appendix A
+
+MVNOC Nexus pushes notifications (activation, port-in / update / change-MSISDN,
+auto-renewal, usage threshold, port-out validation and deactivation, device swap,
+roaming, SMS reply, batch completion). Nexus signs nothing and sends no auth
+header, so each connector gets its own endpoint whose URL embeds a secret, plus
+a source-address allowlist.
+
+| Method & Path | Scope | Body | Success |
+|---|---|---|---|
+| `POST /v1/connectors/{id}/callback-endpoints` | `integration:connector:activate` | `{allowed_source_cidrs?:[…], enforce_source_allowlist?: true, port_out_unavailable_code?: "6H", redelivery_window_seconds?: 900, rotate?: false}` | `201 {endpoint, url_path, url?}` — **the URL contains the secret and is shown only now** · `409 CALLBACK_ENDPOINT_EXISTS` when one is active and `rotate` is not `true` |
+| `GET /v1/connectors/{id}/callback-endpoints` | tenant | — | `200` endpoint (no secret) · `404` none |
+| `PUT /v1/connectors/{id}/callback-endpoints/{endpoint_id}` | `integration:connector:activate` | any of the create fields but `rotate` | `200` |
+| `GET /v1/connectors/{id}/callbacks` | tenant | `?limit` | `200 {callbacks[{callback_id, request_type, provider_transaction_id, batch_id, result_code, result_class, outcome, outcome_final, matched_invocation_id, status, answered_code, received_at, delivery_count}]}` |
+| `POST /v1/callbacks/nexus/{endpoint_id}/{token}` | **public** (URL secret + allowlist) | the provider's notification | `200` the reply Nexus expects · `401` token · `403` source · `404` endpoint (also a malformed id) |
+
+Endpoint settings:
+
+- **A field left out keeps its value** (on create: the safe default — allowlist
+  enforced and empty, fallback `6H`, window 900 s). An explicit empty
+  `allowed_source_cidrs` list means "accept from nowhere".
+- **Rotation is explicit.** `rotate: true` retires the active URL and issues a
+  new one, keeping every setting the body does not change. Without it, a create
+  while an endpoint is active is a `409`, so a retried request cannot kill the
+  URL MVNOC holds.
+- `port_out_unavailable_code` must be a port-out response code the provider
+  lists and can never be `7A` in any spelling (`422 VALIDATION_FAILED`; the
+  database refuses it too).
+- `redelivery_window_seconds` (1 – 604800): see redeliveries below.
+
+Receiving:
+
+- With `enforce_source_allowlist` on and no addresses, **every callback is
+  refused** — the safe state until MVNOC supplies the addresses it sends from.
+- **The URL secret is never logged.** This service logs callback paths as
+  `/v1/callbacks/nexus/{endpoint_id}/***`. Load balancer, ingress and WAF access
+  logs in front of it **must redact the same segment** — a logged URL is a
+  usable one.
+- Notifications are stored **before** they are acknowledged; a storage failure
+  answers `500` so the provider's redelivery is the retry.
+- **Redeliveries** are recognised by a digest of the body and counted on the
+  original (`delivery_count`), acknowledged, not re-published. A notification
+  that answers one of our requests (`partner-transaction-id` or `batchId`) is
+  the same notification whenever it repeats. One that does not (device swap,
+  SMS reply, roaming…) can legitimately repeat byte for byte, so it is a
+  redelivery only within the endpoint's `redelivery_window_seconds`; after
+  that it is stored and published as a new event. Events carry
+  `payload_digest` so consumers can de-duplicate too.
+- A notification carrying `partner-transaction-id` **completes the invocation**
+  that sent it: `completed_outcome` / `completed_result_code` /
+  `completion_final` on the ledger row. Success and a refusal are final; a
+  port **held for resolution** (`status: ResolutionRequired`, e.g. `GENS-0047`
+  `1B-WORK_LOAD` or `8A-…`) is recorded as a non-final refusal, and the
+  notification that follows for the same request replaces it. A notification
+  arriving after the final word is stored as `SUPERSEDED` and changes nothing.
+- A notification that arrives **before** the invocation it answers has been
+  written is stored `UNMATCHED`; writing the invocation applies it (published
+  as `integration.provider_callback.matched.v1`). If that fails, the provider's
+  redelivery applies it.
+- Each notification is published as `integration.nexus.<type>.received.v1`
+  (e.g. `integration.nexus.activate_subscriber.received.v1`); unknown types as
+  `integration.nexus.unknown_notification.received.v1` and logged.
+- **What is stored and published is an allowlist per notification type** — the
+  fields Appendix A shows, nothing else. Never kept: port-out account number,
+  password, name and address; the text of an SMS reply (its SHA-256 and length
+  instead). Fields not on the list are dropped and only their paths are kept
+  (`_omitted`, storage only), so a new MVNOC field is visible without its value
+  being stored. Of an unknown type only the routing fields are kept. MSISDN and
+  ICCID are stored and published (RESTRICTED).
+- **Port-out validation is answered synchronously and never approved blindly.**
+  Only a port-out validator (owned by customer-account) can answer `7A`; with no
+  validator, a validator error, or an unlisted answer, the reply is the
+  endpoint's `port_out_unavailable_code`. Every validation is stored and
+  published, including a carrier asking again; an approval that cannot be
+  recorded is not given (the fallback is answered instead). The account
+  password is passed to the validator and never stored, logged or evented.
 
 ### Connector lifecycle — §11
 
