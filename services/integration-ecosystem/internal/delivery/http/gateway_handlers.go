@@ -215,6 +215,28 @@ func (h *HTTPHandler) InvokeConnector(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	out := invocationBody(result)
+
+	// A provider error is reported with its own status so the caller can react,
+	// but as a 502 at our boundary: the call reached us fine, the upstream failed.
+	statusCode := invokeStatusCode(result)
+	if statusCode >= 300 {
+		// §9: every non-2xx carries the error envelope. The invocation fields stay
+		// alongside it, because they are what an operator acts on.
+		out["code"] = result.Outcome
+		out["message"] = invokeMessage(result)
+		out["details"] = map[string]any{}
+		out["correlation_id"] = GetCorrelationID(r.Context())
+		out["retryable"] = result.Retryable
+	}
+	respond(w, statusCode, out)
+}
+
+// invocationBody is what a caller is told about an invocation that reached the
+// ledger, whether it ended in a 2xx or not: the success path and every error
+// path that has a ledger row share it, so an operator always gets the
+// invocation id and outcome to act on.
+func invocationBody(result *invocationUC.Result) map[string]any {
 	// The provider's body is returned verbatim when it is JSON, so a caller is not
 	// forced to double-decode a string. Non-JSON is passed through as a string.
 	out := map[string]any{
@@ -254,19 +276,10 @@ func (h *HTTPHandler) InvokeConnector(w http.ResponseWriter, r *http.Request) {
 		out["response_headers"] = result.Headers
 	}
 
-	// A provider error is reported with its own status so the caller can react,
-	// but as a 502 at our boundary: the call reached us fine, the upstream failed.
-	statusCode := invokeStatusCode(result)
-	if statusCode >= 300 {
-		// §9: every non-2xx carries the error envelope. The invocation fields stay
-		// alongside it, because they are what an operator acts on.
-		out["code"] = result.Outcome
-		out["message"] = invokeMessage(result)
-		out["details"] = map[string]any{}
-		out["correlation_id"] = GetCorrelationID(r.Context())
-		out["retryable"] = result.Retryable
+	if result.UAT {
+		out["uat"] = true
 	}
-	respond(w, statusCode, out)
+	return out
 }
 
 // invokeMessage is the envelope message for a failed invocation.
@@ -339,7 +352,7 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 			retryAfter = int(math.Ceil(refusal.RetryAfter.Seconds()))
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		respondHTTPError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", err.Error())
+		respondInvokeError(w, r, result, http.StatusTooManyRequests, "RATE_LIMITED", err.Error())
 	case errors.Is(err, guardrail.ErrNotATestSubscriber), errors.Is(err, guardrail.ErrNoSubscriberInCall):
 		// UAT on production: the call would have touched a real subscriber.
 		respondHTTPError(w, r, http.StatusForbidden, "UAT_SUBSCRIBER_NOT_ALLOWED", err.Error())
@@ -355,8 +368,27 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 		respondHTTPError(w, r, http.StatusNotImplemented, "UNSUPPORTED_AUTH", err.Error())
 	default:
 		h.logger.ErrorContext(r.Context(), "InvokeConnector failed", logArgs...)
-		respondHTTPError(w, r, http.StatusBadGateway, "PROVIDER_UNREACHABLE", err.Error())
+		respondInvokeError(w, r, result, http.StatusBadGateway, "PROVIDER_UNREACHABLE", err.Error())
 	}
+}
+
+// respondInvokeError writes the error envelope, plus the invocation itself
+// when the call reached the ledger. A write that timed out or lost its answer
+// may already have been applied by the provider: without the invocation id and
+// its OUTCOME_UNKNOWN the console cannot tell the operator to query the
+// subscriber before retrying, and a retry risks a second activation.
+func respondInvokeError(w http.ResponseWriter, r *http.Request, result *invocationUC.Result, status int, code, msg string) {
+	if result == nil || result.InvocationID == "" {
+		respondHTTPError(w, r, status, code, msg)
+		return
+	}
+	out := invocationBody(result)
+	out["code"] = code
+	out["message"] = msg
+	out["details"] = map[string]any{}
+	out["correlation_id"] = GetCorrelationID(r.Context())
+	out["retryable"] = result.Retryable
+	respond(w, status, out)
 }
 
 // ListInvocations godoc
