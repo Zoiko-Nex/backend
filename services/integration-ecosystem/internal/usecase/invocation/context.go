@@ -25,3 +25,18 @@ func isUAT(ctx context.Context) bool {
 	v, _ := ctx.Value(uatKey{}).(bool)
 	return v
 }
+
+type dispatchKey struct{}
+
+// withDispatchFlag lets Invoke learn whether the call reached the provider:
+// only a call that may have been delivered must be replayed rather than re-run.
+func withDispatchFlag(ctx context.Context, sent *bool) context.Context {
+	return context.WithValue(ctx, dispatchKey{}, sent)
+}
+
+// markDispatched records that a request is about to leave for the provider.
+func markDispatched(ctx context.Context) {
+	if sent, ok := ctx.Value(dispatchKey{}).(*bool); ok {
+		*sent = true
+	}
+}

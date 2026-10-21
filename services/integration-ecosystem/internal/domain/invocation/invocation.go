@@ -108,3 +108,30 @@ type Repository interface {
 	Create(ctx context.Context, r *Record) error
 	List(ctx context.Context, connectorID string, limit int) ([]Record, error)
 }
+
+// Idempotency-key claim states.
+const (
+	KeyInFlight  = "IN_FLIGHT"
+	KeyCompleted = "COMPLETED"
+)
+
+// KeyClaim is the record of the first request made with an Idempotency-Key.
+type KeyClaim struct {
+	Fingerprint  string
+	State        string
+	InvocationID string
+	ResultJSON   []byte
+	ErrorMessage string
+}
+
+// KeyStore makes one provider call per Idempotency-Key, across replicas.
+// Tenant comes from context.
+type KeyStore interface {
+	// Claim takes the key for this request. It returns nil when the caller now
+	// holds the key, or the existing claim when another request made first.
+	Claim(ctx context.Context, connectorID, key, fingerprint string) (*KeyClaim, error)
+	// Complete records the result the claimant's caller was given.
+	Complete(ctx context.Context, connectorID, key, invocationID string, resultJSON []byte, errorMessage string) error
+	// Release gives up a claim whose request never reached the provider.
+	Release(ctx context.Context, connectorID, key string) error
+}

@@ -26,6 +26,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,10 @@ var (
 	ErrNoBaseURL         = errors.New("connector has no base_url configured, so it cannot be invoked")
 	ErrRateLimited       = errors.New("connector rate limit exceeded")
 	ErrUnsupportedAuth   = errors.New("connector auth_type is not supported by the outbound gateway")
+	// ErrIdempotencyKeyReused: the key was first used for a different request.
+	ErrIdempotencyKeyReused = errors.New("this Idempotency-Key was already used for a different request")
+	// ErrIdempotencyInProgress: the first request with the key has not finished.
+	ErrIdempotencyInProgress = errors.New("a request with this Idempotency-Key is still in progress; query its outcome before retrying")
 )
 
 // maxResponseBytes caps what we read from a provider. Without it a
@@ -106,6 +111,9 @@ type Result struct {
 	Retryable bool `json:"retryable"`
 	// UAT marks a call made in UAT on production.
 	UAT bool `json:"uat,omitempty"`
+	// Replayed marks the recorded result of an earlier request with the same
+	// Idempotency-Key: nothing was sent to the provider this time.
+	Replayed bool `json:"-"`
 }
 
 // Usecase is the outbound gateway port.
@@ -142,6 +150,10 @@ type Options struct {
 	// ledger row of the call they answer. Nil leaves such a notification
 	// waiting for the provider to redeliver it.
 	Completions CompletionMatcher
+	// Keys makes one provider call per Idempotency-Key, whatever the call's
+	// outcome. Nil leaves a retried key to the HTTP idempotency layer, which
+	// replays only 2xx answers.
+	Keys invocation.KeyStore
 }
 
 // CompletionMatcher applies stored provider notifications to an invocation
@@ -195,7 +207,99 @@ func (u *usecase) ListInvocations(ctx context.Context, connectorID string, limit
 	return u.ledger.List(ctx, connectorID, limit)
 }
 
+// Invoke makes the call — once per Idempotency-Key. The HTTP idempotency layer
+// replays only 2xx answers, so on its own a retry after OUTCOME_UNKNOWN, PENDING,
+// a provider refusal or a provider 429 would be sent again: for a provider that
+// does not deduplicate, a second write. The key is therefore claimed here,
+// before anything is sent.
 func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
+	if u.opts.Keys == nil || req.IdempotencyKey == "" {
+		return u.invoke(ctx, req)
+	}
+	// Claims refer to the connector, so an unknown one is refused before the claim.
+	conn, err := u.connectors.GetByID(ctx, req.ConnectorID)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, ErrConnectorNotFound
+	}
+	fingerprint := requestFingerprint(req)
+	existing, err := u.opts.Keys.Claim(ctx, conn.ConnectorID, req.IdempotencyKey, fingerprint)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return replayClaim(existing, fingerprint)
+	}
+
+	sent := false
+	res, callErr := u.invoke(withDispatchFlag(ctx, &sent), req)
+
+	// Settle the claim even if the caller has gone away: an unsettled claim
+	// answers every retry with "in progress".
+	settle := context.WithoutCancel(ctx)
+	if !sent || res == nil || res.InvocationID == "" {
+		// Nothing reached the provider, so a retry may run afresh — after the
+		// operator has, say, registered the missing test SIM.
+		if rerr := u.opts.Keys.Release(settle, conn.ConnectorID, req.IdempotencyKey); rerr != nil {
+			u.logger.ErrorContext(ctx, "release idempotency claim", slog.String("connector_id", conn.ConnectorID), slog.String("error", rerr.Error()))
+		}
+		return res, callErr
+	}
+	recorded := *res
+	// Provider headers are not kept, like provider bodies. Result is plain data,
+	// so marshalling cannot fail.
+	recorded.Headers = nil
+	resultJSON, _ := json.Marshal(recorded)
+	errMsg := ""
+	if callErr != nil {
+		errMsg = callErr.Error()
+	}
+	if cerr := u.opts.Keys.Complete(settle, conn.ConnectorID, req.IdempotencyKey, res.InvocationID, resultJSON, errMsg); cerr != nil {
+		// The claim stays in flight: retries are told to query the outcome,
+		// which is the safe answer for a call that did reach the provider.
+		u.logger.ErrorContext(ctx, "complete idempotency claim", slog.String("connector_id", conn.ConnectorID),
+			slog.String("invocation_id", res.InvocationID), slog.String("error", cerr.Error()))
+	}
+	return res, callErr
+}
+
+// replayClaim answers a request whose key another request already used.
+func replayClaim(c *invocation.KeyClaim, fingerprint string) (*Result, error) {
+	if c.Fingerprint != fingerprint {
+		return nil, ErrIdempotencyKeyReused
+	}
+	if c.State != invocation.KeyCompleted {
+		return nil, ErrIdempotencyInProgress
+	}
+	var res Result
+	if err := json.Unmarshal(c.ResultJSON, &res); err != nil {
+		return nil, fmt.Errorf("read recorded result: %w", err)
+	}
+	res.Replayed = true
+	if c.ErrorMessage != "" {
+		return &res, errors.New(c.ErrorMessage)
+	}
+	return &res, nil
+}
+
+// requestFingerprint identifies what was asked, so a key reused for a different
+// request is refused rather than answered with another call's result.
+func requestFingerprint(req Request) string {
+	asked, _ := json.Marshal(struct {
+		Operation   string            `json:"operation"`
+		PathParams  map[string]string `json:"path_params"`
+		Query       map[string]string `json:"query"`
+		Headers     map[string]string `json:"headers"`
+		ContentType string            `json:"content_type"`
+		Body        []byte            `json:"body"`
+	}{req.Operation, req.PathParams, req.Query, req.Headers, req.ContentType, req.Body})
+	sum := sha256.Sum256(asked)
+	return hex.EncodeToString(sum[:])
+}
+
+func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 	started := time.Now()
 
 	// ── Resolve what we are allowed to call ──────────────────────────────────
@@ -358,6 +462,7 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 			break
 		}
 
+		markDispatched(ctx)
 		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
 
 		// A refused bearer token is renewed once. The provider rejected the call

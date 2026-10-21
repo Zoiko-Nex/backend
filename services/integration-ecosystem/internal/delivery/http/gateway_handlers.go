@@ -210,6 +210,10 @@ func (h *HTTPHandler) InvokeConnector(w http.ResponseWriter, r *http.Request) {
 		Body:           req.Payload,
 		IdempotencyKey: r.Header.Get("Idempotency-Key"),
 	})
+	if result != nil && result.Replayed {
+		// The recorded answer to an earlier request with this key; nothing was sent.
+		w.Header().Set("Idempotent-Replay", "true")
+	}
 	if err != nil {
 		h.writeInvokeError(w, r, result, err)
 		return
@@ -336,6 +340,10 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 	switch {
 	case errors.Is(err, invocationUC.ErrConnectorNotFound):
 		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+	case errors.Is(err, invocationUC.ErrIdempotencyKeyReused):
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED", err.Error())
+	case errors.Is(err, invocationUC.ErrIdempotencyInProgress):
+		respondHTTPError(w, r, http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS", err.Error())
 	case errors.Is(err, invocationUC.ErrOperationNotFound):
 		respondHTTPError(w, r, http.StatusNotFound, "OPERATION_NOT_REGISTERED", err.Error())
 	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL):

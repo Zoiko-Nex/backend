@@ -224,7 +224,7 @@ operation yet — prefer the canonical routes above where one exists.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|
-| `POST /v1/connectors/{id}/invoke` | `integration:connector:invoke` | `{operation, path_params?, query?, headers?, payload?}` | `200` · `502` on provider failure |
+| `POST /v1/connectors/{id}/invoke` | `integration:connector:invoke` | `{operation, path_params?, query?, headers?, payload?}`; `Idempotency-Key` required | `200` · `202` · `409` · `422` · `429` · `502` — see the outcome table; every one carries the invocation once it reached the ledger |
 | `GET /v1/invocations` | tenant | `?connector_id&limit` | `200 {invocations}` |
 
 ```bash
@@ -265,7 +265,29 @@ connector's result-code registry (below) and also carries:
 
 Every non-2xx response also carries the standard error envelope fields (`code`
 = the outcome, `message`, `details`, `correlation_id`, `retryable`). Identifiers
-the provider echoes into its message are masked in the ledger.
+the provider echoes into its message are masked in the ledger. A call that
+failed in transport (`code` `PROVIDER_UNREACHABLE`, `502`) or was throttled by a
+rate policy (`RATE_LIMITED`, `429`, with `Retry-After`) still carries
+`invocation_id`, `outcome` and the rest whenever a ledger row was written — an
+`OUTCOME_UNKNOWN` here is exactly the case to query before retrying. A UAT call
+carries `"uat": true`.
+
+**One provider call per `Idempotency-Key`, whatever the outcome.** The gateway
+claims the key (per tenant and connector) before anything is sent:
+
+| Retry with the same key | Answer |
+|---|---|
+| Same request, first one finished | The first call's recorded result, same status, header `Idempotent-Replay: true`. Nothing is sent and no rate budget is spent. The provider's raw `response` body is not replayed — like the ledger, the claim never stores it. |
+| Same request, first one still running | `409 IDEMPOTENCY_IN_PROGRESS` — query its outcome, do not resend. |
+| Different operation, parameters, headers or payload | `422 IDEMPOTENCY_KEY_REUSED` |
+| First one was refused before anything was sent (connector not invocable, uncertified, not a UAT test subscriber, rate-limited locally…) | Runs normally: the refusal freed the key, so a retry after fixing the cause is not stuck with the old answer. |
+
+This holds across replicas (the claim is a primary key in
+`integration.invocation_idempotency_keys`) and covers what the service-wide
+idempotency middleware does not: it replays only 2xx answers, so on its own a
+retried `OUTCOME_UNKNOWN`, `PENDING`, provider refusal or provider `429` would
+have been sent again. A console should keep one key per logical call and reuse
+it on retry.
 
 State-changing operations are never retried automatically: Nexus confirmed its
 transaction id is not deduplicated, so a repeat is a second write. Whether an

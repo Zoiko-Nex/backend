@@ -111,3 +111,20 @@ func TestInvokeBodyMarksUATCalls(t *testing.T) {
 		t.Error("uat present on a live call")
 	}
 }
+
+func TestInvokeKeyConflictsAreTheirOwnErrors(t *testing.T) {
+	h := &HTTPHandler{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for err, want := range map[error]struct {
+		status int
+		code   string
+	}{
+		invocationUC.ErrIdempotencyKeyReused:  {http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED"},
+		invocationUC.ErrIdempotencyInProgress: {http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS"},
+	} {
+		rec := httptest.NewRecorder()
+		h.writeInvokeError(rec, httptest.NewRequest(http.MethodPost, "/v1/connectors/c/invoke", nil), nil, err)
+		if body := decodeInvokeBody(t, rec); rec.Code != want.status || body["code"] != want.code {
+			t.Errorf("%v: %d %v", err, rec.Code, body)
+		}
+	}
+}

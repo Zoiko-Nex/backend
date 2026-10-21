@@ -237,6 +237,7 @@ func main() {
 				VaultMount: cfg.VaultMount,
 				// A fast provider can call back before the ledger row exists.
 				Completions: callbackUsecase,
+				Keys:        pgstore.NewInvocationKeyStore(pool),
 				Guardrails: &invocationUC.Guardrails{
 					TestSubscribers:     guardrails.TestSubscribers(),
 					RatePolicies:        guardrails.RatePolicies(),

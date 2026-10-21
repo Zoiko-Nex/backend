@@ -278,5 +278,8 @@ services:
     # 000025 adds provider callback endpoints, received provider notifications
     # and the invocation completion columns. The callback route and the
     # readiness report read them, so requires_schema moves too.
-    requires_schema: 25
-    ships_schema: 25
+    #
+    # 000026 adds invocation_idempotency_keys. The gateway claims the key there
+    # before every keyed invoke, so the code needs it.
+    requires_schema: 26
+    ships_schema: 26
