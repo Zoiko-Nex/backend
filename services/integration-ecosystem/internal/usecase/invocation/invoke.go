@@ -364,6 +364,11 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 	// ── Guardrails: UAT confinement and brand authorization ──────────────────
 	// The provider's rate budget is taken later, per attempt, immediately before
 	// each request leaves.
+	if uat {
+		if scope, ok := interpreter.(UATScope); ok && scope.UATUnverifiable(op) {
+			return u.reject(ctx, conn, req, op.HTTPMethod, started, ErrUATUnverifiableOperation)
+		}
+	}
 	var inspector RequestInspector
 	if ri, ok := interpreter.(RequestInspector); ok {
 		inspector = ri

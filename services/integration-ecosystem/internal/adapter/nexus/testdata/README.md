@@ -39,7 +39,7 @@ pretty-print, reorder or "tidy" it — the adapter reads what arrives.
 
 | File | How to obtain | Why it is first |
 |---|---|---|
-| `result_codes_all.json` | `GET /result_code/all_result_code_examples` | The provider's full taxonomy. This single response is what turns most of `resultcode.go`'s `UNMAPPED` paths into real classifications. Nothing else in this table is worth capturing before it. |
+| `result_codes_all.json` | `GET /result_code/all_result_code_examples` | The provider's full taxonomy. This single response is what turns most `UNMAPPED` answers into real classifications once its codes are added to `reference-data/nexus/result-codes.json`. Nothing else in this table is worth capturing before it. |
 
 ### Priority 2 — a success and a failure of the same read
 

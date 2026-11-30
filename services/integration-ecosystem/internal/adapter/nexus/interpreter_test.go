@@ -139,3 +139,26 @@ func TestInterpretUsesTheConnectorRegistry(t *testing.T) {
 		t.Fatalf("an unreadable 200 on a write must be OUTCOME_UNKNOWN, got %+v", got)
 	}
 }
+
+// Q7: which operations UAT refuses. Device lookups only — by catalogue name, by
+// path under any name, and behind a doubled path prefix. Subscriber reads and
+// other reads are not refused here; the allowlist confines them.
+func TestUATUnverifiableIsDeviceLookupsOnly(t *testing.T) {
+	i := NewInterpreter(nil, nil)
+	cases := []struct {
+		op   capability.Operation
+		want bool
+	}{
+		{capability.Operation{OperationName: "nexus_device_info"}, true},
+		{capability.Operation{OperationName: "custom", PathTemplate: "/device/device_info/"}, true},
+		{capability.Operation{OperationName: "custom", PathTemplate: "/nexus/v1/device/device_info"}, true},
+		{capability.Operation{OperationName: "nexus_subscriber_information", PathTemplate: "/subscriber/information"}, false},
+		{capability.Operation{OperationName: "nexus_device_sim", PathTemplate: "/device/sim"}, false},
+		{capability.Operation{OperationName: "custom", PathTemplate: ""}, false},
+	}
+	for _, tc := range cases {
+		if got := i.UATUnverifiable(&tc.op); got != tc.want {
+			t.Errorf("%s %q: got %v, want %v", tc.op.OperationName, tc.op.PathTemplate, got, tc.want)
+		}
+	}
+}

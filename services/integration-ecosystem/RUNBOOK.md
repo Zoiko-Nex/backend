@@ -21,7 +21,7 @@ only the new routes answer `503` with the missing variable named.
 | Subsystem | Enabled by | Routes affected while disabled |
 |---|---|---|
 | Outbound provider calls | `VAULT_ADDR` | `POST /v1/connectors/{id}/invoke`, `GET /v1/invocations` |
-| Canonical provider contract | `VAULT_ADDR` (rides on the above) | `POST /v1/providers/payments/authorize`, `POST /v1/providers/tax/calculate` |
+| Canonical provider contract | `VAULT_ADDR` (rides on the above) | `POST /v1/providers/payments/authorize`, `POST /v1/providers/tax/calculate`, `POST /v1/providers/provisioning/subscribers/lookup`, `POST /v1/providers/provisioning/devices/lookup` |
 | Credential submission + activation | `VAULT_ADDR` + `VAULT_TOKEN` | `/v1/connectors/{id}/credentials`, `/v1/activations/*` |
 | Outbound webhooks | `WEBHOOK_SECRET_ENC_KEY` | `/v1/hub*`, `/v1/webhooks/*`, `/v1/events/publish` |
 
@@ -517,7 +517,7 @@ a log line is not evidence a call worked.
 | `nexus: login rejected` (4xx) | wrong, expired or disabled credential | Not retryable. Check with MVNOC; do not retry — some providers lock an account |
 | `nexus: login endpoint unavailable` | provider-side or transport | Retryable. Check provider status before escalating |
 | `nexus: login response carried no recognisable token` | the login response shape changed, or was never what we assumed | Capture the body (redact the token) and pin the field — see `testdata/README.md` §3 |
-| `UNMAPPED_PROVIDER_ERROR` with a result code | the code is not in the verified table | Expected until the taxonomy is pulled. Add the code with its meaning; do not guess |
+| `UNMAPPED_PROVIDER_ERROR` with a result code | the code is not in the connector's result-code registry | Add it with its documented meaning via `POST /v1/connectors/{id}/result-codes/import`; do not guess |
 | `OUTCOME_UNKNOWN` on a write | the effect is genuinely unknown | **Do not retry.** See 8.3 |
 | Connection reset with no HTTP response | egress is not presenting as `136.114.16.250` | Check NAT/gateway; T-Mobile refuses at the network edge regardless of the token |
 | `AUTHENTICATION_FAILED` on a business call after working | token revoked before expiry | The provider invalidates the cache on 401 and re-logs in once. Repeated occurrences mean the account changed |
@@ -562,7 +562,7 @@ right one when a single provider endpoint is misbehaving.
 - **Do not certify an operation to make a call work.** Certification means a gate
   was exercised. `POST /v1/operations/{id}/certify` records a claim about
   evidence; using it to unblock a caller makes that claim false.
-- **Do not add a result code to the verified table by inference.** A guessed
+- **Do not add a result code to the result-code registry by inference.** A guessed
   classification turns a decline into a retry, and a retry into a duplicate
   activation. Capture the provider's own taxonomy.
 - **Do not edit a fixture to make a test pass.** If Nexus changed, bump
@@ -584,3 +584,60 @@ ZN-INT-IDD-001 §13. What should be alerted once numbers exist:
 | `UNMAPPED_PROVIDER_ERROR` count | Measures how much of the taxonomy is still missing |
 | Ports in flight beyond the agreed SLA | INT-TEL-006: a timeliness breach is an incident, not something to wait out |
 | Token refresh failures | Predicts a total outage 15 minutes ahead of it |
+
+### 8.7 Canonical provisioning reads
+
+`POST /v1/providers/provisioning/subscribers/lookup` (`provisioning.subscriber.get`)
+and `POST /v1/providers/provisioning/devices/lookup` (`provisioning.device.get`).
+Read-only. No provisioning write is routed through the canonical gateway.
+
+**Prerequisites per tenant connection** (all existing, governed APIs — no
+migration):
+
+1. Seed the catalogue: `POST /v1/connectors/{id}/operations/seed`. This registers
+   `nexus_subscriber_information` and `nexus_device_info` (UNCERTIFIED; UAT does not
+   require certification, production does).
+2. Import the result-code registry: `POST /v1/connectors/{id}/result-codes/import`
+   with `reference-data/nexus/result-codes.json`. Without it every answer is
+   `UNMAPPED_PROVIDER_ERROR` — the hard-coded Nexus table has been removed.
+3. Register STATUS mappings: create a mapping version with `STATUS` entries
+   (provider status → `ACTIVE`/`SUSPENDED`/`DEACTIVATED`/`PENDING`) and have a
+   **second identity** register it. Until then every subscriber `state` is
+   `UNKNOWN`. That is intended: the Nexus status vocabulary has not been captured,
+   and an unverified mapping to `ACTIVE` is the failure this prevents.
+4. UAT only: register the test SIMs with `POST /v1/connectors/{id}/test-subscribers`.
+
+**UAT behaviour.** A SANDBOX connector with `uat_mode=PRODUCTION_TEST_SUBSCRIBERS`
+serves subscriber lookups for registered test subscribers only; anything else is
+refused before dispatch (`400 INVALID_REQUEST`, ledger `REJECTED`). Device
+lookups are refused in UAT (`501`) because an IMEI/TAC cannot be checked against
+the allowlist. The same refusal applies on the raw passthrough
+(`POST /v1/connectors/{id}/invoke` → `403 UAT_OPERATION_NOT_ALLOWED`), matched by
+catalogue name and by the `/device/device_info` path under any operation name;
+nothing is sent and the ledger row is `REJECTED`.
+
+**Bare HTTP 4xx (e.g. 404 with no result code).** The provider contract does not
+say what this means — it may be a missing subscriber or a wrong `path_template`.
+The canonical read reports it as `502 UNMAPPED_PROVIDER_ERROR` (not retryable),
+never `DECLINED` or `RESOURCE_NOT_FOUND`. The ledger still records it as the
+shared interpreter classifies it (`PROVIDER_REJECTED` / `BUSINESS_REJECTION`).
+First check the operation's `path_template`; if it is right, raise with MVNOC.
+Open item in ZN-INT-IDD-001 §13. A tenant with both an ACTIVE and a UAT Nexus connector is refused
+as ambiguous.
+
+| Symptom | Cause | Action |
+|---|---|---|
+| Every `state` is `UNKNOWN` | No registered STATUS mapping for the status Nexus returns | Capture the status values, record the mapping, have a second identity register it |
+| `UNMAPPED_PROVIDER_ERROR` on every lookup | Result-code registry not imported for this connector | Step 2 above |
+| `501` "not registered in the capability matrix" | Catalogue not seeded | Step 1 above |
+| `501` "not invocable on this connection" | Production call to an UNCERTIFIED operation | Certify through the governed flow — not to unblock a caller (8.5) |
+| `400` "does not target a registered test subscriber" | UAT and the MSISDN/ICCID is not registered | Register the test SIM, or use one that is |
+| `422 DECLINED` with provider code 105 | Nexus: subscriber is not valid | Business answer, not a fault. Do not retry |
+
+**Rollback**, cheapest first — none needs a migration:
+
+1. **Data, no deploy:** revoke the two operations (`DELETE /v1/operations/{id}`) or
+   use the connection kill switch (8.4). Lookups then answer `501`.
+2. **One-line revert:** remove the `nexusadapter.NewRegistered(...)` registration in
+   `cmd/server/main.go`. The routes answer `501` ("no adapter implements").
+3. **Full revert** of the change. No schema to unwind.

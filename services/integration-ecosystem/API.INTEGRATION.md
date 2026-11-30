@@ -62,7 +62,7 @@ This service **verifies** RS256 JWTs issued by identity-tenancy against its JWKS
 |---|---|---|
 | `Authorization: Bearer <token>` | Every route except `/health`, `/swagger*` | JWT from identity-tenancy |
 | `X-Correlation-ID: <uuid>` | Optional | Echoed back; auto-generated if omitted |
-| `Idempotency-Key: <key>` | **Required** on `POST /v1/connectors`, `…/callback-endpoints`, `…/activation-requests`, `…/invoke`, `/v1/providers/*`, `/v1/events/publish`, `/v1/dlq/{id}/reprocess` (else `400 MISSING_IDEMPOTENCY_KEY`); ignored elsewhere | Scoped per tenant. A retry with the same key and request replays the recorded `2xx` with `Idempotent-Replay: true`; same key, different request → `422 IDEMPOTENCY_KEY_REUSED`; first request still running → `409 IDEMPOTENCY_IN_PROGRESS`. Invoke goes further — see Gateway. |
+| `Idempotency-Key: <key>` | **Required** on `POST /v1/connectors`, `…/callback-endpoints`, `…/activation-requests`, `…/invoke`, `/v1/providers/payments/*`, `/v1/providers/tax/*`, `/v1/events/publish`, `/v1/dlq/{id}/reprocess` (else `400 MISSING_IDEMPOTENCY_KEY`); ignored elsewhere | Scoped per tenant. A retry with the same key and request replays the recorded `2xx` with `Idempotent-Replay: true`; same key, different request → `422 IDEMPOTENCY_KEY_REUSED`; first request still running → `409 IDEMPOTENCY_IN_PROGRESS`. Invoke goes further — see Gateway. |
 | `X-Tenant-ID: <uuid>`, `X-Brand-ID: <uuid>` | Platform admins only (`role_platform_admin`) | Acts for that tenant/brand instead of the token's own. Ignored for anyone else. The super-admin console sends it on every call. |
 
 Missing/invalid token → `401`. Mint a dev/admin token:
@@ -181,6 +181,8 @@ change on your side.
 |---|---|---|---|
 | `POST /v1/providers/payments/authorize` | `integration:provider:invoke` | `{idempotency_key, amount{amount_minor_units,currency_code}, payment_method_token, capture, reference?, description?, customer_ref?, metadata?}` | `200 {status, provider_reference, amount, ...}` |
 | `POST /v1/providers/tax/calculate` | `integration:provider:invoke` | `{jurisdiction, transaction_type, line_items[{sku, amount}]}` | `200 {total_tax, line_items, rule_version}` |
+| `POST /v1/providers/provisioning/subscribers/lookup` | `integration:provider:invoke` | `{subscriber{msisdn?, iccid?}}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{subscriber{msisdn_last4, iccid_last4}, state, plan_reference?, features?, device?}, provider, contract_version, invocation_id, uat?}` |
+| `POST /v1/providers/provisioning/devices/lookup` | `integration:provider:invoke` | `{imei?, tac?}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{imei_last4, tac, manufacturer, model, network_compatible, volte_capable, wifi_calling_capable, esim_capable, five_g_capable}, ...}` |
 
 ```bash
 curl -X POST "$BASE/v1/providers/payments/authorize" \
@@ -216,6 +218,41 @@ you never branch on a provider's error string:
 
 `AUTHENTICATION_FAILED` is deliberately **not** `401`: your own auth was fine, so
 re-authenticating cannot help.
+
+#### Provisioning reads (MVNE — Nexus today)
+
+Read-only lookups against the tenant's `MVNE_PLATFORM` connection. No
+provisioning write (activation, suspension, restore) is exposed here.
+
+```bash
+curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"subscriber":{"msisdn":"12065550100"}}'
+```
+
+- **`state` is `UNKNOWN` unless the connection has a registered STATUS mapping**
+  for the status the provider returned. It is never `ACTIVE` by default. Expect
+  `UNKNOWN` everywhere until operators register (and a second identity attests)
+  the mappings — see RUNBOOK §8.7.
+- **Identifiers come back as last four digits** (`msisdn_last4`, `iccid_last4`,
+  `imei_last4`). You already hold the full values you asked about.
+- Body, not URL: subscriber identifiers never appear in a path or query string.
+- **UAT:** while the connection is in UAT on production, subscriber lookups work
+  only for registered test subscribers (others → `400 INVALID_REQUEST`, nothing
+  sent), and device lookups are refused (`501`).
+- The provider's answer is classified by the connection's result-code registry.
+  Status codes differ from payments where the meaning differs:
+
+| `code` | HTTP (provisioning) | Retryable | Meaning |
+|---|---|---|---|
+| `DECLINED` | `422` | no | The provider refused (e.g. Nexus 105 "subscriber is not valid"). |
+| `RESOURCE_NOT_FOUND` | `404` | no | The registry classified the answer as not found. |
+| `INVALID_REQUEST` | `400` | no | Malformed, or refused by the UAT test-subscriber guardrail. |
+| `RATE_LIMITED` | `429` | yes | Provider quota or the connection's rate policy. |
+| `UNSUPPORTED_OPERATION` | `501` | no | No/ambiguous connection, operation not seeded/certified, or device lookup in UAT. |
+| `PROVIDER_UNAVAILABLE` | `502` | yes | Provider fault or timeout. |
+| `UNMAPPED_PROVIDER_ERROR` | `502` | no | The registry does not classify the answer, a read answered "pending", or a bare HTTP 4xx arrived with no result code (meaning undefined by the provider contract). |
+| `AUTHENTICATION_FAILED` | `502` | no | Our credential for the provider was rejected. |
 
 Amounts are integer minor units in both directions (`4999` = 49.99 for a
 2-exponent currency; do not assume 2 — JPY is 0, KWD is 3). An adapter may change

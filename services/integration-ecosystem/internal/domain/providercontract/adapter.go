@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
 // Adapter is the ED-2026-08 §6 anti-corruption layer for one provider.
@@ -36,6 +38,30 @@ type Adapter interface {
 	// Parse translates a provider response back into the canonical response type
 	// for that operation, or a canonical *Error.
 	Parse(ctx context.Context, op Operation, status int, body []byte) (any, error)
+}
+
+// ConnectionBound is an adapter whose translation depends on per-connector data,
+// such as registered plan, feature and status mappings (INT-ARC-012).
+//
+// The registry holds one adapter per (capability, provider), but mappings belong
+// to one connector of one tenant. The gateway therefore binds the adapter to the
+// resolved connector for every call and never uses the registered instance
+// directly. ForConnector must return a fresh value: a bound adapter shared across
+// calls would let one tenant's mappings answer for another's.
+type ConnectionBound interface {
+	ForConnector(connectorID string) Adapter
+}
+
+// InterpretedParser is an adapter whose provider answers are classified by the
+// invocation gateway against the connector's result-code registry
+// (ZN-INT-IDD-001 §8).
+//
+// The gateway hands the adapter that classification instead of letting it
+// re-classify, so the ledger row and the canonical response can never disagree
+// about what the provider said. An adapter implementing this must not classify
+// result codes itself.
+type InterpretedParser interface {
+	ParseInterpreted(ctx context.Context, op Operation, interp resultcode.Interpretation, status int, body []byte) (any, error)
 }
 
 // ProviderCall is what an adapter produces: everything the gateway needs to make

@@ -448,6 +448,73 @@ func TestNexusSubBrandNeedsCarrierApproval(t *testing.T) {
 	}
 }
 
+// Q7 on the raw /invoke path: in UAT on production a device lookup is refused
+// before any credential, login or dispatch — under the catalogue name and under
+// an operator's own name for the same endpoint, and even when the body also
+// names a registered test SIM. Subscriber reads and non-UAT device lookups are
+// unchanged.
+func TestNexusUATRefusesDeviceLookupsBeforeDispatch(t *testing.T) {
+	h, _ := uatHarness(t, nil, nil)
+	ctx := context.Background()
+	register := func(name, path string) *capability.Operation {
+		op, err := h.s.capabilityUC.Register(ctx, capabilityUC.RegisterRequest{
+			ConnectorID: h.connectorID, OperationName: name,
+			HTTPMethod: "POST", PathTemplate: path, IsRetryable: true,
+		})
+		if err != nil {
+			t.Fatalf("register %s: %v", name, err)
+		}
+		return op
+	}
+	deviceOp := register("nexus_device_info", "/device/device_info")
+	register("ops_device_check", "/device/device_info")
+	register("nexus_subscriber_information", "/subscriber/information")
+	call := func(op, body string) error {
+		_, err := h.gateway.Invoke(ctx, invocationUC.Request{ConnectorID: h.connectorID, Operation: op, Body: []byte(body)})
+		return err
+	}
+
+	for _, tc := range []struct{ op, body string }{
+		{"nexus_device_info", `{"imei":"356938035643809"}`},
+		{"ops_device_check", `{"tac":"35693803"}`},
+		{"nexus_device_info", `{"imei":"356938035643809","msisdn":"2065550100"}`},
+	} {
+		if err := call(tc.op, tc.body); !errors.Is(err, invocationUC.ErrUATUnverifiableOperation) {
+			t.Fatalf("%s %s: UAT device lookup not refused: %v", tc.op, tc.body, err)
+		}
+	}
+	if h.nexus.logins != 0 {
+		t.Fatalf("a refused UAT device lookup reached Nexus (%d logins)", h.nexus.logins)
+	}
+
+	// A subscriber read of a registered test SIM still passes the guardrails and
+	// is dispatched (the fake answers 404; only the dispatch matters here).
+	if err := call("nexus_subscriber_information", `{"msisdn":"2065550100"}`); errors.Is(err, invocationUC.ErrUATUnverifiableOperation) ||
+		errors.Is(err, guardrail.ErrNotATestSubscriber) {
+		t.Fatalf("a UAT subscriber read of a test SIM was refused: %v", err)
+	}
+	if h.nexus.logins == 0 {
+		t.Fatal("the UAT subscriber read never reached Nexus")
+	}
+
+	// Outside UAT, device lookups behave as before.
+	for _, status := range []string{capability.CertSandboxPassed, capability.CertCertified} {
+		if _, err := h.s.capabilityUC.Certify(ctx, deviceOp.OperationID, status, approverID); err != nil {
+			t.Fatalf("certify %s: %v", status, err)
+		}
+	}
+	h.s.connectors.mu.Lock()
+	h.s.connectors.byID[h.connectorID].Status = domconn.StatusActive
+	h.s.connectors.mu.Unlock()
+	if err := call("nexus_device_info", `{"imei":"356938035643809"}`); errors.Is(err, invocationUC.ErrUATUnverifiableOperation) {
+		t.Fatalf("an ACTIVE connector's device lookup was refused as UAT: %v", err)
+	}
+	recs := h.s.invocations.records
+	if last := recs[len(recs)-1]; last.OperationName != "nexus_device_info" || last.Attempts == 0 || last.IsUAT {
+		t.Fatalf("the ACTIVE device lookup was not dispatched as a production call: %+v", last)
+	}
+}
+
 // A SANDBOX activation request opens UAT and must never put the connector into
 // live service. Before 2026-10-21 it certified and activated the connector
 // exactly like a production request.

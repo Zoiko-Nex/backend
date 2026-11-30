@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 )
 
@@ -84,6 +85,78 @@ func (h *HTTPHandler) CalculateTax(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result)
 }
 
+// GetProvisioningSubscriber godoc
+// POST /v1/providers/provisioning/subscribers/lookup
+//
+// Canonical subscriber lookup (provisioning.subscriber.get). Read-only: no
+// Idempotency-Key is required and nothing changes at the provider. POST rather
+// than GET so the MSISDN/ICCID travel in the body, never in a URL that access
+// logs and proxies record.
+func (h *HTTPHandler) GetProvisioningSubscriber(w http.ResponseWriter, r *http.Request) {
+	if !h.providerGatewayReady(w, r) {
+		return
+	}
+	var req pc.SubscriberGetRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxInvokeBody)).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	result, err := h.providerGateway.GetSubscriber(r.Context(), &req)
+	if err != nil {
+		h.writeCanonicalErrorWith(w, r, "GetProvisioningSubscriber", err, provisioningStatus)
+		return
+	}
+	out, ok := mapper.MapSubscriberLookup(result)
+	if !ok {
+		h.writeCanonicalErrorWith(w, r, "GetProvisioningSubscriber",
+			pc.NewError(pc.ErrCodeUnmapped, "the gateway returned no subscriber response", "", ""), provisioningStatus)
+		return
+	}
+	respond(w, http.StatusOK, out)
+}
+
+// GetProvisioningDevice godoc
+// POST /v1/providers/provisioning/devices/lookup
+//
+// Canonical device capability lookup (provisioning.device.get). Read-only.
+// Refused while the tenant's connection is in UAT on production: an IMEI or TAC
+// cannot be validated against the registered test-subscriber allowlist.
+func (h *HTTPHandler) GetProvisioningDevice(w http.ResponseWriter, r *http.Request) {
+	if !h.providerGatewayReady(w, r) {
+		return
+	}
+	var req pc.DeviceGetRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxInvokeBody)).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	result, err := h.providerGateway.GetDevice(r.Context(), &req)
+	if err != nil {
+		h.writeCanonicalErrorWith(w, r, "GetProvisioningDevice", err, provisioningStatus)
+		return
+	}
+	out, ok := mapper.MapDeviceLookup(result)
+	if !ok {
+		h.writeCanonicalErrorWith(w, r, "GetProvisioningDevice",
+			pc.NewError(pc.ErrCodeUnmapped, "the gateway returned no device response", "", ""), provisioningStatus)
+		return
+	}
+	respond(w, http.StatusOK, out)
+}
+
+// provisioningStatus overrides the payment-oriented defaults for provisioning
+// reads: a refusal is 422, not 402 (nothing is being paid for), and a resource
+// the provider does not hold is 404.
+func provisioningStatus(code pc.ErrorCode) (int, bool) {
+	switch code {
+	case pc.ErrCodeDeclined:
+		return http.StatusUnprocessableEntity, true
+	case pc.ErrCodeNotFound:
+		return http.StatusNotFound, true
+	}
+	return 0, false
+}
+
 // writeCanonicalError maps the canonical error taxonomy onto HTTP.
 //
 // The mapping that matters: a DECLINE is 200-level business information in some
@@ -91,6 +164,13 @@ func (h *HTTPHandler) CalculateTax(w http.ResponseWriter, r *http.Request) {
 // refused it, which is neither our fault nor a retryable condition. Returning 200
 // would make a decline look like a successful authorization to a careless caller.
 func (h *HTTPHandler) writeCanonicalError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	h.writeCanonicalErrorWith(w, r, op, err, nil)
+}
+
+// writeCanonicalErrorWith is writeCanonicalError with an optional per-operation
+// status override, consulted before the defaults.
+func (h *HTTPHandler) writeCanonicalErrorWith(w http.ResponseWriter, r *http.Request, op string, err error,
+	override func(pc.ErrorCode) (int, bool)) {
 	var canonical *pc.Error
 	if !errors.As(err, &canonical) {
 		// Anything not already canonical is a gateway defect rather than a provider
@@ -121,6 +201,11 @@ func (h *HTTPHandler) writeCanonicalError(w http.ResponseWriter, r *http.Request
 		status = http.StatusNotImplemented
 	case pc.ErrCodeProviderUnavailable, pc.ErrCodeUnmapped:
 		status = http.StatusBadGateway
+	}
+	if override != nil {
+		if s, ok := override(canonical.Code); ok {
+			status = s
+		}
 	}
 
 	if canonical.Code == pc.ErrCodeUnmapped {

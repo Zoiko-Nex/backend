@@ -2,9 +2,38 @@ package nexus
 
 import (
 	"context"
+	"strings"
 
 	dommap "zoikonex/integration-ecosystem/internal/domain/mapping"
+	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 )
+
+// StatusMapper resolves a provider status string to a canonical service state
+// through registered STATUS mappings.
+//
+// It is separate from PlanMapper so a mapper that knows plans but not statuses
+// is still a valid PlanMapper — and an adapter holding one reports UNKNOWN for
+// every state rather than guessing.
+type StatusMapper interface {
+	// ToCanonicalStatus never returns ACTIVE for a status that has no registered
+	// mapping. An unmapped or malformed answer is UNKNOWN.
+	ToCanonicalStatus(ctx context.Context, providerStatus string) pc.ServiceState
+}
+
+// MappingsFor builds the mapper for one connector. The adapter registered at
+// startup holds this factory, never a mapper, because a mapper is bound to one
+// connector of one tenant and the registry is shared by all of them.
+type MappingsFor func(connectorID string) PlanMapper
+
+// RegistryMappings is the production MappingsFor: the INT-ARC-012 mapping
+// registry, bound per connector. Every lookup is tenant-filtered by the
+// repository from the request context.
+func RegistryMappings(repo dommap.Repository) MappingsFor {
+	if repo == nil {
+		return nil
+	}
+	return func(connectorID string) PlanMapper { return NewRegisteredPlanMapper(repo, connectorID) }
+}
 
 // RegisteredPlanMapper bridges the INT-ARC-012 mapping registry to PlanMapper.
 //
@@ -25,7 +54,10 @@ type RegisteredPlanMapper struct {
 
 // Compile-time proof that the bridge is what the adapter asks for. If the
 // interface changes this fails here rather than at a wiring call site.
-var _ PlanMapper = (*RegisteredPlanMapper)(nil)
+var (
+	_ PlanMapper   = (*RegisteredPlanMapper)(nil)
+	_ StatusMapper = (*RegisteredPlanMapper)(nil)
+)
 
 // NewRegisteredPlanMapper binds the registry to one connector.
 func NewRegisteredPlanMapper(mappings dommap.Repository, connectorID string) *RegisteredPlanMapper {
@@ -75,4 +107,36 @@ func (m *RegisteredPlanMapper) ToCanonicalFeatures(ctx context.Context, provider
 		out = append(out, canonical)
 	}
 	return out, nil
+}
+
+// ToCanonicalStatus resolves a provider status through the connector's
+// registered STATUS mappings.
+//
+// The Nexus status vocabulary has never been captured (the G1 corpus is empty),
+// so no status string is known to mean ACTIVE until someone records the mapping
+// and a second identity registers it. Until then every state is UNKNOWN, which is
+// the honest answer: a wrong ACTIVE is unbilled service or a billed customer with
+// no signal.
+func (m *RegisteredPlanMapper) ToCanonicalStatus(ctx context.Context, providerStatus string) pc.ServiceState {
+	providerStatus = strings.TrimSpace(providerStatus)
+	if providerStatus == "" {
+		return pc.ServiceUnknown
+	}
+	canonical, err := m.mappings.ResolveReverse(ctx, m.connectorID, dommap.KindStatus, providerStatus)
+	if err != nil {
+		return pc.ServiceUnknown
+	}
+	return CanonicalServiceState(canonical)
+}
+
+// CanonicalServiceState accepts only the four definite canonical states. A
+// mapping whose canonical value is anything else — a typo, "LIVE", "UNKNOWN" —
+// is UNKNOWN rather than trusted.
+func CanonicalServiceState(value string) pc.ServiceState {
+	switch s := pc.ServiceState(strings.ToUpper(strings.TrimSpace(value))); s {
+	case pc.ServiceActive, pc.ServiceSuspended, pc.ServiceDeactivated, pc.ServicePending:
+		return s
+	default:
+		return pc.ServiceUnknown
+	}
 }

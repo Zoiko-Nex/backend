@@ -274,9 +274,19 @@ func main() {
 		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
+	// Nexus provisioning (ZN-INT-IDD-001). Registered with a mapping factory, not
+	// a mapper: the gateway binds it to the resolved connector per call, so plan,
+	// feature and status mappings are always that connector's, for the caller's
+	// tenant. Only the canonical READS are routed; no provisioning write is.
+	if err := adapterRegistry.Register(nexusadapter.NewRegistered(
+		nexusadapter.RegistryMappings(pgstore.NewMappingRepository(pool)))); err != nil {
+		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("provider adapters registered",
 		slog.String("contract_version", providercontract.ContractVersion),
-		slog.Any("payment_providers", adapterRegistry.Providers(providercontract.CapabilityPayment)))
+		slog.Any("payment_providers", adapterRegistry.Providers(providercontract.CapabilityPayment)),
+		slog.Any("provisioning_providers", adapterRegistry.Providers(providercontract.CapabilityProvisioning)))
 
 	var providerGateway providergatewayUC.Usecase
 	if invocationUsecase != nil {

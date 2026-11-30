@@ -1,7 +1,6 @@
 package nexus
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -97,7 +96,8 @@ func TestContractAgainstCapturedFixtures(t *testing.T) {
 			"misread as a verified contract.")
 	}
 
-	adapter := New(plans())
+	// Status mappings are registered data; record them here as they are attested.
+	adapter := New(withStatuses(map[string]string{}))
 	for _, entry := range corpus {
 		t.Run(entry.File, func(t *testing.T) {
 			if entry.Op == "" && entry.Assert != nil {
@@ -113,7 +113,7 @@ func TestContractAgainstCapturedFixtures(t *testing.T) {
 				t.Skipf("captured, but the canonical outcome is not yet decided — " +
 					"see testdata/README.md")
 			}
-			parsed, parseErr := adapter.Parse(context.Background(), entry.Op, entry.Status, body)
+			parsed, parseErr := parse(t, adapter, entry.Op, entry.Status, string(body))
 			entry.Assert(t, parsed, parseErr)
 		})
 	}
@@ -175,7 +175,7 @@ func assertSubscriberReadIsClean(t *testing.T, parsed any, err error) {
 		t.Fatalf("want *SubscriberGetResponse, got %T", parsed)
 	}
 	if resp.State == pc.ServiceUnknown {
-		t.Error("the provider's status did not map to a canonical state — extend mapServiceState rather than accepting UNKNOWN")
+		t.Error("the provider's status did not map to a canonical state — register a STATUS mapping for it rather than accepting UNKNOWN")
 	}
 
 	encoded, _ := json.Marshal(resp)
@@ -252,7 +252,7 @@ func assertProvisioningResultIsHonest(t *testing.T, parsed any, err error) {
 
 // assertEveryCodeIsClassified holds the taxonomy fixture to the point of
 // capturing it: once the provider's own list is in the corpus, every code on it
-// must be in the verified table rather than falling through to UNMAPPED.
+// must be in the reference result-code registry rather than falling through to UNMAPPED.
 func assertEveryCodeIsClassified(t *testing.T, _ any, _ error) {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "result_codes_all.json"))
@@ -273,7 +273,10 @@ func assertEveryCodeIsClassified(t *testing.T, _ any, _ error) {
 		t.Fatal("no result codes found in the taxonomy fixture — check the shape and update this extraction")
 	}
 
-	known := KnownResultCodes()
+	known := map[string]bool{}
+	for _, e := range loadReferenceCodes(t) {
+		known[e.Code] = true
+	}
 	var missing []string
 	for code := range codes {
 		if _, ok := known[code]; !ok {
@@ -281,8 +284,8 @@ func assertEveryCodeIsClassified(t *testing.T, _ any, _ error) {
 		}
 	}
 	if len(missing) > 0 {
-		t.Errorf("%d of %d provider result codes are not in the verified table and would classify as "+
-			"UNMAPPED: %v — populate resultCodes in resultcode.go", len(missing), len(codes), missing)
+		t.Errorf("%d of %d provider result codes are not in the reference registry and would classify as "+
+			"UNMAPPED: %v — add them to reference-data/nexus/result-codes.json and import it", len(missing), len(codes), missing)
 	}
 }
 
