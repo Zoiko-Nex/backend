@@ -99,6 +99,11 @@ func maskIdentifiers(s string) string {
 	})
 }
 
+// MaskIdentifiers is maskIdentifiers for callers outside this package — the
+// canonical provider gateway masks provider messages it returns northbound with
+// exactly the rule the ledger uses, so the two cannot drift.
+func MaskIdentifiers(s string) string { return maskIdentifiers(s) }
+
 // mayHaveReachedProvider reports whether a transport failure could have
 // happened after the request was delivered. Only a failure to connect proves it
 // was not; a timeout or a broken read proves nothing.

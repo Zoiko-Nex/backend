@@ -14,6 +14,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
+	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
@@ -330,6 +331,36 @@ func (i *Interpreter) Effect(op *capability.Operation) string {
 		return string(entry.Effect)
 	}
 	return ""
+}
+
+// UATUnverifiable reports whether an operation is a device lookup, which UAT on
+// production refuses (approved decision Q7): it is keyed by IMEI or TAC, which
+// the test-subscriber allowlist (MSISDN/ICCID) cannot validate.
+//
+// Matched by catalogue name and by path, so an operator who registered the same
+// endpoint under another operation name — or behind the doubled path prefix —
+// is refused too. Subscriber reads are untouched; they stay confined by the
+// allowlist itself.
+func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
+	if op == nil {
+		return true
+	}
+	if entry, ok := Lookup(op.OperationName); ok && entry.CanonicalOp == pc.OpDeviceGet {
+		return true
+	}
+	path := strings.ToLower(strings.TrimRight(strings.TrimSpace(op.PathTemplate), "/"))
+	if path == "" {
+		return false
+	}
+	for _, entry := range catalog {
+		if entry.CanonicalOp != pc.OpDeviceGet {
+			continue
+		}
+		if device := strings.ToLower(entry.Path); path == device || strings.HasSuffix(path, device) {
+			return true
+		}
+	}
+	return false
 }
 
 // Subscribers lists every subscriber identifier a request names, anywhere in

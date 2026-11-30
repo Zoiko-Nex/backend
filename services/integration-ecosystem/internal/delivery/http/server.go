@@ -145,6 +145,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// capabilities that have no canonical operation yet.
 	mux.Handle("POST /v1/providers/payments/authorize", idem(scoped("integration:provider:invoke", handler.AuthorizePayment)))
 	mux.Handle("POST /v1/providers/tax/calculate", idem(scoped("integration:provider:invoke", handler.CalculateTax)))
+	// Canonical provisioning READS only. No idem wrapper: they have no side
+	// effect. POST so subscriber identifiers never appear in a URL. No
+	// provisioning write is routed here (ZN-INT-IDD-001: writes are a later,
+	// separately approved phase).
+	mux.Handle("POST /v1/providers/provisioning/subscribers/lookup", scoped("integration:provider:invoke", handler.GetProvisioningSubscriber))
+	mux.Handle("POST /v1/providers/provisioning/devices/lookup", scoped("integration:provider:invoke", handler.GetProvisioningDevice))
 
 	// Outbound invocation — the low-level passthrough.
 	mux.Handle("POST /v1/connectors/{id}/invoke", idem(scoped("integration:connector:invoke", handler.InvokeConnector)))

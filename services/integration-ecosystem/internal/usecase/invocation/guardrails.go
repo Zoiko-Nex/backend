@@ -37,6 +37,19 @@ type RequestInspector interface {
 	Subscribers(body []byte) (refs []guardrail.SubscriberRef, complete bool)
 }
 
+// UATScope is optionally implemented by a provider interpreter that knows which
+// of its operations cannot be confined to registered test subscribers in UAT on
+// production. A device lookup by IMEI or TAC names no MSISDN or ICCID, so the
+// allowlist cannot validate it, and would otherwise pass as "names no
+// subscriber" (approved decision Q7).
+type UATScope interface {
+	UATUnverifiable(op *capability.Operation) bool
+}
+
+// ErrUATUnverifiableOperation refuses such an operation in UAT, before any
+// credential is resolved or anything is sent.
+var ErrUATUnverifiableOperation = errors.New("in UAT this operation is refused: its request cannot be validated against the registered test-subscriber allowlist")
+
 const zeroBrand = "00000000-0000-0000-0000-000000000000"
 
 // ErrGuardrailMisconfigured is a guardrail that could not run for lack of

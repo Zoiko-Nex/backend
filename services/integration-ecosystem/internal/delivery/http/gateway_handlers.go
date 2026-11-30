@@ -367,6 +367,8 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 		respondHTTPError(w, r, http.StatusForbidden, "UAT_SUBSCRIBER_NOT_ALLOWED", err.Error())
 	case errors.Is(err, invocationUC.ErrUATUnreadableRequest):
 		respondHTTPError(w, r, http.StatusForbidden, "UAT_REQUEST_UNREADABLE", err.Error())
+	case errors.Is(err, invocationUC.ErrUATUnverifiableOperation):
+		respondHTTPError(w, r, http.StatusForbidden, "UAT_OPERATION_NOT_ALLOWED", err.Error())
 	case errors.Is(err, guardrail.ErrBrandNotAuthorized):
 		respondHTTPError(w, r, http.StatusForbidden, "BRAND_NOT_AUTHORIZED", err.Error())
 	case errors.Is(err, invocationUC.ErrGuardrailMisconfigured), errors.Is(err, guardrail.ErrNoHasher):

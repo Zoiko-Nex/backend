@@ -411,7 +411,7 @@ input to that classification. Each code must be mapped to exactly one of:
 
 ### Classification — implemented (phase 3)
 
-`internal/adapter/nexus/resultcode.go`. Classification is on the **result code**;
+*Superseded in 0.12.0:* `resultcode.go` and its one-code table were removed; classification is the per-connector registry below (`internal/domain/resultcode`, `adapter/nexus/interpreter.go`). Classification is on the **result code**;
 the HTTP status is consulted only for outcomes that never reached business logic
 (401/403, 404, 429, 5xx).
 
@@ -475,9 +475,9 @@ remedy and warnings. `TestNexusOnboardingFlow` guards it.
 are imported, an unrecognised Nexus code is `UNMAPPED` — `OUTCOME_UNKNOWN` on a
 write — which is loud and safe.
 
-⚠ The adapter's canonical-contract `Parse` path (`resultcode.go`) still uses its
-own one-code table. It is not wired into the provider gateway today; it must be
-moved onto the registry before it is.
+✅ Closed in 0.12.0. The adapter's canonical-contract path no longer classifies:
+the provider gateway passes it the invocation gateway's registry classification (`ParseInterpreted`), the legacy `Parse` refuses every answer, and the hard-coded table is deleted.
+Subscriber state is resolved only through registered STATUS mappings (UNKNOWN otherwise).
 
 ## 9. Rate limits, timeouts, bulkheads
 
@@ -623,6 +623,14 @@ and is the largest single unblock available.
     ⛔ *(ask MVNOC)*
 21. The `status` value expected in a port-out validation answer for codes other
     than `7A` (`FAILURE` is sent until confirmed). ⛔ *(ask MVNOC)*
+22. What an HTTP 4xx **with no result code** means on a read (e.g. a bare 404 from
+    `/subscriber/information`): subscriber not found, or endpoint not found?
+    `resultcode.Interpret` files it as `BUSINESS_REJECTION` (shared rule, ledger
+    `PROVIDER_REJECTED`), but nothing in the provider contract supports either
+    `DECLINED` or `RESOURCE_NOT_FOUND`. Until answered, canonical reads report it
+    as `UNMAPPED_PROVIDER_ERROR` (fail safe, non-retryable). The write-side
+    meaning is undecided and must be settled before any write is exposed.
+    ⛔ *(ask MVNOC)*
 
 **Blocking (internal):**
 10. ✅ Result-code taxonomy → registry (§8). Nexus's own codes beyond 100/105
@@ -670,4 +678,5 @@ not in code — and every UAT call recorded as such.
 | 0.11.0 | 2026-10-21 | Phase 3 (migration 000025): Nexus callback receiver for all 13 notification types; per-connector endpoints with URL secret and source allowlist; callbacks complete their invocations; port-out validation answered synchronously and never approved without a validator. |
 | 0.11.1 | 2026-10-21 | Phase 3 review: callback secret redacted from logs; a callback arriving before its invocation is applied when the invocation is written (or on redelivery); a port held for resolution is non-final and replaced by the next notification, a late one recorded `SUPERSEDED`; redelivery is "forever" only for notifications answering our requests and windowed (per endpoint) otherwise; every port-out validation recorded, and an approval that cannot be recorded not given; stored and evented payloads are a per-type allowlist (no SMS text, no port-out account details); explicit rotation; baseline columns and `ON DELETE RESTRICT`. Open items 19–21. |
 | 0.10.0 | 2026-10-21 | Phase 2 (migration 000024): UAT on production confined to registered test subscribers and flagged on the ledger; MVNOC's rate limits enforced as data across replicas; sub-brand carrier authorizations recorded and enforced; a SANDBOX activation opens UAT instead of going live; approvals made independent and final; qualification needs evidence and a recorder other than the maker; one open activation request per environment. |
+| 0.12.0 | 2026-11-30 | Canonical provisioning READS exposed through the provider gateway: `POST /v1/providers/provisioning/subscribers/lookup` and `…/devices/lookup` (no migration). Nexus adapter registered with a per-connector mapping factory (bound per call, tenant-filtered). The §8 warning is closed: the hard-coded one-code classifier is deleted and the adapter reads the invocation gateway's registry classification. Subscriber state comes only from registered STATUS mappings — UNKNOWN until they are recorded and attested (G4 data item). SANDBOX resolved for reads only in `PRODUCTION_TEST_SUBSCRIBERS` UAT; device lookups refused in UAT (IMEI/TAC not allowlist-verifiable). Identifiers masked to last four in responses. No provisioning write exposed. Device lookups also refused in UAT on the raw `/invoke` path (invocation layer, before dispatch). A bare HTTP 4xx with no result code on a canonical read is `UNMAPPED_PROVIDER_ERROR`, not `DECLINED` (open item 22). |
 | 0.9.0 | 2026-10-21 | MVNOC's written answers, GENS table and async spec v1.6 folded in (§3, §5–§9, §13, §15, Appendix A). Result codes become data: per-connector registry (migration 000023) and reference file. The live gateway interprets Nexus answers instead of recording every 2xx as success, logs in for `JWT_PASSWORD_GRANT` (it could not before), and stamps a fresh `partnerTransactionId` per request. Credential submission stores the login it was given (it dropped it). Doubled batch path confirmed. |

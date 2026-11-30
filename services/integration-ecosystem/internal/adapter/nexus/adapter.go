@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
 // The anti-corruption layer for Nexus provisioning (ZN-INT-IDD-001 §2).
@@ -70,13 +71,37 @@ type PlanMapper interface {
 }
 
 // Adapter implements providercontract.Adapter for Nexus provisioning.
+//
+// The instance registered at startup holds only a MappingsFor factory. The
+// gateway binds it to the resolved connector per call (ForConnector), so plan,
+// feature and status mappings always come from that connector's registered
+// mappings, filtered to the caller's tenant.
 type Adapter struct {
-	plans PlanMapper
+	mappings MappingsFor
+	plans    PlanMapper
 }
 
-// New builds the adapter. plans may be nil, in which case any operation needing
-// a plan mapping fails rather than guessing one.
+// New builds an adapter over one fixed mapper. plans may be nil, in which case
+// any operation needing a plan mapping fails rather than guessing one and every
+// subscriber state reads UNKNOWN. Production wiring uses NewRegistered.
 func New(plans PlanMapper) *Adapter { return &Adapter{plans: plans} }
+
+// NewRegistered builds the adapter the gateway registers: it resolves mappings
+// per connector through mappings, and holds none itself until bound.
+func NewRegistered(mappings MappingsFor) *Adapter { return &Adapter{mappings: mappings} }
+
+// ForConnector returns a fresh adapter bound to one connector's mappings.
+//
+// A new value every call: the registered adapter is shared by every tenant, and
+// a bound mapper cached on it would let one tenant's mappings answer for
+// another's. An adapter built with New keeps its fixed mapper (tests only).
+func (a *Adapter) ForConnector(connectorID string) pc.Adapter {
+	bound := &Adapter{mappings: a.mappings, plans: a.plans}
+	if a.mappings != nil {
+		bound.plans = a.mappings(connectorID)
+	}
+	return bound
+}
 
 func (a *Adapter) Provider() string          { return ProviderName }
 func (a *Adapter) Capability() pc.Capability { return pc.CapabilityProvisioning }
@@ -208,8 +233,9 @@ func subscriberKey(ref pc.SubscriberRef) map[string]string {
 // accept. ZN-INT-IDD-001 §6 records it as unconfirmed whether Nexus actually
 // deduplicates on it or merely echoes it for tracing, and this adapter assumes
 // the weaker of the two: nothing here treats sending it as making an operation
-// safe to repeat. Retryability is decided in resultcode.go, which classifies
-// every uncertain write as OUTCOME_UNKNOWN rather than retryable.
+// safe to repeat. Retryability is decided by the result-code registry and
+// canonical.go, which classify every uncertain write as OUTCOME_UNKNOWN rather
+// than retryable.
 func jsonCall(operationName, idempotencyKey string, body map[string]string) (*pc.ProviderCall, error) {
 	if idempotencyKey != "" {
 		body["partnerTransactionId"] = idempotencyKey
@@ -237,13 +263,12 @@ func jsonCall(operationName, idempotencyKey string, body map[string]string) (*pc
 // is not valid" without the exact JSON keys being captured. Every alternative
 // here is a variant seen in the catalogue or its examples, and the set narrows
 // once the golden corpus for gate G1 exists.
+//
+// Result codes are deliberately absent: where Nexus puts them is the
+// interpreter's concern (interpreter.go ExtractResults), and what they mean is
+// the registry's.
 type nexusResponse struct {
-	ResultCode    string          `json:"resultCode"`
-	ResultCodeAlt string          `json:"result_code"`
-	Code          json.Number     `json:"code"`
-	Message       string          `json:"message"`
-	MessageAlt    string          `json:"resultMessage"`
-	Data          json.RawMessage `json:"data"`
+	Data json.RawMessage `json:"data"`
 
 	// Subscriber fields appear either at the top level or under data, depending
 	// on the endpoint. The top-level ones are declared; anything else is picked
@@ -253,37 +278,37 @@ type nexusResponse struct {
 	Status string `json:"status"`
 }
 
-func (r nexusResponse) resultCode() string {
-	if code := strings.TrimSpace(r.ResultCode); code != "" {
-		return code
-	}
-	if code := strings.TrimSpace(r.ResultCodeAlt); code != "" {
-		return code
-	}
-	return strings.TrimSpace(r.Code.String())
+// Parse exists to satisfy pc.Adapter and refuses every answer.
+//
+// A Nexus answer cannot be read honestly from the HTTP status and body alone:
+// business refusals arrive as HTTP 200, and what each result code means lives in
+// the connector's result-code registry (ZN-INT-IDD-001 §8). The gateway calls
+// ParseInterpreted with the registry's classification instead. Reaching this
+// method means that classification was skipped, which is reported loudly rather
+// than guessed around.
+func (a *Adapter) Parse(_ context.Context, op pc.Operation, _ int, _ []byte) (any, error) {
+	return nil, pc.NewError(pc.ErrCodeUnmapped,
+		fmt.Sprintf("nexus answers to %s must be interpreted against the connector's result-code registry", op), "", "")
 }
 
-func (r nexusResponse) message() string {
-	return firstNonEmptyString(r.Message, r.MessageAlt)
-}
-
-// Parse translates a Nexus response into the canonical response for op, or a
-// canonical error.
-func (a *Adapter) Parse(ctx context.Context, op pc.Operation, status int, body []byte) (any, error) {
-	var raw nexusResponse
-	// A body that will not decode is not a business answer. On a write that means
-	// the effect is unknown, which ToCanonicalError decides — so the failure is
-	// routed through the same classifier rather than short-circuited here.
-	if len(body) > 0 {
-		if err := json.Unmarshal(body, &raw); err != nil {
-			return nil, ToCanonicalError(op, status,
-				Classification{Class: classUnknown, Message: "response was not decodable JSON"})
-		}
-	}
-
-	class := ClassifyResult(status, raw.resultCode(), raw.message())
-	if err := ToCanonicalError(op, status, class); err != nil {
+// ParseInterpreted translates a Nexus response into the canonical response for
+// op, given the invocation gateway's registry classification of that response.
+func (a *Adapter) ParseInterpreted(ctx context.Context, op pc.Operation, in resultcode.Interpretation, _ int, body []byte) (any, error) {
+	if err := canonicalError(op, in); err != nil {
 		return nil, err
+	}
+
+	var raw nexusResponse
+	if len(body) > 0 {
+		if !json.Valid(body) {
+			// The interpreter already classifies an undecodable 2xx as unmapped, so
+			// this is defence in depth: a success we cannot read is not one.
+			unreadable := resultcode.Interpretation{Class: resultcode.ClassUnmapped, Code: in.Code, Message: "response was not decodable JSON"}
+			return nil, canonicalError(op, unreadable)
+		}
+		// Best effort: a field of an unexpected type (status as an object, say)
+		// leaves that field empty — and so UNKNOWN — instead of failing a success.
+		_ = json.Unmarshal(body, &raw)
 	}
 
 	switch op {
@@ -292,7 +317,7 @@ func (a *Adapter) Parse(ctx context.Context, op pc.Operation, status int, body [
 	case pc.OpDeviceGet:
 		return a.parseDevice(body, raw)
 	case pc.OpSIMActivate, pc.OpSubscriberSuspend, pc.OpSubscriberRestore:
-		return a.parseProvisioningResult(op, body, raw, class)
+		return a.parseProvisioningResult(ctx, body, raw, in.Class == resultcode.ClassPending)
 	default:
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("nexus adapter cannot parse %q", op), "", "")
@@ -307,7 +332,7 @@ func (a *Adapter) parseSubscriber(ctx context.Context, body []byte, raw nexusRes
 			MSISDN: firstNonEmptyString(raw.MSISDN, fields["msisdn"]),
 			ICCID:  firstNonEmptyString(raw.ICCID, fields["iccid"]),
 		},
-		State:             mapServiceState(firstNonEmptyString(raw.Status, fields["status"], fields["subscriberStatus"], fields["serviceStatus"])),
+		State:             a.canonicalState(ctx, firstNonEmptyString(raw.Status, fields["status"], fields["subscriberStatus"], fields["serviceStatus"])),
 		ProviderReference: fields["subscriberId"],
 	}
 
@@ -365,13 +390,13 @@ func (a *Adapter) parseDevice(body []byte, raw nexusResponse) (any, error) {
 	}, nil
 }
 
-func (a *Adapter) parseProvisioningResult(op pc.Operation, body []byte, raw nexusResponse, class Classification) (any, error) {
+func (a *Adapter) parseProvisioningResult(ctx context.Context, body []byte, raw nexusResponse, pending bool) (any, error) {
 	fields := raw.mergedFields(body)
 
-	state := mapServiceState(firstNonEmptyString(raw.Status, fields["status"], fields["subscriberStatus"]))
-	confirmed := !class.Pending()
+	state := a.canonicalState(ctx, firstNonEmptyString(raw.Status, fields["status"], fields["subscriberStatus"]))
+	confirmed := !pending
 
-	if class.Pending() {
+	if pending {
 		state = pc.ServicePending
 	} else if state == pc.ServiceUnknown {
 		// The provider accepted the operation but did not report a state we
@@ -434,24 +459,23 @@ func absorb(dst map[string]string, raw json.RawMessage) {
 	}
 }
 
-// mapServiceState translates a provider status string to canonical state.
+// canonicalState translates a provider status string to canonical state through
+// the bound connector's registered STATUS mappings.
 //
-// An unrecognised status becomes UNKNOWN, never ACTIVE. A wrong ACTIVE is either
-// unbilled service or a billed customer with no signal, and both are worse than
-// admitting we could not read the answer.
-func mapServiceState(providerStatus string) pc.ServiceState {
-	switch strings.ToUpper(strings.TrimSpace(providerStatus)) {
-	case "ACTIVE", "A", "ACTIVATED":
-		return pc.ServiceActive
-	case "SUSPENDED", "S", "SUSPEND":
-		return pc.ServiceSuspended
-	case "DEACTIVATED", "D", "CANCELLED", "CANCELED", "TERMINATED":
-		return pc.ServiceDeactivated
-	case "PENDING", "P", "IN_PROGRESS", "PROCESSING":
-		return pc.ServicePending
-	default:
+// There is no built-in vocabulary. The table that used to live here ("A" →
+// ACTIVE and so on) was never verified against a real Nexus answer, and a wrong
+// ACTIVE is either unbilled service or a billed customer with no signal. Any
+// status without a registered mapping — and every status when the adapter is
+// unbound or its mapper cannot resolve statuses — is UNKNOWN, never ACTIVE.
+func (a *Adapter) canonicalState(ctx context.Context, providerStatus string) pc.ServiceState {
+	if strings.TrimSpace(providerStatus) == "" {
 		return pc.ServiceUnknown
 	}
+	statuses, ok := a.plans.(StatusMapper)
+	if !ok || statuses == nil {
+		return pc.ServiceUnknown
+	}
+	return CanonicalServiceState(string(statuses.ToCanonicalStatus(ctx, providerStatus)))
 }
 
 func capableFrom(v *bool) pc.Capable {
@@ -493,4 +517,8 @@ func cast[T any](canonical any) (T, error) {
 	return typed, nil
 }
 
-var _ pc.Adapter = (*Adapter)(nil)
+var (
+	_ pc.Adapter           = (*Adapter)(nil)
+	_ pc.ConnectionBound   = (*Adapter)(nil)
+	_ pc.InterpretedParser = (*Adapter)(nil)
+)

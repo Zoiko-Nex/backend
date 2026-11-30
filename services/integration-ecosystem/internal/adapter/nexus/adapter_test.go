@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"zoikonex/integration-ecosystem/internal/domain/connector"
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
 // stubPlans is a registered-mapping stand-in. The real one reads
@@ -54,42 +56,6 @@ func decodeBody(t *testing.T, call *pc.ProviderCall) map[string]any {
 		t.Fatalf("body is not JSON: %v", err)
 	}
 	return out
-}
-
-// ─── the ACL boundary ────────────────────────────────────────────────────────
-
-// TestCanonicalContractCarriesNoProviderVocabulary is the property the whole
-// adapter exists to hold. A SOC is a T-Mobile service-ordering code; if one
-// reaches a canonical response, order-management is coupled to T-Mobile.
-func TestCanonicalContractCarriesNoProviderVocabulary(t *testing.T) {
-	a := New(plans())
-	body := []byte(`{
-		"msisdn":"12065550100",
-		"status":"ACTIVE",
-		"data":{"planCode":"TMO_UNL_50","socs":"WFCM,TETH,UNKNOWN_SOC","subscriberId":"NX-99"}
-	}`)
-
-	parsed, err := a.Parse(context.Background(), pc.OpSubscriberGet, 200, body)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	resp := parsed.(*pc.SubscriberGetResponse)
-
-	encoded, _ := json.Marshal(resp)
-	wire := string(encoded)
-	for _, leak := range []string{"TMO_UNL_50", "WFCM", "TETH", "UNKNOWN_SOC", "socs", "planCode"} {
-		if strings.Contains(wire, leak) {
-			t.Errorf("provider vocabulary %q reached the canonical response: %s", leak, wire)
-		}
-	}
-
-	if resp.PlanReference != "prod_unlimited" {
-		t.Errorf("plan not mapped to canonical: %q", resp.PlanReference)
-	}
-	// The unmapped SOC is dropped, not passed through.
-	if len(resp.Features) != 2 {
-		t.Errorf("want 2 mapped features, got %v", resp.Features)
-	}
 }
 
 // TestUnmappedPlanIsRefusedNotDefaulted: activating on whatever the provider
@@ -203,6 +169,92 @@ func TestSubscriberReferenceRequiresAnIdentifier(t *testing.T) {
 	}
 }
 
+// ─── the registry is the only classifier ─────────────────────────────────────
+//
+// Every answer below is classified the way production classifies it: by the
+// real Interpreter, against a registry loaded from the checked-in reference file
+// operators import (reference-data/nexus/result-codes.json). The adapter then
+// reads that classification. Nothing in this package decides what a code means.
+
+// refCodes is a resultcode.Repository over the reference file.
+type refCodes struct{ byCode map[string][]resultcode.Entry }
+
+func (r refCodes) List(context.Context, string) ([]resultcode.Entry, error) { return nil, nil }
+func (r refCodes) ForCode(_ context.Context, _ string, code string) ([]resultcode.Entry, error) {
+	return r.byCode[code], nil
+}
+func (r refCodes) Import(context.Context, string, string, []resultcode.Entry) (resultcode.ImportResult, error) {
+	return resultcode.ImportResult{}, nil
+}
+
+func referenceInterpreter(t *testing.T) *Interpreter {
+	t.Helper()
+	codes := refCodes{byCode: map[string][]resultcode.Entry{}}
+	for _, e := range loadReferenceCodes(t) {
+		codes.byCode[e.Code] = append(codes.byCode[e.Code], e)
+	}
+	return NewInterpreter(codes, nil)
+}
+
+// parse classifies an answer as the invocation gateway would and hands the
+// classification to the adapter, as the provider gateway does.
+func parse(t *testing.T, a *Adapter, op pc.Operation, status int, body string) (any, error) {
+	t.Helper()
+	conn := &connector.Connector{ConnectorID: "conn-test", TenantID: "tenant-test"}
+	interp := referenceInterpreter(t).Interpret(context.Background(), conn, nil, status, []byte(body),
+		pc.MutatesProvisioningState(op))
+	return a.ParseInterpreted(context.Background(), op, interp, status, []byte(body))
+}
+
+// statusPlans adds registered STATUS mappings to the plan stub.
+type statusPlans struct {
+	*stubPlans
+	statuses map[string]string
+}
+
+func (s statusPlans) ToCanonicalStatus(_ context.Context, status string) pc.ServiceState {
+	v, ok := s.statuses[status]
+	if !ok {
+		return pc.ServiceUnknown
+	}
+	return CanonicalServiceState(v)
+}
+
+func withStatuses(m map[string]string) statusPlans { return statusPlans{stubPlans: plans(), statuses: m} }
+
+// TestCanonicalContractCarriesNoProviderVocabulary is the property the whole
+// adapter exists to hold. A SOC is a T-Mobile service-ordering code; if one
+// reaches a canonical response, order-management is coupled to T-Mobile.
+func TestCanonicalContractCarriesNoProviderVocabulary(t *testing.T) {
+	a := New(plans())
+	body := `{
+		"msisdn":"12065550100",
+		"status":"ACTIVE",
+		"data":{"planCode":"TMO_UNL_50","socs":"WFCM,TETH,UNKNOWN_SOC","subscriberId":"NX-99"}
+	}`
+
+	parsed, err := parse(t, a, pc.OpSubscriberGet, 200, body)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	resp := parsed.(*pc.SubscriberGetResponse)
+
+	encoded, _ := json.Marshal(resp)
+	wire := string(encoded)
+	for _, leak := range []string{"TMO_UNL_50", "WFCM", "TETH", "UNKNOWN_SOC", "socs", "planCode"} {
+		if strings.Contains(wire, leak) {
+			t.Errorf("provider vocabulary %q reached the canonical response: %s", leak, wire)
+		}
+	}
+	if resp.PlanReference != "prod_unlimited" {
+		t.Errorf("plan not mapped to canonical: %q", resp.PlanReference)
+	}
+	// The unmapped SOC is dropped, not passed through.
+	if len(resp.Features) != 2 {
+		t.Errorf("want 2 mapped features, got %v", resp.Features)
+	}
+}
+
 // ─── HTTP 200 is not success ─────────────────────────────────────────────────
 
 // TestBusinessFailureOnHTTP200IsNotSuccess is the trap this integration is most
@@ -210,13 +262,10 @@ func TestSubscriberReferenceRequiresAnIdentifier(t *testing.T) {
 // during testing.
 func TestBusinessFailureOnHTTP200IsNotSuccess(t *testing.T) {
 	a := New(plans())
-	body := []byte(`{"resultCode":"105","message":"subscriber is not valid"}`)
-
-	_, err := a.Parse(context.Background(), pc.OpSubscriberGet, 200, body)
+	_, err := parse(t, a, pc.OpSubscriberGet, 200, `{"resultCode":"105","message":"subscriber is not valid"}`)
 	if err == nil {
 		t.Fatal("a 200 carrying result code 105 was treated as success")
 	}
-
 	var canonical *pc.Error
 	if !errors.As(err, &canonical) {
 		t.Fatalf("want a canonical error, got %T", err)
@@ -232,13 +281,11 @@ func TestBusinessFailureOnHTTP200IsNotSuccess(t *testing.T) {
 	}
 }
 
-// TestUnknownResultCodeOnAReadIsUnmapped: an unverified code is a visible
-// adapter gap, not a default.
+// TestUnknownResultCodeOnAReadIsUnmapped: a code the registry does not hold is a
+// visible adapter gap, not a default.
 func TestUnknownResultCodeOnAReadIsUnmapped(t *testing.T) {
 	a := New(plans())
-	_, err := a.Parse(context.Background(), pc.OpSubscriberGet, 200,
-		[]byte(`{"resultCode":"777","message":"something we have never seen"}`))
-
+	_, err := parse(t, a, pc.OpSubscriberGet, 200, `{"resultCode":"777","message":"something we have never seen"}`)
 	var canonical *pc.Error
 	if !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeUnmapped {
 		t.Fatalf("want UNMAPPED_PROVIDER_ERROR, got %v", err)
@@ -248,15 +295,12 @@ func TestUnknownResultCodeOnAReadIsUnmapped(t *testing.T) {
 	}
 }
 
-// TestUnknownResultCodeOnAWriteIsOutcomeUnknown is the INT-API-016 case, and the
-// reason the read and write paths must differ. We do not know whether a
-// subscriber's service just changed, so a retry is the one thing that must not
-// happen automatically.
+// TestUnknownResultCodeOnAWriteIsOutcomeUnknown is the INT-API-016 case. The
+// write branches stay honest even though no write is exposed yet.
 func TestUnknownResultCodeOnAWriteIsOutcomeUnknown(t *testing.T) {
 	a := New(plans())
 	for _, op := range []pc.Operation{pc.OpSIMActivate, pc.OpSubscriberSuspend, pc.OpSubscriberRestore} {
-		_, err := a.Parse(context.Background(), op, 200, []byte(`{"resultCode":"777"}`))
-
+		_, err := parse(t, a, op, 200, `{"resultCode":"777"}`)
 		var canonical *pc.Error
 		if !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeOutcomeUnknown {
 			t.Errorf("%s: want OUTCOME_UNKNOWN, got %v", op, err)
@@ -271,14 +315,12 @@ func TestUnknownResultCodeOnAWriteIsOutcomeUnknown(t *testing.T) {
 	}
 }
 
-// TestServerErrorOnAWriteIsOutcomeUnknownNotUnavailable: a 5xx on a write means
-// the request was transmitted and may have been applied before the provider
-// failed to answer. Reporting "unavailable" invites a retry, and a retried
-// activation allocates a second number.
+// TestServerErrorOnAWriteIsOutcomeUnknownNotUnavailable: a 5xx on a write may sit
+// on top of an applied change; on a read it is simply unavailable.
 func TestServerErrorOnAWriteIsOutcomeUnknownNotUnavailable(t *testing.T) {
 	a := New(plans())
 
-	_, err := a.Parse(context.Background(), pc.OpSIMActivate, 503, []byte(`{}`))
+	_, err := parse(t, a, pc.OpSIMActivate, 503, `{}`)
 	var write *pc.Error
 	if !errors.As(err, &write) || write.Code != pc.ErrCodeOutcomeUnknown {
 		t.Fatalf("write: want OUTCOME_UNKNOWN on 503, got %v", err)
@@ -287,8 +329,7 @@ func TestServerErrorOnAWriteIsOutcomeUnknownNotUnavailable(t *testing.T) {
 		t.Error("write: an unknown outcome was marked retryable")
 	}
 
-	// A read has no effect, so a 5xx there is simply unavailable and retryable.
-	_, err = a.Parse(context.Background(), pc.OpSubscriberGet, 503, []byte(`{}`))
+	_, err = parse(t, a, pc.OpSubscriberGet, 503, `{}`)
 	var read *pc.Error
 	if !errors.As(err, &read) || read.Code != pc.ErrCodeProviderUnavailable {
 		t.Fatalf("read: want PROVIDER_UNAVAILABLE on 503, got %v", err)
@@ -298,6 +339,10 @@ func TestServerErrorOnAWriteIsOutcomeUnknownNotUnavailable(t *testing.T) {
 	}
 }
 
+// HTTP statuses that never reached business logic. A bare 4xx carrying no
+// result code has no meaning in the provider contract, so a read reports it as
+// UNMAPPED — never DECLINED (a refusal on the merits) nor NOT_FOUND, neither of
+// which is evidenced.
 func TestStatusCodeClassification(t *testing.T) {
 	a := New(plans())
 	cases := []struct {
@@ -307,12 +352,12 @@ func TestStatusCodeClassification(t *testing.T) {
 	}{
 		{401, pc.ErrCodeAuthentication, false},
 		{403, pc.ErrCodeAuthentication, false},
-		{404, pc.ErrCodeNotFound, false},
+		{404, pc.ErrCodeUnmapped, false},
 		{429, pc.ErrCodeRateLimited, true},
-		{400, pc.ErrCodeDeclined, false},
+		{400, pc.ErrCodeUnmapped, false},
 	}
 	for _, tc := range cases {
-		_, err := a.Parse(context.Background(), pc.OpSubscriberGet, tc.status, []byte(`{}`))
+		_, err := parse(t, a, pc.OpSubscriberGet, tc.status, `{}`)
 		var canonical *pc.Error
 		if !errors.As(err, &canonical) || canonical.Code != tc.want {
 			t.Errorf("HTTP %d: want %s, got %v", tc.status, tc.want, err)
@@ -324,92 +369,192 @@ func TestStatusCodeClassification(t *testing.T) {
 	}
 }
 
+// Regression: a bare 404 used to surface as DECLINED (HTTP 422, "refused on the
+// merits"). A 404 that does carry a registered result code still follows the
+// registry, so the safe default does not mask a real provider answer.
+func TestBare404OnAReadIsUnmappedButACodedRefusalIsNot(t *testing.T) {
+	a := New(plans())
+
+	_, err := parse(t, a, pc.OpSubscriberGet, 404, ``)
+	var bare *pc.Error
+	if !errors.As(err, &bare) || bare.Code != pc.ErrCodeUnmapped || bare.Retryable {
+		t.Fatalf("bare 404: want non-retryable UNMAPPED_PROVIDER_ERROR, got %v", err)
+	}
+
+	_, err = parse(t, a, pc.OpSubscriberGet, 404, `{"resultCode":"105","message":"subscriber is not valid"}`)
+	var coded *pc.Error
+	if !errors.As(err, &coded) || coded.Code != pc.ErrCodeDeclined || coded.ProviderCode != "105" {
+		t.Fatalf("404 with registered code 105: want DECLINED from the registry, got %v", err)
+	}
+}
+
 // TestUndecodableBodyOnAWriteIsOutcomeUnknown: garbage back from a write is not
 // evidence the write failed.
 func TestUndecodableBodyOnAWriteIsOutcomeUnknown(t *testing.T) {
 	a := New(plans())
-	_, err := a.Parse(context.Background(), pc.OpSIMActivate, 200, []byte(`<html>gateway error</html>`))
-
+	_, err := parse(t, a, pc.OpSIMActivate, 200, `<html>gateway error</html>`)
 	var canonical *pc.Error
 	if !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeOutcomeUnknown {
 		t.Fatalf("want OUTCOME_UNKNOWN, got %v", err)
 	}
 }
 
-// ─── state mapping ───────────────────────────────────────────────────────────
+// A read answered as pending has no defined meaning yet; it is not read.
+func TestPendingOnAReadIsNotRead(t *testing.T) {
+	a := New(withStatuses(map[string]string{"A": "ACTIVE"}))
+	_, err := parse(t, a, pc.OpSubscriberGet, 200, `{"result":[{"result":"100","status":"INPROGRESS"}],"status":"A"}`)
+	var canonical *pc.Error
+	if !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeUnmapped {
+		t.Fatalf("want UNMAPPED for a pending read, got %v", err)
+	}
+}
 
-// TestUnrecognisedStatusIsNeverActive. A wrong ACTIVE is unbilled service or a
-// billed customer with no signal.
-func TestUnrecognisedStatusIsNeverActive(t *testing.T) {
-	a := New(plans())
-	for _, status := range []string{"WEIRD_NEW_STATE", "", "ACTIVE_PENDING_SOMETHING", "0"} {
-		body := []byte(`{"msisdn":"12065550100","status":"` + status + `"}`)
-		parsed, err := a.Parse(context.Background(), pc.OpSubscriberGet, 200, body)
-		if err != nil {
-			t.Fatalf("status %q: unexpected error %v", status, err)
-		}
-		if got := parsed.(*pc.SubscriberGetResponse).State; got == pc.ServiceActive {
-			t.Errorf("status %q was mapped to ACTIVE", status)
+// The legacy entry point must not classify a Nexus answer on its own.
+func TestLegacyParseFailsClosed(t *testing.T) {
+	a := New(withStatuses(map[string]string{"ACTIVE": "ACTIVE"}))
+	for _, op := range a.Operations() {
+		_, err := a.Parse(context.Background(), op, 200, []byte(`{"status":"ACTIVE"}`))
+		var canonical *pc.Error
+		if !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeUnmapped {
+			t.Errorf("%s: Parse returned %v; it must refuse rather than guess", op, err)
 		}
 	}
 }
 
-func TestServiceStateMapping(t *testing.T) {
-	a := New(plans())
+// ─── state mapping: registered STATUS mappings only ──────────────────────────
+
+// TestUnrecognisedStatusIsNeverActive. A wrong ACTIVE is unbilled service or a
+// billed customer with no signal. With no registered mapping nothing is ACTIVE —
+// not even the literal string "ACTIVE".
+func TestUnrecognisedStatusIsNeverActive(t *testing.T) {
+	for _, a := range []*Adapter{New(nil), New(plans()), New(withStatuses(map[string]string{"X": "ACTIVE"}))} {
+		for _, status := range []string{"ACTIVE", "active", "A", "WEIRD_NEW_STATE", "", "ACTIVE_PENDING_SOMETHING", "0", "SUCCESS"} {
+			body := `{"msisdn":"12065550100","status":"` + status + `"}`
+			parsed, err := parse(t, a, pc.OpSubscriberGet, 200, body)
+			if err != nil {
+				t.Fatalf("status %q: unexpected error %v", status, err)
+			}
+			if got := parsed.(*pc.SubscriberGetResponse).State; got != pc.ServiceUnknown {
+				t.Errorf("status %q mapped to %s without a registered mapping, want UNKNOWN", status, got)
+			}
+		}
+	}
+}
+
+func TestServiceStateComesFromRegisteredMappings(t *testing.T) {
+	a := New(withStatuses(map[string]string{
+		"A": "ACTIVE", "S": "suspended", "D": "DEACTIVATED", "P": "PENDING", "BAD": "LIVE", "U": "UNKNOWN",
+	}))
 	cases := map[string]pc.ServiceState{
-		"ACTIVE":      pc.ServiceActive,
-		"active":      pc.ServiceActive,
-		"SUSPENDED":   pc.ServiceSuspended,
-		"TERMINATED":  pc.ServiceDeactivated,
-		"IN_PROGRESS": pc.ServicePending,
-		"nonsense":    pc.ServiceUnknown,
+		"A":        pc.ServiceActive,
+		"S":        pc.ServiceSuspended,
+		"D":        pc.ServiceDeactivated,
+		"P":        pc.ServicePending,
+		"BAD":      pc.ServiceUnknown, // malformed canonical value
+		"U":        pc.ServiceUnknown,
+		"nonsense": pc.ServiceUnknown, // unmapped
 	}
 	for status, want := range cases {
-		body := []byte(`{"status":"` + status + `","msisdn":"1"}`)
-		parsed, _ := a.Parse(context.Background(), pc.OpSubscriberGet, 200, body)
+		parsed, err := parse(t, a, pc.OpSubscriberGet, 200, `{"status":"`+status+`","msisdn":"1"}`)
+		if err != nil {
+			t.Fatalf("%q: %v", status, err)
+		}
 		if got := parsed.(*pc.SubscriberGetResponse).State; got != want {
 			t.Errorf("%q: want %s, got %s", status, want, got)
 		}
 	}
 }
 
+func TestStatusUnderDataIsMappedToo(t *testing.T) {
+	a := New(withStatuses(map[string]string{"A": "ACTIVE"}))
+	parsed, err := parse(t, a, pc.OpSubscriberGet, 200, `{"result":[{"result":"100"}],"data":{"subscriberStatus":"A"}}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := parsed.(*pc.SubscriberGetResponse).State; got != pc.ServiceActive {
+		t.Errorf("want ACTIVE, got %s", got)
+	}
+}
+
+// A field of an unexpected type must not turn a success into an error, nor into
+// ACTIVE.
+func TestOddlyTypedStatusIsUnknownNotAnError(t *testing.T) {
+	a := New(withStatuses(map[string]string{"A": "ACTIVE"}))
+	parsed, err := parse(t, a, pc.OpSubscriberGet, 200, `{"result":[{"result":"100"}],"status":{"code":"A"}}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := parsed.(*pc.SubscriberGetResponse).State; got != pc.ServiceUnknown {
+		t.Errorf("want UNKNOWN, got %s", got)
+	}
+}
+
 // TestWriteWithAnUnreadableStateIsNotConfirmed: asserting the requested outcome
-// would be claiming something the provider never said, and billing reads this
-// field.
+// would be claiming something the provider never said.
 func TestWriteWithAnUnreadableStateIsNotConfirmed(t *testing.T) {
 	a := New(plans())
-	parsed, err := a.Parse(context.Background(), pc.OpSubscriberSuspend, 200,
-		[]byte(`{"msisdn":"12065550100"}`))
+	parsed, err := parse(t, a, pc.OpSubscriberSuspend, 200, `{"msisdn":"12065550100"}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	result := parsed.(*pc.ProvisioningResult)
-
 	if result.Confirmed {
 		t.Error("an effect was reported confirmed without the provider reporting a state")
 	}
 	if result.State != pc.ServicePending {
 		t.Errorf("want PENDING, got %s", result.State)
 	}
-	if result.State == pc.ServiceSuspended {
-		t.Error("the requested outcome was echoed back as fact")
-	}
 }
 
-func TestConfirmedWriteReportsTheProviderState(t *testing.T) {
-	a := New(plans())
-	parsed, err := a.Parse(context.Background(), pc.OpSIMActivate, 200,
-		[]byte(`{"status":"ACTIVE","msisdn":"12065550199","data":{"allocatedMsisdn":"12065550199"}}`))
+func TestConfirmedWriteReportsTheMappedProviderState(t *testing.T) {
+	a := New(withStatuses(map[string]string{"ACTIVE": "ACTIVE"}))
+	parsed, err := parse(t, a, pc.OpSIMActivate, 200,
+		`{"status":"ACTIVE","msisdn":"12065550199","data":{"allocatedMsisdn":"12065550199"}}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	result := parsed.(*pc.ProvisioningResult)
-
 	if !result.Confirmed || result.State != pc.ServiceActive {
 		t.Fatalf("want a confirmed ACTIVE, got confirmed=%v state=%s", result.Confirmed, result.State)
 	}
 	if result.AllocatedMSISDN != "12065550199" {
 		t.Errorf("allocated number not surfaced: %q", result.AllocatedMSISDN)
+	}
+}
+
+// ─── per-connector binding ───────────────────────────────────────────────────
+
+func TestForConnectorBindsAFreshMapperPerConnector(t *testing.T) {
+	perConnector := map[string]string{"conn-a": "ACTIVE", "conn-b": "SUSPENDED"}
+	var asked []string
+	registered := NewRegistered(func(id string) PlanMapper {
+		asked = append(asked, id)
+		return withStatuses(map[string]string{"A": perConnector[id]})
+	})
+
+	boundA := registered.ForConnector("conn-a").(*Adapter)
+	boundB := registered.ForConnector("conn-b").(*Adapter)
+	if boundA == boundB || boundA == registered {
+		t.Fatal("ForConnector must return a fresh adapter per call")
+	}
+	if len(asked) != 2 || asked[0] != "conn-a" || asked[1] != "conn-b" {
+		t.Errorf("mapper factory asked for %v", asked)
+	}
+	if registered.plans != nil {
+		t.Error("binding leaked a mapper onto the shared registered adapter")
+	}
+
+	body := `{"status":"A","msisdn":"1"}`
+	a, _ := parse(t, boundA, pc.OpSubscriberGet, 200, body)
+	b, _ := parse(t, boundB, pc.OpSubscriberGet, 200, body)
+	if a.(*pc.SubscriberGetResponse).State != pc.ServiceActive || b.(*pc.SubscriberGetResponse).State != pc.ServiceSuspended {
+		t.Error("each bound adapter must read its own connector's mappings")
+	}
+
+	// The registered (unbound) adapter holds no mapper: everything is UNKNOWN.
+	u, _ := parse(t, registered, pc.OpSubscriberGet, 200, body)
+	if u.(*pc.SubscriberGetResponse).State != pc.ServiceUnknown {
+		t.Error("an unbound adapter reported a state")
 	}
 }
 
@@ -419,9 +564,9 @@ func TestConfirmedWriteReportsTheProviderState(t *testing.T) {
 // provider said no" lead to different product decisions.
 func TestDeviceCapabilitiesAreTriState(t *testing.T) {
 	a := New(plans())
-	parsed, err := a.Parse(context.Background(), pc.OpDeviceGet, 200, []byte(`{
+	parsed, err := parse(t, a, pc.OpDeviceGet, 200, `{
 		"imei":"356938035643809","volteCapable":true,"wfcCapable":false
-	}`))
+	}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -433,7 +578,6 @@ func TestDeviceCapabilitiesAreTriState(t *testing.T) {
 	if info.WiFiCallingCapable != pc.CapableNo {
 		t.Errorf("wfc: want NO, got %s", info.WiFiCallingCapable)
 	}
-	// Absent, not false.
 	if info.ESIMCapable != pc.CapableUnknown {
 		t.Errorf("esim: want UNKNOWN for an absent field, got %s", info.ESIMCapable)
 	}
@@ -488,7 +632,7 @@ func TestOperationsRouteToTheProvisioningCapability(t *testing.T) {
 // key, so a second MVNE is a registry entry rather than an API change.
 func TestAdapterRegistersAlongsideTheOthers(t *testing.T) {
 	registry := pc.NewRegistry()
-	if err := registry.Register(New(plans())); err != nil {
+	if err := registry.Register(NewRegistered(func(string) PlanMapper { return plans() })); err != nil {
 		t.Fatalf("registration failed: %v", err)
 	}
 	found, err := registry.Lookup(pc.CapabilityProvisioning, "nexus")
@@ -498,20 +642,24 @@ func TestAdapterRegistersAlongsideTheOthers(t *testing.T) {
 	if found.APIVersion() != apiVersion {
 		t.Errorf("api version not pinned: %q", found.APIVersion())
 	}
-	if !pc.Supports(found, pc.OpSIMActivate) {
-		t.Error("registry reports the adapter does not support activation")
+	if !pc.Supports(found, pc.OpSubscriberGet) || !pc.Supports(found, pc.OpDeviceGet) {
+		t.Error("registry reports the adapter does not support the canonical reads")
+	}
+	if _, ok := found.(pc.ConnectionBound); !ok {
+		t.Error("the registered adapter is not ConnectionBound, so mappings would be shared across connectors")
+	}
+	if _, ok := found.(pc.InterpretedParser); !ok {
+		t.Error("the registered adapter is not an InterpretedParser, so the registry classification would be bypassed")
 	}
 }
 
-// TestVerifiedTaxonomyIsHonestAboutItsSize. One code has been verified. The
-// table must not quietly grow by invention — G1 closes it from the provider's
-// own /result_code/all_result_code_examples.
-func TestVerifiedTaxonomyIsHonestAboutItsSize(t *testing.T) {
-	known := KnownResultCodes()
-	if len(known) == 0 {
-		t.Fatal("no verified result codes at all")
+// TestReferenceRegistryHoldsTheObservedCode: 105, the one code actually observed,
+// must classify from the data operators import — there is no table in code.
+func TestReferenceRegistryHoldsTheObservedCode(t *testing.T) {
+	for _, e := range loadReferenceCodes(t) {
+		if e.Code == "105" {
+			return
+		}
 	}
-	if _, ok := known["105"]; !ok {
-		t.Error("105, the one code actually observed, is missing")
-	}
+	t.Error("105, the one code actually observed, is missing from reference-data/nexus/result-codes.json")
 }

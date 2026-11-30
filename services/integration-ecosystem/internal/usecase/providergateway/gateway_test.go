@@ -50,9 +50,19 @@ func (f *fakeConnectors) ListByTenant(_ context.Context, tenantID, connectorType
 	}
 	out := make([]connector.Connector, 0, len(f.rows))
 	for _, c := range f.rows {
-		if c.ConnectorType == connectorType {
-			out = append(out, c)
+		// A row that sets Status or TenantID is filtered on it, as the real
+		// repository filters; rows that leave them empty match any query, which is
+		// what the payment tests were written against.
+		if c.ConnectorType != connectorType {
+			continue
 		}
+		if c.Status != "" && c.Status != status {
+			continue
+		}
+		if c.TenantID != "" && c.TenantID != tenantID {
+			continue
+		}
+		out = append(out, c)
 	}
 	return out, nil
 }

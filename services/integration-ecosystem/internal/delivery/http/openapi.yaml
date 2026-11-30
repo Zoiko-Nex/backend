@@ -582,6 +582,156 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
 
+  /v1/providers/provisioning/subscribers/lookup:
+    post:
+      summary: Read a subscriber's provisioning state through the active MVNE
+      description: |
+        Canonical `provisioning.subscriber.get`. Read-only: nothing changes at the
+        provider, and no `Idempotency-Key` is required. POST rather than GET so the
+        MSISDN/ICCID travel in the body, never in a URL.
+
+        The gateway resolves the tenant's single MVNE_PLATFORM connector — ACTIVE,
+        or SANDBOX in UAT on production (`uat_mode=PRODUCTION_TEST_SUBSCRIBERS`).
+        In UAT the subscriber must be a registered test subscriber, or the call is
+        refused before anything is sent (400). An ACTIVE and a UAT connector side
+        by side is refused as ambiguous (501).
+
+        The provider's answer is classified by the connector's result-code
+        registry. `state` comes only from the connector's registered (attested)
+        STATUS mappings: a provider status with no mapping is `UNKNOWN`, never
+        `ACTIVE`. Until STATUS mappings are registered, every lookup returns
+        `UNKNOWN`.
+
+        Identifiers are returned as their last four digits only. Requires the
+        `integration:provider:invoke` scope.
+      operationId: getProvisioningSubscriber
+      tags: [Providers]
+      parameters:
+        - { $ref: "#/components/parameters/XCorrelationID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SubscriberLookupRequest" }
+      responses:
+        "200":
+          description: The provider answered and the answer was classified as a success.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriberLookupResponse" }
+        "400":
+          description: >-
+            Malformed request (`INVALID_INPUT`, `INVALID_REQUEST`), or refused by the
+            UAT test-subscriber guardrail before dispatch (`INVALID_REQUEST`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: The registry classified the answer as not found (`RESOURCE_NOT_FOUND`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "422":
+          description: >-
+            The provider refused on the merits (`DECLINED`, not retryable) — for
+            example Nexus result 105, "subscriber is not valid".
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "429":
+          description: Throttled by the provider or the connector's rate policy (`RATE_LIMITED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "501":
+          description: >-
+            No usable connector, an ambiguous one, an operation not registered or
+            not certified in the capability matrix (`UNSUPPORTED_OPERATION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "502":
+          description: >-
+            Provider fault or timeout (`PROVIDER_UNAVAILABLE`), rejected credential
+            (`AUTHENTICATION_FAILED`), or an answer the registry does not classify
+            (`UNMAPPED_PROVIDER_ERROR`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "503":
+          description: The canonical gateway is not configured on this deployment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /v1/providers/provisioning/devices/lookup:
+    post:
+      summary: Read a device's network capabilities through the active MVNE
+      description: |
+        Canonical `provisioning.device.get`. Read-only; no `Idempotency-Key`.
+        Capabilities are tri-state: YES, NO or UNKNOWN (the provider did not say).
+
+        Refused (501) while the tenant's connection is in UAT on production: an
+        IMEI or TAC cannot be validated against the registered test-subscriber
+        allowlist, so it is rejected before anything is sent.
+
+        The IMEI is returned as its last four digits only. Requires the
+        `integration:provider:invoke` scope.
+      operationId: getProvisioningDevice
+      tags: [Providers]
+      parameters:
+        - { $ref: "#/components/parameters/XCorrelationID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeviceLookupRequest" }
+      responses:
+        "200":
+          description: Device capabilities
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceLookupResponse" }
+        "400":
+          description: Malformed request, or neither `imei` nor `tac` supplied
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: The registry classified the answer as not found (`RESOURCE_NOT_FOUND`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "422":
+          description: The provider refused on the merits (`DECLINED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "429":
+          description: Throttled (`RATE_LIMITED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "501":
+          description: >-
+            No usable connector, the connection is in UAT, or the operation is not
+            registered (`UNSUPPORTED_OPERATION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "502":
+          description: Provider fault, rejected credential, or unclassified answer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "503":
+          description: The canonical gateway is not configured on this deployment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
   # ─── Outbound invocation ────────────────────────────────────────────────────
   /v1/connectors/{id}/invoke:
     post:
@@ -1845,6 +1995,8 @@ components:
             - DUPLICATE_REQUEST
             - UNSUPPORTED_OPERATION
             - UNMAPPED_PROVIDER_ERROR
+            - RESOURCE_NOT_FOUND
+            - OUTCOME_UNKNOWN
         message: { type: string }
         retryable: { type: boolean }
         details:
@@ -1947,6 +2099,90 @@ components:
               sku: { type: string }
               tax_amount: { $ref: "#/components/schemas/Money" }
         total_tax: { $ref: "#/components/schemas/Money" }
+
+    SubscriberLookupRequest:
+      type: object
+      required: [subscriber]
+      properties:
+        subscriber:
+          type: object
+          description: At least one of `msisdn` or `iccid` is required.
+          properties:
+            msisdn: { type: string, example: "12065550100" }
+            iccid: { type: string, example: "8901260123456789012" }
+            subscriber_id:
+              type: string
+              description: ZoikoNex canonical id, for lineage only; never sent to the provider.
+
+    DeviceLookupRequest:
+      type: object
+      description: One of `imei` or `tac` is required.
+      properties:
+        imei: { type: string, example: "356938035643809" }
+        tac: { type: string, example: "35693803" }
+
+    ProviderCallMeta:
+      type: object
+      properties:
+        provider: { type: string, description: "Diagnostic only; never branch on it." }
+        provider_api_version: { type: string }
+        contract_version: { type: string, example: "1.0" }
+        invocation_id: { type: string, description: Links to the outbound-call ledger row. }
+        attempts: { type: integer }
+        duration_ms: { type: integer }
+        uat:
+          type: boolean
+          description: True when the call ran in UAT on production against a registered test subscriber.
+
+    DeviceLookupResult:
+      type: object
+      properties:
+        imei_last4: { type: string, example: "3809" }
+        tac: { type: string }
+        manufacturer: { type: string }
+        model: { type: string }
+        network_compatible: { $ref: "#/components/schemas/Capable" }
+        volte_capable: { $ref: "#/components/schemas/Capable" }
+        wifi_calling_capable: { $ref: "#/components/schemas/Capable" }
+        esim_capable: { $ref: "#/components/schemas/Capable" }
+        five_g_capable: { $ref: "#/components/schemas/Capable" }
+
+    Capable:
+      type: string
+      enum: [YES, NO, UNKNOWN]
+
+    SubscriberLookupResponse:
+      allOf:
+        - $ref: "#/components/schemas/ProviderCallMeta"
+        - type: object
+          properties:
+            response:
+              type: object
+              properties:
+                subscriber:
+                  type: object
+                  properties:
+                    msisdn_last4: { type: string, example: "0100" }
+                    iccid_last4: { type: string, example: "9012" }
+                state:
+                  type: string
+                  enum: [ACTIVE, SUSPENDED, DEACTIVATED, PENDING, UNKNOWN]
+                  description: >-
+                    From the connector's registered STATUS mappings only. UNKNOWN when
+                    the provider's status has no registered mapping — never ACTIVE.
+                plan_reference:
+                  type: string
+                  description: Empty when the provider plan has no registered mapping ("not mapped", not "no plan").
+                features: { type: array, items: { type: string } }
+                device: { $ref: "#/components/schemas/DeviceLookupResult" }
+                provider_reference: { type: string, description: "Diagnostic only; long digit runs masked." }
+
+    DeviceLookupResponse:
+      allOf:
+        - $ref: "#/components/schemas/ProviderCallMeta"
+        - type: object
+          properties:
+            response: { $ref: "#/components/schemas/DeviceLookupResult" }
 
     InvokeRequest:
       type: object

@@ -23,8 +23,11 @@ import (
 	"fmt"
 	"log/slog"
 
+	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 )
 
@@ -53,6 +56,9 @@ type Result struct {
 	InvocationID string `json:"invocation_id"`
 	Attempts     int    `json:"attempts"`
 	DurationMs   int    `json:"duration_ms"`
+	// UAT is true when the call ran on a connector in UAT on production
+	// (ZN-INT-IDD-001 §15): confined to registered test subscribers.
+	UAT bool `json:"uat,omitempty"`
 }
 
 // Usecase is the canonical provider gateway port.
@@ -61,6 +67,10 @@ type Usecase interface {
 	Authorize(ctx context.Context, req *pc.PaymentAuthorizeRequest) (*Result, error)
 	// CalculateTax performs a canonical tax calculation.
 	CalculateTax(ctx context.Context, req *pc.TaxCalculateRequest) (*Result, error)
+	// GetSubscriber reads a subscriber's provisioning state. Read-only.
+	GetSubscriber(ctx context.Context, req *pc.SubscriberGetRequest) (*Result, error)
+	// GetDevice reads a device's network capabilities. Read-only.
+	GetDevice(ctx context.Context, req *pc.DeviceGetRequest) (*Result, error)
 }
 
 type usecase struct {
@@ -102,6 +112,38 @@ func (u *usecase) CalculateTax(ctx context.Context, req *pc.TaxCalculateRequest)
 	return u.dispatch(ctx, pc.OpTaxCalculate, req, nil)
 }
 
+func (u *usecase) GetSubscriber(ctx context.Context, req *pc.SubscriberGetRequest) (*Result, error) {
+	if req == nil {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "a subscriber lookup requires a request body", "", "")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return u.dispatch(ctx, pc.OpSubscriberGet, req, func(resp any) error {
+		if _, ok := resp.(*pc.SubscriberGetResponse); !ok {
+			return pc.NewError(pc.ErrCodeUnmapped,
+				fmt.Sprintf("adapter returned %T for a subscriber lookup", resp), "", "")
+		}
+		return nil
+	})
+}
+
+func (u *usecase) GetDevice(ctx context.Context, req *pc.DeviceGetRequest) (*Result, error) {
+	if req == nil {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "a device lookup requires a request body", "", "")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return u.dispatch(ctx, pc.OpDeviceGet, req, func(resp any) error {
+		if _, ok := resp.(*pc.DeviceInfo); !ok {
+			return pc.NewError(pc.ErrCodeUnmapped,
+				fmt.Sprintf("adapter returned %T for a device lookup", resp), "", "")
+		}
+		return nil
+	})
+}
+
 // dispatch is the shared path. verify runs after translation so an operation can
 // assert invariants specific to it, such as amount preservation.
 func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, verify func(any) error) (*Result, error) {
@@ -109,8 +151,15 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 	if err != nil {
 		return nil, err
 	}
+	if capability == pc.CapabilityProvisioning && pc.MutatesProvisioningState(op) {
+		// No provisioning write is exposed through this gateway yet. The methods
+		// above cannot reach this, so it is a guard against a future caller wiring
+		// one before its idempotency, evidence and compensation are designed.
+		return nil, pc.NewError(pc.ErrCodeUnsupported,
+			fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
+	}
 
-	conn, err := u.resolveConnector(ctx, capability)
+	conn, err := u.resolveConnector(ctx, capability, op)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +175,11 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 	if !pc.Supports(adapter, op) {
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("provider %q does not support %s", conn.ProviderName, op), "", "")
+	}
+	// An adapter whose translation depends on per-connector mappings is bound to
+	// the resolved connector for this call only.
+	if bound, ok := adapter.(pc.ConnectionBound); ok {
+		adapter = bound.ForConnector(conn.ConnectorID)
 	}
 
 	call, err := adapter.Build(ctx, op, canonical)
@@ -152,24 +206,40 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 	// operation, unresolvable credential, local rate limit) is not a provider
 	// outcome and must not be translated as one.
 	if res == nil {
-		return nil, pc.NewError(pc.ErrCodeProviderUnavailable,
-			fmt.Sprintf("call was not attempted: %v", invokeErr), "", "")
+		return nil, u.redact(capability, pc.NewError(pc.ErrCodeProviderUnavailable,
+			fmt.Sprintf("call was not attempted: %v", invokeErr), "", ""))
 	}
 	if len(res.Body) == 0 && invokeErr != nil {
-		return nil, u.classifyTransport(invokeErr, res)
+		return nil, u.redact(capability, u.classifyTransport(invokeErr, res))
 	}
 
 	// Provider answered: the adapter decides whether that answer is a success, a
 	// decline, or a fault. A non-2xx is not automatically an error — a card decline
 	// arrives as HTTP 402 and is a business outcome.
-	canonicalResp, parseErr := adapter.Parse(ctx, op, res.Status, res.Body)
+	var canonicalResp any
+	var parseErr error
+	if interpreted, ok := adapter.(pc.InterpretedParser); ok {
+		// The invocation gateway already classified this answer against the
+		// connector's result-code registry and recorded that on the ledger. The
+		// adapter reads that classification rather than making its own, so the two
+		// cannot disagree.
+		interp, ok := interpretationOf(res)
+		if !ok {
+			return nil, pc.NewError(pc.ErrCodeUnmapped,
+				"the provider answer was not interpreted against the connector's result-code registry", "", "")
+		}
+		canonicalResp, parseErr = interpreted.ParseInterpreted(ctx, op, interp, res.Status, res.Body)
+	} else {
+		canonicalResp, parseErr = adapter.Parse(ctx, op, res.Status, res.Body)
+	}
 	if parseErr != nil {
-		return nil, parseErr
+		return nil, u.redact(capability, parseErr)
 	}
 	if verify != nil {
 		if err := verify(canonicalResp); err != nil {
-			// Loud: this means the adapter changed a monetary value.
-			u.logger.ErrorContext(ctx, "adapter violated the money-preservation rule",
+			// Loud: this means the adapter changed a monetary value or returned the
+			// wrong canonical type.
+			u.logger.ErrorContext(ctx, "adapter violated the canonical contract",
 				slog.String("provider", conn.ProviderName),
 				slog.String("operation", string(op)),
 				slog.String("error", err.Error()))
@@ -185,39 +255,112 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 		InvocationID:       res.InvocationID,
 		Attempts:           res.Attempts,
 		DurationMs:         res.DurationMs,
+		UAT:                res.UAT,
 	}, nil
 }
 
-// resolveConnector finds the tenant's active connector for a capability.
-func (u *usecase) resolveConnector(ctx context.Context, capability pc.Capability) (*connector.Connector, error) {
-	all, err := u.connectors.ListByTenant(ctx, tenantFrom(ctx), string(capability), connector.StatusActive)
+// interpretationOf rebuilds the registry classification the invocation gateway
+// recorded. False when nothing was interpreted — no interpreter is registered for
+// the provider — in which case the answer must not be read at all.
+func interpretationOf(r *invocationUC.Result) (resultcode.Interpretation, bool) {
+	if r == nil || r.OutcomeClass == "" {
+		return resultcode.Interpretation{}, false
+	}
+	return resultcode.Interpretation{
+		Outcome:            r.Outcome,
+		Class:              resultcode.Class(r.OutcomeClass),
+		Code:               r.ProviderCode,
+		Message:            r.ProviderMessage,
+		ActionToFix:        r.ActionToFix,
+		RequiresEscalation: r.RequiresEscalation,
+		WarningCodes:       r.WarningCodes,
+		Retryable:          r.Retryable,
+	}, true
+}
+
+// redact masks subscriber identifiers (MSISDN, ICCID, IMEI) a provider echoed
+// into an error, keeping the last four digits. Provisioning only: those
+// identifiers are personal data (INT-DPR-006), and payment and tax messages are
+// left exactly as they were.
+func (u *usecase) redact(c pc.Capability, err error) error {
+	if c != pc.CapabilityProvisioning || err == nil {
+		return err
+	}
+	var canonical *pc.Error
+	if !errors.As(err, &canonical) {
+		return err
+	}
+	masked := *canonical
+	masked.Message = invocationUC.MaskIdentifiers(canonical.Message)
+	masked.ProviderMessage = invocationUC.MaskIdentifiers(canonical.ProviderMessage)
+	return &masked
+}
+
+// resolveConnector finds the tenant's connector for a capability.
+//
+// ACTIVE connectors serve every operation. A provisioning READ may additionally
+// be served by a SANDBOX connector in UAT on production (uat_mode
+// PRODUCTION_TEST_SUBSCRIBERS — MVNOC Nexus has no sandbox, ZN-INT-IDD-001 §15).
+// The invocation gateway re-checks that independently and confines the call to
+// registered test subscribers, so this can only narrow what it permits.
+func (u *usecase) resolveConnector(ctx context.Context, c pc.Capability, op pc.Operation) (*connector.Connector, error) {
+	tenant := tenantFrom(ctx)
+	all, err := u.connectors.ListByTenant(ctx, tenant, string(c), connector.StatusActive)
 	if err != nil {
 		return nil, err
+	}
+	if c == pc.CapabilityProvisioning && !pc.MutatesProvisioningState(op) {
+		sandbox, err := u.connectors.ListByTenant(ctx, tenant, string(c), connector.StatusSandbox)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range sandbox {
+			if s.UATMode == guardrail.UATProductionTestSubscribers {
+				all = append(all, s)
+			}
+		}
 	}
 	switch len(all) {
 	case 0:
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
-			fmt.Sprintf("%s: %s", ErrNoConnector.Error(), capability), "", "")
+			fmt.Sprintf("%s: %s", ErrNoConnector.Error(), c), "", "")
 	case 1:
-		return &all[0], nil
+		conn := &all[0]
+		if conn.Status == connector.StatusSandbox && !uatVerifiable(op) {
+			// UAT on production is confined to registered test subscribers. A
+			// device lookup names an IMEI or TAC, which the test-subscriber
+			// allowlist cannot validate, so it is refused before dispatch rather
+			// than let through as "names no subscriber".
+			return nil, pc.NewError(pc.ErrCodeUnsupported,
+				fmt.Sprintf("%s is not permitted while the connection is in UAT: the request cannot be validated against the registered test-subscriber allowlist", op), "", "")
+		}
+		return conn, nil
 	default:
 		// Refusing beats guessing. Which provider serves a payment is a commercial
-		// decision, and picking by list order would make it silently.
+		// decision, and picking by list order would make it silently. The same
+		// holds for an ACTIVE and a UAT connection side by side: which one a read
+		// reaches decides whether production data is touched.
 		names := make([]string, 0, len(all))
-		for _, c := range all {
-			names = append(names, c.ProviderName)
+		for _, conn := range all {
+			names = append(names, conn.ProviderName)
 		}
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("%s (%s: %v). ED-2026-08 §6.2 makes a second provider the trigger for implementing routing.",
-				ErrAmbiguousProvider.Error(), capability, names), "", "")
+				ErrAmbiguousProvider.Error(), c, names), "", "")
 	}
+}
+
+// uatVerifiable reports whether every identifier an operation's request carries
+// can be checked against the UAT test-subscriber allowlist (MSISDN and ICCID).
+func uatVerifiable(op pc.Operation) bool {
+	return op == pc.OpSubscriberGet
 }
 
 // classifyTransport maps a gateway-level failure onto the canonical taxonomy, so
 // a caller sees one error vocabulary whether the fault was ours or the provider's.
 func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Error {
 	switch {
-	case errors.Is(err, invocationUC.ErrRateLimited):
+	case errors.Is(err, invocationUC.ErrRateLimited), errors.Is(err, guardrail.ErrRateLimited):
 		return pc.NewError(pc.ErrCodeRateLimited,
 			"refused by the connector's own rate limit before reaching the provider", "", err.Error())
 	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL):
@@ -229,6 +372,23 @@ func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Err
 	case errors.Is(err, invocationUC.ErrUnsupportedAuth):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the connector's authentication method is not yet supported by the gateway", "", err.Error())
+	case errors.Is(err, capability.ErrNotCertified), errors.Is(err, capability.ErrOperationRevoked):
+		return pc.NewError(pc.ErrCodeUnsupported,
+			"the operation is not invocable on this connection", "", err.Error())
+	case errors.Is(err, guardrail.ErrNotATestSubscriber), errors.Is(err, guardrail.ErrNoSubscriberInCall),
+		errors.Is(err, invocationUC.ErrUATUnreadableRequest):
+		// Refused by the UAT test-subscriber guardrail before anything was sent.
+		// Not a provider outage, and repeating the same request cannot succeed.
+		return pc.NewError(pc.ErrCodeInvalidRequest,
+			"refused before dispatch: the connection is in UAT and the request does not target a registered test subscriber", "", err.Error())
+	case errors.Is(err, invocationUC.ErrUATUnverifiableOperation):
+		// Normally refused earlier by resolveConnector; this keeps the answer the
+		// same if the invocation layer is the one that catches it.
+		return pc.NewError(pc.ErrCodeUnsupported,
+			"the operation is not permitted while the connection is in UAT", "", err.Error())
+	case errors.Is(err, invocationUC.ErrGuardrailMisconfigured):
+		return pc.NewError(pc.ErrCodeUnsupported,
+			"the connection's guardrails are not configured, so it cannot serve traffic", "", err.Error())
 	default:
 		return pc.NewError(pc.ErrCodeProviderUnavailable,
 			fmt.Sprintf("provider call failed after %d attempt(s)", res.Attempts), "", err.Error())
