@@ -290,7 +290,10 @@ func main() {
 
 	var providerGateway providergatewayUC.Usecase
 	if invocationUsecase != nil {
-		providerGateway = providergatewayUC.NewUsecase(connectorRepo, adapterRegistry, invocationUsecase, logger)
+		providerGateway = providergatewayUC.NewUsecase(connectorRepo, adapterRegistry, invocationUsecase, logger,
+			// Brand routing (issue #66): a sub-brand reaches a connector it is
+			// authorised on, by the same records the write guardrail enforces.
+			providergatewayUC.WithBrandAuthorizations(guardrails.BrandAuthorizations()))
 	}
 
 	var webhookUsecase webhookUC.SubscriptionUsecase

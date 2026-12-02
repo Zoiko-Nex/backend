@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
+	"time"
 
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
@@ -33,11 +35,23 @@ import (
 
 var (
 	ErrNoConnector = errors.New("no ACTIVE connector is configured for this capability")
-	// ErrAmbiguousProvider is returned when a tenant has more than one active
-	// connector for a capability. §6.2: "A second provider for a capability is the
-	// trigger for active routing/failover implementation." Until that exists,
-	// silently picking one would be a business decision made by iteration order.
-	ErrAmbiguousProvider = errors.New("more than one ACTIVE connector serves this capability, and provider routing is not implemented")
+	// ErrAmbiguousProvider is returned when a tenant has more than one connector
+	// for a capability and brand routing cannot narrow them to exactly one.
+	// Picking one anyway would be a commercial decision made by iteration order.
+	ErrAmbiguousProvider = errors.New("more than one connector serves this capability, and brand routing could not select exactly one")
+)
+
+// zeroBrand is the brand_id a connector carries when it was registered without
+// one (integration.connectors.brand_id DEFAULT). Such a connector is the
+// tenant-wide default for its capability.
+const zeroBrand = "00000000-0000-0000-0000-000000000000"
+
+// Selection methods, recorded on the audit log line for every resolution.
+const (
+	selectedSingle             = "single_candidate"
+	selectedBrandMatch         = "brand_match"
+	selectedBrandAuthorization = "brand_authorization"
+	selectedTenantDefault      = "tenant_default"
 )
 
 // Result is a canonical response plus the provenance a caller needs for support
@@ -78,6 +92,21 @@ type usecase struct {
 	registry   *pc.Registry
 	invoker    invocationUC.Usecase
 	logger     *slog.Logger
+	// brandAuths lets a sub-brand route to another brand's connector when the
+	// carrier authorised it (ZN-INT-IDD-001 §3). Optional: when nil, that routing
+	// step is skipped and only exact-brand and tenant-default selection apply.
+	brandAuths guardrail.BrandAuthorizationRepository
+	now        func() time.Time
+}
+
+// Option configures optional gateway dependencies.
+type Option func(*usecase)
+
+// WithBrandAuthorizations enables routing a sub-brand to a connector it holds an
+// active, unexpired brand authorization for. It reuses the same repository and
+// semantics the invocation guardrail enforces on writes.
+func WithBrandAuthorizations(repo guardrail.BrandAuthorizationRepository) Option {
+	return func(u *usecase) { u.brandAuths = repo }
 }
 
 func NewUsecase(
@@ -85,8 +114,13 @@ func NewUsecase(
 	registry *pc.Registry,
 	invoker invocationUC.Usecase,
 	logger *slog.Logger,
+	opts ...Option,
 ) Usecase {
-	return &usecase{connectors: connectors, registry: registry, invoker: invoker, logger: logger}
+	u := &usecase{connectors: connectors, registry: registry, invoker: invoker, logger: logger, now: time.Now}
+	for _, opt := range opts {
+		opt(u)
+	}
+	return u
 }
 
 func (u *usecase) Authorize(ctx context.Context, req *pc.PaymentAuthorizeRequest) (*Result, error) {
@@ -320,34 +354,139 @@ func (u *usecase) resolveConnector(ctx context.Context, c pc.Capability, op pc.O
 			}
 		}
 	}
-	switch len(all) {
-	case 0:
+	if len(all) == 0 {
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("%s: %s", ErrNoConnector.Error(), c), "", "")
-	case 1:
-		conn := &all[0]
-		if conn.Status == connector.StatusSandbox && !uatVerifiable(op) {
-			// UAT on production is confined to registered test subscribers. A
-			// device lookup names an IMEI or TAC, which the test-subscriber
-			// allowlist cannot validate, so it is refused before dispatch rather
-			// than let through as "names no subscriber".
-			return nil, pc.NewError(pc.ErrCodeUnsupported,
-				fmt.Sprintf("%s is not permitted while the connection is in UAT: the request cannot be validated against the registered test-subscriber allowlist", op), "", "")
-		}
-		return conn, nil
-	default:
+	}
+
+	brand := callerBrand(ctx)
+	conn, method, err := u.selectConnector(ctx, all, brand)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
 		// Refusing beats guessing. Which provider serves a payment is a commercial
 		// decision, and picking by list order would make it silently. The same
-		// holds for an ACTIVE and a UAT connection side by side: which one a read
-		// reaches decides whether production data is touched.
+		// holds for an ACTIVE and a UAT connection side by side for one brand:
+		// which one a read reaches decides whether production data is touched.
 		names := make([]string, 0, len(all))
-		for _, conn := range all {
-			names = append(names, conn.ProviderName)
+		for _, cand := range all {
+			names = append(names, cand.ProviderName)
 		}
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
-			fmt.Sprintf("%s (%s: %v). ED-2026-08 §6.2 makes a second provider the trigger for implementing routing.",
-				ErrAmbiguousProvider.Error(), c, names), "", "")
+			fmt.Sprintf("%s (%s, brand %q: %v). Give each connector its own brand, an active brand authorization, or leave exactly one tenant-wide default.",
+				ErrAmbiguousProvider.Error(), c, brand, names), "", "")
 	}
+
+	if conn.Status == connector.StatusSandbox && !uatVerifiable(op) {
+		// UAT on production is confined to registered test subscribers. A
+		// device lookup names an IMEI or TAC, which the test-subscriber
+		// allowlist cannot validate, so it is refused before dispatch rather
+		// than let through as "names no subscriber".
+		return nil, pc.NewError(pc.ErrCodeUnsupported,
+			fmt.Sprintf("%s is not permitted while the connection is in UAT: the request cannot be validated against the registered test-subscriber allowlist", op), "", "")
+	}
+
+	// Audit trail for the routing decision. Identifiers only — the connector
+	// record carries a vault path, never a credential, and neither is logged.
+	u.logger.InfoContext(ctx, "provider connector selected",
+		slog.String("selection_method", method),
+		slog.String("capability", string(c)),
+		slog.String("operation", string(op)),
+		slog.String("connector_id", conn.ConnectorID),
+		slog.String("provider", conn.ProviderName),
+		slog.String("tenant_id", tenant),
+		slog.String("brand_id", brand),
+		slog.Int("candidates", len(all)))
+	return conn, nil
+}
+
+// selectConnector applies the brand routing rule (issue #66) to the candidates.
+//
+// One candidate is returned as it is, with no brand filtering, which keeps every
+// single-provider tenant on exactly the behaviour it had before routing existed.
+// With more than one, the first of these steps that matches anything decides:
+//
+//  1. a connector registered to the caller's brand;
+//  2. a connector the caller's brand holds an active brand authorization for;
+//  3. the tenant-wide default (a connector with no brand).
+//
+// A step that matches exactly one connector selects it. A step that matches more
+// than one is ambiguous and stops there rather than falling through, as does
+// matching nothing at all: a nil connector with a nil error means ambiguous.
+func (u *usecase) selectConnector(ctx context.Context, all []connector.Connector, brand string) (*connector.Connector, string, error) {
+	if len(all) == 1 {
+		return &all[0], selectedSingle, nil
+	}
+
+	if brand != "" {
+		var exact []*connector.Connector
+		for i := range all {
+			if !isTenantDefault(&all[i]) && sameID(all[i].BrandID, brand) {
+				exact = append(exact, &all[i])
+			}
+		}
+		if len(exact) > 0 {
+			return only(exact), selectedBrandMatch, nil
+		}
+
+		if u.brandAuths != nil {
+			var authorized []*connector.Connector
+			for i := range all {
+				// Authorizations are granted on a brand's own connector to a
+				// sub-brand; a tenant-wide default is reached in step 3 anyway.
+				if isTenantDefault(&all[i]) {
+					continue
+				}
+				ok, err := u.brandAuths.Authorized(ctx, all[i].ConnectorID, brand, u.now())
+				if err != nil {
+					return nil, "", fmt.Errorf("check brand authorization for connector %s: %w", all[i].ConnectorID, err)
+				}
+				if ok {
+					authorized = append(authorized, &all[i])
+				}
+			}
+			if len(authorized) > 0 {
+				return only(authorized), selectedBrandAuthorization, nil
+			}
+		}
+	}
+
+	var defaults []*connector.Connector
+	for i := range all {
+		if isTenantDefault(&all[i]) {
+			defaults = append(defaults, &all[i])
+		}
+	}
+	return only(defaults), selectedTenantDefault, nil
+}
+
+// only returns the single match, or nil when there are none or several.
+func only(matches []*connector.Connector) *connector.Connector {
+	if len(matches) != 1 {
+		return nil
+	}
+	return matches[0]
+}
+
+// isTenantDefault reports whether a connector was registered without a brand.
+func isTenantDefault(c *connector.Connector) bool {
+	b := strings.TrimSpace(c.BrandID)
+	return b == "" || b == zeroBrand
+}
+
+// callerBrand is the caller's brand from the request context, or "" when the
+// caller has none (an empty or zero brand routes to the tenant-wide default).
+func callerBrand(ctx context.Context) string {
+	b := strings.ToLower(strings.TrimSpace(brandFrom(ctx)))
+	if b == zeroBrand {
+		return ""
+	}
+	return b
+}
+
+func sameID(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
 
 // uatVerifiable reports whether every identifier an operation's request carries
