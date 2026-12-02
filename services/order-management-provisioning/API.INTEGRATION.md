@@ -22,7 +22,7 @@ Invariants the UI must respect:
 |---|---|
 | REST base URL (dev) | `http://localhost:8083` |
 | Token issuer | identity-tenancy `http://localhost:8080` |
-| gRPC `:50054` | Internal service-to-service only — not for the browser. |
+| gRPC `:50054` | Internal service-to-service only — not for the browser. **Not usable today** — see §3.1. |
 
 ## 2. Configuration
 
@@ -44,6 +44,7 @@ explain why auth may fail locally, and `ALLOWED_ORIGINS` explains CORS errors.
 | `TEMPORAL_HOSTPORT` | No | `temporal:7233` | Temporal server address for the `OrderFulfilmentSaga` worker (P1-5 Sagas & Compensation). |
 | `TEMPORAL_TASK_QUEUE` | No | `ORDER_TASK_QUEUE` | Task queue the saga worker polls. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
+| `CUSTOMER_ACCOUNT_URL` | No* | `http://customer-account:8081` | Base URL of the customer-account service. `POST /v1/orders` validates `customer_id`/`account_id` against it (§3.2). *Effectively required: if customer-account is unreachable, order creation fails. |
 
 ## 3. Auth — federated
 
@@ -59,6 +60,88 @@ const tok = await fetch("http://localhost:8080/oauth/v1/token", {
 ```
 Tenant is bound to the token. **No `X-Tenant-ID` header.**
 
+Order items, order lifecycle calls and provisioning creation are all scoped to
+the token's tenant. Another tenant's order returns `404 NOT_FOUND`, exactly like
+a missing one, so its existence is not disclosed.
+
+### 3.1 gRPC (`:50054`) — status and prerequisites
+
+**The gRPC listener cannot serve real requests.** The message types in
+`internal/delivery/grpc/pb/order.pb.go` are hand-written Go structs, not
+`protoc`-generated messages. They do not implement `proto.Message`, and no
+custom codec is registered, so grpc-go's default codec rejects every request
+before any interceptor or handler runs. You get
+`Internal: grpc: error unmarshalling request: … want proto.Message`, with or
+without a token. A Go client cannot send these types either: marshalling fails
+client-side. There is no `.proto` source for this service in the repository,
+and no internal caller uses it. To fix it, author `order.proto` and generate
+the code with `protoc`/`buf`. That is a separate, approved change, not part of
+the tenant-isolation work.
+
+**Authentication rules, ready for when the transport works.** These are enforced
+in code and unit-tested, but they cannot be reached over the wire until the
+transport above is fixed:
+- Every RPC except `grpc.health.v1.Health/Check` requires
+  `authorization: Bearer <identity-tenancy JWT>` metadata.
+- The token is verified with the same verifier, `order` scope and tenant
+  resolution as REST (`AuthenticateBearer`). A missing or invalid token is
+  `Unauthenticated`.
+- `x-tenant-id` metadata alone carries no authority. It is honoured only as the
+  platform-admin override, for a verified platform-level role, as on REST.
+- A `tenant_id` in a request body is never used. If it differs from the
+  authenticated tenant, the call is `PermissionDenied`.
+
+**TLS / mTLS prerequisite (not met).** The server is started with
+`grpc.NewServer` and no transport credentials, so traffic, including bearer
+tokens, would be plaintext. Under CLAUDE.md §11/§15, internal gRPC must use
+mutual TLS. Before the gRPC listener is exposed beyond a local process, it needs:
+1. A server certificate and key, and a CA bundle for client verification, from
+   the platform's managed secret store. They must not be committed.
+2. `grpc.Creds(credentials.NewTLS(...))` with `ClientAuth:
+   tls.RequireAndVerifyClientCert`.
+3. Agreement on how the mTLS peer identity relates to the bearer token.
+   Service identity comes from mTLS; tenant identity still comes from the
+   verified JWT.
+
+None of this is implemented. Until it is, keep `:50054` unexposed.
+
+### 3.2 Customer/account validation (CreateOrder) — dependency on customer-account
+
+`POST /v1/orders` (and the gRPC `CreateOrder`) checks the supplied `customer_id` and
+`account_id` with customer-account **before** anything is written:
+
+1. OMP calls customer-account's existing `GET /v1/customers/{customer_id}` and
+   `GET /v1/accounts/{account_id}`, forwarding the **caller's own bearer token**.
+   customer-account derives the tenant from that token, so a customer or account of
+   another tenant is not found.
+2. The customer must exist for the token's tenant, and the account must exist for
+   that tenant **and** belong to that customer.
+
+Requirements and consequences:
+
+- **The caller's token must also be accepted by customer-account.** Its routes
+  require the `customer` scope, satisfied by any role containing `customer`, or by
+  `role_tenant_admin` / `role_platform_admin` (also the legacy `Tenant Admin` /
+  `Platform Owner`). A token with only the `order` scope can pass OMP's own check
+  and still be refused by customer-account, and then the order is refused.
+- **Platform-admin cross-tenant creation is refused.** With the `X-Tenant-ID`
+  override (§8, item 1) the target tenant differs from the token's own tenant, which is
+  the tenant customer-account checks against, so OMP refuses the order rather than
+  validate against the wrong tenant.
+- **Failure responses.** An unowned customer/account and a customer-account outage
+  (unreachable, non-200 other than 404, invalid response) both currently return
+  `422 BUSINESS_RULE_VIOLATION` (gRPC: `Internal`). Nothing is written in either case.
+- IDs are compared exactly as customer-account returns them (lower-case UUIDs).
+
+Provisioning (`POST /v1/provisioning`) and SIM assignment (`PATCH /v1/sims/{id}`
+`ASSIGN`) then require their `customer_id`/`account_id` to equal the
+tenant-verified order's, so they inherit this validation. Orders created before it
+existed were not checked.
+
+**This validates customers and accounts only, not subscribers.** customer-account
+has no subscriber data, and subscriber ownership has no authoritative source yet;
+see §6.1.
+
 ## 4. Error envelope
 
 ```json
@@ -69,9 +152,10 @@ Tenant is bound to the token. **No `X-Tenant-ID` header.**
 |---|---|---|
 | 400 | `INVALID_INPUT` | Bad/missing field, malformed JSON, unknown action |
 | 401 | `UNAUTHORIZED` | Token missing/expired/invalid |
-| 404 | `NOT_FOUND` | Resource doesn't exist |
+| 404 | `NOT_FOUND` | Resource doesn't exist, or belongs to another tenant |
 | 422 | `BUSINESS_RULE_VIOLATION` | Illegal lifecycle transition / invariant violation |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) |
+| 503 | `SUBSCRIBER_OWNERSHIP_UNAVAILABLE` | `POST /v1/provisioning` with a `subscriber_id`: subscriber ownership cannot be validated (see §6.1). Not a verdict on the subscriber |
 
 ## 5. Lifecycles (why you get 422)
 
@@ -109,10 +193,60 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `PATCH /v1/provisioning/{id}` | ✅ | ✅ | `{action: START\|ACTIVATE\|SUSPEND\|REACTIVATE\|DEACTIVATE\|FAIL, provider_ref?, network_identity?, reason?}` | 200 `{id, status, updated_at, network_identity, provider_ref}` / 422 |
 | `POST /v1/sims` | ✅ | ✅ | `{iccid, eid, imsi, msisdn, sim_type, jurisdiction_code, trace_id}` | 201 SIM |
 | `GET /v1/sims/{id}` | ✅ | – | – | 200 SIM / 404 |
-| `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}` | 200 `{id, status, updated_at, msisdn}` / 422 |
+| `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}`. `ASSIGN` requires `order_id`, and its parties must match the order (§6.1) | 200 `{id, status, updated_at, msisdn}` / 400 / 404 / 422 / 503 |
 | `GET /v1/customers/{id}/sims` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 
 > `GET /health` is unauthenticated and not counted above (16 business routes total).
+
+### 6.1 Subscriber ownership — current limitation
+
+**No subscriber ownership validation exists yet.** OMP must prove that a
+`subscriber_id` belongs to the caller's tenant and to the order's customer and
+account before it provisions against it. No ZoikoNex service currently owns
+subscriber records or exposes a supported ownership lookup:
+
+- `customer-account` owns parties, customers and accounts, but has no subscriber
+  data or subscriber API.
+- The integration-ecosystem provider lookup
+  (`POST /v1/providers/provisioning/subscribers/lookup`) returns the provider's view
+  of a line (state, plan, device), keyed by MSISDN/ICCID. It does not establish
+  ZoikoNex tenant, customer or account ownership, and OMP does not treat it as if it
+  did.
+
+OMP therefore keeps subscriber ownership **fail-closed**. It does not trust the
+`subscriber_id` in the request body, and it has no stand-in implementation.
+
+**Behaviour of `POST /v1/provisioning` and `PATCH /v1/sims/{id}` `ASSIGN`**, in the
+order the checks run. Both apply the same order-ownership rule. For `ASSIGN`,
+`order_id` is required and the SIM must be the caller's tenant's. The SIM is loaded
+through a tenant-scoped lookup, so another tenant's SIM is not found, exactly like a
+missing one. That case currently returns **`422 BUSINESS_RULE_VIOLATION`** ("sim not
+found") over HTTP, not 404, and `Internal` over gRPC, the same as for every other SIM
+action. It does not disclose that the SIM exists.
+
+| Request | Response |
+|---|---|
+| `ASSIGN` without `order_id` | `400 INVALID_INPUT` |
+| Order missing, or another tenant's | `404 NOT_FOUND` |
+| `customer_id` / `account_id` differ from the order's | `422 BUSINESS_RULE_VIOLATION` |
+| `subscriber_id` differs from the order's (including present on one and empty on the other) | `422 BUSINESS_RULE_VIOLATION` |
+| `subscriber_id` matches the order's and is non-empty | **`503 SUBSCRIBER_OWNERSHIP_UNAVAILABLE`**. Nothing is written. |
+| No `subscriber_id`, and the order has none | Proceeds (`POST /v1/provisioning`: 201; `ASSIGN`: 200, subject to the SIM lifecycle) |
+
+The 503 means *ownership could not be checked*, not *the subscriber is wrong*.
+When an ownership source exists, a subscriber it rejects is reported as
+`422 BUSINESS_RULE_VIOLATION`; 503 is kept for that source being unreachable. The
+503 message is fixed and never includes the underlying cause. Retrying does not help
+until the dependency below is delivered. Over gRPC the same condition is
+`codes.Unavailable`, though the gRPC transport is not yet usable (§3.1).
+
+**Dependency.** Lifting this requires (1) an architecture decision naming the
+authoritative owner of subscriber records (the domain ownership documents
+currently disagree: `architecture/domains/18-domain-ownership-map.md` and
+`ZN-ADR-009`), and (2) an approved, versioned ownership-lookup contract from that
+owner. OMP then implements `SubscriberOwnershipLookup`
+(`internal/usecase/provisioning`) against that contract. No such service or
+endpoint exists today, and OMP does not assume one.
 
 ## 7. Saga / orchestration
 

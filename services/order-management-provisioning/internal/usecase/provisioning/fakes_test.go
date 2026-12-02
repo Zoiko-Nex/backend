@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"zoikonex/order-management-provisioning/internal/domain/order"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
 	"zoikonex/order-management-provisioning/internal/domain/sim"
@@ -199,4 +200,48 @@ type fakeTxManager struct{}
 
 func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	return fn(ctx)
+}
+
+// fakeOrderLookup is an in-memory, tenant-scoped stand-in for OrderLookup.
+type fakeOrderLookup struct {
+	orders map[string]*order.Order
+	calls  int
+	// err, when set, is returned by every lookup (the order store is unavailable).
+	err error
+}
+
+type fakeSubscriberOwnershipLookup struct {
+	err                                           error
+	calls                                         int
+	tenantID, subscriberID, customerID, accountID string
+}
+
+func (f *fakeSubscriberOwnershipLookup) ValidateSubscriberOwnership(_ context.Context, tenantID, subscriberID, customerID, accountID string) error {
+	f.calls++
+	f.tenantID, f.subscriberID, f.customerID, f.accountID = tenantID, subscriberID, customerID, accountID
+	return f.err
+}
+
+// ordersOwnedBy returns a lookup holding the given order ids, all owned by tenantID
+// and recorded against customer cust_1 / account acc_1 (the ids the existing
+// provisioning tests pass).
+func ordersOwnedBy(tenantID string, orderIDs ...string) *fakeOrderLookup {
+	f := &fakeOrderLookup{orders: map[string]*order.Order{}}
+	for _, id := range orderIDs {
+		f.orders[id] = &order.Order{OrderID: id, TenantID: tenantID, CustomerID: "cust_1", AccountID: "acc_1", SubscriberID: "sub"}
+	}
+	return f
+}
+
+func (f *fakeOrderLookup) GetByID(_ context.Context, tenantID, orderID string) (*order.Order, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	o, ok := f.orders[orderID]
+	if !ok || o.TenantID != tenantID {
+		return nil, nil
+	}
+	cp := *o
+	return &cp, nil
 }

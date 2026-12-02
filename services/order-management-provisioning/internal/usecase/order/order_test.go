@@ -14,7 +14,8 @@ func TestOrderUsecase_CreateOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{})
+		ownership := validOwnership()
+		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership)
 
 		created, err := uc.CreateOrder(context.Background(),
 			"ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
@@ -25,6 +26,9 @@ func TestOrderUsecase_CreateOrder(t *testing.T) {
 		}
 		if created.Status != order.StatusPending {
 			t.Errorf("expected status %s, got %s", order.StatusPending, created.Status)
+		}
+		if !ownership.called || ownership.tenantID != "tn_1" || ownership.customerID != "cust_1" || ownership.accountID != "acc_1" {
+			t.Fatalf("ownership lookup did not receive the authenticated tenant and requested IDs: %+v", ownership)
 		}
 
 		stored, _ := repo.GetByID(context.Background(), "tn_1", "ord_1")
@@ -43,7 +47,8 @@ func TestOrderUsecase_CreateOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{})
+		ownership := validOwnership()
+		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership)
 
 		_, err := uc.CreateOrder(context.Background(),
 			"ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
@@ -65,7 +70,8 @@ func TestOrderUsecase_CreateOrder(t *testing.T) {
 		repo.createErr = errors.New("db unavailable")
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{})
+		ownership := validOwnership()
+		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership)
 
 		_, err := uc.CreateOrder(context.Background(),
 			"ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
@@ -80,21 +86,68 @@ func TestOrderUsecase_CreateOrder(t *testing.T) {
 	})
 }
 
+func TestOrderUsecase_CreateOrderRejectsUnverifiedOwnership(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+	}{
+		{name: "customer belongs to another tenant", err: ErrCustomerAccountNotOwned},
+		{name: "account belongs to another tenant", err: ErrCustomerAccountNotOwned},
+		{name: "account belongs to a different customer", err: ErrCustomerAccountNotOwned},
+		{name: "ownership lookup unavailable", err: ErrOwnershipLookupUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFakeOrderRepo()
+			outboxRepo := &fakeOutboxRepo{}
+			validator := &fakeOwnershipValidator{err: tt.err}
+			uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}, validator)
+
+			_, err := uc.CreateOrder(context.Background(), "ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
+				order.TypeNewService, "cat_v1", "pol_v1", "US", "US", "USD", "cor_1", "trace_1")
+			if !errors.Is(err, tt.err) {
+				t.Fatalf("got error %v, want %v", err, tt.err)
+			}
+			if len(repo.orders) != 0 || len(outboxRepo.messages) != 0 {
+				t.Fatalf("rejected order wrote records/events: orders=%d outbox=%d", len(repo.orders), len(outboxRepo.messages))
+			}
+		})
+	}
+
+	t.Run("missing lookup fails closed", func(t *testing.T) {
+		repo := newFakeOrderRepo()
+		outboxRepo := &fakeOutboxRepo{}
+		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		_, err := uc.CreateOrder(context.Background(), "ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
+			order.TypeNewService, "cat_v1", "pol_v1", "US", "US", "USD", "cor_1", "trace_1")
+		if !errors.Is(err, ErrOwnershipLookupUnavailable) {
+			t.Fatalf("got error %v, want ErrOwnershipLookupUnavailable", err)
+		}
+		if len(repo.orders) != 0 || len(outboxRepo.messages) != 0 {
+			t.Fatalf("missing ownership lookup wrote records/events: orders=%d outbox=%d", len(repo.orders), len(outboxRepo.messages))
+		}
+	})
+}
+
 func TestOrderUsecase_AddOrderItem(t *testing.T) {
 	t.Run("adds an order item and writes outbox event", func(t *testing.T) {
 		repo := newFakeOrderRepo()
+		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending}
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
 		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{})
 
 		created, err := uc.AddOrderItem(context.Background(),
-			"item_1", "ord_1", "prod_1", "offer_1", "cat_v1", "USD",
+			"tn_1", "item_1", "ord_1", "prod_1", "offer_1", "cat_v1", "USD",
 			"cor_1", "trace_1", 2, 5000)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if created.Quantity != 2 {
 			t.Errorf("expected quantity 2, got %d", created.Quantity)
+		}
+		if created.TenantID != "tn_1" || itemRepo.items["item_1"].TenantID != "tn_1" {
+			t.Errorf("expected the item to be persisted under the order's tenant tn_1, got %q", itemRepo.items["item_1"].TenantID)
 		}
 		if len(outboxRepo.messages) != 1 || outboxRepo.messages[0].EventType != "OrderItemCreated" {
 			t.Errorf("expected OrderItemCreated outbox event")
@@ -103,12 +156,13 @@ func TestOrderUsecase_AddOrderItem(t *testing.T) {
 
 	t.Run("invalid quantity rejected before persistence", func(t *testing.T) {
 		repo := newFakeOrderRepo()
+		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending}
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
 		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{})
 
 		_, err := uc.AddOrderItem(context.Background(),
-			"item_1", "ord_1", "prod_1", "offer_1", "cat_v1", "USD",
+			"tn_1", "item_1", "ord_1", "prod_1", "offer_1", "cat_v1", "USD",
 			"cor_1", "trace_1", 0, 5000)
 		if err == nil {
 			t.Fatalf("expected validation error")
@@ -506,11 +560,13 @@ func TestOrderUsecase_ListOrdersByTenant_FilteredByBrand(t *testing.T) {
 }
 
 func TestOrderUsecase_ListOrderItems(t *testing.T) {
+	repo := newFakeOrderRepo()
+	repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1"}
 	itemRepo := newFakeOrderItemRepo()
-	itemRepo.items["item_1"] = &orderitem.OrderItem{OrderItemID: "item_1", OrderID: "ord_1"}
-	uc := NewOrderUsecase(newFakeOrderRepo(), itemRepo, &fakeOutboxRepo{}, &fakeTxManager{})
+	itemRepo.items["item_1"] = &orderitem.OrderItem{OrderItemID: "item_1", OrderID: "ord_1", TenantID: "tn_1"}
+	uc := NewOrderUsecase(repo, itemRepo, &fakeOutboxRepo{}, &fakeTxManager{})
 
-	got, err := uc.ListOrderItems(context.Background(), "ord_1")
+	got, err := uc.ListOrderItems(context.Background(), "tn_1", "ord_1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

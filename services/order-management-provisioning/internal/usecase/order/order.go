@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"zoikonex/order-management-provisioning/internal/customeraccount"
 	"zoikonex/order-management-provisioning/internal/domain/order"
 	"zoikonex/order-management-provisioning/internal/domain/orderitem"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
@@ -19,6 +20,20 @@ import (
 const (
 	ucActor                = "order-management-usecase"
 	defaultResidencyRegion = "us-east-1"
+)
+
+var (
+	// ErrOrderNotFound is returned when the order does not exist for the caller's
+	// tenant. Another tenant's order is deliberately indistinguishable from a
+	// missing one, so its existence is not disclosed. The message matches the
+	// "order not found" errors used by the lifecycle methods below.
+	ErrOrderNotFound = errors.New("order not found")
+	// ErrMissingTenant is returned when no tenant identity reached the usecase.
+	// The delivery layer derives it from an authenticated principal; an empty
+	// value means that did not happen, and nothing is read or written.
+	ErrMissingTenant              = errors.New("tenant identity is required")
+	ErrCustomerAccountNotOwned    = customeraccount.ErrNotOwned
+	ErrOwnershipLookupUnavailable = customeraccount.ErrLookupUnavailable
 )
 
 // newWorkflowID mints the Temporal saga workflow id an order's lifecycle runs
@@ -48,14 +63,18 @@ type OrderUsecase interface {
 	// brand (empty brandID = every brand under the tenant).
 	ListOrdersByTenant(ctx context.Context, tenantID, brandID string, limit, offset int) ([]*order.Order, error)
 
+	// AddOrderItem adds a line to an order owned by tenantID. It returns
+	// ErrOrderNotFound, and writes nothing, if the order is not that tenant's.
 	AddOrderItem(ctx context.Context,
-		itemID, orderID, productID, offerID, catalogVersionID,
+		tenantID, itemID, orderID, productID, offerID, catalogVersionID,
 		currencyCode, correlationID, traceID string,
 		quantity int,
 		amountMinorUnits int64,
 	) (*orderitem.OrderItem, error)
 
-	ListOrderItems(ctx context.Context, orderID string) ([]*orderitem.OrderItem, error)
+	// ListOrderItems lists the lines of an order owned by tenantID. It returns
+	// ErrOrderNotFound if the order is not that tenant's.
+	ListOrderItems(ctx context.Context, tenantID, orderID string) ([]*orderitem.OrderItem, error)
 
 	ValidateOrder(ctx context.Context, tenantID, orderID string) error
 
@@ -77,6 +96,7 @@ type orderUsecase struct {
 	itemRepo   orderitem.OrderItemRepository
 	outboxRepo outbox.OutboxRepository
 	txManager  pgstore.TxManager
+	ownership  customeraccount.OwnershipValidator
 }
 
 func NewOrderUsecase(
@@ -84,12 +104,18 @@ func NewOrderUsecase(
 	itemRepo orderitem.OrderItemRepository,
 	outboxRepo outbox.OutboxRepository,
 	txManager pgstore.TxManager,
+	ownership ...customeraccount.OwnershipValidator,
 ) OrderUsecase {
+	var validator customeraccount.OwnershipValidator
+	if len(ownership) > 0 {
+		validator = ownership[0]
+	}
 	return &orderUsecase{
 		orderRepo:  orderRepo,
 		itemRepo:   itemRepo,
 		outboxRepo: outboxRepo,
 		txManager:  txManager,
+		ownership:  validator,
 	}
 }
 
@@ -98,6 +124,16 @@ func (u *orderUsecase) CreateOrder(ctx context.Context,
 	orderType, catalogVersionID, policyVersionID, jurisdictionCode,
 	countryCode, currencyCode, correlationID, traceID string,
 ) (*order.Order, error) {
+	if tenantID == "" {
+		return nil, ErrMissingTenant
+	}
+	if u.ownership == nil {
+		return nil, ErrOwnershipLookupUnavailable
+	}
+	if err := u.ownership.ValidateOwnership(ctx, tenantID, customerID, accountID); err != nil {
+		return nil, err
+	}
+
 	var created *order.Order
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		o := &order.Order{}
@@ -148,14 +184,26 @@ func (u *orderUsecase) ListOrdersByTenant(ctx context.Context, tenantID, brandID
 }
 
 func (u *orderUsecase) AddOrderItem(ctx context.Context,
-	itemID, orderID, productID, offerID, catalogVersionID,
+	tenantID, itemID, orderID, productID, offerID, catalogVersionID,
 	currencyCode, correlationID, traceID string,
 	quantity int,
 	amountMinorUnits int64,
 ) (*orderitem.OrderItem, error) {
+	if tenantID == "" {
+		return nil, ErrMissingTenant
+	}
 	var created *orderitem.OrderItem
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		i := &orderitem.OrderItem{}
+		// The parent order must belong to the caller's tenant. Checked inside the
+		// transaction, before anything is written.
+		o, err := u.orderRepo.GetByID(ctx, tenantID, orderID)
+		if err != nil {
+			return err
+		}
+		if o == nil {
+			return ErrOrderNotFound
+		}
+		i := &orderitem.OrderItem{TenantID: o.TenantID}
 		event, err := i.Create(
 			itemID, orderID, productID, offerID, catalogVersionID,
 			currencyCode, correlationID, traceID,
@@ -180,8 +228,20 @@ func (u *orderUsecase) AddOrderItem(ctx context.Context,
 	return created, err
 }
 
-func (u *orderUsecase) ListOrderItems(ctx context.Context, orderID string) ([]*orderitem.OrderItem, error) {
-	return u.itemRepo.ListByOrder(ctx, orderID)
+func (u *orderUsecase) ListOrderItems(ctx context.Context, tenantID, orderID string) ([]*orderitem.OrderItem, error) {
+	if tenantID == "" {
+		return nil, ErrMissingTenant
+	}
+	o, err := u.orderRepo.GetByID(ctx, tenantID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	if o == nil {
+		return nil, ErrOrderNotFound
+	}
+	// The item query is tenant-filtered on its own as well, not only through the
+	// parent-order check above.
+	return u.itemRepo.ListByOrder(ctx, tenantID, orderID)
 }
 
 func (u *orderUsecase) ValidateOrder(ctx context.Context, tenantID, orderID string) error {

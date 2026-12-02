@@ -10,6 +10,20 @@ import (
 )
 
 // fakeOrderRepo is an in-memory stand-in for order.OrderRepository.
+type fakeOwnershipValidator struct {
+	err                             error
+	called                          bool
+	tenantID, customerID, accountID string
+}
+
+func (f *fakeOwnershipValidator) ValidateOwnership(_ context.Context, tenantID, customerID, accountID string) error {
+	f.called = true
+	f.tenantID, f.customerID, f.accountID = tenantID, customerID, accountID
+	return f.err
+}
+
+func validOwnership() *fakeOwnershipValidator { return &fakeOwnershipValidator{} }
+
 type fakeOrderRepo struct {
 	orders      map[string]*order.Order
 	createErr   error
@@ -99,7 +113,9 @@ func (f *fakeOrderRepo) ListByTenant(ctx context.Context, tenantID, brandID stri
 	return out, nil
 }
 
-// fakeOrderItemRepo is an in-memory stand-in for orderitem.OrderItemRepository.
+// fakeOrderItemRepo is an in-memory stand-in for orderitem.OrderItemRepository. Like the
+// Postgres repository it filters on the item's own tenant_id, so a test can show
+// the item query is tenant-scoped independently of the parent-order check.
 type fakeOrderItemRepo struct {
 	items     map[string]*orderitem.OrderItem
 	createErr error
@@ -115,18 +131,24 @@ func (f *fakeOrderItemRepo) Create(ctx context.Context, i *orderitem.OrderItem) 
 	if f.createErr != nil {
 		return f.createErr
 	}
+	if i.TenantID == "" {
+		return orderitem.ErrMissingTenantID
+	}
 	cp := *i
 	f.items[i.OrderItemID] = &cp
 	return nil
 }
 
-func (f *fakeOrderItemRepo) ListByOrder(ctx context.Context, orderID string) ([]*orderitem.OrderItem, error) {
+func (f *fakeOrderItemRepo) ListByOrder(ctx context.Context, tenantID, orderID string) ([]*orderitem.OrderItem, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
+	if tenantID == "" {
+		return nil, orderitem.ErrMissingTenantID
+	}
 	var out []*orderitem.OrderItem
 	for _, i := range f.items {
-		if i.OrderID == orderID {
+		if i.TenantID == tenantID && i.OrderID == orderID {
 			cp := *i
 			out = append(out, &cp)
 		}
@@ -134,12 +156,12 @@ func (f *fakeOrderItemRepo) ListByOrder(ctx context.Context, orderID string) ([]
 	return out, nil
 }
 
-func (f *fakeOrderItemRepo) GetByID(ctx context.Context, orderItemID string) (*orderitem.OrderItem, error) {
+func (f *fakeOrderItemRepo) GetByID(ctx context.Context, tenantID, orderItemID string) (*orderitem.OrderItem, error) {
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
 	i, ok := f.items[orderItemID]
-	if !ok {
+	if !ok || i.TenantID != tenantID {
 		return nil, nil
 	}
 	cp := *i

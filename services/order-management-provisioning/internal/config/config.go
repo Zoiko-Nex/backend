@@ -14,6 +14,7 @@ type Config struct {
 	AllowedOrigins          []string
 	PostgresDSN             string
 	IdentityJWKSURL         string
+	CustomerAccountURL      string
 	TemporalHostPort        string
 	TemporalTaskQueue       string
 	KafkaBrokers            []string
@@ -37,7 +38,8 @@ func Load() Config {
 		PostgresDSN: os.Getenv("POSTGRES_DSN"),
 		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
 		// service can verify the RS256 JWTs it issues. Empty = dev fallback.
-		IdentityJWKSURL: envOrDefault("IDENTITY_JWKS_URL", ""),
+		IdentityJWKSURL:    envOrDefault("IDENTITY_JWKS_URL", ""),
+		CustomerAccountURL: envOrDefault("CUSTOMER_ACCOUNT_URL", "http://customer-account:8081"),
 		// Temporal connection. Optional in dev: if unreachable the service still
 		// serves HTTP/gRPC and only the saga worker is disabled.
 		TemporalHostPort:        envOrDefault("TEMPORAL_HOSTPORT", "temporal:7233"),

@@ -14,10 +14,10 @@ func TestProvisioningUsecase_CreateProvisioningRecord(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		simRepo := newFakeSIMRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"), &fakeSubscriberOwnershipLookup{})
 
 		created, err := uc.CreateProvisioningRecord(context.Background(),
-			"prov_1", "ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
+			"prov_1", "ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub",
 			"prod_1", "net_1", "MOBILE_VOICE", "US", "cor_1", "trace_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -34,10 +34,10 @@ func TestProvisioningUsecase_CreateProvisioningRecord(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		simRepo := newFakeSIMRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"), &fakeSubscriberOwnershipLookup{})
 
 		_, err := uc.CreateProvisioningRecord(context.Background(),
-			"prov_1", "", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
+			"prov_1", "", "tn_1", "brand_1", "cust_1", "acc_1", "sub",
 			"prod_1", "net_1", "MOBILE_VOICE", "US", "cor_1", "trace_1")
 		if !errors.Is(err, provisioning.ErrMissingOrderID) {
 			t.Fatalf("expected ErrMissingOrderID, got %v", err)
@@ -55,10 +55,10 @@ func TestProvisioningUsecase_CreateProvisioningRecord(t *testing.T) {
 		provRepo.createErr = errors.New("db unavailable")
 		simRepo := newFakeSIMRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"), &fakeSubscriberOwnershipLookup{})
 
 		_, err := uc.CreateProvisioningRecord(context.Background(),
-			"prov_1", "ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
+			"prov_1", "ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub",
 			"prod_1", "net_1", "MOBILE_VOICE", "US", "cor_1", "trace_1")
 		if err == nil {
 			t.Fatalf("expected error from repository failure")
@@ -74,7 +74,7 @@ func TestProvisioningUsecase_StartProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusPending, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.StartProvisioning(context.Background(), "tn_1", "prov_1")
 		if err != nil {
@@ -89,7 +89,7 @@ func TestProvisioningUsecase_StartProvisioning(t *testing.T) {
 	t.Run("errors when record does not exist", func(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.StartProvisioning(context.Background(), "tn_1", "does_not_exist")
 		if err == nil {
@@ -101,7 +101,7 @@ func TestProvisioningUsecase_StartProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusFailed, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.StartProvisioning(context.Background(), "tn_1", "prov_1")
 		if !errors.Is(err, provisioning.ErrInvalidLifecycleTransition) {
@@ -121,7 +121,7 @@ func TestProvisioningUsecase_ActivateProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusInProgress, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ActivateProvisioning(context.Background(), "tn_1", "prov_1", "provider_ref_1", "msisdn_1")
 		if err != nil {
@@ -140,7 +140,7 @@ func TestProvisioningUsecase_ActivateProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusPending, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ActivateProvisioning(context.Background(), "tn_1", "prov_1", "provider_ref_1", "msisdn_1")
 		if !errors.Is(err, provisioning.ErrInvalidLifecycleTransition) {
@@ -157,7 +157,7 @@ func TestProvisioningUsecase_SuspendProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusActivated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.SuspendProvisioning(context.Background(), "tn_1", "prov_1", "fraud")
 		if err != nil {
@@ -173,7 +173,7 @@ func TestProvisioningUsecase_SuspendProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusPending, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.SuspendProvisioning(context.Background(), "tn_1", "prov_1", "fraud")
 		if !errors.Is(err, provisioning.ErrInvalidLifecycleTransition) {
@@ -187,7 +187,7 @@ func TestProvisioningUsecase_ReactivateProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusSuspended, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ReactivateProvisioning(context.Background(), "tn_1", "prov_1")
 		if err != nil {
@@ -203,7 +203,7 @@ func TestProvisioningUsecase_ReactivateProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusActivated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ReactivateProvisioning(context.Background(), "tn_1", "prov_1")
 		if !errors.Is(err, provisioning.ErrInvalidLifecycleTransition) {
@@ -217,7 +217,7 @@ func TestProvisioningUsecase_DeactivateProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusActivated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.DeactivateProvisioning(context.Background(), "tn_1", "prov_1", "customer churn")
 		if err != nil {
@@ -233,7 +233,7 @@ func TestProvisioningUsecase_DeactivateProvisioning(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusDeactivated, Version: 2}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.DeactivateProvisioning(context.Background(), "tn_1", "prov_1", "customer churn")
 		if !errors.Is(err, provisioning.ErrInvalidLifecycleTransition) {
@@ -253,7 +253,7 @@ func TestProvisioningUsecase_FailProvisioning_SagaCompensation(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusInProgress, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.FailProvisioning(context.Background(), "tn_1", "prov_1", "network provider rejected activation")
 		if err != nil {
@@ -275,7 +275,7 @@ func TestProvisioningUsecase_FailProvisioning_SagaCompensation(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", Status: provisioning.StatusActivated, Version: 2}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.FailProvisioning(context.Background(), "tn_1", "prov_1", "late failure signal")
 		if !errors.Is(err, provisioning.ErrInvalidLifecycleTransition) {
@@ -296,7 +296,7 @@ func TestProvisioningUsecase_FailProvisioning_SagaCompensation(t *testing.T) {
 	t.Run("errors when record does not exist", func(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.FailProvisioning(context.Background(), "tn_1", "does_not_exist", "reason")
 		if err == nil {
@@ -309,7 +309,7 @@ func TestProvisioningUsecase_AddSIMToInventory(t *testing.T) {
 	t.Run("adds a SIM and writes outbox event", func(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		created, err := uc.AddSIMToInventory(context.Background(),
 			"sim_1", "tn_1", "brand_1", "iccid_1", "", "imsi_1", "",
@@ -328,7 +328,7 @@ func TestProvisioningUsecase_AddSIMToInventory(t *testing.T) {
 	t.Run("rejects missing ICCID before persistence", func(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		_, err := uc.AddSIMToInventory(context.Background(),
 			"sim_1", "tn_1", "brand_1", "", "", "imsi_1", "",
@@ -350,9 +350,9 @@ func TestProvisioningUsecase_AssignSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusInventory, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"), &fakeSubscriberOwnershipLookup{})
 
-		err := uc.AssignSIM(context.Background(), "tn_1", "sim_1", "cust_1", "acc_1", "sub_1", "ord_1")
+		err := uc.AssignSIM(context.Background(), "tn_1", "sim_1", "cust_1", "acc_1", "sub", "ord_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -369,9 +369,9 @@ func TestProvisioningUsecase_AssignSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusTerminated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"), &fakeSubscriberOwnershipLookup{})
 
-		err := uc.AssignSIM(context.Background(), "tn_1", "sim_1", "cust_1", "acc_1", "sub_1", "ord_1")
+		err := uc.AssignSIM(context.Background(), "tn_1", "sim_1", "cust_1", "acc_1", "sub", "ord_1")
 		if !errors.Is(err, sim.ErrInvalidLifecycleTransition) {
 			t.Fatalf("expected ErrInvalidLifecycleTransition, got %v", err)
 		}
@@ -386,9 +386,9 @@ func TestProvisioningUsecase_AssignSIM(t *testing.T) {
 	t.Run("errors when SIM does not exist", func(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
-		err := uc.AssignSIM(context.Background(), "tn_1", "does_not_exist", "cust_1", "acc_1", "sub_1", "ord_1")
+		err := uc.AssignSIM(context.Background(), "tn_1", "does_not_exist", "cust_1", "acc_1", "sub", "ord_1")
 		if err == nil {
 			t.Fatalf("expected error for missing SIM")
 		}
@@ -400,7 +400,7 @@ func TestProvisioningUsecase_ActivateSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusAssigned, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ActivateSIM(context.Background(), "tn_1", "sim_1", "msisdn_1")
 		if err != nil {
@@ -419,7 +419,7 @@ func TestProvisioningUsecase_ActivateSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusInventory, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ActivateSIM(context.Background(), "tn_1", "sim_1", "msisdn_1")
 		if !errors.Is(err, sim.ErrInvalidLifecycleTransition) {
@@ -433,7 +433,7 @@ func TestProvisioningUsecase_SuspendSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusActivated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.SuspendSIM(context.Background(), "tn_1", "sim_1", "fraud")
 		if err != nil {
@@ -449,7 +449,7 @@ func TestProvisioningUsecase_SuspendSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusAssigned, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.SuspendSIM(context.Background(), "tn_1", "sim_1", "fraud")
 		if !errors.Is(err, sim.ErrInvalidLifecycleTransition) {
@@ -463,7 +463,7 @@ func TestProvisioningUsecase_ReactivateSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusSuspended, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ReactivateSIM(context.Background(), "tn_1", "sim_1")
 		if err != nil {
@@ -479,7 +479,7 @@ func TestProvisioningUsecase_ReactivateSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusActivated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ReactivateSIM(context.Background(), "tn_1", "sim_1")
 		if !errors.Is(err, sim.ErrInvalidLifecycleTransition) {
@@ -493,7 +493,7 @@ func TestProvisioningUsecase_TerminateSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusActivated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.TerminateSIM(context.Background(), "tn_1", "sim_1", "customer churn")
 		if err != nil {
@@ -509,7 +509,7 @@ func TestProvisioningUsecase_TerminateSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusTerminated, Version: 2}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.TerminateSIM(context.Background(), "tn_1", "sim_1", "customer churn")
 		if !errors.Is(err, sim.ErrInvalidLifecycleTransition) {
@@ -526,7 +526,7 @@ func TestProvisioningUsecase_ReplaceSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusActivated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ReplaceSIM(context.Background(), "tn_1", "sim_1", "damaged SIM")
 		if err != nil {
@@ -542,7 +542,7 @@ func TestProvisioningUsecase_ReplaceSIM(t *testing.T) {
 		simRepo := newFakeSIMRepo()
 		simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusInventory, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{})
+		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		err := uc.ReplaceSIM(context.Background(), "tn_1", "sim_1", "damaged SIM")
 		if !errors.Is(err, sim.ErrInvalidLifecycleTransition) {
@@ -558,7 +558,7 @@ func TestProvisioningUsecase_GetProvisioningRecord(t *testing.T) {
 	t.Run("returns persisted record", func(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1"}
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		got, err := uc.GetProvisioningRecord(context.Background(), "tn_1", "prov_1")
 		if err != nil {
@@ -572,7 +572,7 @@ func TestProvisioningUsecase_GetProvisioningRecord(t *testing.T) {
 	t.Run("repository failure propagates", func(t *testing.T) {
 		provRepo := newFakeProvisioningRepo()
 		provRepo.getErr = errors.New("db unavailable")
-		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 		_, err := uc.GetProvisioningRecord(context.Background(), "tn_1", "prov_1")
 		if err == nil {
@@ -584,7 +584,7 @@ func TestProvisioningUsecase_GetProvisioningRecord(t *testing.T) {
 func TestProvisioningUsecase_GetProvisioningByOrder(t *testing.T) {
 	provRepo := newFakeProvisioningRepo()
 	provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", OrderID: "ord_1"}
-	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 	got, err := uc.GetProvisioningByOrder(context.Background(), "tn_1", "ord_1")
 	if err != nil {
@@ -599,7 +599,7 @@ func TestProvisioningUsecase_ListProvisioningByCustomer(t *testing.T) {
 	provRepo := newFakeProvisioningRepo()
 	provRepo.records["prov_1"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_1", TenantID: "tn_1", CustomerID: "cust_1"}
 	provRepo.records["prov_2"] = &provisioning.ProvisioningRecord{ProvisioningID: "prov_2", TenantID: "tn_1", CustomerID: "cust_2"}
-	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 	got, err := uc.ListProvisioningByCustomer(context.Background(), "tn_1", "cust_1", 10, 0)
 	if err != nil {
@@ -613,7 +613,7 @@ func TestProvisioningUsecase_ListProvisioningByCustomer(t *testing.T) {
 func TestProvisioningUsecase_GetSIM(t *testing.T) {
 	simRepo := newFakeSIMRepo()
 	simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1"}
-	uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 	got, err := uc.GetSIM(context.Background(), "tn_1", "sim_1")
 	if err != nil {
@@ -627,7 +627,7 @@ func TestProvisioningUsecase_GetSIM(t *testing.T) {
 func TestProvisioningUsecase_GetSIMByICCID(t *testing.T) {
 	simRepo := newFakeSIMRepo()
 	simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", ICCID: "iccid_1"}
-	uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 	got, err := uc.GetSIMByICCID(context.Background(), "tn_1", "iccid_1")
 	if err != nil {
@@ -642,7 +642,7 @@ func TestProvisioningUsecase_ListSIMsByCustomer(t *testing.T) {
 	simRepo := newFakeSIMRepo()
 	simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", AssignedCustomerID: "cust_1"}
 	simRepo.sims["sim_2"] = &sim.SIMRecord{SIMID: "sim_2", TenantID: "tn_1", AssignedCustomerID: "cust_2"}
-	uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"))
 
 	got, err := uc.ListSIMsByCustomer(context.Background(), "tn_1", "cust_1", 10, 0)
 	if err != nil {
@@ -668,13 +668,21 @@ func TestProvisioningUsecase_SagaCrossAggregate_NoPartialStateOnFailure(t *testi
 	simRepo.updateErr = errors.New("sim repository unavailable")
 	simRepo.sims["sim_1"] = &sim.SIMRecord{SIMID: "sim_1", TenantID: "tn_1", Status: sim.StatusInventory, Version: 1}
 	outboxRepo := &fakeOutboxRepo{}
-	uc := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, &fakeTxManager{})
+	uc := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, &fakeTxManager{}, ordersOwnedBy("tn_1", "ord_1"), &fakeSubscriberOwnershipLookup{})
 
 	// Step 1 (already committed by a prior saga activity): provisioning is IN_PROGRESS.
 	// Step 2: SIM assignment fails at the repository.
-	err := uc.AssignSIM(context.Background(), "tn_1", "sim_1", "cust_1", "acc_1", "sub_1", "ord_1")
+	err := uc.AssignSIM(context.Background(), "tn_1", "sim_1", "cust_1", "acc_1", "sub", "ord_1")
 	if err == nil {
 		t.Fatalf("expected AssignSIM to fail")
+	}
+	// The failure must be the repository's, reached after ownership validation
+	// passed. A validation rejection would also fail, but never call Update.
+	if !errors.Is(err, simRepo.updateErr) {
+		t.Fatalf("expected the SIM repository update error, got %v", err)
+	}
+	if simRepo.updateCalls != 1 {
+		t.Fatalf("expected exactly one SIM repository update attempt, got %d", simRepo.updateCalls)
 	}
 
 	// The provisioning record committed by the earlier step must be untouched.

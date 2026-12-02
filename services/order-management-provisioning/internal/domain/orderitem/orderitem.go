@@ -10,14 +10,21 @@ var (
 	ErrMissingProductID      = errors.New("product ID is required")
 	ErrInvalidQuantity       = errors.New("quantity must be at least 1")
 	ErrMissingCatalogVersion = errors.New("catalog_version_id is required: billing and rating must be able to reference the catalog version active at order time")
+	// ErrMissingTenantID is returned by repositories when asked to read or write an
+	// item without a tenant. Every item query is tenant-scoped (P0-1).
+	ErrMissingTenantID = errors.New("tenant ID is required")
 )
 
 // OrderItem is a line on an Order referencing a versioned Product/Offer.
 // The catalog_version_id is mandatory — billing and rating must reference
 // the version active at order time (Billing Ecosystem Guide §8.1).
 type OrderItem struct {
-	OrderItemID      string
-	OrderID          string
+	OrderItemID string
+	OrderID     string
+	// TenantID is the owning tenant. It always equals the parent order's tenant:
+	// the usecase copies it from the tenant-verified order, and the database
+	// enforces it with a composite foreign key (migration 000004).
+	TenantID         string
 	ProductID        string
 	OfferID          string
 	CatalogVersionID string
