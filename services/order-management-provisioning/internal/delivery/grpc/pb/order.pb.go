@@ -146,40 +146,75 @@ var _OrderService_serviceDesc = grpc.ServiceDesc{
 	Streams: []grpc.StreamDesc{},
 }
 
-func _OrderService_CreateOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _OrderService_CreateOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateOrderRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(OrderServiceServer).CreateOrder(ctx, in)
+	if interceptor == nil {
+		return srv.(OrderServiceServer).CreateOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.OrderService/CreateOrder"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OrderServiceServer).CreateOrder(ctx, req.(*CreateOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-func _OrderService_GetOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _OrderService_GetOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetOrderRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(OrderServiceServer).GetOrder(ctx, in)
+	if interceptor == nil {
+		return srv.(OrderServiceServer).GetOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.OrderService/GetOrder"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OrderServiceServer).GetOrder(ctx, req.(*GetOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-func _OrderService_UpdateOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _OrderService_UpdateOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UpdateOrderRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(OrderServiceServer).UpdateOrder(ctx, in)
+	if interceptor == nil {
+		return srv.(OrderServiceServer).UpdateOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.OrderService/UpdateOrder"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OrderServiceServer).UpdateOrder(ctx, req.(*UpdateOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-func _OrderService_AddOrderItem_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _OrderService_AddOrderItem_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(AddOrderItemRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(OrderServiceServer).AddOrderItem(ctx, in)
+	if interceptor == nil {
+		return srv.(OrderServiceServer).AddOrderItem(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.OrderService/AddOrderItem"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OrderServiceServer).AddOrderItem(ctx, req.(*AddOrderItemRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-func _OrderService_ListOrderItems_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _OrderService_ListOrderItems_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListOrderItemsRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(OrderServiceServer).ListOrderItems(ctx, in)
+	if interceptor == nil {
+		return srv.(OrderServiceServer).ListOrderItems(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.OrderService/ListOrderItems"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OrderServiceServer).ListOrderItems(ctx, req.(*ListOrderItemsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 // ─── Provisioning ─────────────────────────────────────────────────────────────
@@ -273,26 +308,47 @@ var _ProvisioningService_serviceDesc = grpc.ServiceDesc{
 	Streams: []grpc.StreamDesc{},
 }
 
-func _ProvisioningService_CreateProvisioning_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _ProvisioningService_CreateProvisioning_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateProvisioningRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(ProvisioningServiceServer).CreateProvisioning(ctx, in)
+	if interceptor == nil {
+		return srv.(ProvisioningServiceServer).CreateProvisioning(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.ProvisioningService/CreateProvisioning"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProvisioningServiceServer).CreateProvisioning(ctx, req.(*CreateProvisioningRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-func _ProvisioningService_GetProvisioning_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _ProvisioningService_GetProvisioning_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetProvisioningRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(ProvisioningServiceServer).GetProvisioning(ctx, in)
+	if interceptor == nil {
+		return srv.(ProvisioningServiceServer).GetProvisioning(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.ProvisioningService/GetProvisioning"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProvisioningServiceServer).GetProvisioning(ctx, req.(*GetProvisioningRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-func _ProvisioningService_UpdateProvisioning_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _ProvisioningService_UpdateProvisioning_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UpdateProvisioningRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(ProvisioningServiceServer).UpdateProvisioning(ctx, in)
+	if interceptor == nil {
+		return srv.(ProvisioningServiceServer).UpdateProvisioning(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.ProvisioningService/UpdateProvisioning"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ProvisioningServiceServer).UpdateProvisioning(ctx, req.(*UpdateProvisioningRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 // ─── SIM ──────────────────────────────────────────────────────────────────────
@@ -338,15 +394,15 @@ type GetSIMResponse struct {
 }
 
 type UpdateSIMRequest struct {
-	TenantId    string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	SimId       string `protobuf:"bytes,2,opt,name=sim_id,json=simId,proto3" json:"sim_id,omitempty"`
-	Action      string `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
-	CustomerId  string `protobuf:"bytes,4,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
-	AccountId   string `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	TenantId     string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	SimId        string `protobuf:"bytes,2,opt,name=sim_id,json=simId,proto3" json:"sim_id,omitempty"`
+	Action       string `protobuf:"bytes,3,opt,name=action,proto3" json:"action,omitempty"`
+	CustomerId   string `protobuf:"bytes,4,opt,name=customer_id,json=customerId,proto3" json:"customer_id,omitempty"`
+	AccountId    string `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
 	SubscriberId string `protobuf:"bytes,6,opt,name=subscriber_id,json=subscriberId,proto3" json:"subscriber_id,omitempty"`
-	OrderId     string `protobuf:"bytes,7,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
-	Msisdn      string `protobuf:"bytes,8,opt,name=msisdn,proto3" json:"msisdn,omitempty"`
-	Reason      string `protobuf:"bytes,9,opt,name=reason,proto3" json:"reason,omitempty"`
+	OrderId      string `protobuf:"bytes,7,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`
+	Msisdn       string `protobuf:"bytes,8,opt,name=msisdn,proto3" json:"msisdn,omitempty"`
+	Reason       string `protobuf:"bytes,9,opt,name=reason,proto3" json:"reason,omitempty"`
 }
 
 type UpdateSIMResponse struct {
@@ -388,24 +444,45 @@ var _SIMService_serviceDesc = grpc.ServiceDesc{
 	Streams: []grpc.StreamDesc{},
 }
 
-func _SIMService_AddSIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _SIMService_AddSIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(AddSIMRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(SIMServiceServer).AddSIM(ctx, in)
+	if interceptor == nil {
+		return srv.(SIMServiceServer).AddSIM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.SIMService/AddSIM"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SIMServiceServer).AddSIM(ctx, req.(*AddSIMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-func _SIMService_GetSIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _SIMService_GetSIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetSIMRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(SIMServiceServer).GetSIM(ctx, in)
+	if interceptor == nil {
+		return srv.(SIMServiceServer).GetSIM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.SIMService/GetSIM"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SIMServiceServer).GetSIM(ctx, req.(*GetSIMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
-func _SIMService_UpdateSIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, _ grpc.UnaryServerInterceptor) (interface{}, error) {
+func _SIMService_UpdateSIM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UpdateSIMRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
-	return srv.(SIMServiceServer).UpdateSIM(ctx, in)
+	if interceptor == nil {
+		return srv.(SIMServiceServer).UpdateSIM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/zoikonex.ordering.v1.SIMService/UpdateSIM"}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SIMServiceServer).UpdateSIM(ctx, req.(*UpdateSIMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }

@@ -88,8 +88,13 @@ services:
     dir: order-management-provisioning
     table: ordering_schema_migrations
     dsn_var: ORDERING_MIGRATE_DSN
-    requires_schema: 3
-    ships_schema: 3
+    # 4 adds ordering.order_items.tenant_id (backfilled from the parent order,
+    # NOT NULL, composite FK to orders). requires_schema moves with ships_schema:
+    # this is not an expand-only release. The order-item repository now writes
+    # tenant_id on insert and filters every item read by it, so on schema 3 every
+    # order-item insert and read fails on the missing column.
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

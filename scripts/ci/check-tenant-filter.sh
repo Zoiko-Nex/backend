@@ -14,6 +14,8 @@ set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 VIOLATIONS=0
+# A line ending in a backtick (trailing whitespace / CR from CRLF checkouts allowed).
+OPENING_BACKTICK_EOL='`[[:space:]]*$'
 
 echo "=== ZN-ADR-007 Tenant Filter Enforcement ==="
 echo "Scanning for SQL queries missing tenant_id predicates..."
@@ -48,8 +50,15 @@ while IFS= read -r -d '' file; do
     while IFS= read -r line; do
         lineno=$((lineno + 1))
 
-        # Detect start of backtick SQL string
-        if echo "$line" | grep -qE '`\s*(SELECT|UPDATE|DELETE|INSERT)'; then
+        # Detect start of backtick SQL string: either the statement keyword follows
+        # the opening backtick on the same line, or (when not already inside a
+        # query) the line ENDS with an opening backtick and the SQL starts on the
+        # next line, the common Go style:  query := `
+        # "Opening" = an odd number of backticks on the line, so struct tags such as
+        # `json:"id"` (a balanced pair) never start a query.
+        ticks="${line//[^\`]/}"
+        if echo "$line" | grep -qE '`\s*(SELECT|UPDATE|DELETE|INSERT)' || \
+           { [ "$in_query" -eq 0 ] && [ $(( ${#ticks} % 2 )) -eq 1 ] && [[ "$line" =~ $OPENING_BACKTICK_EOL ]]; }; then
             in_query=1
             query_buf="$line"
             continue
@@ -66,7 +75,7 @@ while IFS= read -r -d '' file; do
                    ! echo "$query_buf" | grep -qi 'tenant_id'; then
                     # Allow queries that are explicitly scoped (e.g., lookup by PK in trusted code)
                     # Flag only if the query hits what appears to be a tenant-owned table
-                    if echo "$query_buf" | grep -qiE '\.(orders|customers|accounts|parties|cases|products|invoices|payments|billing|usage|rating)\b'; then
+                    if echo "$query_buf" | grep -qiE '\.(orders|order_items|customers|accounts|parties|cases|products|invoices|payments|billing|usage|rating)\b'; then
                         echo "POSSIBLE VIOLATION [missing tenant_id]: $rel:$lineno"
                         echo "  Query fragment: $(echo "$query_buf" | head -c 120)..."
                         VIOLATIONS=$((VIOLATIONS + 1))

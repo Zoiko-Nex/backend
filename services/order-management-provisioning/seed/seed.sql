@@ -56,13 +56,13 @@ ON CONFLICT (order_id) DO UPDATE SET status = EXCLUDED.status;
 
 -- ── 2. Order Items (exact money) ───────────────────────────────────────────────
 INSERT INTO ordering.order_items
-    (order_item_id, order_id, product_id, offer_id, catalog_version_id,
+    (order_item_id, order_id, tenant_id, product_id, offer_id, catalog_version_id,
      quantity, amount_minor_units, currency_code, status, correlation_id)
 VALUES
-    ('17e30001-0000-4000-8000-000000000001', 'd0000001-0000-4000-8000-000000000001',
+    ('17e30001-0000-4000-8000-000000000001', 'd0000001-0000-4000-8000-000000000001', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
      'b0000001-0000-4000-8000-000000000001', '0ffe0001-0000-4000-8000-000000000001',
      'CATALOG-2026-Q2', 1, 2000, 'USD', 'ACTIVE', 'seed-corr-item-1'),
-    ('17e30002-0000-4000-8000-000000000002', 'd0000002-0000-4000-8000-000000000002',
+    ('17e30002-0000-4000-8000-000000000002', 'd0000002-0000-4000-8000-000000000002', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
      'b0000001-0000-4000-8000-000000000001', NULL,
      'CATALOG-2026-Q2', 2, 4000, 'USD', 'PENDING', 'seed-corr-item-2')
 ON CONFLICT (order_item_id) DO NOTHING;

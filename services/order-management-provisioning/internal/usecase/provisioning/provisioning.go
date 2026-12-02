@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
+	"zoikonex/order-management-provisioning/internal/domain/order"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
 	"zoikonex/order-management-provisioning/internal/domain/sim"
@@ -19,7 +21,54 @@ const (
 	defaultResidencyRegion = "us-east-1"
 )
 
+var (
+	// ErrOrderNotFound is returned when the order a provisioning record would
+	// reference does not exist for the caller's tenant. Another tenant's order is
+	// deliberately indistinguishable from a missing one.
+	ErrOrderNotFound = errors.New("order not found")
+	// ErrMissingTenant is returned when no tenant identity reached the usecase.
+	ErrMissingTenant = errors.New("tenant identity is required")
+	// ErrNoOrderLookup is returned when the usecase was built without an order
+	// lookup. Order ownership cannot then be verified, so the write is refused.
+	ErrNoOrderLookup = errors.New("order ownership cannot be verified: no order lookup configured")
+	// ErrOrderPartyMismatch is returned when the customer or account supplied for
+	// provisioning is not the one recorded on the tenant-verified order. Within
+	// OMP that order is the only record of which customer/account it serves; the
+	// customer/account records themselves are owned by customer-account.
+	ErrOrderPartyMismatch = errors.New("customer_id/account_id do not match the order")
+	// ErrNoSubscriberOwnershipLookup is returned when subscriber ownership cannot
+	// be established because OMP has no configured authoritative lookup.
+	ErrNoSubscriberOwnershipLookup = errors.New("subscriber ownership cannot be verified: no subscriber lookup configured")
+	// ErrSubscriberOrderMismatch is returned when the subscriber is not the one
+	// recorded on the tenant-scoped order.
+	ErrSubscriberOrderMismatch = errors.New("subscriber_id does not match the order")
+	// ErrSubscriberNotOwned is returned when the authoritative source rejects
+	// the subscriber/customer/account/tenant relationship.
+	ErrSubscriberNotOwned = errors.New("subscriber is not owned by the tenant and order parties")
+	// ErrSIMAssignmentRequiresOrder is returned when a SIM assignment names no
+	// order. The assigned customer, account and subscriber are validated against
+	// the order, so without one they cannot be checked.
+	ErrSIMAssignmentRequiresOrder = errors.New("order_id is required to assign a SIM")
+)
+
+// OrderLookup loads an order scoped to a tenant. order.OrderRepository satisfies
+// it. GetByID returns (nil, nil) when the order is not that tenant's.
+type OrderLookup interface {
+	GetByID(ctx context.Context, tenantID, orderID string) (*order.Order, error)
+}
+
+// SubscriberOwnershipLookup must consult the service that owns subscriber data.
+// It proves the subscriber belongs to tenantID and is associated with the given
+// customer and account. OMP intentionally has no implementation until that
+// owner exposes a supported contract.
+type SubscriberOwnershipLookup interface {
+	ValidateSubscriberOwnership(ctx context.Context, tenantID, subscriberID, customerID, accountID string) error
+}
+
 type ProvisioningUsecase interface {
+	// CreateProvisioningRecord creates a record for an order owned by tenantID.
+	// It returns ErrOrderNotFound, and writes nothing, if the order is not that
+	// tenant's.
 	CreateProvisioningRecord(ctx context.Context,
 		id, orderID, tenantID, brandID, customerID, accountID, subscriberID,
 		productID, networkIdentity, serviceType, jurisdictionCode,
@@ -69,24 +118,81 @@ type ProvisioningUsecase interface {
 }
 
 type provisioningUsecase struct {
-	provRepo   provisioning.ProvisioningRepository
-	simRepo    sim.SIMRepository
-	outboxRepo outbox.OutboxRepository
-	txManager  pgstore.TxManager
+	provRepo    provisioning.ProvisioningRepository
+	simRepo     sim.SIMRepository
+	outboxRepo  outbox.OutboxRepository
+	txManager   pgstore.TxManager
+	orders      OrderLookup
+	subscribers SubscriberOwnershipLookup
 }
 
+// NewProvisioningUsecase builds the usecase. orders verifies order ownership on
+// CreateProvisioningRecord and AssignSIM. If it is nil, those methods refuse
+// every call (ErrNoOrderLookup) rather than skip the check.
 func NewProvisioningUsecase(
 	provRepo provisioning.ProvisioningRepository,
 	simRepo sim.SIMRepository,
 	outboxRepo outbox.OutboxRepository,
 	txManager pgstore.TxManager,
+	orders OrderLookup,
+	subscriberLookups ...SubscriberOwnershipLookup,
 ) ProvisioningUsecase {
-	return &provisioningUsecase{
+	u := &provisioningUsecase{
 		provRepo:   provRepo,
 		simRepo:    simRepo,
 		outboxRepo: outboxRepo,
 		txManager:  txManager,
+		orders:     orders,
 	}
+	if len(subscriberLookups) > 0 {
+		u.subscribers = subscriberLookups[0]
+	}
+	return u
+}
+
+// validateOrderParties is the single ownership rule for anything that attaches
+// customer, account and subscriber references to an order (provisioning records
+// and SIM assignments). Call it inside the write's transaction, before anything
+// is persisted. u.orders must be non-nil.
+//
+//   - The order must exist for tenantID. Another tenant's order is
+//     ErrOrderNotFound, indistinguishable from a missing one.
+//   - customerID and accountID must be the order's (ErrOrderPartyMismatch).
+//     CreateOrder validated the order's customer and account against
+//     customer-account (customeraccount.OwnershipValidator), so this binds the
+//     request to verified parties. Orders created before that validation existed
+//     were not checked.
+//   - subscriberID must be the order's (ErrSubscriberOrderMismatch). A non-empty
+//     subscriber must also pass the authoritative SubscriberOwnershipLookup. None
+//     is configured today, so it fails closed (ErrNoSubscriberOwnershipLookup).
+//
+// IDs are compared case-insensitively because they are UUIDs.
+func (u *provisioningUsecase) validateOrderParties(ctx context.Context, tenantID, orderID, customerID, accountID, subscriberID string) error {
+	o, err := u.orders.GetByID(ctx, tenantID, orderID)
+	if err != nil {
+		return err
+	}
+	if o == nil {
+		return ErrOrderNotFound
+	}
+	if !strings.EqualFold(customerID, o.CustomerID) || !strings.EqualFold(accountID, o.AccountID) {
+		return ErrOrderPartyMismatch
+	}
+	if !strings.EqualFold(subscriberID, o.SubscriberID) {
+		return ErrSubscriberOrderMismatch
+	}
+	if subscriberID != "" {
+		if u.subscribers == nil {
+			return ErrNoSubscriberOwnershipLookup
+		}
+		if err := u.subscribers.ValidateSubscriberOwnership(ctx, tenantID, subscriberID, customerID, accountID); err != nil {
+			if errors.Is(err, ErrSubscriberNotOwned) {
+				return err
+			}
+			return errors.Join(ErrNoSubscriberOwnershipLookup, err)
+		}
+	}
+	return nil
 }
 
 func (u *provisioningUsecase) CreateProvisioningRecord(ctx context.Context,
@@ -94,8 +200,20 @@ func (u *provisioningUsecase) CreateProvisioningRecord(ctx context.Context,
 	productID, networkIdentity, serviceType, jurisdictionCode,
 	correlationID, traceID string,
 ) (*provisioning.ProvisioningRecord, error) {
+	if tenantID == "" {
+		return nil, ErrMissingTenant
+	}
+	if u.orders == nil {
+		return nil, ErrNoOrderLookup
+	}
 	var created *provisioning.ProvisioningRecord
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		// An empty order id is left to domain validation (ErrMissingOrderID).
+		if orderID != "" {
+			if err := u.validateOrderParties(ctx, tenantID, orderID, customerID, accountID, subscriberID); err != nil {
+				return err
+			}
+		}
 		p := &provisioning.ProvisioningRecord{}
 		// Domain Create also takes data residency and audit/causation fields:
 		// residency defaults to the migration default (production resolves from
@@ -320,7 +438,21 @@ func (u *provisioningUsecase) ListSIMsByCustomer(ctx context.Context, tenantID, 
 	return u.simRepo.ListByCustomer(ctx, tenantID, customerID, limit, offset)
 }
 
+// AssignSIM binds a tenant's SIM to an order's customer, account and subscriber.
+// The SIM must be the tenant's, and the references must pass
+// validateOrderParties, the same rule as CreateProvisioningRecord. An order is
+// required: without one the customer, account and subscriber could not be
+// checked. Nothing is persisted if any check fails.
 func (u *provisioningUsecase) AssignSIM(ctx context.Context, tenantID, simID, customerID, accountID, subscriberID, orderID string) error {
+	if tenantID == "" {
+		return ErrMissingTenant
+	}
+	if u.orders == nil {
+		return ErrNoOrderLookup
+	}
+	if orderID == "" {
+		return ErrSIMAssignmentRequiresOrder
+	}
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		s, err := u.simRepo.GetByID(ctx, tenantID, simID)
 		if err != nil {
@@ -328,6 +460,9 @@ func (u *provisioningUsecase) AssignSIM(ctx context.Context, tenantID, simID, cu
 		}
 		if s == nil {
 			return errors.New("sim not found")
+		}
+		if err := u.validateOrderParties(ctx, tenantID, orderID, customerID, accountID, subscriberID); err != nil {
+			return err
 		}
 		event, err := s.Assign(customerID, accountID, subscriberID, orderID, s.CorrelationID, ucActor)
 		if err != nil {

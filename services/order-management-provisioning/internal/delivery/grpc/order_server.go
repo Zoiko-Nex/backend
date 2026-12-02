@@ -10,7 +10,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
+	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
+	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 )
 
 type orderGRPCServer struct {
@@ -23,9 +25,17 @@ func NewOrderGRPCServer(uc ucorder.OrderUsecase, logger *slog.Logger) pb.OrderSe
 	return &orderGRPCServer{uc: uc, logger: logger}
 }
 
+// Every method takes the tenant from authenticatedTenant (the principal
+// TenantInterceptor verified), never from the request body. Brand likewise comes
+// from the authenticated context, as the HTTP CreateOrder handler does.
+
 func (s *orderGRPCServer) CreateOrder(ctx context.Context, req *pb.CreateOrderRequest) (*pb.CreateOrderResponse, error) {
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
 	o, err := s.uc.CreateOrder(ctx,
-		"", req.TenantId, req.BrandId, req.CustomerId, req.AccountId, req.SubscriberId,
+		"", tenantID, pgstore.GetBrandID(ctx), req.CustomerId, req.AccountId, req.SubscriberId,
 		req.OrderType, req.CatalogVersionId, req.PolicyVersionId, req.JurisdictionCode,
 		req.CountryCode, req.CurrencyCode, req.CorrelationId, req.TraceId,
 	)
@@ -40,7 +50,11 @@ func (s *orderGRPCServer) CreateOrder(ctx context.Context, req *pb.CreateOrderRe
 }
 
 func (s *orderGRPCServer) GetOrder(ctx context.Context, req *pb.GetOrderRequest) (*pb.GetOrderResponse, error) {
-	o, err := s.uc.GetOrder(ctx, req.TenantId, req.OrderId)
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+	o, err := s.uc.GetOrder(ctx, tenantID, req.OrderId)
 	if err != nil {
 		return nil, grpcErr(err)
 	}
@@ -66,31 +80,37 @@ func (s *orderGRPCServer) GetOrder(ctx context.Context, req *pb.GetOrderRequest)
 }
 
 func (s *orderGRPCServer) UpdateOrder(ctx context.Context, req *pb.UpdateOrderRequest) (*pb.UpdateOrderResponse, error) {
-	var err error
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
 	switch req.Action {
 	case "VALIDATE":
-		err = s.uc.ValidateOrder(ctx, req.TenantId, req.OrderId)
+		err = s.uc.ValidateOrder(ctx, tenantID, req.OrderId)
 	case "CONFIRM":
-		err = s.uc.ConfirmOrder(ctx, req.TenantId, req.OrderId)
+		err = s.uc.ConfirmOrder(ctx, tenantID, req.OrderId)
 	case "START_PROVISIONING":
-		err = s.uc.StartProvisioning(ctx, req.TenantId, req.OrderId)
+		err = s.uc.StartProvisioning(ctx, tenantID, req.OrderId)
 	case "COMPLETE":
-		err = s.uc.CompleteOrder(ctx, req.TenantId, req.OrderId)
+		err = s.uc.CompleteOrder(ctx, tenantID, req.OrderId)
 	case "ACTIVATE":
-		err = s.uc.ActivateOrder(ctx, req.TenantId, req.OrderId)
+		err = s.uc.ActivateOrder(ctx, tenantID, req.OrderId)
 	case "FAIL":
-		err = s.uc.FailOrder(ctx, req.TenantId, req.OrderId, req.Reason)
+		err = s.uc.FailOrder(ctx, tenantID, req.OrderId, req.Reason)
 	case "CANCEL":
-		err = s.uc.CancelOrder(ctx, req.TenantId, req.OrderId, req.Reason)
+		err = s.uc.CancelOrder(ctx, tenantID, req.OrderId, req.Reason)
 	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unknown action: %s", req.Action)
 	}
 	if err != nil {
 		return nil, grpcErr(err)
 	}
-	o, err := s.uc.GetOrder(ctx, req.TenantId, req.OrderId)
+	o, err := s.uc.GetOrder(ctx, tenantID, req.OrderId)
 	if err != nil {
 		return nil, grpcErr(err)
+	}
+	if o == nil {
+		return nil, status.Error(codes.NotFound, "order not found")
 	}
 	return &pb.UpdateOrderResponse{
 		OrderId:   req.OrderId,
@@ -100,8 +120,12 @@ func (s *orderGRPCServer) UpdateOrder(ctx context.Context, req *pb.UpdateOrderRe
 }
 
 func (s *orderGRPCServer) AddOrderItem(ctx context.Context, req *pb.AddOrderItemRequest) (*pb.AddOrderItemResponse, error) {
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
 	item, err := s.uc.AddOrderItem(ctx,
-		"", req.OrderId, req.ProductId, req.OfferId, req.CatalogVersionId,
+		tenantID, "", req.OrderId, req.ProductId, req.OfferId, req.CatalogVersionId,
 		req.CurrencyCode, "", "",
 		int(req.Quantity), req.AmountMinorUnits,
 	)
@@ -115,7 +139,12 @@ func (s *orderGRPCServer) AddOrderItem(ctx context.Context, req *pb.AddOrderItem
 }
 
 func (s *orderGRPCServer) ListOrderItems(ctx context.Context, req *pb.ListOrderItemsRequest) (*pb.ListOrderItemsResponse, error) {
-	items, err := s.uc.ListOrderItems(ctx, req.OrderId)
+	// ListOrderItemsRequest has no tenant field; the tenant is the principal's.
+	tenantID, err := authenticatedTenant(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.uc.ListOrderItems(ctx, tenantID, req.OrderId)
 	if err != nil {
 		return nil, grpcErr(err)
 	}
@@ -137,8 +166,19 @@ func (s *orderGRPCServer) ListOrderItems(ctx context.Context, req *pb.ListOrderI
 }
 
 func grpcErr(err error) error {
-	if errors.Is(err, errors.New("order not found")) || err != nil && err.Error() == "order not found" {
+	switch {
+	case errors.Is(err, ucorder.ErrOrderNotFound), err.Error() == "order not found":
 		return status.Error(codes.NotFound, err.Error())
+	case errors.Is(err, ucorder.ErrMissingTenant), errors.Is(err, ucprov.ErrMissingTenant):
+		return status.Error(codes.Unauthenticated, err.Error())
+	case errors.Is(err, ucprov.ErrOrderPartyMismatch):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, ucprov.ErrSIMAssignmentRequiresOrder):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, ucprov.ErrNoSubscriberOwnershipLookup):
+		// Dependency outage, not a verdict on the subscriber; the joined cause is
+		// not echoed.
+		return status.Error(codes.Unavailable, ucprov.ErrNoSubscriberOwnershipLookup.Error())
 	}
 	return status.Error(codes.Internal, err.Error())
 }

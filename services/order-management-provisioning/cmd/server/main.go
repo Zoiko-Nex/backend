@@ -16,6 +16,7 @@ import (
 	googlegrpc "google.golang.org/grpc"
 
 	"zoikonex/order-management-provisioning/internal/config"
+	"zoikonex/order-management-provisioning/internal/customeraccount"
 	grpcDelivery "zoikonex/order-management-provisioning/internal/delivery/grpc"
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/order-management-provisioning/internal/delivery/http"
@@ -88,8 +89,9 @@ func main() {
 	outboxRepo := pgstore.NewOutboxRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	orderUsecase := orderUC.NewOrderUsecase(orderRepo, itemRepo, outboxRepo, txManager)
-	provUsecase := provUC.NewProvisioningUsecase(provRepo, simRepo, outboxRepo, txManager)
+	ownershipClient := customeraccount.NewHTTPClient(cfg.CustomerAccountURL, nil)
+	orderUsecase := orderUC.NewOrderUsecase(orderRepo, itemRepo, outboxRepo, txManager, ownershipClient)
+	provUsecase := provUC.NewProvisioningUsecase(provRepo, simRepo, outboxRepo, txManager, orderRepo)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -132,7 +134,21 @@ func main() {
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
 		grpcDelivery.RecoveryInterceptor(logger),
 		grpcDelivery.LoggingInterceptor(logger),
-		grpcDelivery.TenantInterceptor(),
+		// The tenant comes from the same identity-tenancy JWT verification and
+		// "order" scope rule as the HTTP chain, never from bare x-tenant-id
+		// metadata. A call without a valid bearer token is refused.
+		grpcDelivery.TenantInterceptor(
+			func(_ context.Context, token, headerTenant, headerBrand string) (string, string, error) {
+				return httpDelivery.AuthenticateBearer(jwtVerifier, token, "order", headerTenant, headerBrand)
+			},
+			func(_ context.Context, token string) (string, error) {
+				claims, err := jwtVerifier.VerifyToken(token)
+				if err != nil {
+					return "", err
+				}
+				return claims.TenantID, nil
+			},
+		),
 	)
 
 	grpcServer := googlegrpc.NewServer(

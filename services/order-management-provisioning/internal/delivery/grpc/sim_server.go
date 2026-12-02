@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
+	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 )
 
@@ -23,8 +24,12 @@ func NewSIMGRPCServer(uc ucprov.ProvisioningUsecase, logger *slog.Logger) pb.SIM
 }
 
 func (s *simGRPCServer) AddSIM(ctx context.Context, req *pb.AddSIMRequest) (*pb.AddSIMResponse, error) {
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
 	sim, err := s.uc.AddSIMToInventory(ctx,
-		"", req.TenantId, req.BrandId, req.Iccid, req.Eid, req.Imsi, req.Msisdn, req.SimType,
+		"", tenantID, pgstore.GetBrandID(ctx), req.Iccid, req.Eid, req.Imsi, req.Msisdn, req.SimType,
 		req.JurisdictionCode, req.CorrelationId, req.TraceId,
 	)
 	if err != nil {
@@ -38,7 +43,11 @@ func (s *simGRPCServer) AddSIM(ctx context.Context, req *pb.AddSIMRequest) (*pb.
 }
 
 func (s *simGRPCServer) GetSIM(ctx context.Context, req *pb.GetSIMRequest) (*pb.GetSIMResponse, error) {
-	sim, err := s.uc.GetSIM(ctx, req.TenantId, req.SimId)
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+	sim, err := s.uc.GetSIM(ctx, tenantID, req.SimId)
 	if err != nil {
 		return nil, grpcErr(err)
 	}
@@ -63,27 +72,30 @@ func (s *simGRPCServer) GetSIM(ctx context.Context, req *pb.GetSIMRequest) (*pb.
 }
 
 func (s *simGRPCServer) UpdateSIM(ctx context.Context, req *pb.UpdateSIMRequest) (*pb.UpdateSIMResponse, error) {
-	var err error
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
 	switch req.Action {
 	case "ASSIGN":
-		err = s.uc.AssignSIM(ctx, req.TenantId, req.SimId, req.CustomerId, req.AccountId, req.SubscriberId, req.OrderId)
+		err = s.uc.AssignSIM(ctx, tenantID, req.SimId, req.CustomerId, req.AccountId, req.SubscriberId, req.OrderId)
 	case "ACTIVATE":
-		err = s.uc.ActivateSIM(ctx, req.TenantId, req.SimId, req.Msisdn)
+		err = s.uc.ActivateSIM(ctx, tenantID, req.SimId, req.Msisdn)
 	case "SUSPEND":
-		err = s.uc.SuspendSIM(ctx, req.TenantId, req.SimId, req.Reason)
+		err = s.uc.SuspendSIM(ctx, tenantID, req.SimId, req.Reason)
 	case "REACTIVATE":
-		err = s.uc.ReactivateSIM(ctx, req.TenantId, req.SimId)
+		err = s.uc.ReactivateSIM(ctx, tenantID, req.SimId)
 	case "TERMINATE":
-		err = s.uc.TerminateSIM(ctx, req.TenantId, req.SimId, req.Reason)
+		err = s.uc.TerminateSIM(ctx, tenantID, req.SimId, req.Reason)
 	case "REPLACE":
-		err = s.uc.ReplaceSIM(ctx, req.TenantId, req.SimId, req.Reason)
+		err = s.uc.ReplaceSIM(ctx, tenantID, req.SimId, req.Reason)
 	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unknown action: %s", req.Action)
 	}
 	if err != nil {
 		return nil, grpcErr(err)
 	}
-	sim, err := s.uc.GetSIM(ctx, req.TenantId, req.SimId)
+	sim, err := s.uc.GetSIM(ctx, tenantID, req.SimId)
 	if err != nil {
 		return nil, grpcErr(err)
 	}

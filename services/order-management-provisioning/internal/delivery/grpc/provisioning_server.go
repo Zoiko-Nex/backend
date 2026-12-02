@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
+	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 )
 
@@ -23,8 +24,12 @@ func NewProvisioningGRPCServer(uc ucprov.ProvisioningUsecase, logger *slog.Logge
 }
 
 func (s *provisioningGRPCServer) CreateProvisioning(ctx context.Context, req *pb.CreateProvisioningRequest) (*pb.CreateProvisioningResponse, error) {
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
 	p, err := s.uc.CreateProvisioningRecord(ctx,
-		"", req.OrderId, req.TenantId, req.BrandId, req.CustomerId, req.AccountId, req.SubscriberId,
+		"", req.OrderId, tenantID, pgstore.GetBrandID(ctx), req.CustomerId, req.AccountId, req.SubscriberId,
 		req.ProductId, req.NetworkIdentity, req.ServiceType, req.JurisdictionCode,
 		req.CorrelationId, req.TraceId,
 	)
@@ -39,7 +44,11 @@ func (s *provisioningGRPCServer) CreateProvisioning(ctx context.Context, req *pb
 }
 
 func (s *provisioningGRPCServer) GetProvisioning(ctx context.Context, req *pb.GetProvisioningRequest) (*pb.GetProvisioningResponse, error) {
-	p, err := s.uc.GetProvisioningRecord(ctx, req.TenantId, req.ProvisioningId)
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.uc.GetProvisioningRecord(ctx, tenantID, req.ProvisioningId)
 	if err != nil {
 		return nil, grpcErr(err)
 	}
@@ -63,27 +72,30 @@ func (s *provisioningGRPCServer) GetProvisioning(ctx context.Context, req *pb.Ge
 }
 
 func (s *provisioningGRPCServer) UpdateProvisioning(ctx context.Context, req *pb.UpdateProvisioningRequest) (*pb.UpdateProvisioningResponse, error) {
-	var err error
+	tenantID, err := authenticatedTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
 	switch req.Action {
 	case "START":
-		err = s.uc.StartProvisioning(ctx, req.TenantId, req.ProvisioningId)
+		err = s.uc.StartProvisioning(ctx, tenantID, req.ProvisioningId)
 	case "ACTIVATE":
-		err = s.uc.ActivateProvisioning(ctx, req.TenantId, req.ProvisioningId, req.ProviderRef, req.NetworkIdentity)
+		err = s.uc.ActivateProvisioning(ctx, tenantID, req.ProvisioningId, req.ProviderRef, req.NetworkIdentity)
 	case "SUSPEND":
-		err = s.uc.SuspendProvisioning(ctx, req.TenantId, req.ProvisioningId, req.Reason)
+		err = s.uc.SuspendProvisioning(ctx, tenantID, req.ProvisioningId, req.Reason)
 	case "REACTIVATE":
-		err = s.uc.ReactivateProvisioning(ctx, req.TenantId, req.ProvisioningId)
+		err = s.uc.ReactivateProvisioning(ctx, tenantID, req.ProvisioningId)
 	case "DEACTIVATE":
-		err = s.uc.DeactivateProvisioning(ctx, req.TenantId, req.ProvisioningId, req.Reason)
+		err = s.uc.DeactivateProvisioning(ctx, tenantID, req.ProvisioningId, req.Reason)
 	case "FAIL":
-		err = s.uc.FailProvisioning(ctx, req.TenantId, req.ProvisioningId, req.Reason)
+		err = s.uc.FailProvisioning(ctx, tenantID, req.ProvisioningId, req.Reason)
 	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unknown action: %s", req.Action)
 	}
 	if err != nil {
 		return nil, grpcErr(err)
 	}
-	p, err := s.uc.GetProvisioningRecord(ctx, req.TenantId, req.ProvisioningId)
+	p, err := s.uc.GetProvisioningRecord(ctx, tenantID, req.ProvisioningId)
 	if err != nil {
 		return nil, grpcErr(err)
 	}

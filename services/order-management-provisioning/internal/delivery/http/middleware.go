@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"zoikonex/order-management-provisioning/internal/customeraccount"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 )
 
@@ -49,7 +51,8 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				respondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Missing or invalid Bearer token.")
 				return
 			}
-			claims, err := verifier.VerifyToken(strings.TrimPrefix(authHeader, "Bearer "))
+			token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+			claims, err := verifier.VerifyToken(token)
 			if err != nil {
 				respondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("Token validation failed: %s", err.Error()))
 				return
@@ -57,7 +60,9 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 
 			tenantID, brandID := resolveTenantAndBrand(claims, r.Header.Get("X-Tenant-ID"), r.Header.Get("X-Brand-ID"))
 
-			ctx := context.WithValue(r.Context(), pgstore.TenantIDKey, tenantID)
+			ctx := customeraccount.WithBearerToken(r.Context(), token)
+			ctx = customeraccount.WithVerifiedTenantID(ctx, claims.TenantID)
+			ctx = context.WithValue(ctx, pgstore.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, pgstore.BrandIDKey, brandID)
 			ctx = context.WithValue(ctx, claimsKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -153,28 +158,60 @@ func RequireScope(requiredScope string) func(http.Handler) http.Handler {
 				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.")
 				return
 			}
-			hasAccess := false
-			for _, role := range claims.Roles {
-				if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
-					hasAccess = true
-					break
-				}
-			}
-			if !hasAccess {
-				for _, role := range claims.Roles {
-					if strings.Contains(strings.ToLower(role), strings.ToLower(requiredScope)) {
-						hasAccess = true
-						break
-					}
-				}
-			}
-			if !hasAccess {
+			if !claimsHaveScope(claims, requiredScope) {
 				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required scope: %s", requiredScope))
 				return
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// claimsHaveScope is RequireScope's access rule, shared with AuthenticateBearer
+// so HTTP and gRPC grant exactly the same access.
+func claimsHaveScope(claims *JWTClaims, requiredScope string) bool {
+	for _, role := range claims.Roles {
+		if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
+			return true
+		}
+	}
+	for _, role := range claims.Roles {
+		if strings.Contains(strings.ToLower(role), strings.ToLower(requiredScope)) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	// ErrMissingTenantClaim: the token verified but names no tenant to act for.
+	ErrMissingTenantClaim = errors.New("verified token carries no tenant")
+	// ErrMissingScope: the token verified but lacks the required scope.
+	ErrMissingScope = errors.New("token lacks the required scope")
+)
+
+// AuthenticateBearer is the transport-neutral form of the HTTP tenant chain
+// (AuthMiddleware → RequireScope → RequireTenantID), for transports without
+// http.Request, i.e. gRPC. It verifies an identity-tenancy RS256 token and
+// resolves the tenant/brand with resolveTenantAndBrand, so the same rules apply:
+// the tenant is the verified claim, and headerTenant/headerBrand are honoured only
+// for a verified platform-level role (the existing platform-admin override).
+func AuthenticateBearer(verifier *JWTVerifier, token, requiredScope, headerTenant, headerBrand string) (tenantID, brandID string, err error) {
+	if verifier == nil {
+		return "", "", errors.New("no token verifier configured")
+	}
+	claims, err := verifier.VerifyToken(token)
+	if err != nil {
+		return "", "", err
+	}
+	if !claimsHaveScope(claims, requiredScope) {
+		return "", "", ErrMissingScope
+	}
+	tenantID, brandID = resolveTenantAndBrand(claims, headerTenant, headerBrand)
+	if tenantID == "" {
+		return "", "", ErrMissingTenantClaim
+	}
+	return tenantID, brandID, nil
 }
 
 func RequireTenantID(next http.Handler) http.Handler {

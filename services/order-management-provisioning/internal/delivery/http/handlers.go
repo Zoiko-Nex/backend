@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -39,15 +40,15 @@ type baseResponse struct {
 
 type orderResponse struct {
 	baseResponse
-	CustomerID       string     `json:"customer_id,omitempty"`
-	AccountID        string     `json:"account_id,omitempty"`
-	SubscriberID     string     `json:"subscriber_id,omitempty"`
-	OrderType        string     `json:"order_type,omitempty"`
-	CatalogVersionID string     `json:"catalog_version_id,omitempty"`
-	PolicyVersionID  string     `json:"policy_version_id,omitempty"`
-	JurisdictionCode string     `json:"jurisdiction_code,omitempty"`
-	CountryCode      string     `json:"country_code,omitempty"`
-	CurrencyCode     string     `json:"currency_code,omitempty"`
+	CustomerID       string `json:"customer_id,omitempty"`
+	AccountID        string `json:"account_id,omitempty"`
+	SubscriberID     string `json:"subscriber_id,omitempty"`
+	OrderType        string `json:"order_type,omitempty"`
+	CatalogVersionID string `json:"catalog_version_id,omitempty"`
+	PolicyVersionID  string `json:"policy_version_id,omitempty"`
+	JurisdictionCode string `json:"jurisdiction_code,omitempty"`
+	CountryCode      string `json:"country_code,omitempty"`
+	CurrencyCode     string `json:"currency_code,omitempty"`
 }
 
 type orderItemResponse struct {
@@ -283,12 +284,16 @@ func (h *HTTPHandler) AddOrderItem(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	// The tenant comes from the verified token via AuthMiddleware, never the body.
 	item, err := h.orderUC.AddOrderItem(r.Context(),
-		"", orderID, req.ProductID, req.OfferID, req.CatalogVersionID,
+		GetTenantID(r.Context()), "", orderID, req.ProductID, req.OfferID, req.CatalogVersionID,
 		req.CurrencyCode, correlationID, req.TraceID,
 		req.Quantity, req.AmountMinorUnits,
 	)
 	if err != nil {
+		if respondOrderItemAccessError(w, r, err) {
+			return
+		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
@@ -311,15 +316,60 @@ func (h *HTTPHandler) AddOrderItem(w http.ResponseWriter, r *http.Request) {
 
 func (h *HTTPHandler) ListOrderItems(w http.ResponseWriter, r *http.Request) {
 	orderID := r.PathValue("id")
-	items, err := h.orderUC.ListOrderItems(r.Context(), orderID)
+	items, err := h.orderUC.ListOrderItems(r.Context(), GetTenantID(r.Context()), orderID)
 	if err != nil {
+		if respondOrderItemAccessError(w, r, err) {
+			return
+		}
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"items": mapper.MapToOrderItemList(items)})
 }
 
+// respondOrderItemAccessError maps the order-item tenant-ownership errors. Another
+// tenant's order is a 404, the same as a missing one, so its existence is not
+// disclosed. It reports whether it wrote a response.
+func respondOrderItemAccessError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case errors.Is(err, ucorder.ErrOrderNotFound):
+		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Order not found.")
+	case errors.Is(err, ucorder.ErrMissingTenant):
+		// RequireTenantID normally stops this first; kept so the handler is safe
+		// on its own.
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Missing tenant identity.")
+	default:
+		return false
+	}
+	return true
+}
+
 // ─── Provisioning ─────────────────────────────────────────────────────────────
+
+// respondOrderOwnershipError maps the order-ownership outcomes shared by
+// CreateProvisioning and SIM ASSIGN. It reports whether it wrote a response.
+// Customer/account and subscriber mismatches are left to the caller's 422.
+func respondOrderOwnershipError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case errors.Is(err, ucprov.ErrOrderNotFound):
+		// Another tenant's order is a 404, the same as a missing one.
+		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Order not found.")
+	case errors.Is(err, ucprov.ErrSIMAssignmentRequiresOrder):
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "order_id is required to assign a SIM.")
+	case errors.Is(err, ucprov.ErrNoSubscriberOwnershipLookup):
+		// No authoritative subscriber-ownership source could answer: none is
+		// configured (no subscriber owner or lookup contract exists yet), or the
+		// configured one failed. That is a dependency outage, not a verdict on the
+		// subscriber, so it is a 503 rather than the 422 used for a subscriber that
+		// does not match the order or is not owned. The message is fixed; the
+		// joined cause is never echoed to the caller.
+		respondError(w, r, http.StatusServiceUnavailable, "SUBSCRIBER_OWNERSHIP_UNAVAILABLE",
+			"Subscriber ownership validation is currently unavailable, so requests that include a subscriber_id cannot be accepted.")
+	default:
+		return false
+	}
+	return true
+}
 
 func (h *HTTPHandler) CreateProvisioning(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
@@ -345,6 +395,9 @@ func (h *HTTPHandler) CreateProvisioning(w http.ResponseWriter, r *http.Request)
 		correlationID, req.TraceID,
 	)
 	if err != nil {
+		if respondOrderOwnershipError(w, r, err) {
+			return
+		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
@@ -619,6 +672,9 @@ func (h *HTTPHandler) UpdateSIM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if respondOrderOwnershipError(w, r, err) {
+			return
+		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
