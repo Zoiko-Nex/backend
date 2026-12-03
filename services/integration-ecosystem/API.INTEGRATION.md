@@ -111,8 +111,21 @@ All `/v1` routes require `Authorization: Bearer <token>`.
 
 `connector_type` ∈ `TAX_PROVIDER`, `PAYMENT_GATEWAY`, `MOBILE_MONEY`,
 `ILD_CARRIER`, `ESIM_RSP`, `KYC_VENDOR`, `ROAMING_CLEARING`, `DEVICE_PROTECTION`,
-`CRM`, `ERP`, `ANALYTICS`, `MVNE_PLATFORM`. `auth_type` ∈ `OAUTH2_CLIENT_CREDENTIALS`, `API_KEY`,
+`CRM`, `ERP`, `ANALYTICS`, `MVNE_PLATFORM`, `FIXED_BROADBAND`. `auth_type` ∈ `OAUTH2_CLIENT_CREDENTIALS`, `API_KEY`,
 `MTLS`, `HMAC`, `JWT_PASSWORD_GRANT`. Both are required; nothing is defaulted.
+Any other `connector_type` is `422`.
+
+`MVNE_PLATFORM` is a mobile enablement platform (SIM activation, porting, mobile
+usage — Nexus, Transatel). `FIXED_BROADBAND` (schema 27) is a fixed-access
+wholesale platform such as BT Wholesale: availability, ordering, appointing,
+fault and cease for fixed broadband lines. One connector per provider platform;
+its operations are registered in the capability matrix, not as separate types.
+
+**Auth types that are accepted but not yet callable.** `OAUTH2_CLIENT_CREDENTIALS`
+and `MTLS` can be registered and given credentials, but every invoke on such a
+connector is refused (`ErrUnsupportedAuth`) until the token cache and
+per-connector TLS client are implemented. `API_KEY`, `HMAC` and
+`JWT_PASSWORD_GRANT` are callable today.
 
 **Tenant.** The connector is created in the authenticated tenant. Platform staff
 choose a tenant with the `X-Tenant-ID` header (honoured for platform admins only).

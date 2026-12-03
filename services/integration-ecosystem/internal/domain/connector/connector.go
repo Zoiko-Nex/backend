@@ -67,6 +67,11 @@ var connectorTypes = []string{
 	// a SIM, ports a number and reports usage. Distinct from ESIM_RSP, which is
 	// only the profile-download subset of what such a platform does.
 	"MVNE_PLATFORM",
+	// A fixed-access wholesale platform (e.g. BT Wholesale): availability,
+	// ordering, appointing, fault and cease for fixed broadband lines. One type
+	// per platform, operations told apart by the capability matrix (migration
+	// 000027). Must match connectors_connector_type_check.
+	"FIXED_BROADBAND",
 }
 
 var authTypes = []string{
