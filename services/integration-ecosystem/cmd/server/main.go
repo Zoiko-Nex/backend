@@ -284,7 +284,8 @@ func main() {
 		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
-	// Transatel provisioning reads (Zoiko Mobile UK, ZN-INT-MVNO-001 §5C). Bound
+	// Transatel provisioning (Zoiko Mobile UK, ZN-INT-MVNO-001 §5C): subscriber
+	// reads, plus activation translation the gateway does not yet expose. Bound
 	// per connector like Nexus, so status and plan mappings are that connector's.
 	if err := adapterRegistry.Register(transateladapter.New(pgstore.NewMappingRepository(pool))); err != nil {
 		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))

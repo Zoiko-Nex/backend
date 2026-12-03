@@ -18,6 +18,16 @@ import (
 // fakeMappings answers per connector, so binding can be tested.
 type fakeMappings map[string]map[dommap.Kind]map[string]string
 
+// ResolveForward inverts the same table: a test mapping is one-to-one.
+func (f fakeMappings) ResolveForward(_ context.Context, connectorID string, kind dommap.Kind, canonical string) (string, error) {
+	for provider, c := range f[connectorID][kind] {
+		if c == canonical {
+			return provider, nil
+		}
+	}
+	return "", errors.New("not mapped")
+}
+
 func (f fakeMappings) ResolveReverse(_ context.Context, connectorID string, kind dommap.Kind, v string) (string, error) {
 	if c, ok := f[connectorID][kind][v]; ok {
 		return c, nil
@@ -52,8 +62,13 @@ func TestIdentity(t *testing.T) {
 		t.Error("IsProvider must ignore case and surrounding space")
 	}
 	ops := a.Operations()
-	if len(ops) != 1 || ops[0] != pc.OpSubscriberGet {
-		t.Errorf("first slice is read-only, got %v", ops)
+	if len(ops) != 2 || ops[0] != pc.OpSubscriberGet || ops[1] != pc.OpSIMActivate {
+		t.Errorf("want subscriber.get and sim.activate only, got %v", ops)
+	}
+	for _, op := range []pc.Operation{pc.OpSubscriberSuspend, pc.OpSubscriberRestore} {
+		if pc.Supports(a, op) {
+			t.Errorf("%s has no evidence of its Transatel shape and must stay unsupported", op)
+		}
 	}
 }
 
@@ -94,7 +109,7 @@ func TestBuildRefuses(t *testing.T) {
 	}{
 		"no identifier": {pc.OpSubscriberGet, &pc.SubscriberGetRequest{}, pc.ErrCodeInvalidRequest},
 		"wrong type":    {pc.OpSubscriberGet, &pc.DeviceGetRequest{IMEI: "1"}, pc.ErrCodeInvalidRequest},
-		"write op":      {pc.OpSIMActivate, &pc.SIMActivateRequest{}, pc.ErrCodeUnsupported},
+		"suspend op":    {pc.OpSubscriberSuspend, &pc.ServiceChangeRequest{}, pc.ErrCodeUnsupported},
 		"device op":     {pc.OpDeviceGet, &pc.DeviceGetRequest{IMEI: "1"}, pc.ErrCodeUnsupported},
 	}
 	for name, c := range cases {
