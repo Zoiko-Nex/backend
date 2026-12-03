@@ -11,6 +11,32 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/onboarding"
 )
 
+// The console must be offered FIXED_BROADBAND (issue #67) alongside the mobile
+// MVNE_PLATFORM type, and nothing the API refuses.
+func TestConnectorVocabularyOffersFixedBroadband(t *testing.T) {
+	rec := httptest.NewRecorder()
+	(&HTTPHandler{}).GetConnectorVocabulary(rec, httptest.NewRequest(http.MethodGet, "/v1/connector-vocabulary", nil))
+	var v map[string][]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	offered := map[string]bool{}
+	for _, ct := range v["connector_types"] {
+		offered[ct] = true
+	}
+	for _, want := range []string{"FIXED_BROADBAND", "MVNE_PLATFORM"} {
+		if !offered[want] {
+			t.Errorf("connector_types %v does not offer %s", v["connector_types"], want)
+		}
+	}
+	if offered["TRANSATEL"] || offered["BT_WHOLESALE"] {
+		t.Error("a provider name is offered as a connector type")
+	}
+	if len(v["auth_types"]) != 5 {
+		t.Errorf("auth_types = %v, want the five recorded mechanisms", v["auth_types"])
+	}
+}
+
 // The console builds its option lists from this endpoint, so every value it
 // serves must be one the API accepts, and every list must be there.
 func TestConnectorVocabularyOffersOnlyAcceptedValues(t *testing.T) {
