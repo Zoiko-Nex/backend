@@ -12,3 +12,8 @@ import (
 func tenantFrom(ctx context.Context) string {
 	return postgres.GetTenantID(ctx)
 }
+
+// brandFrom reads the caller's brand, set by the same middleware as the tenant.
+func brandFrom(ctx context.Context) string {
+	return postgres.GetBrandID(ctx)
+}

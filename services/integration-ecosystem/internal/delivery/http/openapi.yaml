@@ -1817,7 +1817,7 @@ components:
 
     ConnectorType:
       type: string
-      enum: [TAX_PROVIDER, PAYMENT_GATEWAY, MOBILE_MONEY, ILD_CARRIER, ESIM_RSP, KYC_VENDOR, ROAMING_CLEARING, DEVICE_PROTECTION, CRM, ERP, ANALYTICS]
+      enum: [TAX_PROVIDER, PAYMENT_GATEWAY, MOBILE_MONEY, ILD_CARRIER, ESIM_RSP, KYC_VENDOR, ROAMING_CLEARING, DEVICE_PROTECTION, CRM, ERP, ANALYTICS, MVNE_PLATFORM, FIXED_BROADBAND]
 
     ConnectorStatus:
       type: string
@@ -1825,7 +1825,7 @@ components:
 
     AuthType:
       type: string
-      enum: [OAUTH2_CLIENT_CREDENTIALS, API_KEY, MTLS, HMAC]
+      enum: [OAUTH2_CLIENT_CREDENTIALS, API_KEY, MTLS, HMAC, JWT_PASSWORD_GRANT]
 
     RegisterConnectorRequest:
       type: object
