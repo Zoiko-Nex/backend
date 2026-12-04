@@ -42,6 +42,16 @@ const (
 	OutcomeOutcomeUnknown = "OUTCOME_UNKNOWN"
 )
 
+// LoginFailedFormat is the error a call is REJECTED with when the provider
+// login that precedes it fails (JWT password grant). LoginFailedPattern is the
+// SQL LIKE pattern that finds those rows in the ledger, for alerting: a
+// credential problem presents as every call failing at once (RUNBOOK §8.6).
+// They are defined together so the two cannot drift apart.
+const (
+	LoginFailedFormat  = "login to %s failed: %w"
+	LoginFailedPattern = "login to % failed:%"
+)
+
 // maxErrorSummary bounds what we keep of a provider error.
 const maxErrorSummary = 500
 

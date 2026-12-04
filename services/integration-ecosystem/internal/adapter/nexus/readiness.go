@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.11.1"
+const iddVersion = "0.13.0"
 
 // Assess computes readiness.
 //
@@ -261,8 +261,9 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 		"reconciliation checks defined in ZN-INT-IDD-001 §11",
 		"engine implemented: reads the platform and provider legs, records which " +
 			"legs it compared, and persists exceptions with materiality and aging",
-		"unresolved OUTCOME_UNKNOWN invocations are detected from the platform leg " +
-			"alone, so a poll-only integration still surfaces them",
+		"unresolved TIMEOUT and OUTCOME_UNKNOWN invocations, and idempotency claims " +
+			"never settled, are detected from the platform leg alone, so a poll-only " +
+			"integration still surfaces them",
 	}, Blockers: []string{
 		"the ledger leg is unavailable — it belongs to finance-fabric-ledger and " +
 			"needs that domain to expose a read, so a run compares two of three legs " +
@@ -276,9 +277,13 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 		"independent disablement available: connection status and kill switch (INT-ARC-003)",
 		"this readiness report, computed from code rather than maintained by hand",
 		"runbook section in services/integration-ecosystem/RUNBOOK.md",
+		"connector alerts evaluated every 5 minutes from the invocation ledger: credential " +
+			"failure (P1), provider throttling our rate policies allowed (P1), our policies " +
+			"refusing at MVNOC's limits (P3), unmapped result codes (P3) — one open incident " +
+			"per connector and signal",
 	}, Blockers: []string{
-		"alert thresholds not yet set against MVNOC's documented limits (4 TPS bulk, " +
-			"20 provisioning calls per hour per subscriber)",
+		"incidents are recorded in integration.incidents, but nothing routes them to on-call " +
+			"and no API lists them: an alert nobody is paged for is not yet an alert",
 	}}
 	switch {
 	case state.UATMode != "PRODUCTION_TEST_SUBSCRIBERS":
@@ -300,6 +305,9 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 	g8 := Gate{ID: "G8", Name: "Resilience", Done: []string{
 		"circuit breaker and per-partner bulkhead available on the connection",
 		"token refresh survives a failed login without serving a stale token",
+		"a write interrupted by a process stop leaves its idempotency claim in flight, so it is " +
+			"never re-sent; reconciliation reports the unsettled claim as a P1 unresolved outcome " +
+			"instead of it being lost",
 	}, Blockers: []string{
 		"dependency-failure and restart behaviour not exercised against the provider",
 	}}

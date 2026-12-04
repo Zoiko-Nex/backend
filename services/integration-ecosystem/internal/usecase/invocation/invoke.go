@@ -419,7 +419,7 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		}
 		if bearer, err = u.opts.Tokens.Token(ctx, conn, conn.VaultCredentialPath); err != nil {
 			return u.reject(ctx, conn, req, op.HTTPMethod, started,
-				fmt.Errorf("login to %s failed: %w", conn.ProviderName, err))
+				fmt.Errorf(invocation.LoginFailedFormat, conn.ProviderName, err))
 		}
 	}
 

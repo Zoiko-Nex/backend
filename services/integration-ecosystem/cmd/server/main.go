@@ -475,6 +475,12 @@ func main() {
 	defer cancelReconciliation()
 	go recRunner.Start(reconciliationCtx)
 
+	// ─── Connector Alerts (G7, RUNBOOK §8.6) ──────────────────────────────────
+	// Opens an incident when a connector's calls show a credential failure,
+	// provider throttling, our own rate policies refusing, or unmapped answers.
+	alertRunner := scheduler.NewConnectorAlertRunner(5*time.Minute, extRepo, extRepo, logger)
+	go alertRunner.Start(reconciliationCtx)
+
 	// ─── Webhook Dispatcher ───────────────────────────────────────────────────
 	// Separate from the outbox relay on purpose: the relay publishes ZoikoNex's own
 	// events to Kafka, this delivers them outward to tenant HTTP endpoints. A slow
