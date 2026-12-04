@@ -603,12 +603,16 @@ requires an author and a note, by CHECK constraint.
 | `GET /v1/reconciliation/exceptions` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|WRITTEN_OFF`, `?materiality=P1…P4`, `?limit=` (default 100, max 500) | `200 {exceptions}` — most material, then oldest, first |
 | `PATCH /v1/reconciliation/exceptions/{id}` | `integration:reconciliation:resolve` | `{"status":"INVESTIGATING"}` or `{"status":"RESOLVED","resolution_note":"…"}` | `200` exception · `400 INVALID_INPUT` (no note, or over 1000 chars) · `404` · `409 INVALID_TRANSITION` · `409 CONCURRENT_UPDATE` |
 | `GET /v1/incidents` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|CLOSED`, `?limit=` | `200 {incidents}` — connector alerts (RUNBOOK §8.6) and reconciliation escalations, most severe then newest first |
+| `PATCH /v1/incidents/{id}` | `integration:incident:write` | `{"status":"INVESTIGATING"}`, `{"status":"RESOLVED","resolution_note":"…"}` or `{"status":"CLOSED"}` | `200` incident · `400 INVALID_INPUT` · `404` · `409 INVALID_TRANSITION` · `409 CONCURRENT_UPDATE` |
 
 Allowed transitions: `OPEN → INVESTIGATING` (the caller becomes owner),
 `OPEN|INVESTIGATING → RESOLVED` (the caller, time and note are recorded). The
 actor comes from the token, never the body. `WRITTEN_OFF` is not reachable here:
 a write-off accepts a break rather than explaining it and needs a second identity.
-Incidents are read-only for now.
+Incidents move `OPEN → INVESTIGATING → RESOLVED` (note required) `→ CLOSED`,
+each change attributed (migration 000028). While an incident is `OPEN` or
+`INVESTIGATING`, the same condition raises no new one; resolving it re-arms the
+alert. Nothing reopens — a recurrence is a new incident.
 
 
 ### Mapping registry — INT-ARC-012

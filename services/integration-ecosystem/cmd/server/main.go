@@ -413,6 +413,7 @@ func main() {
 		callbackUsecase,
 		httpDelivery.CallbackConfig{PublicBaseURL: cfg.PublicCallbackBaseURL, TrustedProxies: trustedProxies},
 	)
+	httpHandler.SetLedgerReadable(cfg.LedgerReadable())
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("integration-ecosystem").

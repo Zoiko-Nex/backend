@@ -263,3 +263,16 @@ func TestConfigurationMovesTheGates(t *testing.T) {
 		}
 	}
 }
+
+// The ledger read exists; whether a deployment can use it is configuration, and
+// the report must say which, rather than blaming a missing ledger API.
+func TestLedgerConfigurationMovesG6(t *testing.T) {
+	without := gateByID(t, Assess("testdata", CredentialsActive, ConnectorState{}), "G6")
+	with := gateByID(t, Assess("testdata", CredentialsActive, ConnectorState{LedgerReadable: true}), "G6")
+	if len(without.Blockers) != 1 || !strings.Contains(without.Blockers[0], "LEDGER_URL") {
+		t.Fatalf("unconfigured G6 blockers = %v", without.Blockers)
+	}
+	if len(with.Blockers) != 0 || with.Status != GateReady {
+		t.Fatalf("configured G6 = %s %v", with.Status, with.Blockers)
+	}
+}

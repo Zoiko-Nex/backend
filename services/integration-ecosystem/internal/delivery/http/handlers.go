@@ -56,6 +56,8 @@ type HTTPHandler struct {
 	// the handler reads the repository directly rather than adding usecases
 	// that would only forward the call - same reasoning as attemptRepo above.
 	extRepo *pgstore.ExtRepository
+	// ledgerReadable: whether reconciliation can read the ledger leg here.
+	ledgerReadable bool
 	// inboundWebhookUsecase backs the §17.1 inbound gateway. Nil when the secret
 	// sealing key is unset, in which case the route answers 503 naming the
 	// missing variable — the same fail-closed shape the credential routes use.

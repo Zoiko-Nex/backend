@@ -606,9 +606,14 @@ resolved — see §8.3.
 List them with `GET /v1/incidents?status=OPEN`, and the reconciliation P1s with
 `GET /v1/reconciliation/exceptions?status=OPEN&materiality=P1`.
 
+Work them with `PATCH /v1/incidents/{id}` (scope `integration:incident:write`):
+`INVESTIGATING` when taken, `RESOLVED` with a note saying what was found and done,
+then `CLOSED`. A signal raises no new incident while its last one is `OPEN` or
+`INVESTIGATING`, so **resolve an incident once handled** — otherwise a recurrence
+goes unreported. Reconciliation escalations follow the same rule.
+
 ⛔ **Still open:** nothing routes incidents to on-call yet, so someone must poll
-the list. Incidents cannot be closed through the API yet, and a signal raises no
-new incident while its last one is open — close it in the table once handled. Ports in flight
+the list. Ports in flight
 beyond the agreed SLA need the SLA (IDD §13).
 
 ### 8.7 Canonical provisioning reads

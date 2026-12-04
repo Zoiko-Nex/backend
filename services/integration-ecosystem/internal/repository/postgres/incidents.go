@@ -9,26 +9,45 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	domincident "zoikonex/integration-ecosystem/internal/domain/incident"
 	domrecon "zoikonex/integration-ecosystem/internal/domain/reconciliation"
 )
 
 // Incident is one row of integration.incidents, as an operator reads it.
 type Incident struct {
-	IncidentID  string     `json:"incident_id"`
-	PartnerName string     `json:"partner_name"`
-	Severity    string     `json:"severity"`
-	Title       string     `json:"title"`
-	Description string     `json:"description"`
-	Status      string     `json:"status"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
+	IncidentID     string     `json:"incident_id"`
+	PartnerName    string     `json:"partner_name"`
+	Severity       string     `json:"severity"`
+	Title          string     `json:"title"`
+	Description    string     `json:"description"`
+	Status         string     `json:"status"`
+	CreatedAt      time.Time  `json:"created_at"`
+	Owner          string     `json:"owner,omitempty"`
+	ResolutionNote string     `json:"resolution_note,omitempty"`
+	ResolvedBy     string     `json:"resolved_by,omitempty"`
+	ResolvedAt     *time.Time `json:"resolved_at,omitempty"`
+	UpdatedBy      string     `json:"updated_by,omitempty"`
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+}
+
+const incidentColumns = `
+	incident_id::text, partner_name, severity, title, description, status, created_at,
+	COALESCE(owner, ''), COALESCE(resolution_note, ''), COALESCE(resolved_by, ''), resolved_at,
+	COALESCE(updated_by, ''), updated_at`
+
+func scanIncident(row pgx.Row) (Incident, error) {
+	var i Incident
+	err := row.Scan(&i.IncidentID, &i.PartnerName, &i.Severity, &i.Title, &i.Description,
+		&i.Status, &i.CreatedAt, &i.Owner, &i.ResolutionNote, &i.ResolvedBy, &i.ResolvedAt,
+		&i.UpdatedBy, &i.UpdatedAt)
+	return i, err
 }
 
 // ListIncidents returns the tenant's incidents, most severe and newest first.
 // An empty status returns every status.
 func (r *ExtRepository) ListIncidents(ctx context.Context, tenantID, status string, limit int) ([]Incident, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT incident_id::text, partner_name, severity, title, description, status, created_at, resolved_at
+		SELECT `+incidentColumns+`
 		  FROM integration.incidents
 		 WHERE tenant_id = $1::uuid
 		   AND ($2::text = '' OR status = $2::text)
@@ -41,9 +60,8 @@ func (r *ExtRepository) ListIncidents(ctx context.Context, tenantID, status stri
 	defer rows.Close()
 	out := make([]Incident, 0)
 	for rows.Next() {
-		var i Incident
-		if err := rows.Scan(&i.IncidentID, &i.PartnerName, &i.Severity, &i.Title, &i.Description,
-			&i.Status, &i.CreatedAt, &i.ResolvedAt); err != nil {
+		i, err := scanIncident(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan incident: %w", err)
 		}
 		out = append(out, i)
@@ -172,4 +190,57 @@ func (r *ExtRepository) TransitionReconciliationException(ctx context.Context, t
 		return ReconException{}, fmt.Errorf("update reconciliation exception: %w", err)
 	}
 	return e, nil
+}
+
+// ErrIncidentNotFound — no incident with that id for this tenant.
+var ErrIncidentNotFound = errors.New("incident not found")
+
+// ErrIncidentChanged — the incident's status changed between read and update.
+var ErrIncidentChanged = errors.New("incident changed concurrently; read it again")
+
+// TransitionIncident moves an incident through its workflow, attributing the
+// change. The UPDATE is conditional on the status that was validated.
+func (r *ExtRepository) TransitionIncident(ctx context.Context, tenantID, incidentID, to, actor, note string) (Incident, error) {
+	var from string
+	err := r.pool.QueryRow(ctx, `
+		SELECT status FROM integration.incidents
+		 WHERE tenant_id = $1::uuid AND incident_id = $2::uuid`,
+		tenantID, incidentID).Scan(&from)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Incident{}, ErrIncidentNotFound
+	}
+	if err != nil {
+		return Incident{}, fmt.Errorf("read incident: %w", err)
+	}
+	to = strings.ToUpper(strings.TrimSpace(to))
+	if err := domincident.CheckTransition(from, to, note); err != nil {
+		return Incident{}, err
+	}
+
+	// Each branch sets exactly the columns its transition owns; CLOSED never
+	// rewrites the resolution. The note ($6) is bound only where it is used: an
+	// unreferenced parameter has no type and Postgres refuses the statement.
+	args := []any{tenantID, incidentID, from, actor, to}
+	var set string
+	switch to {
+	case domincident.StatusInvestigating:
+		set = `owner = $4`
+	case domincident.StatusResolved:
+		set = `owner = COALESCE(owner, $4), resolved_by = $4, resolved_at = NOW(), resolution_note = $6`
+		args = append(args, strings.TrimSpace(note))
+	default: // CLOSED
+		set = `owner = COALESCE(owner, $4)`
+	}
+	i, err := scanIncident(r.pool.QueryRow(ctx, `
+		UPDATE integration.incidents
+		   SET status = $5, `+set+`, updated_by = $4, updated_at = NOW()
+		 WHERE tenant_id = $1::uuid AND incident_id = $2::uuid AND status = $3
+		RETURNING `+incidentColumns, args...))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Incident{}, ErrIncidentChanged
+	}
+	if err != nil {
+		return Incident{}, fmt.Errorf("update incident: %w", err)
+	}
+	return i, nil
 }

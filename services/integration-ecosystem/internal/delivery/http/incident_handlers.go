@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	domincident "zoikonex/integration-ecosystem/internal/domain/incident"
 	domrecon "zoikonex/integration-ecosystem/internal/domain/reconciliation"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 )
@@ -84,5 +85,43 @@ func (h *HTTPHandler) TransitionReconciliationException(w http.ResponseWriter, r
 	default:
 		h.logger.ErrorContext(r.Context(), "TransitionReconciliationException failed", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update the exception.")
+	}
+}
+
+// TransitionIncident moves an incident on. Body: {"status": "INVESTIGATING"},
+// {"status": "RESOLVED", "resolution_note": "..."} or {"status": "CLOSED"}.
+// Resolving is what lets the same condition raise a new incident. The actor
+// comes from the token, never the body.
+func (h *HTTPHandler) TransitionIncident(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "incident id must be a UUID")
+		return
+	}
+	var req struct {
+		Status         string `json:"status"`
+		ResolutionNote string `json:"resolution_note"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "invalid request body")
+		return
+	}
+	inc, err := h.extRepo.TransitionIncident(r.Context(), GetTenantID(r.Context()),
+		id, req.Status, ActorFromContext(r.Context()), req.ResolutionNote)
+	switch {
+	case err == nil:
+		respond(w, http.StatusOK, inc)
+	case errors.Is(err, pgstore.ErrIncidentNotFound):
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, domincident.ErrResolutionNote):
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, domincident.ErrTransition):
+		respondHTTPError(w, r, http.StatusConflict, "INVALID_TRANSITION",
+			"only OPEN -> INVESTIGATING, OPEN/INVESTIGATING -> RESOLVED (with a note) and RESOLVED -> CLOSED are allowed")
+	case errors.Is(err, pgstore.ErrIncidentChanged):
+		respondHTTPError(w, r, http.StatusConflict, "CONCURRENT_UPDATE", err.Error())
+	default:
+		h.logger.ErrorContext(r.Context(), "TransitionIncident failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update the incident.")
 	}
 }

@@ -22,6 +22,11 @@ func fixtureDir(provider string) string {
 	return "internal/adapter/" + provider + "/testdata"
 }
 
+// SetLedgerReadable tells the readiness report whether this deployment can read
+// the reconciliation ledger leg (config.LedgerReadable). Deployment state, not
+// connector state, so it is set once at startup.
+func (h *HTTPHandler) SetLedgerReadable(readable bool) { h.ledgerReadable = readable }
+
 // CertificationReadiness godoc
 // GET /v1/connectors/{id}/certification-readiness
 //
@@ -78,7 +83,7 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 
 	// The result-code registry is the connector's own; an unreadable registry is
 	// reported as empty rather than guessed at.
-	state := nexus.ConnectorState{UATMode: connector.UATMode}
+	state := nexus.ConnectorState{UATMode: connector.UATMode, LedgerReadable: h.ledgerReadable}
 	if h.guardrails != nil {
 		// A failed read is reported as a failure, not as "none configured", which
 		// would tell the operator to configure something already there.

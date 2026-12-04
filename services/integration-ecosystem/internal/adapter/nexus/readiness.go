@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.13.0"
+const iddVersion = "0.14.0"
 
 // Assess computes readiness.
 //
@@ -105,6 +105,9 @@ type ConnectorState struct {
 	CallbackEndpoint      bool
 	CallbackSourceCIDRs   int
 	PortOutValidatorWired bool
+	// LedgerReadable: the deployment has LEDGER_URL and LEDGER_SERVICE_TOKEN, so
+	// reconciliation can read the ledger leg (§11, G6).
+	LedgerReadable bool
 }
 
 func Assess(fixtureDir string, credentials CredentialState, state ConnectorState) Readiness {
@@ -264,11 +267,17 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 		"unresolved TIMEOUT and OUTCOME_UNKNOWN invocations, and idempotency claims " +
 			"never settled, are detected from the platform leg alone, so a poll-only " +
 			"integration still surfaces them",
-	}, Blockers: []string{
-		"the ledger leg is unavailable — it belongs to finance-fabric-ledger and " +
-			"needs that domain to expose a read, so a run compares two of three legs " +
-			"and is recorded INCOMPLETE_COVERAGE rather than MATCHED (INT-REC-001)",
+		"finance-fabric-ledger exposes GET /v1/reconciliation/journal-entries and the " +
+			"ledger leg reads it, pairing on correlation_id",
 	}}
+	if state.LedgerReadable {
+		g6.Done = append(g6.Done, "ledger leg configured in this deployment")
+	} else {
+		g6.Blockers = append(g6.Blockers,
+			"LEDGER_URL and LEDGER_SERVICE_TOKEN are not both set in this deployment, so a run "+
+				"compares two of three legs and is recorded INCOMPLETE_COVERAGE rather than "+
+				"MATCHED (INT-REC-001)")
+	}
 	g6.Status = statusFrom(g6.Done, g6.Blockers)
 	r.Gates = append(r.Gates, g6)
 
@@ -282,9 +291,8 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 			"refusing at MVNOC's limits (P3), unmapped result codes (P3) — one open incident " +
 			"per connector and signal",
 	}, Blockers: []string{
-		"incidents are listed at GET /v1/incidents, but nothing routes them to on-call, and they " +
-			"cannot be closed through the API — a signal raises no new incident while its last " +
-			"one stays open",
+		"incidents are listed and worked over the API (GET/PATCH /v1/incidents), but nothing " +
+			"routes them to on-call: an alert nobody is paged for is not yet an alert",
 	}}
 	switch {
 	case state.UATMode != "PRODUCTION_TEST_SUBSCRIBERS":

@@ -424,3 +424,38 @@ func TestAnEngineThatReportsNoCoverageIsNotDowngraded(t *testing.T) {
 		t.Fatalf("want MATCHED, got %s", got)
 	}
 }
+
+// onceIncidents opens an incident only while none with the same title is open,
+// as the Postgres raiser does.
+type onceIncidents struct {
+	fakeIncidents
+	open map[string]bool
+}
+
+func (o *onceIncidents) RaiseIncidentOnce(ctx context.Context, tenantID, partner, severity, title, d string) (bool, error) {
+	if o.open[tenantID+"|"+partner+"|"+title] {
+		return false, nil
+	}
+	o.open[tenantID+"|"+partner+"|"+title] = true
+	return true, o.RaiseIncident(ctx, tenantID, partner, severity, title, d)
+}
+
+// A condition that persists across runs is one incident, not one per interval.
+func TestPersistentConditionRaisesOneIncident(t *testing.T) {
+	incidents := &onceIncidents{open: map[string]bool{}}
+	deps := quietDeps()
+	deps.Store, deps.Incidents = &fakeRunStore{}, incidents
+	deps.Engine = engineFunc(func(context.Context, ProfileDef, time.Time, time.Time) (Result, error) {
+		return Result{}, errors.New("ledger unreachable")
+	})
+	r := NewReconciliationRunner(time.Minute, deps)
+	r.RegisterProfile(ProfileDef{ProfileID: "p", TenantID: "t1", PartnerName: "nexus", IntervalHours: 1})
+
+	now := time.Now()
+	for i := range 4 {
+		r.executeProfile(context.Background(), r.profiles[0], now.Add(time.Duration(i)*time.Hour))
+	}
+	if n := len(incidents.raised()); n != 1 {
+		t.Fatalf("four failing runs raised %d incidents, want 1", n)
+	}
+}

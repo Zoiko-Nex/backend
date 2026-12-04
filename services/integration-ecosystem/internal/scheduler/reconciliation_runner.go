@@ -453,6 +453,16 @@ func (r *ReconciliationRunner) escalate(ctx context.Context, run RunRecord, p Pr
 			slog.String("detail", description))
 		return
 	}
+	// A condition that persists across runs (a ledger leg never configured, an
+	// engine never wired) is one incident, not one every interval: raise it only
+	// while none with the same title is open, when the raiser supports that.
+	if once, ok := r.incidents.(OnceIncidentRaiser); ok {
+		if _, err := once.RaiseIncidentOnce(ctx, run.TenantID, p.PartnerName, severity, title, description); err != nil {
+			r.logger.ErrorContext(ctx, "failed to raise reconciliation incident",
+				slog.String("title", title), slog.String("error", err.Error()))
+		}
+		return
+	}
 	if err := r.incidents.RaiseIncident(ctx, run.TenantID, p.PartnerName, severity, title, description); err != nil {
 		r.logger.ErrorContext(ctx, "failed to raise reconciliation incident",
 			slog.String("title", title), slog.String("error", err.Error()))
