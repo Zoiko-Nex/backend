@@ -583,8 +583,10 @@ would produce a full set of false breaks.
 not cover its expected legs, so the claim cannot be made loosely.
 
 **Findings that need no second leg.** An invocation whose outcome was `TIMEOUT`
-and which nothing since resolved is a subscriber whose provider state nobody has
-established (INT-API-016). Requiring two legs to agree would mean a poll-only
+or `OUTCOME_UNKNOWN` and which no final callback has since resolved is a
+subscriber whose provider state nobody has established (INT-API-016). So is an
+idempotency claim still `IN_FLIGHT` an hour after it was taken: the process
+stopped mid-call (subject `claim:<connector_id>:<key>`). Both are P1. Requiring two legs to agree would mean a poll-only
 integration never surfaces them. Same for one idempotency key with two different
 recorded outcomes — either reuse across requests (INT-API-011) or one request
 executed twice.
@@ -595,6 +597,18 @@ rather than inserting a second row: a break seen once may be timing, a break see
 twenty times is a defect, and two hundred rows for one problem is neither.
 Materiality escalates on repetition and never de-escalates. Resolving one
 requires an author and a note, by CHECK constraint.
+
+| Method & path | Scope | Body | Response |
+|---|---|---|---|
+| `GET /v1/reconciliation/exceptions` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|WRITTEN_OFF`, `?materiality=P1…P4`, `?limit=` (default 100, max 500) | `200 {exceptions}` — most material, then oldest, first |
+| `PATCH /v1/reconciliation/exceptions/{id}` | `integration:reconciliation:resolve` | `{"status":"INVESTIGATING"}` or `{"status":"RESOLVED","resolution_note":"…"}` | `200` exception · `400 INVALID_INPUT` (no note, or over 1000 chars) · `404` · `409 INVALID_TRANSITION` · `409 CONCURRENT_UPDATE` |
+| `GET /v1/incidents` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|CLOSED`, `?limit=` | `200 {incidents}` — connector alerts (RUNBOOK §8.6) and reconciliation escalations, most severe then newest first |
+
+Allowed transitions: `OPEN → INVESTIGATING` (the caller becomes owner),
+`OPEN|INVESTIGATING → RESOLVED` (the caller, time and note are recorded). The
+actor comes from the token, never the body. `WRITTEN_OFF` is not reachable here:
+a write-off accepts a break rather than explaining it and needs a second identity.
+Incidents are read-only for now.
 
 
 ### Mapping registry — INT-ARC-012

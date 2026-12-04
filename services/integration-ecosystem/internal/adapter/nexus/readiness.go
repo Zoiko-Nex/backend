@@ -282,8 +282,9 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 			"refusing at MVNOC's limits (P3), unmapped result codes (P3) — one open incident " +
 			"per connector and signal",
 	}, Blockers: []string{
-		"incidents are recorded in integration.incidents, but nothing routes them to on-call " +
-			"and no API lists them: an alert nobody is paged for is not yet an alert",
+		"incidents are listed at GET /v1/incidents, but nothing routes them to on-call, and they " +
+			"cannot be closed through the API — a signal raises no new incident while its last " +
+			"one stays open",
 	}}
 	switch {
 	case state.UATMode != "PRODUCTION_TEST_SUBSCRIBERS":

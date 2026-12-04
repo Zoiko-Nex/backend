@@ -550,6 +550,11 @@ the process stopped while the call was in flight, so there may be no
 records for that idempotency key, then follow steps 2–3. The claim stays
 `IN_FLIGHT`; it is kept as the record that the call was attempted.
 
+When settled, record it on the exception (scope `integration:reconciliation:resolve`):
+`PATCH /v1/reconciliation/exceptions/{id}` with `{"status":"INVESTIGATING"}` when
+you take it, then `{"status":"RESOLVED","resolution_note":"<what Nexus showed and
+what was done>"}`.
+
 ### 8.4 Emergency disablement (INT-ARC-004, 15 minutes absolute)
 
 ```
@@ -598,8 +603,12 @@ does not produce one incident every 5 minutes.
 process are raised by reconciliation as P1 exceptions (IDD §11), where they are
 resolved — see §8.3.
 
-⛔ **Still open:** nothing routes `integration.incidents` to on-call yet, and no
-API lists them. Until it does, someone must watch the table. Ports in flight
+List them with `GET /v1/incidents?status=OPEN`, and the reconciliation P1s with
+`GET /v1/reconciliation/exceptions?status=OPEN&materiality=P1`.
+
+⛔ **Still open:** nothing routes incidents to on-call yet, so someone must poll
+the list. Incidents cannot be closed through the API yet, and a signal raises no
+new incident while its last one is open — close it in the table once handled. Ports in flight
 beyond the agreed SLA need the SLA (IDD §13).
 
 ### 8.7 Canonical provisioning reads
