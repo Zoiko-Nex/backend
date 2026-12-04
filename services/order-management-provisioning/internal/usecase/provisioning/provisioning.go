@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
+	"zoikonex/order-management-provisioning/internal/domain/manualtask"
 	"zoikonex/order-management-provisioning/internal/domain/order"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
 	"zoikonex/order-management-provisioning/internal/domain/sim"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
+	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 )
 
 // ucActor identifies the provisioning usecase as the source/actor when no
@@ -20,6 +24,16 @@ const (
 	ucActor                = "provisioning-usecase"
 	defaultResidencyRegion = "us-east-1"
 )
+
+// actorOf returns the verified subject the transport bound to ctx (the JWT
+// "sub"), which is recorded as created_by/updated_by. ucActor is used only when
+// no subject is present, i.e. a system-initiated call with no end user.
+func actorOf(ctx context.Context) string {
+	if a := pgstore.GetActorID(ctx); a != "" {
+		return a
+	}
+	return ucActor
+}
 
 var (
 	// ErrOrderNotFound is returned when the order a provisioning record would
@@ -65,7 +79,24 @@ type SubscriberOwnershipLookup interface {
 	ValidateSubscriberOwnership(ctx context.Context, tenantID, subscriberID, customerID, accountID string) error
 }
 
+// OrderLocker loads an order under a row lock (order.OrderRepository).
+type OrderLocker interface {
+	GetByIDForUpdate(ctx context.Context, tenantID, orderID string) (*order.Order, error)
+}
+
 type ProvisioningUsecase interface {
+	// CreateProvisioningRecordWithRoute is CreateProvisioningRecord with an
+	// explicit fulfilment route (provisioning.RouteAPI or RouteManual) and
+	// supplier code. An empty route is API, today's behaviour. A MANUAL record
+	// is fulfilled through the manual queue: starting it opens a manual task,
+	// and the generic ACTIVATE refuses it.
+	CreateProvisioningRecordWithRoute(ctx context.Context,
+		fulfilmentRoute, supplierCode string,
+		id, orderID, tenantID, brandID, customerID, accountID, subscriberID,
+		productID, networkIdentity, serviceType, jurisdictionCode,
+		correlationID, traceID string,
+	) (*provisioning.ProvisioningRecord, error)
+
 	// CreateProvisioningRecord creates a record for an order owned by tenantID.
 	// It returns ErrOrderNotFound, and writes nothing, if the order is not that
 	// tenant's.
@@ -124,7 +155,33 @@ type provisioningUsecase struct {
 	txManager   pgstore.TxManager
 	orders      OrderLookup
 	subscribers SubscriberOwnershipLookup
+	// manual and orderLocker are set together by
+	// NewProvisioningUsecaseWithManualFulfilment (issue #68). Without them a
+	// MANUAL record cannot be created, started or failed (fail closed,
+	// manualtask.ErrManualQueueUnavailable); API records are unaffected.
+	manual      *manualtaskuc.Store
+	orderLocker OrderLocker
 }
+
+// NewProvisioningUsecaseWithManualFulfilment is NewProvisioningUsecase with the
+// manual fulfilment queue attached. orders is used both for the ownership
+// lookup and to lock the order while a manual task is opened or cancelled.
+func NewProvisioningUsecaseWithManualFulfilment(
+	manual manualtaskuc.Store,
+	provRepo provisioning.ProvisioningRepository,
+	simRepo sim.SIMRepository,
+	outboxRepo outbox.OutboxRepository,
+	txManager pgstore.TxManager,
+	orders order.OrderRepository,
+	subscriberLookups ...SubscriberOwnershipLookup,
+) ProvisioningUsecase {
+	u := NewProvisioningUsecase(provRepo, simRepo, outboxRepo, txManager, orders, subscriberLookups...).(*provisioningUsecase)
+	u.manual = &manual
+	u.orderLocker = orders
+	return u
+}
+
+func (u *provisioningUsecase) manualConfigured() bool { return u.manual != nil && u.orderLocker != nil }
 
 // NewProvisioningUsecase builds the usecase. orders verifies order ownership on
 // CreateProvisioningRecord and AssignSIM. If it is nil, those methods refuse
@@ -200,6 +257,21 @@ func (u *provisioningUsecase) CreateProvisioningRecord(ctx context.Context,
 	productID, networkIdentity, serviceType, jurisdictionCode,
 	correlationID, traceID string,
 ) (*provisioning.ProvisioningRecord, error) {
+	return u.CreateProvisioningRecordWithRoute(ctx, "", "",
+		id, orderID, tenantID, brandID, customerID, accountID, subscriberID,
+		productID, networkIdentity, serviceType, jurisdictionCode,
+		correlationID, traceID)
+}
+
+func (u *provisioningUsecase) CreateProvisioningRecordWithRoute(ctx context.Context,
+	fulfilmentRoute, supplierCode string,
+	id, orderID, tenantID, brandID, customerID, accountID, subscriberID,
+	productID, networkIdentity, serviceType, jurisdictionCode,
+	correlationID, traceID string,
+) (*provisioning.ProvisioningRecord, error) {
+	if fulfilmentRoute == provisioning.RouteManual && !u.manualConfigured() {
+		return nil, manualtask.ErrManualQueueUnavailable
+	}
 	if tenantID == "" {
 		return nil, ErrMissingTenant
 	}
@@ -221,9 +293,14 @@ func (u *provisioningUsecase) CreateProvisioningRecord(ctx context.Context,
 		event, err := p.Create(
 			id, orderID, tenantID, brandID, customerID, accountID, subscriberID,
 			productID, networkIdentity, serviceType, jurisdictionCode, defaultResidencyRegion,
-			correlationID, correlationID, traceID, ucActor, ucActor,
+			correlationID, correlationID, traceID, ucActor, actorOf(ctx),
 		)
 		if err != nil {
+			return err
+		}
+		// Explicit route, chosen by the caller and validated here. Never
+		// inferred from provider errors or a missing connector.
+		if err := p.SetFulfilmentRoute(fulfilmentRoute, supplierCode); err != nil {
 			return err
 		}
 		if err := u.provRepo.Create(ctx, p); err != nil {
@@ -254,6 +331,10 @@ func (u *provisioningUsecase) ListProvisioningByCustomer(ctx context.Context, te
 	return u.provRepo.ListByCustomer(ctx, tenantID, customerID, limit, offset)
 }
 
+// StartProvisioning moves a record PENDING → IN_PROGRESS. For a MANUAL record
+// it also opens the manual fulfilment task in the same transaction, so a
+// MANUAL record is never IN_PROGRESS without a task. The order must be in
+// PROVISIONING: completing the task moves it to ACTIVE.
 func (u *provisioningUsecase) StartProvisioning(ctx context.Context, tenantID, provisioningID string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		p, err := u.provRepo.GetByID(ctx, tenantID, provisioningID)
@@ -263,7 +344,29 @@ func (u *provisioningUsecase) StartProvisioning(ctx context.Context, tenantID, p
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Start(p.CorrelationID, ucActor)
+		var o *order.Order
+		if p.IsManual() {
+			if !u.manualConfigured() {
+				return manualtask.ErrManualQueueUnavailable
+			}
+			// Lock order: order, then provisioning record (see usecase/manualtask).
+			if o, err = u.orderLocker.GetByIDForUpdate(ctx, tenantID, p.OrderID); err != nil {
+				return err
+			}
+			if o == nil {
+				return ErrOrderNotFound
+			}
+			if o.Status != order.StatusProvisioning {
+				return fmt.Errorf("%w (it is %s)", manualtaskuc.ErrOrderNotProvisioning, o.Status)
+			}
+			if p, err = u.provRepo.GetByIDForUpdate(ctx, tenantID, provisioningID); err != nil {
+				return err
+			}
+			if p == nil {
+				return errors.New("provisioning record not found")
+			}
+		}
+		event, err := p.Start(p.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -271,10 +374,18 @@ func (u *provisioningUsecase) StartProvisioning(ctx context.Context, tenantID, p
 			return err
 		}
 		payload, _ := json.Marshal(event)
-		return u.outboxRepo.Create(ctx, &outbox.Outbox{
+		if err := u.outboxRepo.Create(ctx, &outbox.Outbox{
 			AggregateType: "ProvisioningRecord", AggregateID: p.ProvisioningID,
 			EventType: event.EventType, PayloadJSON: string(payload), Status: "PENDING",
-		})
+		}); err != nil {
+			return err
+		}
+		if p.IsManual() {
+			if _, err := u.manual.OpenTask(ctx, p, o, actorOf(ctx), time.Now().UTC()); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -287,7 +398,12 @@ func (u *provisioningUsecase) ActivateProvisioning(ctx context.Context, tenantID
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Activate(providerRef, networkIdentity, p.CorrelationID, "", ucActor)
+		// A MANUAL record is activated only by completing its manual task, which
+		// records the operator and evidence. The generic path would bypass both.
+		if p.IsManual() {
+			return manualtask.ErrManualFulfilmentRequired
+		}
+		event, err := p.Activate(providerRef, networkIdentity, p.CorrelationID, "", actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -311,7 +427,7 @@ func (u *provisioningUsecase) SuspendProvisioning(ctx context.Context, tenantID,
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Suspend(reason, p.CorrelationID, ucActor)
+		event, err := p.Suspend(reason, p.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -335,7 +451,7 @@ func (u *provisioningUsecase) ReactivateProvisioning(ctx context.Context, tenant
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Reactivate(p.CorrelationID, ucActor)
+		event, err := p.Reactivate(p.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -359,7 +475,7 @@ func (u *provisioningUsecase) DeactivateProvisioning(ctx context.Context, tenant
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Deactivate(reason, p.CorrelationID, "", ucActor)
+		event, err := p.Deactivate(reason, p.CorrelationID, "", actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -383,7 +499,30 @@ func (u *provisioningUsecase) FailProvisioning(ctx context.Context, tenantID, pr
 		if p == nil {
 			return errors.New("provisioning record not found")
 		}
-		event, err := p.Fail(reason, p.CorrelationID, ucActor)
+		if p.IsManual() {
+			// Lock order: order → open task → provisioning record. The open task
+			// is cancelled first so it cannot be completed after the record fails.
+			if !u.manualConfigured() {
+				return manualtask.ErrManualQueueUnavailable
+			}
+			if _, err := u.orderLocker.GetByIDForUpdate(ctx, tenantID, p.OrderID); err != nil {
+				return err
+			}
+			open, err := u.manual.Tasks.ListOpenByProvisioningForUpdate(ctx, tenantID, provisioningID)
+			if err != nil {
+				return err
+			}
+			if err := u.manual.CancelOpen(ctx, open, actorOf(ctx), "provisioning failed: "+reason, time.Now().UTC()); err != nil {
+				return err
+			}
+			if p, err = u.provRepo.GetByIDForUpdate(ctx, tenantID, provisioningID); err != nil {
+				return err
+			}
+			if p == nil {
+				return errors.New("provisioning record not found")
+			}
+		}
+		event, err := p.Fail(reason, p.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -406,7 +545,7 @@ func (u *provisioningUsecase) AddSIMToInventory(ctx context.Context,
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		s := &sim.SIMRecord{}
 		event, err := s.AddToInventory(simID, tenantID, brandID, iccid, eid, imsi, msisdn, simType,
-			jurisdictionCode, defaultResidencyRegion, correlationID, correlationID, traceID, ucActor, ucActor)
+			jurisdictionCode, defaultResidencyRegion, correlationID, correlationID, traceID, ucActor, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -464,7 +603,7 @@ func (u *provisioningUsecase) AssignSIM(ctx context.Context, tenantID, simID, cu
 		if err := u.validateOrderParties(ctx, tenantID, orderID, customerID, accountID, subscriberID); err != nil {
 			return err
 		}
-		event, err := s.Assign(customerID, accountID, subscriberID, orderID, s.CorrelationID, ucActor)
+		event, err := s.Assign(customerID, accountID, subscriberID, orderID, s.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -488,7 +627,7 @@ func (u *provisioningUsecase) ActivateSIM(ctx context.Context, tenantID, simID, 
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Activate(msisdn, s.CorrelationID, "", ucActor)
+		event, err := s.Activate(msisdn, s.CorrelationID, "", actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -512,7 +651,7 @@ func (u *provisioningUsecase) SuspendSIM(ctx context.Context, tenantID, simID, r
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Suspend(reason, s.CorrelationID, ucActor)
+		event, err := s.Suspend(reason, s.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -536,7 +675,7 @@ func (u *provisioningUsecase) ReactivateSIM(ctx context.Context, tenantID, simID
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Reactivate(s.CorrelationID, ucActor)
+		event, err := s.Reactivate(s.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -560,7 +699,7 @@ func (u *provisioningUsecase) TerminateSIM(ctx context.Context, tenantID, simID,
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Terminate(reason, s.CorrelationID, "", ucActor)
+		event, err := s.Terminate(reason, s.CorrelationID, "", actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -584,7 +723,7 @@ func (u *provisioningUsecase) ReplaceSIM(ctx context.Context, tenantID, simID, r
 		if s == nil {
 			return errors.New("sim not found")
 		}
-		event, err := s.Replace(reason, s.CorrelationID, "", ucActor)
+		event, err := s.Replace(reason, s.CorrelationID, "", actorOf(ctx))
 		if err != nil {
 			return err
 		}

@@ -11,6 +11,7 @@ package grpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
 
 	"zoikonex/evidence-ledger/internal/delivery/grpc/pb"
+	"zoikonex/evidence-ledger/internal/domain/evidence"
 	"zoikonex/evidence-ledger/internal/usecase"
 )
 
@@ -143,6 +145,9 @@ func (s *evidenceServer) Append(ctx context.Context, req *pb.AppendRequest) (*pb
 	})
 	if err != nil {
 		s.logger.Error("gRPC Append failed", slog.String("error", err.Error()))
+		if errors.Is(err, evidence.ErrEventIDConflict) {
+			return nil, status.Error(codes.AlreadyExists, evidence.ErrEventIDConflict.Error())
+		}
 		return nil, status.Errorf(codes.Internal, "append failed: %v", err)
 	}
 

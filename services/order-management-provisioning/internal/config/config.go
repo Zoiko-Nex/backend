@@ -21,6 +21,15 @@ type Config struct {
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
 	GracefulShutdownTimeout time.Duration
+
+	// EvidenceLedgerGRPCAddr is the Evidence Ledger's internal gRPC address.
+	// Manual fulfilment completion records evidence there (issue #68). When it
+	// is empty, completion is refused (503) unless AllowNoopEvidence is set.
+	EvidenceLedgerGRPCAddr string
+	// AllowNoopEvidence (ORDERING_ALLOW_NOOP_EVIDENCE=true) substitutes the
+	// platform NoOpClient when no ledger address is configured. Local
+	// development only: the NoOpClient records nothing.
+	AllowNoopEvidence bool
 }
 
 func Load() Config {
@@ -48,6 +57,8 @@ func Load() Config {
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,
 		GracefulShutdownTimeout: 15 * time.Second,
+		EvidenceLedgerGRPCAddr:  os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
+		AllowNoopEvidence:       os.Getenv("ORDERING_ALLOW_NOOP_EVIDENCE") == "true",
 	}
 }
 

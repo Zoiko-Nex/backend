@@ -32,6 +32,11 @@ var (
 	ErrChainBreak             = errors.New("chain break detected: chain_sequence gap or previous_hash mismatch")
 	ErrPayloadTampered        = errors.New("payload_hash does not match computed hash — record has been tampered")
 	ErrSignatureInvalid       = errors.New("signature is invalid — KMS verification failed")
+	// ErrEventIDConflict is returned when an append reuses an event_id that this
+	// producer already recorded for a DIFFERENT fact (another aggregate or a
+	// different payload). A genuine retry of the same fact is not an error: it
+	// returns the existing record.
+	ErrEventIDConflict = errors.New("event_id already recorded by this producer for a different aggregate or payload")
 )
 
 // GenesisHash is the previous_hash for the first record in the chain.
@@ -123,19 +128,11 @@ func Append(
 		return nil, errors.New("data_residency_region required (ZN-ADR-007)")
 	}
 
-	// 1. Serialise payload to canonical JSON.
-	// Production: use RFC 8785 (JCS) library. Here: stdlib JSON with sorted keys.
-	payloadJSON, err := json.Marshal(payload)
+	// 1–2. Serialise payload to canonical JSON and hash it.
+	payloadJSON, payloadHash, err := CanonicalPayload(payload)
 	if err != nil {
-		return nil, fmt.Errorf("evidence.Append: payload serialisation failed: %w", err)
+		return nil, err
 	}
-	if len(payloadJSON) == 0 || string(payloadJSON) == "null" {
-		return nil, ErrMissingPayload
-	}
-
-	// 2. Compute payload hash.
-	sum := sha256.Sum256(payloadJSON)
-	payloadHash := hex.EncodeToString(sum[:])
 
 	// 3. Compute signing input.
 	// signingInput = payload_hash || "|" || previous_hash || "|" || chain_sequence
@@ -176,6 +173,26 @@ func Append(
 	}
 
 	return r, nil
+}
+
+// CanonicalPayload serialises payload exactly as Append stores it and returns
+// the bytes with their SHA-256 hex digest. Append and the idempotent-replay
+// check both use it, so "same payload" means the same thing in both places.
+// Production: use an RFC 8785 (JCS) library. Here: stdlib JSON, which sorts map
+// keys.
+func CanonicalPayload(payload interface{}) ([]byte, string, error) {
+	if payload == nil {
+		return nil, "", ErrMissingPayload
+	}
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return nil, "", fmt.Errorf("evidence.Append: payload serialisation failed: %w", err)
+	}
+	if len(payloadJSON) == 0 || string(payloadJSON) == "null" {
+		return nil, "", ErrMissingPayload
+	}
+	sum := sha256.Sum256(payloadJSON)
+	return payloadJSON, hex.EncodeToString(sum[:]), nil
 }
 
 // Verify checks the cryptographic integrity of a single record.

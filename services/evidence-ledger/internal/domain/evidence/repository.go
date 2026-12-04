@@ -20,6 +20,12 @@ type Repository interface {
 	// GetByID retrieves a record by its evidence_id for verification.
 	GetByID(ctx context.Context, tenantID, evidenceID string) (*Record, error)
 
+	// GetByEventID returns the record this producer appended for eventID in
+	// tenantID, or (nil, nil). It runs inside the append transaction, so the
+	// lookup and the insert see the same snapshot (uq_evidence_producer_event
+	// backs it under concurrency).
+	GetByEventID(ctx context.Context, tenantID, producerService, eventID string) (*Record, error)
+
 	// GetByChainSequence retrieves a record by its chain_sequence for chain traversal.
 	GetByChainSequence(ctx context.Context, seq int64) (*Record, error)
 

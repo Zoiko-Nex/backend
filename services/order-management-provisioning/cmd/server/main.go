@@ -21,11 +21,14 @@ import (
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/order-management-provisioning/internal/delivery/http"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
+	"zoikonex/order-management-provisioning/internal/evidence"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
+	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 	"zoikonex/order-management-provisioning/internal/workflow"
 
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
@@ -87,11 +90,38 @@ func main() {
 	provRepo := pgstore.NewProvisioningRepository(pool)
 	simRepo := pgstore.NewSIMRepository(pool)
 	outboxRepo := pgstore.NewOutboxRepository(pool)
+	manualTaskRepo := pgstore.NewManualTaskRepository(pool)
+
+	// ─── Evidence Ledger (manual fulfilment completion, issue #68) ───────────
+	// Without a ledger, manual completion is refused rather than recorded
+	// without evidence. The NoOp client is a local-development opt-in only.
+	var evClient evidenceclient.Client
+	switch {
+	case cfg.EvidenceLedgerGRPCAddr != "":
+		c, conn, err := evidence.Dial(cfg.EvidenceLedgerGRPCAddr)
+		if err != nil {
+			logger.Error("failed to set up evidence ledger client", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		defer conn.Close()
+		evClient = c
+		logger.Info("evidence ledger client initialised", slog.String("addr", cfg.EvidenceLedgerGRPCAddr))
+	case cfg.AllowNoopEvidence:
+		evClient = &evidenceclient.NoOpClient{}
+		logger.Warn("EVIDENCE_LEDGER_GRPC_ADDR not set and ORDERING_ALLOW_NOOP_EVIDENCE=true: manual completions record NO evidence (dev only)")
+	default:
+		logger.Warn("EVIDENCE_LEDGER_GRPC_ADDR not set: manual fulfilment completion will be refused until it is configured")
+	}
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	ownershipClient := customeraccount.NewHTTPClient(cfg.CustomerAccountURL, nil)
-	orderUsecase := orderUC.NewOrderUsecase(orderRepo, itemRepo, outboxRepo, txManager, ownershipClient)
-	provUsecase := provUC.NewProvisioningUsecase(provRepo, simRepo, outboxRepo, txManager, orderRepo)
+	manualStore := manualtaskuc.Store{Tasks: manualTaskRepo, Outbox: outboxRepo}
+	orderUsecase := orderUC.NewOrderUsecaseWithManualTasks(manualStore, orderRepo, itemRepo, outboxRepo, txManager, ownershipClient)
+	provUsecase := provUC.NewProvisioningUsecaseWithManualFulfilment(manualStore, provRepo, simRepo, outboxRepo, txManager, orderRepo)
+	manualUsecase := manualtaskuc.New(manualtaskuc.Deps{
+		Tasks: manualTaskRepo, Orders: orderRepo, Provisioning: provRepo,
+		Outbox: outboxRepo, Tx: txManager, Evidence: evClient,
+	})
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -100,7 +130,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase)
+	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase)
 
 	// ─── Idempotency store (P1-4) ─────────────────────────────────────────────
 	idemStore := pgstore.NewIdempotencyStore(pool)
@@ -149,6 +179,14 @@ func main() {
 				return claims.TenantID, nil
 			},
 		),
+		// The verified subject becomes the recorded actor (updated_by), as on HTTP.
+		grpcDelivery.ActorInterceptor(func(_ context.Context, token string) (string, error) {
+			claims, err := jwtVerifier.VerifyToken(token)
+			if err != nil {
+				return "", err
+			}
+			return claims.Sub, nil
+		}),
 	)
 
 	grpcServer := googlegrpc.NewServer(

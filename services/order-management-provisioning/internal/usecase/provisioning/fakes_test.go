@@ -45,6 +45,10 @@ func (f *fakeProvisioningRepo) GetByID(ctx context.Context, tenantID, provisioni
 	return &cp, nil
 }
 
+func (f *fakeProvisioningRepo) GetByIDForUpdate(ctx context.Context, tenantID, provisioningID string) (*provisioning.ProvisioningRecord, error) {
+	return f.GetByID(ctx, tenantID, provisioningID)
+}
+
 func (f *fakeProvisioningRepo) GetByOrderID(ctx context.Context, tenantID, orderID string) (*provisioning.ProvisioningRecord, error) {
 	if f.getErr != nil {
 		return nil, f.getErr

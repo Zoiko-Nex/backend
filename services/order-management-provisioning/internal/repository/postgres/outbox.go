@@ -74,6 +74,15 @@ func mapEventName(eventType string) string {
 		return "ordering.sim.terminated.v1"
 	case "SIMReplaced":
 		return "ordering.sim.replaced.v1"
+	// Manual fulfilment queue (issue #68). These are already canonical
+	// domain.entity.action.v1 names and are published unchanged.
+	case "ordering.manual_task.created.v1",
+		"ordering.manual_task.claimed.v1",
+		"ordering.manual_task.released.v1",
+		"ordering.manual_task.completed.v1",
+		"ordering.manual_task.failed.v1",
+		"ordering.manual_task.cancelled.v1":
+		return eventType
 	default:
 		return fmt.Sprintf("ordering.unknown.%s.v1", eventType)
 	}

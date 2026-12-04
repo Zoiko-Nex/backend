@@ -137,7 +137,7 @@ All `/v1/evidence*` routes require `Authorization: Bearer <token>`.
   "aggregate_type":        "Invoice",
   "aggregate_id":          "30000000-0000-0000-0000-000000000001",
   "producer_service":      "billing-invoice",
-  "event_id":              "evt-optional-idempotency-key",
+  "event_id":              "5f1c2d3e-9a4b-5c6d-8e7f-0a1b2c3d4e5f",
   "occurred_at":           "2026-06-19T00:00:00Z",
   "jurisdiction_code":     "US-CA",
   "data_residency_region": "us-east-1",
@@ -167,6 +167,24 @@ All `/v1/evidence*` routes require `Authorization: Bearer <token>`.
 
 Store `evidence_id` on your aggregate before writing the outbox event.
 
+#### Idempotent append with `event_id` (schema 000003)
+
+`event_id` is optional and, when sent, must be a UUID. It makes the append
+idempotent per `(tenant, producer_service, event_id)`:
+
+- The same `event_id` with the same `aggregate_type`, `aggregate_id` and
+  payload returns the **existing** record (same `evidence_id`,
+  `chain_sequence`, `payload_hash`); nothing new is appended to the chain.
+- The same `event_id` for a different aggregate or a different payload is
+  refused with `409 EVENT_ID_CONFLICT` (gRPC `ALREADY_EXISTS`).
+- Without `event_id` every append creates a new record, as before.
+
+Use it when your own commit can fail after the ledger has answered: derive the
+`event_id` deterministically from the fact being evidenced, and a retry gets
+the record it already has instead of a duplicate. order-management-provisioning
+does this for manual fulfilment completion. The unique index
+`uq_evidence_producer_event` enforces it under concurrent retries.
+
 #### Verify single record response (200)
 
 ```json
@@ -195,6 +213,13 @@ Port `:50056`, service `zoikonex.evidence.v1.EvidenceService`, JSON codec
 
 For HTTP callers, gRPC is irrelevant — use the REST endpoints above.
 
+gRPC clients must send JSON, not protobuf: dial with
+`grpc.WithDefaultCallOptions(grpc.ForceCodec(<a codec named "json">))`.
+`packages/platform/evidenceclient` uses hand-written message structs, so with
+grpc's default proto codec every call fails before it is sent ("want
+proto.Message"). order-management-provisioning's `internal/evidence.Dial` sets
+the codec.
+
 ---
 
 ## 7. Error handling
@@ -214,6 +239,7 @@ For HTTP callers, gRPC is irrelevant — use the REST endpoints above.
 | `400` | `INVALID_INPUT` | Missing required field or invalid query params. |
 | `401` | `UNAUTHORIZED` | Missing, expired, or invalid Bearer token. |
 | `404` | `NOT_FOUND` | No evidence record found for this tenant + ID. |
+| `409` | `EVENT_ID_CONFLICT` | `event_id` already recorded by this producer for a different aggregate or payload. |
 | `500` | `INTERNAL_ERROR` | Unexpected fault (`retryable: true`). |
 
 ---

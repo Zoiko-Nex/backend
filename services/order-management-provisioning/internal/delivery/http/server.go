@@ -16,6 +16,20 @@ type HTTPServer struct {
 }
 
 func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) *HTTPServer {
+	srv := &http.Server{
+		Addr:         cfg.HTTPAddr,
+		Handler:      CORSMiddleware(cfg.AllowedOrigins)(NewRouter(logger, handler, verifier, health, idemStore)),
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  30 * time.Second,
+	}
+
+	return &HTTPServer{server: srv, logger: logger}
+}
+
+// NewRouter builds the route table with every route's middleware chain. It is
+// separate from NewHTTPServer so tests can exercise the real chains.
+func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) http.Handler {
 	mux := http.NewServeMux()
 
 	standard := func(h http.Handler) http.Handler {
@@ -78,15 +92,28 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("PATCH /v1/sims/{id}", idempotent(handler.UpdateSIM))
 	mux.Handle("GET /v1/customers/{id}/sims", tenant(http.HandlerFunc(handler.ListSIMsByCustomer)))
 
-	srv := &http.Server{
-		Addr:         cfg.HTTPAddr,
-		Handler:      CORSMiddleware(cfg.AllowedOrigins)(mux),
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
-		IdleTimeout:  30 * time.Second,
+	// Manual fulfilment queue (issue #68). Internal staff only: the chain
+	// requires the EXACT orders:fulfil_manual permission on a human token
+	// (RequirePermission) instead of the "order" scope, so neither a role whose
+	// name merely contains "order" nor tenant/platform admin status is enough.
+	// Tenant and brand come from the verified token; the usecase enforces brand
+	// isolation on every read and mutation. Every mutation requires an
+	// Idempotency-Key.
+	manual := func(h http.Handler) http.Handler {
+		return standard(AuthMiddleware(verifier)(RequirePermission(PermissionFulfilManual)(RequireTenantID(h))))
 	}
+	manualIdempotent := func(h http.HandlerFunc) http.Handler {
+		return manual(idemMW(h))
+	}
+	mux.Handle("GET /v1/manual-tasks", manual(http.HandlerFunc(handler.ListManualTasks)))
+	mux.Handle("GET /v1/manual-tasks/{id}", manual(http.HandlerFunc(handler.GetManualTask)))
+	mux.Handle("POST /v1/manual-tasks/{id}/claim", manualIdempotent(handler.ClaimManualTask))
+	mux.Handle("POST /v1/manual-tasks/{id}/release", manualIdempotent(handler.ReleaseManualTask))
+	mux.Handle("POST /v1/manual-tasks/{id}/complete", manualIdempotent(handler.CompleteManualTask))
+	mux.Handle("POST /v1/manual-tasks/{id}/fail", manualIdempotent(handler.FailManualTask))
+	mux.Handle("GET /v1/orders/{id}/manual-tasks", manual(http.HandlerFunc(handler.ListOrderManualTasks)))
 
-	return &HTTPServer{server: srv, logger: logger}
+	return mux
 }
 
 func (s *HTTPServer) Start() error {

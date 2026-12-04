@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,6 +59,9 @@ type AppendOutput struct {
 	ChainSequence int64
 	PayloadHash   string
 	RecordedAt    time.Time
+	// Replayed is true when the record already existed for the event_id and
+	// was returned instead of appending a new one.
+	Replayed bool
 }
 
 // Execute appends a new immutable record to the evidence chain.
@@ -76,6 +80,37 @@ type AppendOutput struct {
 func (uc *AppendUseCase) Execute(ctx context.Context, in *AppendInput) (*AppendOutput, error) {
 	var out AppendOutput
 	err := uc.txm.WithinTransaction(ctx, func(txCtx context.Context) error {
+		// 0. Idempotent append (CLAUDE.md P1-4). A producer that retries an
+		// append under the same event_id gets the record it already has, so a
+		// lost response or a failed local commit cannot produce a second
+		// evidence record for one fact. Reusing the event_id for a different
+		// fact is refused rather than silently answered with the old record.
+		if in.EventID != "" {
+			existing, err := uc.repo.GetByEventID(txCtx, in.TenantID, in.ProducerService, in.EventID)
+			if err != nil {
+				return fmt.Errorf("lookup event_id: %w", err)
+			}
+			if existing != nil {
+				_, hash, err := evidence.CanonicalPayload(in.Payload)
+				if err != nil {
+					return err
+				}
+				if existing.AggregateType != in.AggregateType ||
+					!strings.EqualFold(existing.AggregateID, in.AggregateID) ||
+					existing.PayloadHash != hash {
+					return evidence.ErrEventIDConflict
+				}
+				out = AppendOutput{
+					EvidenceID:    existing.EvidenceID,
+					ChainSequence: existing.ChainSequence,
+					PayloadHash:   existing.PayloadHash,
+					RecordedAt:    existing.RecordedAt,
+					Replayed:      true,
+				}
+				return nil
+			}
+		}
+
 		// 1. Get chain position inside the serialisable tx.
 		latestHash, _, err := uc.repo.LatestPayloadHash(txCtx)
 		if err != nil {

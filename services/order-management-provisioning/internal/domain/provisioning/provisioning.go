@@ -3,6 +3,7 @@ package provisioning
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 )
 
@@ -11,7 +12,28 @@ var (
 	ErrMissingOrderID             = errors.New("order ID is required")
 	ErrMissingTenantID            = errors.New("tenant ID is required")
 	ErrVersionConflict            = errors.New("optimistic lock conflict: version mismatch (ZN-ADR-004)")
+	// ErrInvalidFulfilmentRoute is returned for a route other than API or MANUAL.
+	ErrInvalidFulfilmentRoute = errors.New("fulfilment_route must be API or MANUAL")
+	// ErrInvalidSupplierCode is returned for a malformed supplier code, or a
+	// MANUAL route that names no supplier.
+	ErrInvalidSupplierCode = errors.New("supplier_code must be 2-64 characters of A-Z, 0-9 and _, starting with a letter; MANUAL fulfilment requires one")
+	// ErrRouteFixed is returned when the route is changed after provisioning has
+	// left PENDING. The route decides who may complete the work, so changing it
+	// mid-flight would hand a supplier's task to a different path silently.
+	ErrRouteFixed = errors.New("fulfilment_route cannot change once provisioning has started")
 )
+
+// Fulfilment routes. API is the default and the only behaviour that existed
+// before manual fulfilment: the record is driven by its caller (or a provider
+// adapter) through the generic transitions. MANUAL records are fulfilled by an
+// operator through the manual fulfilment queue, and the generic activation
+// path refuses them.
+const (
+	RouteAPI    = "API"
+	RouteManual = "MANUAL"
+)
+
+var supplierCodePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
 
 // Provisioning lifecycle — matches statemachine.Provisioning and DB CHECK constraint.
 const (
@@ -65,6 +87,13 @@ type ProvisioningRecord struct {
 	FailureReason   string
 	ProviderRef     string
 	JurisdictionCode string
+
+	// FulfilmentRoute is RouteAPI or RouteManual. It is chosen explicitly when
+	// the record is created and is never inferred from provider behaviour.
+	FulfilmentRoute string
+	// SupplierCode names the supplier that fulfils the record (e.g. BT_OPS).
+	// Required for RouteManual, optional for RouteAPI.
+	SupplierCode string
 
 	// Mandatory baseline fields (Appendix A / ZN-ADR-007)
 	DataResidencyRegion string
@@ -169,6 +198,7 @@ func (p *ProvisioningRecord) Create(
 	p.NetworkIdentity = networkIdentity
 	p.ServiceType = serviceType
 	p.Status = StatusPending
+	p.FulfilmentRoute = RouteAPI
 	p.JurisdictionCode = jurisdictionCode
 	p.DataResidencyRegion = dataResidencyRegion
 	p.Version = 1
@@ -187,6 +217,37 @@ func (p *ProvisioningRecord) Create(
 
 	return p.event("provisioning.record.created.v1", ""), nil
 }
+
+// SetFulfilmentRoute selects how the record will be fulfilled. It is allowed
+// only while the record is PENDING; after that the route is fixed. An empty
+// route means API, so callers that never mention a route keep today's
+// behaviour exactly.
+func (p *ProvisioningRecord) SetFulfilmentRoute(route, supplierCode string) error {
+	if p.Status != StatusPending {
+		return ErrRouteFixed
+	}
+	if route == "" {
+		route = RouteAPI
+	}
+	if route != RouteAPI && route != RouteManual {
+		return ErrInvalidFulfilmentRoute
+	}
+	if supplierCode != "" && !supplierCodePattern.MatchString(supplierCode) {
+		return ErrInvalidSupplierCode
+	}
+	if route == RouteManual && supplierCode == "" {
+		return ErrInvalidSupplierCode
+	}
+	p.FulfilmentRoute = route
+	p.SupplierCode = supplierCode
+	return nil
+}
+
+// IsManual reports whether the record is fulfilled through the manual queue.
+func (p *ProvisioningRecord) IsManual() bool { return p.FulfilmentRoute == RouteManual }
+
+// ValidSupplierCode reports whether code is a well-formed supplier code.
+func ValidSupplierCode(code string) bool { return supplierCodePattern.MatchString(code) }
 
 // Start transitions PENDING → IN_PROGRESS.
 func (p *ProvisioningRecord) Start(causationID, updatedBy string) (*ProvisioningEvent, error) {
