@@ -159,7 +159,6 @@ func (r *connectorRepository) ListByTenant(ctx context.Context, tenantID, connTy
 	return result, rows.Err()
 }
 
-
 func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector) error {
 	db := GetQueryer(ctx, r.pool)
 

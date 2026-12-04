@@ -2,12 +2,15 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"zoikonex/integration-ecosystem/internal/domain/outbox"
 
 	domincident "zoikonex/integration-ecosystem/internal/domain/incident"
 	domrecon "zoikonex/integration-ecosystem/internal/domain/reconciliation"
@@ -41,6 +44,94 @@ func scanIncident(row pgx.Row) (Incident, error) {
 		&i.Status, &i.CreatedAt, &i.Owner, &i.ResolutionNote, &i.ResolvedBy, &i.ResolvedAt,
 		&i.UpdatedBy, &i.UpdatedAt)
 	return i, err
+}
+
+// Incident events (P0-4: written through the outbox in the same transaction as
+// the incident row). They are what on-call routing consumes: a pager or chat
+// integration subscribes to integration.incident.opened.v1 rather than polling
+// GET /v1/incidents, and to status_changed.v1 to acknowledge or clear the page.
+const (
+	eventIncidentOpened        = "IncidentOpened"
+	eventIncidentStatusChanged = "IncidentStatusChanged"
+)
+
+// IncidentOpenedPayload is the payload of integration.incident.opened.v1.
+// Everything in it is written by this service — titles and descriptions carry
+// connector ids, counts and operation names, never subscriber data.
+type IncidentOpenedPayload struct {
+	IncidentID  string    `json:"incident_id"`
+	PartnerName string    `json:"partner_name"`
+	Severity    string    `json:"severity"`
+	Title       string    `json:"title"`
+	Description string    `json:"description"`
+	OpenedAt    time.Time `json:"opened_at"`
+}
+
+// IncidentStatusChangedPayload is the payload of
+// integration.incident.status_changed.v1. The resolution note is not carried:
+// it is free text written by a person and may name a subscriber; consumers that
+// need it read the incident.
+type IncidentStatusChangedPayload struct {
+	IncidentID string    `json:"incident_id"`
+	Severity   string    `json:"severity"`
+	Title      string    `json:"title"`
+	FromStatus string    `json:"from_status"`
+	ToStatus   string    `json:"to_status"`
+	ChangedBy  string    `json:"changed_by"`
+	ChangedAt  time.Time `json:"changed_at"`
+}
+
+// writeIncidentEvent writes one incident event to the outbox inside tx. The
+// tenant goes in the context because the outbox envelope reads it from there,
+// and the scheduler's context carries none.
+func writeIncidentEvent(ctx context.Context, tx pgx.Tx, tenantID, incidentID, eventType string, payload any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("incident event: %w", err)
+	}
+	ctx = context.WithValue(context.WithValue(ctx, TenantIDKey, tenantID), txKey, tx)
+	if err := (&outboxRepository{}).Create(ctx, &outbox.Outbox{
+		AggregateType: "Incident", AggregateID: incidentID,
+		EventType: eventType, PayloadJSON: string(body),
+	}); err != nil {
+		return fmt.Errorf("incident event: %w", err)
+	}
+	return nil
+}
+
+// insertIncident opens an incident inside tx and writes its opened event. With
+// onlyIfNoneOpen it opens nothing while an incident with the same tenant,
+// partner and title is OPEN or INVESTIGATING, and reports false.
+func insertIncident(ctx context.Context, tx pgx.Tx, tenantID, partnerName, severity, title, description string, onlyIfNoneOpen bool) (bool, error) {
+	guard := ""
+	if onlyIfNoneOpen {
+		guard = `
+		 WHERE NOT EXISTS (
+		       SELECT 1 FROM integration.incidents
+		        WHERE tenant_id = $1::uuid AND partner_name = $2 AND title = $4
+		          AND status IN ('OPEN', 'INVESTIGATING'))`
+	}
+	var id string
+	var openedAt time.Time
+	err := tx.QueryRow(ctx, `
+		INSERT INTO integration.incidents
+		    (tenant_id, partner_name, severity, title, description, status)
+		SELECT $1::uuid, $2, $3, $4, $5, 'OPEN'`+guard+`
+		RETURNING incident_id::text, created_at`,
+		tenantID, partnerName, severity, title, description).Scan(&id, &openedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("raise incident: %w", err)
+	}
+	if err := writeIncidentEvent(ctx, tx, tenantID, id, eventIncidentOpened, IncidentOpenedPayload{
+		IncidentID: id, PartnerName: partnerName, Severity: severity,
+		Title: title, Description: description, OpenedAt: openedAt,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ListIncidents returns the tenant's incidents, most severe and newest first.
@@ -201,8 +292,14 @@ var ErrIncidentChanged = errors.New("incident changed concurrently; read it agai
 // TransitionIncident moves an incident through its workflow, attributing the
 // change. The UPDATE is conditional on the status that was validated.
 func (r *ExtRepository) TransitionIncident(ctx context.Context, tenantID, incidentID, to, actor, note string) (Incident, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return Incident{}, fmt.Errorf("update incident: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var from string
-	err := r.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT status FROM integration.incidents
 		 WHERE tenant_id = $1::uuid AND incident_id = $2::uuid`,
 		tenantID, incidentID).Scan(&from)
@@ -231,7 +328,7 @@ func (r *ExtRepository) TransitionIncident(ctx context.Context, tenantID, incide
 	default: // CLOSED
 		set = `owner = COALESCE(owner, $4)`
 	}
-	i, err := scanIncident(r.pool.QueryRow(ctx, `
+	i, err := scanIncident(tx.QueryRow(ctx, `
 		UPDATE integration.incidents
 		   SET status = $5, `+set+`, updated_by = $4, updated_at = NOW()
 		 WHERE tenant_id = $1::uuid AND incident_id = $2::uuid AND status = $3
@@ -241,6 +338,19 @@ func (r *ExtRepository) TransitionIncident(ctx context.Context, tenantID, incide
 	}
 	if err != nil {
 		return Incident{}, fmt.Errorf("update incident: %w", err)
+	}
+	changedAt := time.Now().UTC()
+	if i.UpdatedAt != nil {
+		changedAt = *i.UpdatedAt
+	}
+	if err := writeIncidentEvent(ctx, tx, tenantID, i.IncidentID, eventIncidentStatusChanged, IncidentStatusChangedPayload{
+		IncidentID: i.IncidentID, Severity: i.Severity, Title: i.Title,
+		FromStatus: from, ToStatus: i.Status, ChangedBy: actor, ChangedAt: changedAt,
+	}); err != nil {
+		return Incident{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Incident{}, fmt.Errorf("update incident: commit: %w", err)
 	}
 	return i, nil
 }

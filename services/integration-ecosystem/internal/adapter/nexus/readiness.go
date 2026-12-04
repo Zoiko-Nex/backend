@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.14.0"
+const iddVersion = "0.15.0"
 
 // Assess computes readiness.
 //
@@ -286,13 +286,14 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 		"independent disablement available: connection status and kill switch (INT-ARC-003)",
 		"this readiness report, computed from code rather than maintained by hand",
 		"runbook section in services/integration-ecosystem/RUNBOOK.md",
+		"incidents listed and worked over the API and published through the outbox",
 		"connector alerts evaluated every 5 minutes from the invocation ledger: credential " +
 			"failure (P1), provider throttling our rate policies allowed (P1), our policies " +
 			"refusing at MVNOC's limits (P3), unmapped result codes (P3) — one open incident " +
 			"per connector and signal",
 	}, Blockers: []string{
-		"incidents are listed and worked over the API (GET/PATCH /v1/incidents), but nothing " +
-			"routes them to on-call: an alert nobody is paged for is not yet an alert",
+		"incidents are published as integration.incident.opened.v1 / status_changed.v1, but no " +
+			"on-call integration consumes them yet: an alert nobody is paged for is not yet an alert",
 	}}
 	switch {
 	case state.UATMode != "PRODUCTION_TEST_SUBSCRIBERS":

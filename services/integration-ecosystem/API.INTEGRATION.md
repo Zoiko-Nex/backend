@@ -605,6 +605,14 @@ requires an author and a note, by CHECK constraint.
 | `GET /v1/incidents` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|CLOSED`, `?limit=` | `200 {incidents}` — connector alerts (RUNBOOK §8.6) and reconciliation escalations, most severe then newest first |
 | `PATCH /v1/incidents/{id}` | `integration:incident:write` | `{"status":"INVESTIGATING"}`, `{"status":"RESOLVED","resolution_note":"…"}` or `{"status":"CLOSED"}` | `200` incident · `400 INVALID_INPUT` · `404` · `409 INVALID_TRANSITION` · `409 CONCURRENT_UPDATE` |
 
+**Incident events** (outbox, same transaction as the incident row) are what an
+on-call integration consumes instead of polling:
+
+| Event | When | Payload |
+|---|---|---|
+| `integration.incident.opened.v1` | an alert or reconciliation escalation opens an incident | `incident_id, partner_name, severity, title, description, opened_at` |
+| `integration.incident.status_changed.v1` | `PATCH /v1/incidents/{id}` | `incident_id, severity, title, from_status, to_status, changed_by, changed_at` — no resolution note (free text; read the incident) |
+
 Allowed transitions: `OPEN → INVESTIGATING` (the caller becomes owner),
 `OPEN|INVESTIGATING → RESOLVED` (the caller, time and note are recorded). The
 actor comes from the token, never the body. `WRITTEN_OFF` is not reachable here:

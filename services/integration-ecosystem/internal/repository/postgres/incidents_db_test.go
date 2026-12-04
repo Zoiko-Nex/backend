@@ -315,3 +315,49 @@ func TestPlatformLegFindsUnresolvedWritesAndStuckClaims(t *testing.T) {
 		t.Errorf("reported %d unresolved items, want 3: %v", len(found), found)
 	}
 }
+
+// Opening and moving an incident each write their event in the same
+// transaction, under the incident's own tenant — that is what on-call routing
+// consumes.
+func TestIncidentEventsAreWrittenToTheOutbox(t *testing.T) {
+	pool := testPool(t)
+	repo := NewExtRepository(pool)
+	ctx := context.Background()
+	tenant := uuid.NewString()
+	cleanupIncidents(t, pool, tenant)
+
+	if _, err := repo.RaiseIncidentOnce(ctx, tenant, "nexus", "P1", "evented", "d"); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := repo.ListIncidents(ctx, tenant, "", 10)
+	id := list[0].IncidentID
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM integration.outbox WHERE aggregate_id = $1::uuid`, id)
+	})
+	if _, err := repo.TransitionIncident(ctx, tenant, id, "INVESTIGATING", "a@example.test", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := pool.Query(ctx, `
+		SELECT event_type, payload_json->>'tenant_id', payload_json->'payload'->>'incident_id'
+		  FROM integration.outbox WHERE aggregate_id = $1::uuid ORDER BY created_at`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var events []string
+	for rows.Next() {
+		var name, envTenant, payloadID string
+		if err := rows.Scan(&name, &envTenant, &payloadID); err != nil {
+			t.Fatal(err)
+		}
+		if envTenant != tenant || payloadID != id {
+			t.Errorf("%s carries tenant %s / incident %s", name, envTenant, payloadID)
+		}
+		events = append(events, name)
+	}
+	want := []string{"integration.incident.opened.v1", "integration.incident.status_changed.v1"}
+	if len(events) != 2 || events[0] != want[0] || events[1] != want[1] {
+		t.Fatalf("outbox events = %v, want %v", events, want)
+	}
+}

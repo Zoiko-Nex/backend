@@ -612,8 +612,11 @@ then `CLOSED`. A signal raises no new incident while its last one is `OPEN` or
 `INVESTIGATING`, so **resolve an incident once handled** — otherwise a recurrence
 goes unreported. Reconciliation escalations follow the same rule.
 
-⛔ **Still open:** nothing routes incidents to on-call yet, so someone must poll
-the list. Ports in flight
+Every incident opened or moved also publishes `integration.incident.opened.v1`
+/ `integration.incident.status_changed.v1` through the outbox (API.INTEGRATION.md).
+
+⛔ **Still open:** nothing consumes those events yet. Until a pager or chat
+integration subscribes to them, someone must poll the list. Ports in flight
 beyond the agreed SLA need the SLA (IDD §13).
 
 ### 8.7 Canonical provisioning reads

@@ -73,22 +73,14 @@ func (r *ExtRepository) RaiseIncidentOnce(ctx context.Context, tenantID, partner
 		"incident:"+tenantID+":"+partnerName+":"+title); err != nil {
 		return false, fmt.Errorf("raise incident: lock: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `
-		INSERT INTO integration.incidents
-		    (tenant_id, partner_name, severity, title, description, status)
-		SELECT $1::uuid, $2, $3, $4, $5, 'OPEN'
-		 WHERE NOT EXISTS (
-		       SELECT 1 FROM integration.incidents
-		        WHERE tenant_id = $1::uuid AND partner_name = $2 AND title = $4
-		          AND status IN ('OPEN', 'INVESTIGATING'))`,
-		tenantID, partnerName, severity, title, description)
+	opened, err := insertIncident(ctx, tx, tenantID, partnerName, severity, title, description, true)
 	if err != nil {
-		return false, fmt.Errorf("raise incident: %w", err)
+		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("raise incident: commit: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return opened, nil
 }
 
 var (
