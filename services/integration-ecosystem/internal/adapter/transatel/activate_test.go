@@ -1,0 +1,151 @@
+package transatel
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
+)
+
+// Activation translation tests, against SYNTHETIC bodies. The request shape is
+// the one Zoiko's legacy WooCommerce integration sent to Transatel; the UK pack
+// may still change it.
+
+func activateReq() *pc.SIMActivateRequest {
+	return &pc.SIMActivateRequest{
+		Subscriber:     pc.SubscriberRef{ICCID: " 8944000000000000001 "},
+		PlanReference:  "zm-uk-10gb",
+		IdempotencyKey: "prov-123-attempt-1",
+	}
+}
+
+func TestBuildActivate(t *testing.T) {
+	call, err := bound("conn-uk").Build(context.Background(), pc.OpSIMActivate, activateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if call.OperationName != opSIMActivateByICCID || call.PathParams["iccid"] != "8944000000000000001" {
+		t.Errorf("got %s %v", call.OperationName, call.PathParams)
+	}
+	if call.IdempotencyKey != "prov-123-attempt-1" || call.ContentType != "application/json" {
+		t.Errorf("idempotency/content-type = %q/%q", call.IdempotencyKey, call.ContentType)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(call.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"ratePlan": "TSL-UK-10GB", "externalReference": "prov-123-attempt-1"}
+	if len(body) != len(want) {
+		t.Errorf("body carries unexpected fields: %v", body)
+	}
+	for k, v := range want {
+		if body[k] != v {
+			t.Errorf("body[%s] = %v, want %v", k, body[k], v)
+		}
+	}
+}
+
+func TestBuildActivateRefuses(t *testing.T) {
+	cases := map[string]struct {
+		adapter pc.Adapter
+		mutate  func(*pc.SIMActivateRequest)
+	}{
+		"no ICCID":                {bound("conn-uk"), func(r *pc.SIMActivateRequest) { r.Subscriber = pc.SubscriberRef{MSISDN: "447700900001"} }},
+		"unmapped product":        {bound("conn-uk"), func(r *pc.SIMActivateRequest) { r.PlanReference = "zm-uk-unlimited" }},
+		"other connector's plans": {bound("conn-other"), func(*pc.SIMActivateRequest) {}},
+		"no mapping registry":     {New(nil).ForConnector("conn-uk"), func(*pc.SIMActivateRequest) {}},
+		"no idempotency key":      {bound("conn-uk"), func(r *pc.SIMActivateRequest) { r.IdempotencyKey = " " }},
+		"no plan":                 {bound("conn-uk"), func(r *pc.SIMActivateRequest) { r.PlanReference = "" }},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			req := activateReq()
+			tc.mutate(req)
+			_, err := tc.adapter.Build(context.Background(), pc.OpSIMActivate, req)
+			if e := pcErr(t, err); e.Code != pc.ErrCodeInvalidRequest {
+				t.Errorf("code = %s, want INVALID_REQUEST", e.Code)
+			}
+		})
+	}
+}
+
+func TestBuildActivateWrongType(t *testing.T) {
+	_, err := bound("conn-uk").Build(context.Background(), pc.OpSIMActivate, &pc.SubscriberGetRequest{})
+	if e := pcErr(t, err); e.Code != pc.ErrCodeInvalidRequest {
+		t.Errorf("code = %s", e.Code)
+	}
+}
+
+func TestBuildSuspendUnsupported(t *testing.T) {
+	_, err := bound("conn-uk").Build(context.Background(), pc.OpSubscriberSuspend,
+		&pc.ServiceChangeRequest{Subscriber: pc.SubscriberRef{ICCID: "1"}, Reason: "r", IdempotencyKey: "k"})
+	if e := pcErr(t, err); e.Code != pc.ErrCodeUnsupported {
+		t.Errorf("code = %s", e.Code)
+	}
+}
+
+func TestParseActivateAcceptedIsPending(t *testing.T) {
+	out, err := bound("conn-uk").Parse(context.Background(), pc.OpSIMActivate, 200,
+		[]byte(`{"transactionId":"tx-42","iccid":"8944000000000000001"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := out.(*pc.ProvisioningResult)
+	if r.State != pc.ServicePending || r.Confirmed {
+		t.Errorf("an accepted activation is PENDING and unconfirmed, got %s confirmed=%v", r.State, r.Confirmed)
+	}
+	if r.ProviderReference != "tx-42" || r.Subscriber.ICCID != "8944000000000000001" {
+		t.Errorf("ref/iccid = %q/%q", r.ProviderReference, r.Subscriber.ICCID)
+	}
+}
+
+func TestParseActivateEmptyAccepted(t *testing.T) {
+	out, err := bound("conn-uk").Parse(context.Background(), pc.OpSIMActivate, 202, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := out.(*pc.ProvisioningResult); r.State != pc.ServicePending || r.Confirmed {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestParseActivateErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   pc.ErrorCode
+	}{
+		{"2xx unreadable", 200, `<html>ok</html>`, pc.ErrCodeOutcomeUnknown},
+		{"auth", 401, ``, pc.ErrCodeAuthentication},
+		{"forbidden", 403, ``, pc.ErrCodeAuthentication},
+		{"throttled", 429, ``, pc.ErrCodeRateLimited},
+		{"unknown SIM", 404, `{"title":"Not Found","detail":"No SIM with serial 1"}`, pc.ErrCodeNotFound},
+		{"bare 404", 404, ``, pc.ErrCodeUnmapped},
+		{"already active", 400, `{"title":"Bad Request","detail":"SIM is not dedicated to activation"}`, pc.ErrCodeDeclined},
+		{"conflict", 409, `{}`, pc.ErrCodeDeclined},
+		{"unprocessable", 422, `{}`, pc.ErrCodeDeclined},
+		{"server error", 500, ``, pc.ErrCodeOutcomeUnknown},
+		{"gateway timeout", 504, ``, pc.ErrCodeOutcomeUnknown},
+		{"request timeout", 408, ``, pc.ErrCodeOutcomeUnknown},
+		{"unclassified 4xx", 418, ``, pc.ErrCodeOutcomeUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := bound("conn-uk").Parse(context.Background(), pc.OpSIMActivate, tc.status, []byte(tc.body))
+			if e := pcErr(t, err); e.Code != tc.want {
+				t.Errorf("HTTP %d → %s, want %s", tc.status, e.Code, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseActivateCarriesProviderDetail(t *testing.T) {
+	_, err := bound("conn-uk").Parse(context.Background(), pc.OpSIMActivate, 400,
+		[]byte(`{"title":"Bad Request","detail":"SIM is not dedicated to activation"}`))
+	e := pcErr(t, err)
+	if e.ProviderMessage != "SIM is not dedicated to activation" {
+		t.Errorf("provider message = %q; the detail field is what operators need to see", e.ProviderMessage)
+	}
+}

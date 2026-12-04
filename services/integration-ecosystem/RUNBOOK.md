@@ -641,3 +641,97 @@ as ambiguous.
 2. **One-line revert:** remove the `nexusadapter.NewRegistered(...)` registration in
    `cmd/server/main.go`. The routes answer `501` ("no adapter implements").
 3. **Full revert** of the change. No schema to unwind.
+
+---
+
+## 9. Transatel — Zoiko Mobile UK (ZN-INT-MVNO-001 §5C, #72)
+
+The MVNA/MVNE for Zoiko Mobile UK on the EE network. Same severity as Nexus: when
+it is broken, UK customers cannot be activated or looked up.
+
+**Status: not callable.** Two independent blockers, both outside the adapter:
+
+1. Transatel issues OAuth2 client-credentials tokens. `OAUTH2_CLIENT_CREDENTIALS`
+   connectors can be registered, but every invoke is refused with
+   `ErrUnsupportedAuth` until the token cache exists (see the auth-type note in
+   `API.INTEGRATION.md`).
+2. The UK MVNA interface pack has not been received, so no operation path is
+   confirmed and none is shipped. The France "Light MVNO" guide is **not** a UK
+   contract and must not be used to fill the gap.
+
+What the adapter does today is in `internal/adapter/transatel/README.md`.
+
+### 9.1 Onboarding prerequisites (per tenant connection)
+
+There is **no catalogue seed** for Transatel: `POST /v1/connectors/{id}/operations/seed`
+answers `422 NO_CATALOG`. That is intended — a seed would compile unconfirmed paths in.
+Once the UK pack confirms them:
+
+1. Register each operation by hand with `POST /v1/connectors/{id}/operations`
+   (`operation_name`, `http_method`, `path_template`, `is_retryable`), using exactly
+   these `operation_name` values — the adapter asks for them by name:
+
+   | Operation name | Canonical operation | Addressed by |
+   |---|---|---|
+   | `transatel_subscriber_get_by_iccid` | `provisioning.subscriber.get` | `{iccid}` |
+   | `transatel_subscriber_get_by_msisdn` | `provisioning.subscriber.get` | `{msisdn}` |
+   | `transatel_sim_activate_by_iccid` | `provisioning.sim.activate` | `{iccid}` |
+
+   `is_retryable` must be **false** on `transatel_sim_activate_by_iccid`: whether
+   Transatel deduplicates on `externalReference` is unconfirmed.
+2. Register STATUS mappings (provider status → `ACTIVE`/`SUSPENDED`/`DEACTIVATED`/`PENDING`)
+   and have a **second identity** register them. Until then every `state` is `UNKNOWN`.
+3. Register PLAN mappings (canonical product → Transatel rate plan). Without one,
+   an activation for that product is refused with `INVALID_REQUEST` — never sent on
+   a default plan.
+
+### 9.2 Diagnosing a failure
+
+Transatel signals failure through HTTP status (no result-code registry). Error text
+is read from the problem-JSON `detail` / `title` fields.
+
+| Symptom | Likely cause | Action |
+|---|---|---|
+| Every call refused with `ErrUnsupportedAuth` | OAuth2 token cache not implemented | Not fixable in the connector. Blocker 1 above |
+| `501` "not registered in the capability matrix" | Operation not registered | 9.1 step 1 |
+| Every `state` is `UNKNOWN` | No STATUS mapping for the status Transatel returned | Capture the status value, register the mapping (9.1 step 2) |
+| `plan_reference` empty on lookups | Rate plan not mapped back to a product | 9.1 step 3 |
+| `INVALID_REQUEST` "no registered transatel rate plan" | Activation for an unmapped product | 9.1 step 3. Do not map it to "any" plan |
+| `INVALID_REQUEST` "addressed by ICCID" | Activation request carried only an MSISDN | The caller must supply the SIM's ICCID |
+| `UNMAPPED_PROVIDER_ERROR` on a bare `404` | Probably a wrong `path_template` | Check the registered path before assuming the SIM is unknown |
+| `DECLINED` with "…dedicated to activation…" | SIM is not in an activatable state (seen in the legacy integration for an already-active SIM) | Read the subscriber first. Do not retry the activation |
+| `OUTCOME_UNKNOWN` on activation | 5xx, timeout, or an unreadable 2xx after the request was sent | **Do not retry.** See 9.3 |
+
+### 9.3 OUTCOME_UNKNOWN on activation
+
+Same rule as Nexus (8.3, INT-API-016): query, then decide. The activation's
+`externalReference` is the idempotency key, so the Transatel transaction can be
+matched to the exact ZoikoNex attempt.
+
+1. Find the `IntegrationExecution` record and its idempotency key.
+2. Read the line with `provisioning.subscriber.get` by ICCID (no side effect).
+3. Line active on the intended plan → record it; do not repeat the call. Line still
+   inactive → re-issue with the **same** idempotency key. Still ambiguous → escalate
+   to Transatel with the `externalReference`.
+
+An accepted activation is reported as `PENDING`, unconfirmed: Transatel answers with
+a transaction id, not the new line state. Do not treat it as live until a read
+(or event) says so.
+
+### 9.4 Emergency disablement and rollback
+
+Kill switch and operation revocation work exactly as for Nexus (8.4). Rollback,
+cheapest first, none needs a migration:
+
+1. **Data, no deploy:** revoke the operations (`DELETE /v1/operations/{id}`) or use
+   the connection kill switch.
+2. **One-line revert:** remove the `transateladapter.New(...)` registration in
+   `cmd/server/main.go`. The routes answer `501`.
+3. **Full revert** of the change. No schema to unwind.
+
+### 9.5 Alerting
+
+⛔ **Not configured.** Transatel rate limits and SLAs are unknown until the UK pack
+arrives. Signals to alert on once thresholds exist: token-fetch failures,
+`OUTCOME_UNKNOWN` count on activation, `UNKNOWN` state rate on lookups (missing
+STATUS mappings), activations `PENDING` beyond the agreed SLA.

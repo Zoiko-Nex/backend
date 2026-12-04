@@ -19,6 +19,7 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/adapter/claude"
 	nexusadapter "zoikonex/integration-ecosystem/internal/adapter/nexus"
+	transateladapter "zoikonex/integration-ecosystem/internal/adapter/transatel"
 	stripeadapter "zoikonex/integration-ecosystem/internal/adapter/stripe"
 	"zoikonex/integration-ecosystem/internal/config"
 	grpcDelivery "zoikonex/integration-ecosystem/internal/delivery/grpc"
@@ -280,6 +281,13 @@ func main() {
 	// tenant. Only the canonical READS are routed; no provisioning write is.
 	if err := adapterRegistry.Register(nexusadapter.NewRegistered(
 		nexusadapter.RegistryMappings(pgstore.NewMappingRepository(pool)))); err != nil {
+		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	// Transatel provisioning (Zoiko Mobile UK, ZN-INT-MVNO-001 §5C): subscriber
+	// reads, plus activation translation the gateway does not yet expose. Bound
+	// per connector like Nexus, so status and plan mappings are that connector's.
+	if err := adapterRegistry.Register(transateladapter.New(pgstore.NewMappingRepository(pool))); err != nil {
 		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))
 		os.Exit(1)
 	}

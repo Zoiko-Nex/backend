@@ -232,10 +232,15 @@ you never branch on a provider's error string:
 `AUTHENTICATION_FAILED` is deliberately **not** `401`: your own auth was fine, so
 re-authenticating cannot help.
 
-#### Provisioning reads (MVNE — Nexus today)
+#### Provisioning reads (MVNE — Nexus, Transatel)
 
 Read-only lookups against the tenant's `MVNE_PLATFORM` connection. No
 provisioning write (activation, suspension, restore) is exposed here.
+
+Adapters: Nexus (MVNOC / T-Mobile, RUNBOOK §8) and Transatel (Zoiko Mobile UK,
+RUNBOOK §9). Transatel is registered but **not callable yet**: it needs
+`OAUTH2_CLIENT_CREDENTIALS` (refused today, see the auth-type note above) and
+its operations registered once the UK interface pack confirms the paths.
 
 ```bash
 curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
