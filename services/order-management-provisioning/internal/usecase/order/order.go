@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"zoikonex/order-management-provisioning/internal/customeraccount"
+	"zoikonex/order-management-provisioning/internal/domain/manualtask"
 	"zoikonex/order-management-provisioning/internal/domain/order"
 	"zoikonex/order-management-provisioning/internal/domain/orderitem"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
+	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 )
 
 // ucActor identifies the order usecase as the source/actor when no end-user
@@ -21,6 +24,16 @@ const (
 	ucActor                = "order-management-usecase"
 	defaultResidencyRegion = "us-east-1"
 )
+
+// actorOf returns the verified subject the transport bound to ctx (the JWT
+// "sub"), which is recorded as created_by/updated_by. ucActor is used only when
+// no subject is present, i.e. a system-initiated call with no end user.
+func actorOf(ctx context.Context) string {
+	if a := pgstore.GetActorID(ctx); a != "" {
+		return a
+	}
+	return ucActor
+}
 
 var (
 	// ErrOrderNotFound is returned when the order does not exist for the caller's
@@ -97,6 +110,35 @@ type orderUsecase struct {
 	outboxRepo outbox.OutboxRepository
 	txManager  pgstore.TxManager
 	ownership  customeraccount.OwnershipValidator
+	// manual is the manual fulfilment task store (issue #68). When set, an
+	// order with an open manual task cannot be activated through the generic
+	// path, and failing or cancelling the order cancels its open tasks in the
+	// same transaction. Production always sets it (cmd/server/main.go).
+	manual *manualtaskuc.Store
+}
+
+// NewOrderUsecaseWithManualTasks is NewOrderUsecase with the manual fulfilment
+// queue attached (see orderUsecase.manual).
+func NewOrderUsecaseWithManualTasks(
+	manual manualtaskuc.Store,
+	orderRepo order.OrderRepository,
+	itemRepo orderitem.OrderItemRepository,
+	outboxRepo outbox.OutboxRepository,
+	txManager pgstore.TxManager,
+	ownership ...customeraccount.OwnershipValidator,
+) OrderUsecase {
+	uc := NewOrderUsecase(orderRepo, itemRepo, outboxRepo, txManager, ownership...).(*orderUsecase)
+	uc.manual = &manual
+	return uc
+}
+
+// openManualTasks returns the order's open manual tasks, locked. The order row
+// must already be locked by the caller (lock order: order → task).
+func (u *orderUsecase) openManualTasks(ctx context.Context, tenantID, orderID string) ([]*manualtask.Task, error) {
+	if u.manual == nil {
+		return nil, nil
+	}
+	return u.manual.Tasks.ListOpenByOrderForUpdate(ctx, tenantID, orderID)
 }
 
 func NewOrderUsecase(
@@ -146,7 +188,7 @@ func (u *orderUsecase) CreateOrder(ctx context.Context,
 			id, tenantID, brandID, customerID, accountID, subscriberID,
 			orderType, catalogVersionID, policyVersionID, jurisdictionCode,
 			countryCode, currencyCode, defaultResidencyRegion,
-			newWorkflowID(), correlationID, correlationID, traceID, ucActor, ucActor,
+			newWorkflowID(), correlationID, correlationID, traceID, ucActor, actorOf(ctx),
 		)
 		if err != nil {
 			return err
@@ -253,7 +295,7 @@ func (u *orderUsecase) ValidateOrder(ctx context.Context, tenantID, orderID stri
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.BeginValidation(o.CorrelationID, ucActor)
+		event, err := o.BeginValidation(o.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -277,7 +319,7 @@ func (u *orderUsecase) ConfirmOrder(ctx context.Context, tenantID, orderID strin
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Confirm(o.CorrelationID, ucActor)
+		event, err := o.Confirm(o.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -301,7 +343,7 @@ func (u *orderUsecase) StartProvisioning(ctx context.Context, tenantID, orderID 
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.StartProvisioning(o.CorrelationID, ucActor)
+		event, err := o.StartProvisioning(o.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -325,7 +367,7 @@ func (u *orderUsecase) CompleteOrder(ctx context.Context, tenantID, orderID stri
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Complete(o.CorrelationID, "", ucActor)
+		event, err := o.Complete(o.CorrelationID, "", actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -342,14 +384,23 @@ func (u *orderUsecase) CompleteOrder(ctx context.Context, tenantID, orderID stri
 
 func (u *orderUsecase) ActivateOrder(ctx context.Context, tenantID, orderID string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		o, err := u.orderRepo.GetByID(ctx, tenantID, orderID)
+		// Locked: serialises with manual task creation and completion, which
+		// lock the order row first too.
+		o, err := u.orderRepo.GetByIDForUpdate(ctx, tenantID, orderID)
 		if err != nil {
 			return err
 		}
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Activate(o.CorrelationID, "", ucActor)
+		open, err := u.openManualTasks(ctx, tenantID, orderID)
+		if err != nil {
+			return err
+		}
+		if len(open) > 0 {
+			return manualtask.ErrManualFulfilmentRequired
+		}
+		event, err := o.Activate(o.CorrelationID, "", actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -366,14 +417,25 @@ func (u *orderUsecase) ActivateOrder(ctx context.Context, tenantID, orderID stri
 
 func (u *orderUsecase) FailOrder(ctx context.Context, tenantID, orderID, reason string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		o, err := u.orderRepo.GetByID(ctx, tenantID, orderID)
+		// Locked: serialises with manual task creation and completion, which
+		// lock the order row first too.
+		o, err := u.orderRepo.GetByIDForUpdate(ctx, tenantID, orderID)
 		if err != nil {
 			return err
 		}
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Fail(reason, o.CorrelationID, ucActor)
+		open, err := u.openManualTasks(ctx, tenantID, orderID)
+		if err != nil {
+			return err
+		}
+		if len(open) > 0 {
+			if err := u.manual.CancelOpen(ctx, open, actorOf(ctx), "order failed: "+reason, time.Now().UTC()); err != nil {
+				return err
+			}
+		}
+		event, err := o.Fail(reason, o.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}
@@ -390,14 +452,25 @@ func (u *orderUsecase) FailOrder(ctx context.Context, tenantID, orderID, reason 
 
 func (u *orderUsecase) CancelOrder(ctx context.Context, tenantID, orderID, reason string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		o, err := u.orderRepo.GetByID(ctx, tenantID, orderID)
+		// Locked: serialises with manual task creation and completion, which
+		// lock the order row first too.
+		o, err := u.orderRepo.GetByIDForUpdate(ctx, tenantID, orderID)
 		if err != nil {
 			return err
 		}
 		if o == nil {
 			return errors.New("order not found")
 		}
-		event, err := o.Cancel(reason, o.CorrelationID, ucActor)
+		open, err := u.openManualTasks(ctx, tenantID, orderID)
+		if err != nil {
+			return err
+		}
+		if len(open) > 0 {
+			if err := u.manual.CancelOpen(ctx, open, actorOf(ctx), "order cancelled: "+reason, time.Now().UTC()); err != nil {
+				return err
+			}
+		}
+		event, err := o.Cancel(reason, o.CorrelationID, actorOf(ctx))
 		if err != nil {
 			return err
 		}

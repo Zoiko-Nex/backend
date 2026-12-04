@@ -45,6 +45,8 @@ explain why auth may fail locally, and `ALLOWED_ORIGINS` explains CORS errors.
 | `TEMPORAL_TASK_QUEUE` | No | `ORDER_TASK_QUEUE` | Task queue the saga worker polls. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 | `CUSTOMER_ACCOUNT_URL` | No* | `http://customer-account:8081` | Base URL of the customer-account service. `POST /v1/orders` validates `customer_id`/`account_id` against it (§3.2). *Effectively required: if customer-account is unreachable, order creation fails. |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | No* | *(empty)* | Evidence Ledger internal gRPC address. Manual task completion records evidence there (§6.2). *Required for manual fulfilment: when empty, `POST /v1/manual-tasks/{id}/complete` answers `503 EVIDENCE_UNAVAILABLE`. Uses mTLS from `GRPC_CLIENT_CERT_FILE`/`GRPC_CLIENT_KEY_FILE`. |
+| `ORDERING_ALLOW_NOOP_EVIDENCE` | No | `false` | Local development only: with no ledger address, complete manual tasks against the platform NoOp evidence client, which records nothing. Never enable outside isolated local/test. |
 
 ## 3. Auth — federated
 
@@ -152,9 +154,19 @@ see §6.1.
 |---|---|---|
 | 400 | `INVALID_INPUT` | Bad/missing field, malformed JSON, unknown action |
 | 401 | `UNAUTHORIZED` | Token missing/expired/invalid |
-| 404 | `NOT_FOUND` | Resource doesn't exist, or belongs to another tenant |
+| 403 | `FORBIDDEN` | Manual task routes: the token lacks the exact `orders:fulfil_manual` permission, or is not a human token (§6.2) |
+| 403 | `TASK_ASSIGNED_TO_ANOTHER_OPERATOR` | Manual task released, completed or failed by someone other than its claimant |
+| 404 | `NOT_FOUND` | Resource doesn't exist, or belongs to another tenant (manual tasks: or another brand) |
+| 409 | `MANUAL_FULFILMENT_REQUIRED` | Generic `ACTIVATE` on a MANUAL-routed provisioning record, or on an order with an open manual task: complete the manual task instead (§6.2) |
+| 409 | `CONCURRENT_MODIFICATION` | The order, provisioning record or task changed between read and write (optimistic lock). Reload and retry |
+| 409 | `TASK_STATE_CONFLICT` | Manual task transition not allowed from its current status (e.g. claiming a CLAIMED task, completing twice) |
+| 409 | `FULFILMENT_STATE_CONFLICT` | The task's order is not `PROVISIONING` or its provisioning record is not `IN_PROGRESS` |
 | 422 | `BUSINESS_RULE_VIOLATION` | Illegal lifecycle transition / invariant violation |
+| 422 | `VALIDATION_FAILED` | Manual task input invalid (provider reference, network identity, notes, reason) |
+| 422 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used with a different request |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) |
+| 503 | `EVIDENCE_UNAVAILABLE` | Manual completion could not be recorded in the Evidence Ledger. Nothing changed; retry (`retryable:true`) |
+| 503 | `MANUAL_QUEUE_UNAVAILABLE` | MANUAL routing requested but the queue is not configured |
 | 503 | `SUBSCRIBER_OWNERSHIP_UNAVAILABLE` | `POST /v1/provisioning` with a `subscriber_id`: subscriber ownership cannot be validated (see §6.1). Not a verdict on the subscriber |
 
 ## 5. Lifecycles (why you get 422)
@@ -164,7 +176,10 @@ see §6.1.
   `VALIDATE`, `CONFIRM`, `START_PROVISIONING`, `ACTIVATE`, `COMPLETE`, `FAIL`, `CANCEL`.
 - **Provisioning:** `PENDING → IN_PROGRESS → ACTIVATED → SUSPENDED ⇄ ACTIVATED →
   DEACTIVATED`; `FAILED` terminal. Actions: `START`, `ACTIVATE`, `SUSPEND`,
-  `REACTIVATE`, `DEACTIVATE`, `FAIL`.
+  `REACTIVATE`, `DEACTIVATE`, `FAIL`. A record on the `MANUAL` fulfilment route
+  is activated only by completing its manual task; `ACTIVATE` on it is `409`.
+- **Manual task:** `OPEN → CLAIMED → COMPLETED | FAILED`; `CLAIMED → OPEN`
+  (release); `OPEN | CLAIMED → CANCELLED`. See §6.2.
 - **SIM:** `INVENTORY → ASSIGNED → ACTIVATED → SUSPENDED ⇄ ACTIVATED → TERMINATED`;
   `REPLACED` terminal. Actions: `ASSIGN`, `ACTIVATE`, `SUSPEND`, `REACTIVATE`,
   `TERMINATE`, `REPLACE`.
@@ -187,7 +202,7 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `GET /v1/orders/{id}/items` | ✅ | – | – | 200 `{items:[…]}` |
 | `GET /v1/accounts/{id}/orders` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 | `GET /v1/customers/{id}/orders` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
-| `POST /v1/provisioning` | ✅ | ✅ | `{order_id, customer_id, account_id, subscriber_id, product_id, network_identity, service_type, jurisdiction_code, trace_id}` | 201 provisioning record |
+| `POST /v1/provisioning` | ✅ | ✅ | `{order_id, customer_id, account_id, subscriber_id, product_id, network_identity, service_type, jurisdiction_code, trace_id, fulfilment_route?, supplier_code?}`. `fulfilment_route` is `API` (default) or `MANUAL`; `MANUAL` requires `supplier_code` (e.g. `BT_OPS`, `^[A-Z][A-Z0-9_]{1,63}$`) | 201 provisioning record (now with `fulfilment_route`, `supplier_code`) |
 | `GET /v1/provisioning/{id}` | ✅ | – | – | 200 provisioning record / 404 |
 | `GET /v1/orders/{id}/provisioning` | ✅ | – | – | 200 provisioning record / 404 when none started |
 | `PATCH /v1/provisioning/{id}` | ✅ | ✅ | `{action: START\|ACTIVATE\|SUSPEND\|REACTIVATE\|DEACTIVATE\|FAIL, provider_ref?, network_identity?, reason?}` | 200 `{id, status, updated_at, network_identity, provider_ref}` / 422 |
@@ -196,7 +211,101 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}`. `ASSIGN` requires `order_id`, and its parties must match the order (§6.1) | 200 `{id, status, updated_at, msisdn}` / 400 / 404 / 422 / 503 |
 | `GET /v1/customers/{id}/sims` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 
-> `GET /health` is unauthenticated and not counted above (16 business routes total).
+> `GET /health` is unauthenticated and not counted above (16 business routes
+> here, plus the 7 manual fulfilment routes in §6.2: 23 in total).
+
+Every transition now records the verified token subject (`sub`) as `updated_by`
+on the order and provisioning record, and both are written under an optimistic
+lock on `version`: a write that lost a race returns `409 CONCURRENT_MODIFICATION`
+instead of silently overwriting.
+
+### 6.2 Manual fulfilment queue (issue #68)
+
+Some fulfilment steps have no supplier API (for example EE Mobile activation
+handled by BT Ops). Such work is routed **explicitly** to a manual queue; it is
+never inferred from a provider error or a missing connector.
+
+**Flow**
+
+1. Create the provisioning record with `"fulfilment_route": "MANUAL", "supplier_code": "BT_OPS"`.
+   Omitting the route keeps today's API behaviour exactly.
+2. Move the order to `PROVISIONING` (`START_PROVISIONING`), then `START` the
+   provisioning record. For a MANUAL record that opens one `MOBILE_ACTIVATION`
+   task in the same transaction (at most one open task per record). The order
+   must be `PROVISIONING`, otherwise `START` is `409 FULFILMENT_STATE_CONFLICT`.
+3. An operator claims the task, does the work at the supplier, then completes it
+   with the supplier's reference. In one database transaction the task becomes
+   `COMPLETED`, the provisioning record `ACTIVATED` (with `provider_ref` and
+   `network_identity`) and the order `ACTIVE`, through their normal domain
+   transitions. Completion does not move the order to `COMPLETED`.
+4. If the supplier cannot do it, the operator fails the task: task `FAILED`,
+   provisioning `FAILED`, order `FAILED`.
+
+While a task is open, generic `ACTIVATE` on the provisioning record or the order
+is `409 MANUAL_FULFILMENT_REQUIRED`. Failing or cancelling the order, or failing
+the provisioning record, through the generic routes cancels the open task in the
+same transaction.
+
+**Authorisation.** These routes do **not** use the `order` scope. They require
+the exact permission `orders:fulfil_manual` in the token's `roles` claim, on a
+human (`identity_type: Human`) token with a subject. A role whose name merely
+contains "order", and `role_tenant_admin`/`role_platform_admin`, are refused
+(`403 FORBIDDEN`). Grant it in identity-tenancy to named internal staff through
+an ordinary role or group policy rule
+`{"effect":"allow","action_pattern":"orders:fulfil_manual","resource_pattern":"*"}`
+(catalogued by identity-tenancy migration 000017). A wildcard (`*`) policy does
+not confer it, because wildcard holders are issued the admin roles instead.
+
+**Isolation.** Tenant and brand come from the token. A brand-scoped token sees
+only its brand's tasks; a token with no brand (or the zero-UUID tenant-level
+brand) sees every brand of its tenant. Another tenant's or brand's task is `404`.
+Only the claimant may release, complete or fail a claimed task (`403
+TASK_ASSIGNED_TO_ANOTHER_OPERATOR`). The operator recorded everywhere is the
+token `sub`.
+
+| Method & Path | Idempotency-Key? | Body | Success |
+|---|:---:|---|---|
+| `GET /v1/manual-tasks` | – | query `status` (`OPEN\|CLAIMED\|COMPLETED\|FAILED\|CANCELLED`), `supplier_code`, `limit`, `offset` | 200 `{items:[task], limit, offset}`, oldest first |
+| `GET /v1/manual-tasks/{id}` | – | – | 200 task with `actions` (audit trail) / 404 |
+| `GET /v1/orders/{id}/manual-tasks` | – | – | 200 `{items:[task]}` |
+| `POST /v1/manual-tasks/{id}/claim` | ✅ | – | 200 task (`CLAIMED`, `assigned_to` = you) / 409 if already claimed |
+| `POST /v1/manual-tasks/{id}/release` | ✅ | `{reason?}` | 200 task (`OPEN`) |
+| `POST /v1/manual-tasks/{id}/complete` | ✅ | `{provider_reference, network_identity?, operator_notes?}`. `provider_reference`: 1–128 printable chars. `network_identity`: 6–32 digits, optional `+`; may be omitted only if the provisioning record already has one | 200 task (`COMPLETED`, `evidence_id`) / 409 / 422 / 503 |
+| `POST /v1/manual-tasks/{id}/fail` | ✅ | `{reason, operator_notes?}` | 200 task (`FAILED`) |
+
+`operator_notes` (≤2000 chars) are for operations staff only. **Do not put
+customer personal data in them.** They are never copied into events or
+evidence.
+
+**Idempotency.** Every mutation requires `Idempotency-Key`. Repeating the same
+key with the same body returns the original response (`Idempotent-Replay: true`)
+without acting again; the same key with a different body is `422
+IDEMPOTENCY_KEY_REUSED`. Independently of keys, a second completion of a task is
+`409 TASK_STATE_CONFLICT` and cannot activate the order again.
+
+**Evidence.** Completion appends an evidence record to the Evidence Ledger
+(aggregate `ManualFulfilmentTask`, producer `order-management-provisioning`)
+while the rows are locked and before anything is written, and stores the
+returned `evidence_id` on the task, the provisioning record and the order in the
+same transaction. The ledger is a separate service, so its append is not part of
+the database transaction: if the ledger fails nothing is written (`503`,
+retryable); if the local commit fails after the ledger accepted the record, a
+retry builds the same deterministic `event_id` and the ledger returns the record
+it already holds (evidence-ledger migration 000003), so one completion never has
+two evidence records. The evidence payload carries task, order, provisioning,
+supplier, operator and the supplier reference; it carries no operator notes and
+no network identity.
+
+**Events** (ordering outbox, same transaction as each change):
+`ordering.manual_task.created.v1`, `.claimed.v1`, `.released.v1`,
+`.completed.v1`, `.failed.v1`, `.cancelled.v1`. Payload: `task_id, tenant_id,
+brand_id, order_id, provisioning_id, supplier_code, task_type, status,
+previous_status, event_type, actor, assigned_to, provider_reference,
+evidence_id, reason, data_residency_region, jurisdiction_code, correlation_id,
+causation_id, timestamp`. Completion and failure also emit the existing
+provisioning and order events (`provisioning.record.activated.v1` /
+`ordering.order.activated.v1`, or the `failed` pair) exactly as the generic
+routes do.
 
 ### 6.1 Subscriber ownership — current limitation
 
@@ -254,7 +363,8 @@ Order fulfilment crosses domains (catalog → order → provision → activate).
 state change emits a domain event via the transactional outbox; the Temporal
 `OrderFulfilmentSaga` (`internal/workflow/`) coordinates the steps and compensates
 on failure (no orphaned SIM, no phantom charge). The Temporal worker is not yet
-wired into the server process.
+wired into the server process. The manual fulfilment queue (§6.2) does not
+depend on the saga: it drives the order and provisioning transitions itself.
 
 ## 8. Gotchas
 

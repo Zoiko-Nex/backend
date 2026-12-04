@@ -65,6 +65,22 @@ func (r *evidenceRepository) GetByID(ctx context.Context, tenantID, evidenceID s
 	return scanRecord(row)
 }
 
+func (r *evidenceRepository) GetByEventID(ctx context.Context, tenantID, producerService, eventID string) (*evidence.Record, error) {
+	row := GetQueryer(ctx, r.pool).QueryRow(ctx, `
+		SELECT
+			evidence_id, tenant_id, brand_id, chain_sequence,
+			aggregate_type, aggregate_id, producer_service, event_id,
+			occurred_at, recorded_at, jurisdiction_code, data_residency_region,
+			correlation_id, causation_id, policy_version_id, payload_json,
+			payload_hash, previous_hash, merkle_root, signing_key_id,
+			signing_algorithm, signature, source_system, created_by
+		FROM evidence.records
+		WHERE tenant_id = $1 AND producer_service = $2 AND event_id = $3
+	`, tenantID, producerService, eventID)
+
+	return scanRecord(row)
+}
+
 func (r *evidenceRepository) GetByChainSequence(ctx context.Context, seq int64) (*evidence.Record, error) {
 	row := r.pool.QueryRow(ctx, `
 		SELECT

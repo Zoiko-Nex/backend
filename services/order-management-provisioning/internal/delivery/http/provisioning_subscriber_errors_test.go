@@ -31,6 +31,9 @@ type createErrProvUC struct {
 func (s *createErrProvUC) CreateProvisioningRecord(context.Context, string, string, string, string, string, string, string, string, string, string, string, string, string) (*provisioning.ProvisioningRecord, error) {
 	return nil, s.err
 }
+func (s *createErrProvUC) CreateProvisioningRecordWithRoute(context.Context, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string) (*provisioning.ProvisioningRecord, error) {
+	return nil, s.err
+}
 
 func callCreateProvisioning(h *HTTPHandler) *httptest.ResponseRecorder {
 	body := `{"order_id":"ord_1","customer_id":"cust_1","account_id":"acc_1","subscriber_id":"sub_1",` +

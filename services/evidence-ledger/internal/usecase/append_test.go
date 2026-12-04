@@ -89,6 +89,17 @@ func (f *fakeRepository) Append(ctx context.Context, r *evidence.Record) error {
 	return nil
 }
 
+func (f *fakeRepository) GetByEventID(ctx context.Context, tenantID, producerService, eventID string) (*evidence.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.records {
+		if r.TenantID == tenantID && r.ProducerService == producerService && r.EventID == eventID {
+			return r, nil
+		}
+	}
+	return nil, nil
+}
+
 func (f *fakeRepository) GetByID(ctx context.Context, tenantID, evidenceID string) (*evidence.Record, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -170,12 +181,15 @@ func (f *fakeRepository) LogVerification(ctx context.Context, entry *evidence.Ve
 
 func validAppendInput() *AppendInput {
 	return &AppendInput{
-		TenantID:            "tn_1",
-		BrandID:             "brand_1",
-		AggregateType:       "Invoice",
-		AggregateID:         "inv_1",
-		ProducerService:     "billing-invoice",
-		EventID:             "evt_1",
+		TenantID:        "tn_1",
+		BrandID:         "brand_1",
+		AggregateType:   "Invoice",
+		AggregateID:     "inv_1",
+		ProducerService: "billing-invoice",
+		// No event_id: these tests append the same fixture repeatedly to build
+		// a chain, and a repeated event_id is an idempotent replay (see
+		// append_idempotency_test.go), not a new record.
+		EventID:             "",
 		OccurredAt:          time.Date(2026, 7, 3, 12, 0, 0, 0, time.UTC),
 		JurisdictionCode:    "US-CA",
 		DataResidencyRegion: "us-west",

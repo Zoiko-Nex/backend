@@ -178,6 +178,8 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, r *http.Request, 
 		errors.Is(err, evidence.ErrMissingPayload),
 		errors.Is(err, evidence.ErrMissingSigningKey):
 		writeErrorFull(w, r, http.StatusBadRequest, "INVALID_INPUT", unwrapMessage(err), false)
+	case errors.Is(err, evidence.ErrEventIDConflict):
+		writeErrorFull(w, r, http.StatusConflict, "EVENT_ID_CONFLICT", unwrapMessage(err), false)
 	case errors.Is(err, evidence.ErrChainBreak):
 		writeErrorFull(w, r, http.StatusConflict, "CHAIN_BREAK", unwrapMessage(err), false)
 	case errors.Is(err, evidence.ErrPayloadTampered):

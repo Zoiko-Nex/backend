@@ -186,6 +186,15 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `GET /oauth/v1/authorize` | – | – | query `redirect_uri,state` | 302 |
 | `POST /oauth/v1/token` | – | – | form: `grant_type`,… | 200 |
 
+> **`orders:fulfil_manual`** (migration 000017) is catalogued for another
+> service: order-management-provisioning's manual fulfilment queue
+> (`/v1/manual-tasks`, issue #68) requires this exact action in the token's
+> `roles` claim. Grant it to named internal operations staff through a role or
+> group permission rule `{"effect":"allow","action_pattern":"orders:fulfil_manual","resource_pattern":"*"}`.
+> A wildcard (`*`) policy does not confer it: wildcard holders are issued
+> `role_tenant_admin`/`role_platform_admin` instead, which that queue
+> deliberately refuses.
+
 > `subject_id`, `user_id`, and `brand_id` in bodies must be **UUIDs**.
 
 ---

@@ -80,6 +80,32 @@ func LoggingInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 type Authenticator func(ctx context.Context, token, headerTenant, headerBrand string) (tenantID, brandID string, err error)
 type TenantClaimResolver func(ctx context.Context, token string) (tenantID string, err error)
 
+// SubjectResolver verifies a bearer token and returns its subject ("sub").
+type SubjectResolver func(ctx context.Context, token string) (subject string, err error)
+
+// ActorInterceptor binds the verified token subject as the acting identity
+// (pgstore.ActorIDKey), so usecases record the real caller as updated_by
+// rather than a service constant. Chain it after TenantInterceptor, which has
+// already refused an unauthenticated call. It fails closed: a token whose
+// subject cannot be resolved is rejected rather than recorded as nobody.
+func ActorInterceptor(resolve SubjectResolver) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if info.FullMethod == "/grpc.health.v1.Health/Check" || resolve == nil {
+			return handler(ctx, req)
+		}
+		md, _ := metadata.FromIncomingContext(ctx)
+		token, ok := strings.CutPrefix(firstMD(md, "authorization"), "Bearer ")
+		if !ok || strings.TrimSpace(token) == "" {
+			return nil, status.Error(codes.Unauthenticated, "missing bearer token in authorization metadata")
+		}
+		subject, err := resolve(ctx, strings.TrimSpace(token))
+		if err != nil || strings.TrimSpace(subject) == "" {
+			return nil, status.Error(codes.Unauthenticated, "authentication failed")
+		}
+		return handler(pgstore.WithActorID(ctx, subject), req)
+	}
+}
+
 // TenantInterceptor establishes the tenant for every RPC from an authenticated
 // principal. It requires "authorization: Bearer <token>" metadata and takes the
 // tenant only from auth. x-tenant-id metadata on its own carries no authority.

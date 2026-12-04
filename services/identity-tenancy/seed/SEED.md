@@ -76,6 +76,7 @@ User IDs:
 | Brand | `b1a2b3c4-d5e6-47a8-89c0-d1e2f3a4b5c6` | "Acme Mobile" (`acme-mobile`) |
 | Role | `d1111111-1111-4111-8111-111111111111` | `tenant_admin` |
 | Permission catalog | `e1111111-...` – `eaaaaaaa-...` | 11 rows — full enforced action catalog, see `GET /v1/permissions` |
+| Permission catalog (migration) | `e6800000-0000-4068-8068-000000000068` | `orders:fulfil_manual`, added by migration 000017 (not by this seed), for order-management-provisioning's manual fulfilment queue |
 | Access policy | `a1111111-1111-4111-8111-111111111111` | allow `*` on `*` for admin user |
 | **Group** | `33333333-3333-4333-8333-333333333333` | `finance_operators` — use this for member-management calls |
 

@@ -64,8 +64,13 @@ services:
     # issue a second-factor challenge, so on schema 15 the very first
     # authentication attempt fails on the missing columns. There is no window in
     # which this code serves correctly against the older schema.
+    #
+    # 17 adds the orders:fulfil_manual entry to the permission catalog (issue
+    # #68). requires_schema stays at 16: the catalog is display metadata for the
+    # role-permission picker, grants live in access policies, and no identity
+    # code reads the new row. Expand-only, so it lags by design.
     requires_schema: 16
-    ships_schema: 16
+    ships_schema: 17
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
@@ -93,8 +98,15 @@ services:
     # this is not an expand-only release. The order-item repository now writes
     # tenant_id on insert and filters every item read by it, so on schema 3 every
     # order-item insert and read fails on the missing column.
-    requires_schema: 4
-    ships_schema: 4
+    #
+    # 5 adds the manual fulfilment queue (issue #68): fulfilment_route and
+    # supplier_code on provisioning_records, manual_fulfilment_tasks and the
+    # append-only manual_fulfilment_task_actions. requires_schema moves with it:
+    # every provisioning read and insert now selects/writes fulfilment_route and
+    # supplier_code, so on schema 4 every provisioning route fails on the missing
+    # columns.
+    requires_schema: 5
+    ships_schema: 5
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:
@@ -165,8 +177,13 @@ services:
     dir: evidence-ledger
     table: evidence_schema_migrations
     dsn_var: EVIDENCE_MIGRATE_DSN
-    requires_schema: 2
-    ships_schema: 2
+    # 3 adds uq_evidence_producer_event, the unique index behind idempotent
+    # append by (tenant_id, producer_service, event_id) (issue #68).
+    # requires_schema moves with it: the append usecase now returns the existing
+    # record for a repeated event_id, and only the index makes that hold when two
+    # retries of the same append race.
+    requires_schema: 3
+    ships_schema: 3
 
   # ── Domain 14 ─────────────────────────────────────────────────────────────
   assurance:

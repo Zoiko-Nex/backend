@@ -58,6 +58,10 @@ func (f *fakeOrderRepo) GetByID(ctx context.Context, tenantID, orderID string) (
 	return &cp, nil
 }
 
+func (f *fakeOrderRepo) GetByIDForUpdate(ctx context.Context, tenantID, orderID string) (*order.Order, error) {
+	return f.GetByID(ctx, tenantID, orderID)
+}
+
 func (f *fakeOrderRepo) Update(ctx context.Context, o *order.Order) error {
 	f.updateCalls++
 	if f.updateErr != nil {

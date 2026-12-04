@@ -46,6 +46,9 @@ func (s *stubProvUC) GetProvisioningByOrder(_ context.Context, tenantID, orderID
 func (s *stubProvUC) CreateProvisioningRecord(context.Context, string, string, string, string, string, string, string, string, string, string, string, string, string) (*provisioning.ProvisioningRecord, error) {
 	return nil, nil
 }
+func (s *stubProvUC) CreateProvisioningRecordWithRoute(context.Context, string, string, string, string, string, string, string, string, string, string, string, string, string, string, string) (*provisioning.ProvisioningRecord, error) {
+	return nil, nil
+}
 func (s *stubProvUC) GetProvisioningRecord(context.Context, string, string) (*provisioning.ProvisioningRecord, error) {
 	return nil, nil
 }

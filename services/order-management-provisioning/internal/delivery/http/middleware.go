@@ -64,6 +64,9 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			ctx = customeraccount.WithVerifiedTenantID(ctx, claims.TenantID)
 			ctx = context.WithValue(ctx, pgstore.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, pgstore.BrandIDKey, brandID)
+			// The verified subject is the actor every usecase records. It is
+			// taken from the token, so a caller cannot act as someone else.
+			ctx = pgstore.WithActorID(ctx, claims.Sub)
 			ctx = context.WithValue(ctx, claimsKey, claims)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -181,6 +184,63 @@ func claimsHaveScope(claims *JWTClaims, requiredScope string) bool {
 		}
 	}
 	return false
+}
+
+// PermissionFulfilManual is the identity-tenancy permission (action pattern)
+// that lets internal staff work the manual fulfilment queue. It is granted
+// through an ordinary role or access policy in identity-tenancy, which places
+// the action string in the token's roles claim (deriveRoles).
+const PermissionFulfilManual = "orders:fulfil_manual"
+
+// humanIdentityType is identity-tenancy's identity_type for an interactive
+// user. Machine (service-account) tokens carry "Machine".
+const humanIdentityType = "Human"
+
+// claimsHavePermission is an EXACT permission check, deliberately unlike
+// claimsHaveScope:
+//
+//   - The permission must appear verbatim in the roles claim. A role whose name
+//     merely contains a fragment of it ("order_viewer", "orders:fulfil") does
+//     not match, and the comparison is case-sensitive like the action patterns
+//     identity-tenancy grants.
+//   - Admin roles are NOT a bypass. role_tenant_admin/role_platform_admin are
+//     what identity-tenancy issues for a wildcard policy, and a wildcard is
+//     exactly what this permission exists to avoid relying on: manual
+//     completion asserts a supplier-side action happened, so it is granted to
+//     named staff, not inherited from administration.
+//   - Only a human identity qualifies. Service-account tokens carry their
+//     allowed scopes in the same claim, and a machine cannot attest that an
+//     operator completed work at a supplier.
+//   - The subject must be present, because it is the operator recorded on the
+//     task and in evidence.
+func claimsHavePermission(claims *JWTClaims, permission string) bool {
+	if claims == nil || permission == "" || strings.TrimSpace(claims.Sub) == "" {
+		return false
+	}
+	if claims.IdentityType != humanIdentityType {
+		return false
+	}
+	for _, role := range claims.Roles {
+		if role == permission {
+			return true
+		}
+	}
+	return false
+}
+
+// RequirePermission refuses the request with 403 unless the verified token
+// carries exactly the given permission (see claimsHavePermission).
+func RequirePermission(permission string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !claimsHavePermission(GetClaims(r.Context()), permission) {
+				writeErrorReq(w, r, http.StatusForbidden, "FORBIDDEN",
+					fmt.Sprintf("Access denied – this operation requires the %s permission.", permission))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 var (

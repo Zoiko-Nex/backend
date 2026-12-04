@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"zoikonex/order-management-provisioning/internal/delivery/http/mapper"
+	ucmanual "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 )
@@ -16,6 +17,9 @@ import (
 type HTTPHandler struct {
 	orderUC ucorder.OrderUsecase
 	provUC  ucprov.ProvisioningUsecase
+	// manualUC is the manual fulfilment queue (issue #68), attached with
+	// WithManualTasks.
+	manualUC ucmanual.Usecase
 }
 
 func NewHTTPHandler(orderUC ucorder.OrderUsecase, provUC ucprov.ProvisioningUsecase) *HTTPHandler {
@@ -73,6 +77,10 @@ type provisioningResponse struct {
 	ServiceType      string `json:"service_type,omitempty"`
 	JurisdictionCode string `json:"jurisdiction_code,omitempty"`
 	ProviderRef      string `json:"provider_ref,omitempty"`
+	// FulfilmentRoute is API or MANUAL (issue #68); SupplierCode names the
+	// supplier, e.g. BT_OPS.
+	FulfilmentRoute string `json:"fulfilment_route,omitempty"`
+	SupplierCode    string `json:"supplier_code,omitempty"`
 }
 
 type simResponse struct {
@@ -251,6 +259,9 @@ func (h *HTTPHandler) UpdateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		if respondTransitionError(w, r, err) {
+			return
+		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
@@ -385,17 +396,22 @@ func (h *HTTPHandler) CreateProvisioning(w http.ResponseWriter, r *http.Request)
 		ServiceType      string `json:"service_type"`
 		JurisdictionCode string `json:"jurisdiction_code"`
 		TraceID          string `json:"trace_id"`
+		// Optional. Omitted means API, the behaviour before issue #68. MANUAL
+		// requires supplier_code and sends the record to the manual queue.
+		FulfilmentRoute string `json:"fulfilment_route"`
+		SupplierCode    string `json:"supplier_code"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	p, err := h.provUC.CreateProvisioningRecord(r.Context(),
+	p, err := h.provUC.CreateProvisioningRecordWithRoute(r.Context(),
+		req.FulfilmentRoute, req.SupplierCode,
 		"", req.OrderID, tenantID, brandID, req.CustomerID, req.AccountID, req.SubscriberID,
 		req.ProductID, req.NetworkIdentity, req.ServiceType, req.JurisdictionCode,
 		correlationID, req.TraceID,
 	)
 	if err != nil {
-		if respondOrderOwnershipError(w, r, err) {
+		if respondOrderOwnershipError(w, r, err) || respondTransitionError(w, r, err) {
 			return
 		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
@@ -420,6 +436,8 @@ func (h *HTTPHandler) CreateProvisioning(w http.ResponseWriter, r *http.Request)
 		NetworkIdentity:  p.NetworkIdentity,
 		ServiceType:      p.ServiceType,
 		JurisdictionCode: p.JurisdictionCode,
+		FulfilmentRoute:  p.FulfilmentRoute,
+		SupplierCode:     p.SupplierCode,
 	})
 }
 
@@ -455,6 +473,8 @@ func (h *HTTPHandler) GetProvisioning(w http.ResponseWriter, r *http.Request) {
 		NetworkIdentity:  p.NetworkIdentity,
 		ServiceType:      p.ServiceType,
 		JurisdictionCode: p.JurisdictionCode,
+		FulfilmentRoute:  p.FulfilmentRoute,
+		SupplierCode:     p.SupplierCode,
 		ProviderRef:      p.ProviderRef,
 	})
 }
@@ -500,6 +520,8 @@ func (h *HTTPHandler) GetProvisioningByOrder(w http.ResponseWriter, r *http.Requ
 		NetworkIdentity:  p.NetworkIdentity,
 		ServiceType:      p.ServiceType,
 		JurisdictionCode: p.JurisdictionCode,
+		FulfilmentRoute:  p.FulfilmentRoute,
+		SupplierCode:     p.SupplierCode,
 		ProviderRef:      p.ProviderRef,
 	})
 }
@@ -535,6 +557,9 @@ func (h *HTTPHandler) UpdateProvisioning(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
+		if respondTransitionError(w, r, err) {
+			return
+		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}
