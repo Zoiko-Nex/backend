@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.16.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.17.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -500,10 +500,24 @@ placeholders.
 | Control | Placeholder | Standard |
 |---|---|---|
 | Requests/minute | unknown | INT-API-018 — enforced client-side before dispatch |
-| Concurrency | 10 in-flight | INT-API-019 — partner bulkhead |
+| Concurrency | 10 in-flight per connector, 50 per tenant, per replica — **enforced (0.17.0)** | INT-API-019 — partner bulkhead |
 | Timeout | 5000 ms (registry default) | INT-API-014 |
 | Retry | 3 attempts, exponential + jitter, retryable classes only | INT-API-014/015 |
-| Circuit breaker | ≥50% failure over 20 attempts | INT-REL-001 |
+| Circuit breaker | ≥50% failure over 20 attempts, ≥10 observations; one probe after 60 s, doubling to 15 min — **enforced (0.17.0)** | INT-REL-001, ED-2026-08 §8.2 |
+
+✅ **Breaker and bulkhead (0.17.0).** Every provider attempt passes the
+connector's breaker and bulkhead before dispatch (the ED-2026-08 §8.2
+implementation already used for webhook delivery). Failure means the provider
+is unhealthy — transport errors, timeouts, 5xx, 408/425/429, or an interpreted
+answer classed `TRANSIENT`, `PROVIDER_FAULT` or `RATE_LIMITED` (GENS-0403).
+A business refusal, any other 4xx, or the caller cancelling never counts: one
+bad request must not suspend a partner for every tenant. A refused call is
+`REJECTED` with nothing sent (`503 PROVIDER_SUSPENDED`, idempotency key freed),
+and a retry is not sent once the breaker opens mid-sequence. Breaker OPEN is a
+P1 connector alert, a full bulkhead P3 (RUNBOOK §8.6). State is per replica:
+with N replicas concurrency is N × the limit and each replica trips on its own
+view. MVNOC's contractual limits remain the cross-replica rate policies above;
+the 10 in-flight figure is still ours, not MVNOC's, and should be confirmed.
 
 A provider quota discovered by being throttled is a quota discovered too late, so
 these need confirming rather than tuning empirically against production.
@@ -561,7 +575,7 @@ leg that reads Nexus state, and the port-SLA check needs the agreed SLA.
 | G5 Reliability | ◐ | The live gateway classifies every Nexus answer against the registry; writes are non-retryable (confirmed: no deduplication) and uncertain writes are `OUTCOME_UNKNOWN`. MVNOC's limits (§9) are not yet enforced |
 | G6 Reconciliation | ◐ | All three legs implemented; unresolved writes and unsettled claims surface as P1 exceptions (§11). finance-fabric-ledger now exposes `GET /v1/reconciliation/journal-entries`, and the ledger pairing matches on `correlation_id` since the ledger has never seen an idempotency key. Full coverage requires `LEDGER_URL` and `LEDGER_SERVICE_TOKEN` in the deployment; without them the leg reports unavailable and a run records INCOMPLETE_COVERAGE |
 | G7 Operations | ◐ | Runbook §8 written; independent disablement available (kill switch, per-operation revocation); readiness computed from code; UAT-on-production guard enforced (0.10.0). Connector alerts against MVNOC's limits evaluated every 5 min (RUNBOOK §8.6, 0.13.0); incidents and reconciliation exceptions listed over the API, exceptions worked to resolution. incidents worked to resolution (0.14.0) and published as `integration.incident.*.v1` events (0.15.0). No on-call consumer subscribes yet |
-| G8 Resilience | ◐ | A write interrupted by a process stop is never re-sent and is reported as a P1 (§11). Dependency-failure and restart behaviour still to be exercised against the provider |
+| G8 Resilience | ◐ | A write interrupted by a process stop is never re-sent and is reported as a P1 (§11). Provider calls pass a per-connector circuit breaker and bulkhead (0.17.0, §9) — until 0.17.0 the readiness report listed these as done although only webhook delivery had them. Dependency-failure and restart behaviour still to be exercised against the provider |
 
 **Cross-cutting pack (X01–X09):** what ZoikoNex's own side of each X test is
 evidenced by, and what each still needs from MVNOC or ops, is in
@@ -696,6 +710,7 @@ not in code — and every UAT call recorded as such.
 | 0.11.1 | 2026-10-21 | Phase 3 review: callback secret redacted from logs; a callback arriving before its invocation is applied when the invocation is written (or on redelivery); a port held for resolution is non-final and replaced by the next notification, a late one recorded `SUPERSEDED`; redelivery is "forever" only for notifications answering our requests and windowed (per endpoint) otherwise; every port-out validation recorded, and an approval that cannot be recorded not given; stored and evented payloads are a per-type allowlist (no SMS text, no port-out account details); explicit rotation; baseline columns and `ON DELETE RESTRICT`. Open items 19–21. |
 | 0.10.0 | 2026-10-21 | Phase 2 (migration 000024): UAT on production confined to registered test subscribers and flagged on the ledger; MVNOC's rate limits enforced as data across replicas; sub-brand carrier authorizations recorded and enforced; a SANDBOX activation opens UAT instead of going live; approvals made independent and final; qualification needs evidence and a recorder other than the maker; one open activation request per environment. |
 | 0.12.0 | 2026-11-30 | Canonical provisioning READS exposed through the provider gateway: `POST /v1/providers/provisioning/subscribers/lookup` and `…/devices/lookup` (no migration). Nexus adapter registered with a per-connector mapping factory (bound per call, tenant-filtered). The §8 warning is closed: the hard-coded one-code classifier is deleted and the adapter reads the invocation gateway's registry classification. Subscriber state comes only from registered STATUS mappings — UNKNOWN until they are recorded and attested (G4 data item). SANDBOX resolved for reads only in `PRODUCTION_TEST_SUBSCRIBERS` UAT; device lookups refused in UAT (IMEI/TAC not allowlist-verifiable). Identifiers masked to last four in responses. No provisioning write exposed. Device lookups also refused in UAT on the raw `/invoke` path (invocation layer, before dispatch). A bare HTTP 4xx with no result code on a canonical read is `UNMAPPED_PROVIDER_ERROR`, not `DECLINED` (open item 22). |
+| 0.17.0 | 2026-12-05 | G8 (#79): circuit breaker and concurrency bulkhead on provider calls (§9), reusing the ED-2026-08 §8.2 registry. Health is the provider's, not the request's. Suspended calls are REJECTED with nothing sent, 503 PROVIDER_SUSPENDED / canonical PROVIDER_UNAVAILABLE, key freed; retries stop once it opens. New P1 alert "Provider failing" (until now a provider outage raised none) and P3 "concurrency limit". Readiness G8 had listed the breaker as done when no provider call used one; it now reports it only when the deployment wires it. Config `CONNECTOR_PER_CONNECTOR_CONCURRENCY` (10), `CONNECTOR_PER_TENANT_CONCURRENCY` (50). No migration. |
 | 0.16.0 | 2026-12-05 | Appendix B: X01–X09 mapped to evidence for Nexus (#79). New CI-run tests (no migration, no behaviour change): callback forgery, tenant binding, redelivery, out-of-order and store-before-ack in the receiver against an in-memory repository; domain rules for authentication, dedup and the port-out fallback, which had no unit tests; gateway transport failures on writes (timeout after submit and bare 5xx → OUTCOME_UNKNOWN, refused connection → TRANSPORT_ERROR, none re-sent); stale credential refused before dispatch and matching the G7 alert pattern; per-key claim stops a retry after OUTCOME_UNKNOWN reaching Nexus. Each new test was checked to fail when the rule it pins is removed. |
 | 0.15.0 | 2026-12-05 | Incidents publish `integration.incident.opened.v1` and `integration.incident.status_changed.v1` through the outbox, in the transaction that writes the incident: on-call routing becomes a subscriber, not a change here. Database tests for every query added in 0.13.0–0.15.0 (they run once `INTEGRATION_TEST_DSN` is provided). |
 | 0.14.0 | 2026-12-04 | Migration 000028: incidents get owner, resolution and update attribution; `PATCH /v1/incidents/{id}` (INVESTIGATING, RESOLVED with note, CLOSED). Reconciliation escalations raise one open incident per condition instead of one per run. Readiness G6 reads whether the ledger leg is configured (`LEDGER_URL`/`LEDGER_SERVICE_TOKEN`) instead of claiming the ledger read is missing. |

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Parent** | `ZN-INT-IDD-001` v0.16.0 (Nexus / MVNOC) |
+| **Parent** | `ZN-INT-IDD-001` v0.17.0 (Nexus / MVNOC) |
 | **Pack source** | `ZN-INT-MVNO-001` v2.0 §7, "X — Cross-cutting" |
 | **Tenants in scope** | Zoiko Mobile USA, DriverX Mobile (`zcg-driverx-us`) — issue #79 |
 | **Status** | Code-level evidence only. **No X test is certified.** |
@@ -33,7 +33,7 @@ at the end).
 | X03 | Timeout after submit | ◐ CI | Observe a real Nexus timeout; settle by callback/query in UAT |
 | X04 | Duplicate / out-of-order callbacks | ◐ CI + DB | MVNOC redelivery behaviour (open item 19) and port holds (item 20) |
 | X05 | Callback forgery | ◐ CI + DB | MVNOC source IPs for the allowlist (item 13); auth header (item 14) |
-| X06 | Provider outage and replay | ◐ CI | Exercise against MVNOC (G8) |
+| X06 | Provider outage and replay | ◐ CI | Exercise against MVNOC (G8); breaker per replica |
 | X07 | Credential failure | ◐ CI | Password rotation done and verified (INT-LCM-005) |
 | X08 | Inventory / usage / charging drift | ◐ CI + DB | `LEDGER_URL` / `LEDGER_SERVICE_TOKEN` deployed; real provider leg data |
 | X09 | DR and alert escalation | ○ partial | On-call consumer of `integration.incident.*.v1`; DR drill (ops) |
@@ -136,8 +136,13 @@ real callback is refused by design.
 | DLQ replay is reasoned, attributed and tenant-scoped | `usecase/dlq/dlq_governance_test.go` | CI |
 | Rate limits hold across replicas and refuse before dispatch | `nexus_flow_test.go` `TestNexusRatePolicyRefusesBeforeDispatch`; `repository/postgres/guardrail_db_test.go` | CI + DB |
 | Provider throttling raises a P1 | `scheduler/connector_alerts_test.go` | CI |
+| A failing provider opens the breaker; suspended calls are refused before dispatch, retries stop, the key is freed | `usecase/invocation/breaker_test.go` `TestBreakerOpensOnProviderFailuresAndRefusesBeforeDispatch`, `TestTimeoutsOpenTheBreaker`, `TestRetriesStopWhenTheBreakerOpens`; `nexus_flow_test.go` `TestNexusCarrierTimeoutsSuspendTheConnectorAndFreeTheKey` | CI (0.17.0) |
+| Only provider health counts: business refusals and 4xx never open it; interpreted answers count by class | `breaker_test.go` `TestClientErrorsNeverOpenTheBreaker`, `TestInterpretedAnswersCountByClassNotByStatus`, `TestTransientStatusesOpenTheBreaker` | CI (0.17.0) |
+| Bulkhead caps in-flight calls per connector; one connector's breaker never suspends another | `breaker_test.go` `TestBulkheadRefusesOverTheConnectorLimit`, `TestBreakerIsPerConnector` | CI (0.17.0) |
+| Breaker open raises a P1, a full bulkhead a P3 | `scheduler/connector_alerts_test.go` `TestConnectorAlertsFor_EachSignalItsOwnSeverity`; `incidents_db_test.go` `TestConnectorSignalsCountsEachSignal` | CI + DB |
 
-**Open:** G8 — dependency failure and restart exercised against MVNOC.
+**Open:** G8 — dependency failure and restart exercised against MVNOC; breaker
+and bulkhead state are per replica.
 
 ## X07 — Credential failure
 

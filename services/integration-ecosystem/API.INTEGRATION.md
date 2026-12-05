@@ -323,6 +323,7 @@ connector's result-code registry (below) and also carries:
 | `PROVIDER_REJECTED` | `422` · `429` (provider quota) · `409` (subscriber busy) | The provider refused; fix the request (`action_to_fix`), or back off. |
 | `OUTCOME_UNKNOWN` | `502` | A write whose effect is unknown. **Query provider state before retrying** — a retried activation can allocate a second number. |
 | `PROVIDER_ERROR`, `TIMEOUT`, `TRANSPORT_ERROR` | `502` | The provider failed or did not answer. |
+| `REJECTED` with `code` `PROVIDER_SUSPENDED` | `503` | Refused before dispatch: the connector's circuit breaker is open (≥50% of its last 20 calls failed or timed out; it probes again after 60 s, backing off to 15 min) or it is at its in-flight limit. **Nothing was sent**, so retrying later is safe, writes included. A business refusal or a `4xx` never opens the breaker. |
 
 Every non-2xx response also carries the standard error envelope fields (`code`
 = the outcome, `message`, `details`, `correlation_id`, `retryable`). Identifiers
@@ -1065,6 +1066,7 @@ may carry personal data. Headers kept alongside it are an allowlist —
 | `500` | `INTERNAL_ERROR` | Unexpected fault (`retryable: true`). |
 | `501` | `UNSUPPORTED_AUTH` | `OAUTH2_CLIENT_CREDENTIALS` / `MTLS` — see §8. |
 | `502` | `PROVIDER_UNREACHABLE` | Reached us fine; the upstream provider failed. |
+| `503` | `PROVIDER_SUSPENDED` | Circuit breaker open or in-flight limit reached for this connector. Nothing was sent; retry later. |
 
 ---
 
