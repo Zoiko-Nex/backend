@@ -41,6 +41,8 @@ import (
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
+	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 )
 
@@ -55,6 +57,10 @@ var (
 	ErrIdempotencyKeyReused = errors.New("this Idempotency-Key was already used for a different request")
 	// ErrIdempotencyInProgress: the first request with the key has not finished.
 	ErrIdempotencyInProgress = errors.New("a request with this Idempotency-Key is still in progress; query its outcome before retrying")
+	// ErrProviderSuspended: the connector's circuit breaker is open or its
+	// concurrency bulkhead is full. Nothing was sent, so the call may be retried
+	// later, writes included.
+	ErrProviderSuspended = errors.New(invocation.ProviderSuspendedMessage)
 )
 
 // maxResponseBytes caps what we read from a provider. Without it a
@@ -154,6 +160,15 @@ type Options struct {
 	// outcome. Nil leaves a retried key to the HTTP idempotency layer, which
 	// replays only 2xx answers.
 	Keys invocation.KeyStore
+	// Breakers is the per-connector circuit breaker and concurrency bulkhead
+	// (INT-REL-001, INT-API-019; thresholds per ED-2026-08 §8.2, ZN-INT-IDD-001
+	// §9). Keyed by connector, with a per-tenant ceiling. Nil disables both.
+	//
+	// State is per replica, like the local rate limiter: with N replicas the
+	// effective concurrency is N × the limit. MVNOC's own limits are enforced
+	// across replicas by Guardrails; this protects the provider and our workers
+	// from a failing partner, not a contractual quota.
+	Breakers *domwh.BreakerRegistry
 }
 
 // CompletionMatcher applies stored provider notifications to an invocation
@@ -467,6 +482,22 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 			break
 		}
 
+		// Admitted after the rate reservation, so a refused attempt never feeds
+		// the breaker a fake observation (a released slot must carry a real
+		// outcome). The reserved budget is spent unused — the safe direction.
+		if u.opts.Breakers != nil {
+			state, admitted := u.opts.Breakers.Admit(conn.ConnectorID, conn.TenantID)
+			if !admitted {
+				if attempt == 1 {
+					return u.reject(ctx, conn, req, op.HTTPMethod, started,
+						fmt.Errorf(invocation.ProviderSuspendedFormat, ErrProviderSuspended, state))
+				}
+				// A later retry is not sent; the previous attempt's answer stands.
+				attemptsMade = attempt - 1
+				break
+			}
+		}
+
 		markDispatched(ctx)
 		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
 
@@ -496,12 +527,19 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		lastStatus, lastBody, lastHeaders, lastErr = status, body, headers, err
 		lastSentBytes = len(send.Body)
 
+		var reading *providerReading
 		if interpreter != nil && err == nil {
-			reading := &providerReading{
+			reading = &providerReading{
 				interpreted: true,
 				interp:      interpreter.Interpret(ctx, conn, op, status, body, writes),
 				txnID:       txnID,
 			}
+		}
+		if u.opts.Breakers != nil {
+			u.opts.Breakers.Release(conn.ConnectorID, conn.TenantID, providerHealthy(status, err, reading))
+		}
+
+		if reading != nil {
 			lastReading = reading
 			if reading.interp.Outcome == invocation.OutcomeSuccess || reading.interp.Outcome == invocation.OutcomePending {
 				res := u.record(ctx, conn, op, req, targetURL, started, status, len(send.Body), len(body),
@@ -773,6 +811,34 @@ func sanitizeCallerHeaders(in map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// providerHealthy says whether one attempt is evidence the provider is
+// working, for the circuit breaker. It measures the provider, not the request:
+// a refused activation, a validation error or a missing subscriber is a healthy
+// provider giving a correct answer, and counting it would let one bad caller
+// suspend a partner for every tenant. Failures are the transient classes of
+// ED-2026-08 §8.3 — transport errors, timeouts, 408/425/429 and 5xx — plus an
+// interpreted answer that says the provider (or the carrier behind it) is
+// failing or throttling.
+func providerHealthy(status int, err error, r *providerReading) bool {
+	if err != nil {
+		// The caller giving up, or a configuration error before sending, says
+		// nothing about the provider.
+		return errors.Is(err, context.Canceled) || errors.Is(err, ErrUnsupportedAuth)
+	}
+	switch {
+	case status >= 500, status == http.StatusRequestTimeout, status == http.StatusTooEarly,
+		status == http.StatusTooManyRequests:
+		return false
+	}
+	if r != nil && r.interpreted {
+		switch r.interp.Class {
+		case resultcode.ClassTransient, resultcode.ClassProviderFault, resultcode.ClassRateLimited:
+			return false
+		}
+	}
+	return true
 }
 
 // shouldRetry decides whether another attempt is worth making.

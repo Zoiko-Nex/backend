@@ -409,6 +409,7 @@ func TestAGatewayRefusalIsNotReportedAsAProviderOutcome(t *testing.T) {
 		{"connector inactive", invocationUC.ErrConnectorInactive, pc.ErrCodeUnsupported},
 		{"operation not in the capability matrix", invocationUC.ErrOperationNotFound, pc.ErrCodeUnsupported},
 		{"auth method unsupported", invocationUC.ErrUnsupportedAuth, pc.ErrCodeUnsupported},
+		{"breaker or bulkhead", invocationUC.ErrProviderSuspended, pc.ErrCodeProviderUnavailable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

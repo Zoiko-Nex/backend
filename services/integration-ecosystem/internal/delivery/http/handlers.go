@@ -58,6 +58,8 @@ type HTTPHandler struct {
 	extRepo *pgstore.ExtRepository
 	// ledgerReadable: whether reconciliation can read the ledger leg here.
 	ledgerReadable bool
+	// providerBreakerWired: whether provider calls pass the breaker/bulkhead.
+	providerBreakerWired bool
 	// inboundWebhookUsecase backs the §17.1 inbound gateway. Nil when the secret
 	// sealing key is unset, in which case the route answers 503 naming the
 	// missing variable — the same fail-closed shape the credential routes use.

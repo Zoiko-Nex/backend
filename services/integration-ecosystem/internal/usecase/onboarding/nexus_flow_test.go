@@ -34,6 +34,7 @@ import (
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	dominv "zoikonex/integration-ecosystem/internal/domain/invocation"
+	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	domonb "zoikonex/integration-ecosystem/internal/domain/onboarding"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
@@ -1024,5 +1025,44 @@ func TestNexusKeyIsFreedWhenNothingWasSent(t *testing.T) {
 	}
 	if got := h.nexus.received(); got != 1 {
 		t.Fatalf("%d activations reached Nexus", got)
+	}
+}
+
+// ── G8 / X06: a failing carrier suspends the connector ──────────────────────
+
+// T-Mobile timing out (GENS-0403, TRANSIENT) on every activation is a failing
+// provider, even though Nexus answers HTTP 200. After the breaker's minimum
+// sample the connector is suspended: the next activation is refused with
+// nothing sent, and its idempotency key is freed so the same order can go
+// through once the carrier recovers.
+func TestNexusCarrierTimeoutsSuspendTheConnectorAndFreeTheKey(t *testing.T) {
+	timeout := `{"result":[{"result":"GENS-0403","resultMsg":"T-Mobile System Timed out. Please Retry"}]}`
+	answers := make([]string, 10)
+	for i := range answers {
+		answers[i] = timeout
+	}
+	keys := &memKeys{claims: map[string]*dominv.KeyClaim{}}
+	h := newNexusHarness(t, answers, false, func(o *invocationUC.Options) {
+		o.Keys = keys
+		o.Breakers = domwh.NewBreakerRegistry(10, 50)
+	})
+	for i := 0; i < len(answers); i++ {
+		if _, err := h.activateWithKey("order-"+itoa(i), activationBody); errors.Is(err, invocationUC.ErrProviderSuspended) {
+			t.Fatalf("suspended after %d carrier timeouts", i)
+		}
+	}
+
+	_, err := h.activateWithKey("order-next", activationBody)
+	if !errors.Is(err, invocationUC.ErrProviderSuspended) {
+		t.Fatalf("after %d carrier timeouts the connector should be suspended, got %v", len(answers), err)
+	}
+	if got := h.nexus.received(); got != len(answers) {
+		t.Fatalf("a suspended activation reached Nexus: %d sent", got)
+	}
+	keys.mu.Lock()
+	_, held := keys.claims[h.connectorID+"/order-next"]
+	keys.mu.Unlock()
+	if held {
+		t.Fatal("the suspended activation kept its key; the order could never be retried")
 	}
 }

@@ -505,6 +505,11 @@ func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Err
 	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the connection is not ready to serve traffic", "", err.Error())
+	case errors.Is(err, invocationUC.ErrProviderSuspended):
+		// Retryable (PROVIDER_UNAVAILABLE), and the message says nothing was
+		// sent: that is what makes a retry safe for a write.
+		return pc.NewError(pc.ErrCodeProviderUnavailable,
+			"not attempted: provider calls are suspended by the circuit breaker or concurrency limit; nothing was sent", "", err.Error())
 	case errors.Is(err, invocationUC.ErrOperationNotFound):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the operation this adapter needs is not registered in the capability matrix", "", err.Error())

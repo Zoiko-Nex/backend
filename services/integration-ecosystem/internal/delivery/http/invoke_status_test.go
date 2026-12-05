@@ -120,6 +120,8 @@ func TestInvokeKeyConflictsAreTheirOwnErrors(t *testing.T) {
 	}{
 		invocationUC.ErrIdempotencyKeyReused:  {http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED"},
 		invocationUC.ErrIdempotencyInProgress: {http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS"},
+		// Not a 502: nothing was sent, so a later retry is safe.
+		invocationUC.ErrProviderSuspended: {http.StatusServiceUnavailable, "PROVIDER_SUSPENDED"},
 	} {
 		rec := httptest.NewRecorder()
 		h.writeInvokeError(rec, httptest.NewRequest(http.MethodPost, "/v1/connectors/c/invoke", nil), nil, err)

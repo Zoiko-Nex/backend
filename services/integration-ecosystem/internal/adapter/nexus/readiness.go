@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.16.0"
+const iddVersion = "0.17.0"
 
 // Assess computes readiness.
 //
@@ -108,6 +108,10 @@ type ConnectorState struct {
 	// LedgerReadable: the deployment has LEDGER_URL and LEDGER_SERVICE_TOKEN, so
 	// reconciliation can read the ledger leg (§11, G6).
 	LedgerReadable bool
+	// ProviderBreakerWired: the gateway runs provider calls through the
+	// per-connector circuit breaker and concurrency bulkhead (INT-REL-001,
+	// INT-API-019). Process wiring, read from the deployment, not assumed.
+	ProviderBreakerWired bool
 }
 
 func Assess(fixtureDir string, credentials CredentialState, state ConnectorState) Readiness {
@@ -313,14 +317,22 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 
 	// G8 — Resilience.
 	g8 := Gate{ID: "G8", Name: "Resilience", Done: []string{
-		"circuit breaker and per-partner bulkhead available on the connection",
 		"token refresh survives a failed login without serving a stale token",
 		"a write interrupted by a process stop leaves its idempotency claim in flight, so it is " +
 			"never re-sent; reconciliation reports the unsettled claim as a P1 unresolved outcome " +
 			"instead of it being lost",
+		"transport failures on a write are OUTCOME_UNKNOWN unless the connection was never " +
+			"made, and never re-sent (ZN-INT-IDD-001 Appendix B, X03/X06)",
 	}, Blockers: []string{
 		"dependency-failure and restart behaviour not exercised against the provider",
 	}}
+	if state.ProviderBreakerWired {
+		g8.Done = append(g8.Done, "provider calls pass a per-connector circuit breaker and "+
+			"concurrency bulkhead before dispatch; suspended calls are refused with nothing sent")
+	} else {
+		g8.Blockers = append(g8.Blockers, "provider calls are not behind a circuit breaker and "+
+			"concurrency bulkhead in this deployment (INT-REL-001, INT-API-019)")
+	}
 	g8.Status = statusFrom(g8.Done, g8.Blockers)
 	r.Gates = append(r.Gates, g8)
 

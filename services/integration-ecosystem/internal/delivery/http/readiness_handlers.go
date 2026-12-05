@@ -27,6 +27,10 @@ func fixtureDir(provider string) string {
 // connector state, so it is set once at startup.
 func (h *HTTPHandler) SetLedgerReadable(readable bool) { h.ledgerReadable = readable }
 
+// SetProviderBreakerWired tells the readiness report whether the gateway runs
+// provider calls through the circuit breaker and bulkhead. Set at startup.
+func (h *HTTPHandler) SetProviderBreakerWired(wired bool) { h.providerBreakerWired = wired }
+
 // CertificationReadiness godoc
 // GET /v1/connectors/{id}/certification-readiness
 //
@@ -83,7 +87,8 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 
 	// The result-code registry is the connector's own; an unreadable registry is
 	// reported as empty rather than guessed at.
-	state := nexus.ConnectorState{UATMode: connector.UATMode, LedgerReadable: h.ledgerReadable}
+	state := nexus.ConnectorState{UATMode: connector.UATMode, LedgerReadable: h.ledgerReadable,
+		ProviderBreakerWired: h.providerBreakerWired}
 	if h.guardrails != nil {
 		// A failed read is reported as a failure, not as "none configured", which
 		// would tell the operator to configure something already there.

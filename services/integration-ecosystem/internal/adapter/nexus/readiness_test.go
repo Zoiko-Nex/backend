@@ -276,3 +276,27 @@ func TestLedgerConfigurationMovesG6(t *testing.T) {
 		t.Fatalf("configured G6 = %s %v", with.Status, with.Blockers)
 	}
 }
+
+// The breaker was once listed as done on G8 while no provider call went
+// through one. It is reported only when the deployment wires it.
+func TestProviderBreakerWiringMovesG8(t *testing.T) {
+	without := gateByID(t, Assess("testdata", CredentialsActive, ConnectorState{}), "G8")
+	with := gateByID(t, Assess("testdata", CredentialsActive, ConnectorState{ProviderBreakerWired: true}), "G8")
+	blocked := false
+	for _, b := range without.Blockers {
+		if strings.Contains(b, "circuit breaker") {
+			blocked = true
+		}
+	}
+	if !blocked {
+		t.Fatalf("unwired G8 does not name the missing breaker: %v", without.Blockers)
+	}
+	for _, d := range without.Done {
+		if strings.Contains(d, "circuit breaker") {
+			t.Fatalf("unwired G8 claims a breaker: %q", d)
+		}
+	}
+	if len(with.Blockers) != 1 {
+		t.Fatalf("wired G8 should keep only the provider-exercise blocker: %v", with.Blockers)
+	}
+}
