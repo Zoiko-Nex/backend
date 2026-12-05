@@ -482,6 +482,15 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 			break
 		}
 
+		// A caller already gone before anything is sent gets nothing sent. Checked
+		// before admission so a refusal here never holds a breaker slot.
+		if writes {
+			if cerr := ctx.Err(); cerr != nil {
+				return u.reject(ctx, conn, req, op.HTTPMethod, started,
+					fmt.Errorf("caller cancelled before dispatch; nothing was sent: %w", cerr))
+			}
+		}
+
 		// Admitted after the rate reservation, so a refused attempt never feeds
 		// the breaker a fake observation (a released slot must carry a real
 		// outcome). The reserved budget is spent unused — the safe direction.
@@ -496,6 +505,15 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 				attemptsMade = attempt - 1
 				break
 			}
+		}
+
+		// From here a write runs to its own answer. Cancelling it cannot undo it
+		// at the provider; it can only turn a known outcome into OUTCOME_UNKNOWN
+		// (INT-API-016) — a client disconnecting, or a deploy cutting the HTTP
+		// drain short. The connector timeout still bounds it. A read stays
+		// cancellable: abandoning it changes nothing.
+		if writes {
+			ctx = context.WithoutCancel(ctx)
 		}
 
 		markDispatched(ctx)
@@ -940,6 +958,9 @@ func (u *usecase) reject(ctx context.Context, conn *connector.Connector, req Req
 		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlationFrom(ctx),
 		CreatedAt: time.Now().UTC(), IsUAT: isUAT(ctx),
 	}
+	// Written whatever happened to the caller: a ledger row lost to a cancelled
+	// context is lost exactly when the provider may have acted.
+	ctx = context.WithoutCancel(ctx)
 	if err := u.ledger.Create(ctx, rec); err != nil {
 		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))
 	}
@@ -995,6 +1016,9 @@ func (u *usecase) record(
 		ProviderWarningCodes: res.WarningCodes, ProviderTransactionID: res.ProviderTransactionID,
 		IsUAT: res.UAT,
 	}
+	// Written whatever happened to the caller: a ledger row lost to a cancelled
+	// context is lost exactly when the provider may have acted.
+	ctx = context.WithoutCancel(ctx)
 	if err := u.ledger.Create(ctx, rec); err != nil {
 		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))
 		return res

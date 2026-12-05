@@ -79,6 +79,8 @@ type fakeNexus struct {
 	hang        time.Duration // receive the request, then answer only after this
 	bareStatus  int           // answer this HTTP status with no body
 	refuseLogin bool          // the password was changed at Nexus; ours is stale
+	delay       time.Duration // take this long before answering /subscriber/sim normally
+	gotSim      chan struct{} // signalled when an activation arrives (optional)
 	loginTries  int
 }
 
@@ -92,6 +94,17 @@ func (f *fakeNexus) received() int {
 func (f *fakeNexus) handler(t *testing.T) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/subscriber/sim" {
+			f.mu.Lock()
+			delay, got := f.delay, f.gotSim
+			f.mu.Unlock()
+			if got != nil {
+				got <- struct{}{}
+			}
+			if delay > 0 {
+				time.Sleep(delay) // Nexus still working; the caller may leave meanwhile
+			}
+		}
 		f.mu.Lock()
 		hang := time.Duration(0)
 		defer func() {
@@ -1064,5 +1077,49 @@ func TestNexusCarrierTimeoutsSuspendTheConnectorAndFreeTheKey(t *testing.T) {
 	keys.mu.Unlock()
 	if held {
 		t.Fatal("the suspended activation kept its key; the order could never be retried")
+	}
+}
+
+// ── G8 restart / disconnect: an activation already with Nexus is not abandoned ─
+
+// The caller goes away while Nexus is processing the activation — a client
+// disconnect, or a deploy cutting the HTTP drain short. Nexus then applies it.
+// The gateway must record what Nexus said (SUCCESS, with its transaction id),
+// not OUTCOME_UNKNOWN, and must record it at all.
+func TestNexusActivationIsRecordedWhenTheCallerLeavesMidFlight(t *testing.T) {
+	h := newNexusHarness(t, []string{`{"result":[{"result":"100","status":"SUCCESS"}]}`}, false, nil)
+	h.nexus.mu.Lock()
+	h.nexus.delay = 200 * time.Millisecond
+	h.nexus.gotSim = make(chan struct{}, 1)
+	got := h.nexus.gotSim
+	h.nexus.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	type out struct {
+		res *invocationUC.Result
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		res, err := h.gateway.Invoke(ctx, invocationUC.Request{
+			ConnectorID: h.connectorID, Operation: "nexus_subscriber_sim", Body: []byte(activationBody),
+		})
+		done <- out{res, err}
+	}()
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the activation never reached Nexus")
+	}
+	cancel()
+
+	o := <-done
+	if o.err != nil || o.res.Outcome != dominv.OutcomeSuccess {
+		t.Fatalf("Nexus applied the activation; the gateway recorded %+v / %v", o.res, o.err)
+	}
+	recs := h.s.invocations.records
+	last := recs[len(recs)-1]
+	if last.Outcome != dominv.OutcomeSuccess || last.ProviderTransactionID == "" {
+		t.Fatalf("ledger row does not record the applied activation: %+v", last)
 	}
 }
