@@ -71,7 +71,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.17.0"
+const iddVersion = "0.18.0"
 
 // Assess computes readiness.
 //

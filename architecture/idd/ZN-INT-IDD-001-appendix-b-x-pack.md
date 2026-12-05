@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| **Parent** | `ZN-INT-IDD-001` v0.17.0 (Nexus / MVNOC) |
+| **Parent** | `ZN-INT-IDD-001` v0.18.0 (Nexus / MVNOC) |
 | **Pack source** | `ZN-INT-MVNO-001` v2.0 §7, "X — Cross-cutting" |
 | **Tenants in scope** | Zoiko Mobile USA, DriverX Mobile (`zcg-driverx-us`) — issue #79 |
 | **Status** | Code-level evidence only. **No X test is certified.** |
@@ -89,6 +89,7 @@ by a retry or replay.
 | Transport timeout after Nexus received the write → `OUTCOME_UNKNOWN`, one attempt, no DLQ, transaction id on the ledger, operator told to query | `nexus_flow_test.go` `TestNexusWriteTimingOutAfterSubmitIsOutcomeUnknown` | CI (new) |
 | Nexus's own timeout code (GENS-0403) on a write → `OUTCOME_UNKNOWN` | `nexus_flow_test.go` `TestNexusWriteIsNeverRetriedEvenIfRegisteredRetryable` | CI |
 | Classifier: unknown code / 5xx / undecodable body on a write | `adapter/nexus/adapter_test.go` `TestUnknownResultCodeOnAWriteIsOutcomeUnknown`, `TestServerErrorOnAWriteIsOutcomeUnknownNotUnavailable`, `TestUndecodableBodyOnAWriteIsOutcomeUnknown` | CI |
+| The caller leaving mid-call does not abandon a write already sent: Nexus's real answer is recorded, with its transaction id; a caller gone before dispatch sends nothing; an abandoned read is still on the ledger | `nexus_flow_test.go` `TestNexusActivationIsRecordedWhenTheCallerLeavesMidFlight`; `usecase/invocation/detach_test.go` `TestAWriteAlreadySentRunsToItsAnswerWhenTheCallerGoesAway`, `TestACallerGoneBeforeDispatchSendsNothing`, `TestAnAbandonedReadIsStillRecorded` | CI (0.18.0) |
 | Unresolved `OUTCOME_UNKNOWN` writes surface as P1 reconciliation exceptions | `repository/postgres/reconciliation_legs_test.go`, `incidents_db_test.go` `TestPlatformLegFindsUnresolvedWritesAndStuckClaims` | DB |
 
 **Open:** how long a `100 INPROGRESS` write may stay pending before alerting
@@ -174,6 +175,11 @@ and charging drift need real Nexus usage data.
 | Incidents raised once, worked to resolution, attributed | `repository/postgres/incidents_db_test.go`; `domain/incident/incident_test.go` | DB + CI |
 | Incidents published as `integration.incident.*.v1` through the outbox | `incidents_db_test.go` `TestIncidentEventsAreWrittenToTheOutbox` | DB |
 | A write interrupted by a process stop is never re-sent and is reported | `reconciliation_legs_test.go`, `incidents_db_test.go` `TestPlatformLegFindsUnresolvedWritesAndStuckClaims` | DB |
+
+**Ops finding (0.18.0):** `deployments/docker-compose.production.yml` sets no
+`stop_grace_period` on any service, so Docker sends SIGKILL 10 s after SIGTERM
+while the service drains for 15 s. A provider call still running at 10 s is
+killed; for a write that is a P1 unresolved claim. Owner: DevOps.
 
 **Not code:** escalation needs an on-call consumer of the incident events
 (platform/ops, needs list §0); DR is a restore drill under P1-13 and must be
