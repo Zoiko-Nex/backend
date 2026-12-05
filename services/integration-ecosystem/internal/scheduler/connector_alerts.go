@@ -42,6 +42,12 @@ type ConnectorSignals struct {
 	AuthFailures int
 	// Unmapped: answers the result-code registry could not classify.
 	Unmapped int
+	// BreakerOpen: calls refused before dispatch because the connector's
+	// circuit breaker was open — the provider was failing or timing out.
+	BreakerOpen int
+	// BulkheadFull: calls refused before dispatch because the connector was at
+	// its in-flight limit while the breaker was closed.
+	BulkheadFull int
 }
 
 // ConnectorAlert is one incident to open.
@@ -97,6 +103,14 @@ func ConnectorAlertsFor(s ConnectorSignals, from, to time.Time) []ConnectorAlert
 				"call failing at once: check credential state and rotation (RUNBOOK §8.1) before anything else.",
 				s.AuthFailures, window))
 	}
+	if s.BreakerOpen > 0 {
+		add("P1", "Provider failing: calls suspended by the circuit breaker",
+			fmt.Sprintf("%d call(s) refused %s because at least half of the recent calls to %s failed or "+
+				"timed out (ED-2026-08 §8.2). Nothing was sent; callers were answered 503 PROVIDER_SUSPENDED. "+
+				"The breaker probes again after 60 s, backing off to 15 min. Check the provider's status "+
+				"and any OUTCOME_UNKNOWN writes from before it opened (RUNBOOK §8.3).",
+				s.BreakerOpen, window, partner))
+	}
 	if s.ProviderThrottled > 0 {
 		add("P1", "Provider throttled calls our rate policies allowed",
 			fmt.Sprintf("%d call(s) throttled by %s %s although the connector's rate policies let them "+
@@ -111,6 +125,12 @@ func ConnectorAlertsFor(s ConnectorSignals, from, to time.Time) []ConnectorAlert
 				"refusals mean demand exceeds the provider's documented limit (for Nexus: 4 TPS bulk, "+
 				"20 provisioning calls per subscriber per hour, 5 s apart).",
 				s.LimiterRefusals, window))
+	}
+	if s.BulkheadFull > 0 {
+		add("P3", "Provider calls reached the concurrency limit",
+			fmt.Sprintf("%d call(s) refused %s because the connector already had its maximum calls in "+
+				"flight (CONNECTOR_PER_CONNECTOR_CONCURRENCY, per replica). Nothing was sent. Sustained, "+
+				"the provider is slow or demand exceeds the limit.", s.BulkheadFull, window))
 	}
 	if s.Unmapped > 0 {
 		add("P3", "Provider answers not in the result-code registry",

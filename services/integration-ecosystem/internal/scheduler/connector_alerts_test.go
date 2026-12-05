@@ -26,13 +26,16 @@ func TestConnectorAlertsFor_EachSignalItsOwnSeverity(t *testing.T) {
 	s := ConnectorSignals{
 		TenantID: "t", ConnectorID: "c1", ConnectorName: "Zoiko Mobile — Nexus", ProviderName: "nexus",
 		LimiterRefusals: 3, ProviderThrottled: 1, AuthFailures: 2, Unmapped: 4,
+		BreakerOpen: 5, BulkheadFull: 6,
 	}
 	got := ConnectorAlertsFor(s, alertFrom, alertTo)
 	want := map[string]string{
-		"Provider refused credentials":                       "P1",
-		"Provider throttled calls our rate policies allowed": "P1",
-		"Traffic reached the provider's rate limit":          "P3",
-		"Provider answers not in the result-code registry":   "P3",
+		"Provider refused credentials":                             "P1",
+		"Provider throttled calls our rate policies allowed":       "P1",
+		"Traffic reached the provider's rate limit":                "P3",
+		"Provider answers not in the result-code registry":         "P3",
+		"Provider failing: calls suspended by the circuit breaker": "P1",
+		"Provider calls reached the concurrency limit":             "P3",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d alerts, want %d: %+v", len(got), len(want), got)

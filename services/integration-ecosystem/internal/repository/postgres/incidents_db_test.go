@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -167,6 +168,9 @@ func TestConnectorSignalsCountsEachSignal(t *testing.T) {
 	rec(invocation.OutcomeProviderError, 401, "", "provider returned 401")
 	rec(invocation.OutcomeOutcomeUnknown, 200, "UNMAPPED", "")
 	rec(invocation.OutcomeSuccess, 200, "SUCCESS", "")
+	rec(invocation.OutcomeRejected, 0, "", fmt.Sprintf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "OPEN"))
+	rec(invocation.OutcomeRejected, 0, "", fmt.Sprintf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "HALF_OPEN"))
+	rec(invocation.OutcomeRejected, 0, "", fmt.Sprintf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "CLOSED"))
 
 	all, err := repo.ConnectorSignals(context.Background(), now.Add(-time.Minute), now.Add(time.Minute))
 	if err != nil {
@@ -181,7 +185,8 @@ func TestConnectorSignalsCountsEachSignal(t *testing.T) {
 	if got == nil {
 		t.Fatal("connector with signals not returned")
 	}
-	if got.LimiterRefusals != 2 || got.ProviderThrottled != 2 || got.AuthFailures != 2 || got.Unmapped != 1 {
+	if got.LimiterRefusals != 2 || got.ProviderThrottled != 2 || got.AuthFailures != 2 || got.Unmapped != 1 ||
+		got.BreakerOpen != 2 || got.BulkheadFull != 1 {
 		t.Fatalf("signals = %+v", *got)
 	}
 	if got.ProviderName != "nexus" || got.ConnectorName == "" {

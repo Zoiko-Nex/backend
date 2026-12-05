@@ -26,7 +26,9 @@ func (r *ExtRepository) ConnectorSignals(ctx context.Context, from, to time.Time
 		       COUNT(*) FILTER (WHERE i.provider_result_class = 'AUTH_FAILURE'
 		                           OR i.response_status = 401
 		                           OR (i.outcome = 'REJECTED' AND i.error_summary LIKE $3)),
-		       COUNT(*) FILTER (WHERE i.provider_result_class = 'UNMAPPED')
+		       COUNT(*) FILTER (WHERE i.provider_result_class = 'UNMAPPED'),
+		       COUNT(*) FILTER (WHERE i.outcome = 'REJECTED' AND i.error_summary LIKE $4),
+		       COUNT(*) FILTER (WHERE i.outcome = 'REJECTED' AND i.error_summary LIKE $5)
 		  FROM integration.connector_invocations i
 		  LEFT JOIN integration.connectors c
 		    ON c.connector_id = i.connector_id AND c.tenant_id = i.tenant_id
@@ -35,8 +37,9 @@ func (r *ExtRepository) ConnectorSignals(ctx context.Context, from, to time.Time
 		HAVING COUNT(*) FILTER (WHERE i.outcome = 'RATE_LIMITED'
 		                           OR i.provider_result_class IN ('RATE_LIMITED', 'AUTH_FAILURE', 'UNMAPPED')
 		                           OR i.response_status IN (401, 429)
-		                           OR (i.outcome = 'REJECTED' AND i.error_summary LIKE $3)) > 0`,
-		from, to, invocation.LoginFailedPattern)
+		                           OR (i.outcome = 'REJECTED' AND (i.error_summary LIKE $3
+		                                OR i.error_summary LIKE $4 OR i.error_summary LIKE $5))) > 0`,
+		from, to, invocation.LoginFailedPattern, invocation.BreakerOpenPattern, invocation.BulkheadFullPattern)
 	if err != nil {
 		return nil, fmt.Errorf("read connector signals: %w", err)
 	}
@@ -46,7 +49,8 @@ func (r *ExtRepository) ConnectorSignals(ctx context.Context, from, to time.Time
 	for rows.Next() {
 		var s scheduler.ConnectorSignals
 		if err := rows.Scan(&s.TenantID, &s.ConnectorID, &s.ConnectorName, &s.ProviderName,
-			&s.LimiterRefusals, &s.ProviderThrottled, &s.AuthFailures, &s.Unmapped); err != nil {
+			&s.LimiterRefusals, &s.ProviderThrottled, &s.AuthFailures, &s.Unmapped,
+			&s.BreakerOpen, &s.BulkheadFull); err != nil {
 			return nil, fmt.Errorf("scan connector signals: %w", err)
 		}
 		out = append(out, s)
