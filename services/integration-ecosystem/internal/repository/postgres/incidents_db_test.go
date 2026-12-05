@@ -168,9 +168,9 @@ func TestConnectorSignalsCountsEachSignal(t *testing.T) {
 	rec(invocation.OutcomeProviderError, 401, "", "provider returned 401")
 	rec(invocation.OutcomeOutcomeUnknown, 200, "UNMAPPED", "")
 	rec(invocation.OutcomeSuccess, 200, "SUCCESS", "")
-	rec(invocation.OutcomeRejected, 0, "", fmt.Sprintf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "OPEN"))
-	rec(invocation.OutcomeRejected, 0, "", fmt.Sprintf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "HALF_OPEN"))
-	rec(invocation.OutcomeRejected, 0, "", fmt.Sprintf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "CLOSED"))
+	rec(invocation.OutcomeRejected, 0, "", fmt.Errorf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "OPEN").Error())
+	rec(invocation.OutcomeRejected, 0, "", fmt.Errorf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "HALF_OPEN").Error())
+	rec(invocation.OutcomeRejected, 0, "", fmt.Errorf(invocation.ProviderSuspendedFormat, errors.New(invocation.ProviderSuspendedMessage), "CLOSED").Error())
 
 	all, err := repo.ConnectorSignals(context.Background(), now.Add(-time.Minute), now.Add(time.Minute))
 	if err != nil {
