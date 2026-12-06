@@ -311,5 +311,9 @@ services:
     #
     # 000028 adds incident owner, resolution and update attribution. The incident
     # routes read and write them, so requires_schema moves too.
-    requires_schema: 28
-    ships_schema: 28
+    #
+    # 000029 adds connector_operations.completion_deadline_seconds and a partial
+    # index on open PENDING invocations. Every operation read selects the column
+    # and reconciliation joins on it, so requires_schema moves too.
+    requires_schema: 29
+    ships_schema: 29
