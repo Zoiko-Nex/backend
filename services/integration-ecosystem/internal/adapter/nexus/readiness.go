@@ -72,7 +72,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.19.0"
+const iddVersion = "0.20.0"
 
 // Assess computes readiness.
 //
@@ -106,6 +106,9 @@ type ConnectorState struct {
 	CallbackEndpoint      bool
 	CallbackSourceCIDRs   int
 	PortOutValidatorWired bool
+	// CallbackRefusedSources: distinct addresses that presented the endpoint's
+	// secret and were refused by its allowlist (provider_callback_refusals).
+	CallbackRefusedSources int
 	// LedgerReadable: the deployment has LEDGER_URL and LEDGER_SERVICE_TOKEN, so
 	// reconciliation can read the ledger leg (§11, G6).
 	LedgerReadable bool
@@ -220,6 +223,13 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 		g3.Blockers = append(g3.Blockers,
 			"the callback endpoint allows no source addresses, so every MVNOC callback is refused — "+
 				"MVNOC has not yet provided the IPs it sends from")
+	}
+	if state.CallbackRefusedSources > 0 {
+		g3.Blockers = append(g3.Blockers, fmt.Sprintf(
+			"%d source address(es) presented this endpoint's secret and were refused by its allowlist "+
+				"(GET /v1/connectors/{id}/callback-refusals): MVNOC sending from an address it has not "+
+				"given us, or a leaked secret. Confirm each with MVNOC before allowlisting; never copy them",
+			state.CallbackRefusedSources))
 	}
 	if !state.PortOutValidatorWired {
 		g3.Blockers = append(g3.Blockers,

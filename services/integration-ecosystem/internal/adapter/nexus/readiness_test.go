@@ -326,3 +326,20 @@ func TestCompletionDeadlinesMoveG6(t *testing.T) {
 		t.Fatalf("covered G6 = %s %v %v", covered.Status, covered.Blockers, covered.Done)
 	}
 }
+
+// A source refused with the right secret is evidence that callbacks are being
+// lost; G3 must say so, and must not tell anyone to copy the address.
+func TestRefusedCallbackSourcesBlockG3(t *testing.T) {
+	base := ConnectorState{CallbackEndpoint: true, CallbackSourceCIDRs: 1, PortOutValidatorWired: true}
+	clean := gateByID(t, Assess("testdata", CredentialsActive, base), "G3")
+	refused := base
+	refused.CallbackRefusedSources = 2
+	got := gateByID(t, Assess("testdata", CredentialsActive, refused), "G3")
+	if len(got.Blockers) != len(clean.Blockers)+1 {
+		t.Fatalf("refused sources did not add a G3 blocker: %v", got.Blockers)
+	}
+	last := got.Blockers[len(got.Blockers)-1]
+	if !strings.Contains(last, "2 source address") || !strings.Contains(last, "never copy") {
+		t.Fatalf("G3 blocker = %q", last)
+	}
+}

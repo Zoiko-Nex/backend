@@ -270,6 +270,22 @@ type Completed struct {
 	Applied bool
 }
 
+// RefusalSourceNotAllowed is the one refusal that is recorded: the sender
+// presented the endpoint's secret from an address not on its allowlist.
+const RefusalSourceNotAllowed = "SOURCE_NOT_ALLOWED"
+
+// Refusal is one source address refused at an endpoint, counted.
+type Refusal struct {
+	RefusalID          string    `json:"refusal_id"`
+	ConnectorID        string    `json:"connector_id"`
+	CallbackEndpointID string    `json:"callback_endpoint_id"`
+	SourceAddress      string    `json:"source_address"`
+	Reason             string    `json:"reason"`
+	Count              int64     `json:"refusal_count"`
+	FirstSeenAt        time.Time `json:"first_seen_at"`
+	LastSeenAt         time.Time `json:"last_seen_at"`
+}
+
 // Repository stores endpoints and notifications.
 type Repository interface {
 	// EndpointByID loads an active endpoint without tenant context: the caller is
@@ -296,6 +312,11 @@ type Repository interface {
 	// Resolve records what became of a stored notification.
 	Resolve(ctx context.Context, callbackID, status, matchedInvocationID string) error
 	ListReceived(ctx context.Context, connectorID string, limit int) ([]Received, error)
+	// RecordRefusal counts one refused delivery against the endpoint and source
+	// address. It runs without tenant context: the endpoint establishes it.
+	RecordRefusal(ctx context.Context, ep Endpoint, sourceAddress, reason string) error
+	// ListRefusals lists the connector's refused sources, most recent first.
+	ListRefusals(ctx context.Context, connectorID string) ([]Refusal, error)
 }
 
 // PortOutRequest is a port-out validation as the validator sees it. The PIN

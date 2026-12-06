@@ -72,6 +72,7 @@ func newHarness(t *testing.T, validator domcb.PortOutValidator) *harness {
 	t.Cleanup(func() {
 		_, _ = pool.Exec(bg, `DELETE FROM integration.outbox WHERE aggregate_id = $1`, h.connector)
 		_, _ = pool.Exec(bg, `DELETE FROM integration.provider_callbacks WHERE connector_id = $1`, h.connector)
+		_, _ = pool.Exec(bg, `DELETE FROM integration.provider_callback_refusals WHERE connector_id = $1`, h.connector)
 		_, _ = pool.Exec(bg, `DELETE FROM integration.provider_callback_endpoints WHERE connector_id = $1`, h.connector)
 		_, _ = pool.Exec(bg, `DELETE FROM integration.connector_invocations WHERE connector_id = $1`, h.connector)
 		_, _ = pool.Exec(bg, `DELETE FROM integration.connectors WHERE connector_id = $1`, h.connector)
@@ -171,8 +172,24 @@ func TestCallbacksAreAuthenticated(t *testing.T) {
 	if r := h.send(body, mvnoc, "wrong-token"); r.Status != http.StatusUnauthorized {
 		t.Fatalf("wrong token: %d", r.Status)
 	}
-	if r := h.send(body, netip.MustParseAddr("198.51.100.7"), h.token); r.Status != http.StatusForbidden {
-		t.Fatalf("right token from an address MVNOC does not use: %d", r.Status)
+	for i := 0; i < 2; i++ {
+		if r := h.send(body, netip.MustParseAddr("198.51.100.7"), h.token); r.Status != http.StatusForbidden {
+			t.Fatalf("right token from an address MVNOC does not use: %d", r.Status)
+		}
+	}
+	// Migration 000030: counted once per source, under the endpoint's tenant;
+	// the wrong-token probe above is not recorded.
+	refusals, err := h.repo.ListRefusals(h.ctx, h.connector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refusals) != 1 || refusals[0].SourceAddress != "198.51.100.7" || refusals[0].Count != 2 ||
+		refusals[0].Reason != domcb.RefusalSourceNotAllowed {
+		t.Fatalf("refusals = %+v", refusals)
+	}
+	other, err := h.repo.ListRefusals(context.WithValue(context.Background(), postgres.TenantIDKey, uuid.NewString()), h.connector)
+	if err != nil || len(other) != 0 {
+		t.Fatalf("another tenant sees the refusals: %v %v", other, err)
 	}
 	if r := h.uc.Receive(context.Background(), callbackUC.Inbound{EndpointID: uuid.NewString(), Token: h.token, Source: mvnoc, Body: []byte(body)}); r.Status != http.StatusNotFound {
 		t.Fatalf("unknown endpoint: %d", r.Status)

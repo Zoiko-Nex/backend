@@ -1674,6 +1674,40 @@ paths:
                 properties:
                   callbacks: { type: array, items: { $ref: "#/components/schemas/ProviderCallback" } }
 
+  /v1/connectors/{id}/callback-refusals:
+    get:
+      summary: Callback sources refused by the endpoint's allowlist
+      description: |
+        Deliveries that presented the endpoint's secret from an address not on
+        its allowlist, counted per source (migration 000030). Either the
+        provider is sending from an address it has not given us, or the secret
+        has leaked. Not an allowlist to copy: confirm each address with the
+        provider. A wrong secret is never recorded.
+      operationId: listCallbackRefusals
+      tags: [Connectors]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Most recently seen first, at most 200
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  refusals:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        refusal_id: { type: string, format: uuid }
+                        connector_id: { type: string, format: uuid }
+                        callback_endpoint_id: { type: string, format: uuid }
+                        source_address: { type: string, description: "IP address, or 'unknown'" }
+                        reason: { type: string, enum: [SOURCE_NOT_ALLOWED] }
+                        refusal_count: { type: integer, format: int64 }
+                        first_seen_at: { type: string, format: date-time }
+                        last_seen_at: { type: string, format: date-time }
+
 components:
   parameters:
     PathID:

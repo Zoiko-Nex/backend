@@ -75,6 +75,9 @@ type memStore struct {
 	failRecord  error
 	failOutbox  error
 	tenantsSeen []string // tenant in context on every Complete / Unmatched
+
+	refusals    map[string]int64 // endpoint|source|reason -> count
+	failRefusal error
 }
 
 func newStore() *memStore {
@@ -206,6 +209,21 @@ func (r memRepo) Resolve(_ context.Context, callbackID, status, invID string) er
 
 func (memRepo) ListReceived(context.Context, string, int) ([]domcb.Received, error) { return nil, nil }
 
+func (r memRepo) RecordRefusal(_ context.Context, ep domcb.Endpoint, source, reason string) error {
+	r.s.mu.Lock()
+	defer r.s.mu.Unlock()
+	if r.s.failRefusal != nil {
+		return r.s.failRefusal
+	}
+	if r.s.refusals == nil {
+		r.s.refusals = map[string]int64{}
+	}
+	r.s.refusals[ep.CallbackEndpointID+"|"+source+"|"+reason]++
+	return nil
+}
+
+func (memRepo) ListRefusals(context.Context, string) ([]domcb.Refusal, error) { return nil, nil }
+
 type memCodes map[string][]resultcode.Entry
 
 func (memCodes) List(context.Context, string) ([]resultcode.Entry, error) { return nil, nil }
@@ -286,12 +304,12 @@ func TestUnitForgedCallbacksAreRefusedBeforeAnythingIsStored(t *testing.T) {
 		in   callbackUC.Inbound
 		want int
 	}{
-		"wrong token":                {callbackUC.Inbound{EndpointID: e.id, Token: "guess", Source: mvnoc}, http.StatusUnauthorized},
-		"no token":                   {callbackUC.Inbound{EndpointID: e.id, Source: mvnoc}, http.StatusUnauthorized},
-		"right token, foreign":       {callbackUC.Inbound{EndpointID: e.id, Token: unitToken, Source: netip.MustParseAddr("198.51.100.7")}, http.StatusForbidden},
-		"unknown endpoint":           {callbackUC.Inbound{EndpointID: uuid.NewString(), Token: unitToken, Source: mvnoc}, http.StatusNotFound},
-		"malformed endpoint id":      {callbackUC.Inbound{EndpointID: "../" + e.id, Token: unitToken, Source: mvnoc}, http.StatusNotFound},
-		"endpoint id of the hash":    {callbackUC.Inbound{EndpointID: domcb.HashToken(unitToken), Token: unitToken, Source: mvnoc}, http.StatusNotFound},
+		"wrong token":             {callbackUC.Inbound{EndpointID: e.id, Token: "guess", Source: mvnoc}, http.StatusUnauthorized},
+		"no token":                {callbackUC.Inbound{EndpointID: e.id, Source: mvnoc}, http.StatusUnauthorized},
+		"right token, foreign":    {callbackUC.Inbound{EndpointID: e.id, Token: unitToken, Source: netip.MustParseAddr("198.51.100.7")}, http.StatusForbidden},
+		"unknown endpoint":        {callbackUC.Inbound{EndpointID: uuid.NewString(), Token: unitToken, Source: mvnoc}, http.StatusNotFound},
+		"malformed endpoint id":   {callbackUC.Inbound{EndpointID: "../" + e.id, Token: unitToken, Source: mvnoc}, http.StatusNotFound},
+		"endpoint id of the hash": {callbackUC.Inbound{EndpointID: domcb.HashToken(unitToken), Token: unitToken, Source: mvnoc}, http.StatusNotFound},
 	}
 	for name, c := range cases {
 		c.in.Body = []byte(body)
@@ -600,5 +618,52 @@ func TestUnitPortOutIsValidatedForTheEndpointsTenantAndAlwaysRecorded(t *testing
 		if strings.Contains(ev.PayloadJSON, "9710") {
 			t.Fatal("the port-out password was published")
 		}
+	}
+}
+
+// A callback with the right secret from an address not on the allowlist is
+// MVNOC sending from somewhere we do not know, or a leaked secret: it is
+// counted so it alerts. A wrong secret is not — anyone can send one. Neither
+// stores the body, and failing to count never changes the answer.
+func TestUnitRefusedSourceIsCountedAndProbesAreNot(t *testing.T) {
+	h := newUnit(t, nil)
+	e := h.addEndpoint(unitToken)
+	foreign := netip.MustParseAddr("198.51.100.7")
+	send := func(token string, from netip.Addr) int {
+		return h.uc.Receive(context.Background(), callbackUC.Inbound{EndpointID: e.id, Token: token,
+			Source: from, Body: []byte(roaming)}).Status
+	}
+
+	for i := 0; i < 3; i++ {
+		if got := send(unitToken, foreign); got != http.StatusForbidden {
+			t.Fatalf("right secret, foreign source: %d", got)
+		}
+	}
+	if got := send("guess", foreign); got != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", got)
+	}
+	if got := send(unitToken, netip.Addr{}); got != http.StatusForbidden {
+		t.Fatalf("unparseable source: %d", got)
+	}
+
+	want := map[string]int64{
+		e.id + "|198.51.100.7|" + domcb.RefusalSourceNotAllowed: 3,
+		e.id + "|unknown|" + domcb.RefusalSourceNotAllowed:      1,
+	}
+	if len(h.store.refusals) != len(want) {
+		t.Fatalf("refusals = %v, want %v", h.store.refusals, want)
+	}
+	for k, n := range want {
+		if h.store.refusals[k] != n {
+			t.Errorf("%s counted %d, want %d", k, h.store.refusals[k], n)
+		}
+	}
+	if len(h.store.state.received) != 0 {
+		t.Fatal("a refused callback was stored")
+	}
+
+	h.store.failRefusal = errors.New("database down")
+	if got := send(unitToken, foreign); got != http.StatusForbidden {
+		t.Fatalf("a failed count changed the answer: %d", got)
 	}
 }

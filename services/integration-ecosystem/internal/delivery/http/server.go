@@ -253,6 +253,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/connectors/{id}/callback-endpoints", handler.GetCallbackEndpoint)
 	mux.Handle("PUT /v1/connectors/{id}/callback-endpoints/{endpoint_id}", scoped("integration:connector:activate", handler.UpdateCallbackEndpoint))
 	mux.HandleFunc("GET /v1/connectors/{id}/callbacks", handler.ListProviderCallbacks)
+	mux.HandleFunc("GET /v1/connectors/{id}/callback-refusals", handler.ListCallbackRefusals)
 	mux.HandleFunc("GET /v1/connectors/{id}/brand-authorizations", handler.ListBrandAuthorizations)
 	mux.Handle("POST /v1/connectors/{id}/brand-authorizations", scoped("integration:connector:activate", handler.AddBrandAuthorization))
 	mux.Handle("DELETE /v1/connectors/{id}/brand-authorizations/{authorization_id}", scoped("integration:connector:activate", handler.RevokeBrandAuthorization))

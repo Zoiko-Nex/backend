@@ -602,7 +602,7 @@ right one when a single provider endpoint is misbehaving.
 
 ### 8.6 Alerting
 
-Every 5 minutes the service reads the invocation ledger and opens an incident in
+Every 5 minutes the service reads the invocation ledger (and refused callbacks) and opens an incident in
 `integration.incidents` for each connector that showed one of these signals. Any
 occurrence counts: each names a specific condition with a specific owner, and a
 count threshold would be a number nobody chose from evidence. One incident stays
@@ -617,6 +617,7 @@ does not produce one incident every 5 minutes.
 | Provider answers not in the result-code registry | P3 | result class `UNMAPPED` | Register the codes (IDD §8) |
 | Provider failing: calls suspended by the circuit breaker | P1 | outcome `REJECTED`, breaker `OPEN` / `HALF_OPEN` | At least half of the connector's last 20 calls failed or timed out (5xx, 408/425/429, transport, or a result class `TRANSIENT` / `PROVIDER_FAULT` / `RATE_LIMITED` such as T-Mobile's GENS-0403). Callers get `503 PROVIDER_SUSPENDED`; nothing is sent. Check the provider's status with MVNOC, then look for `OUTCOME_UNKNOWN` writes from just before it opened (§8.3). It recovers by itself: one probe after 60 s, three good probes close it; a failed probe doubles the wait up to 15 min. Do **not** restart replicas to "reset" it — that only lets every replica hit a failing provider again |
 | Provider calls reached the concurrency limit | P3 | outcome `REJECTED`, breaker `CLOSED` | The connector had `CONNECTOR_PER_CONNECTOR_CONCURRENCY` calls in flight on one replica. Nothing was sent. Sustained: the provider is slow (check latency) or demand exceeds the limit |
+| Provider callbacks refused: source address not allowlisted | P1 | `provider_callback_refusals` (migration 000030): a callback with the endpoint's correct secret from an address not on its allowlist | Every result MVNOC sends from that address is lost and async writes stay `PENDING` (§8.3). List the addresses: `GET /v1/connectors/{id}/callback-refusals`. Send them to MVNOC and ask whether they are theirs. **Do not allowlist an address because it appears here** — a leaked secret looks the same. If MVNOC confirms it, add it (`PATCH` the endpoint's `allowed_source_cidrs`); if not, rotate the endpoint secret (`POST /v1/connectors/{id}/callback-endpoints` with `rotate`) and give MVNOC the new URL. A wrong secret is never recorded here (only logged), so this table is not a list of probes |
 
 `OUTCOME_UNKNOWN` writes and idempotency claims left in flight by a stopped
 process are raised by reconciliation as P1 exceptions (IDD §11), where they are

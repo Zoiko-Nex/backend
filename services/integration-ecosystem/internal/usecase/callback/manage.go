@@ -86,6 +86,12 @@ func (u *Usecase) ListReceived(ctx context.Context, connectorID string, limit in
 	return u.repo.ListReceived(ctx, connectorID, limit)
 }
 
+// ListRefusals lists the source addresses refused at the connector's
+// endpoints despite presenting the secret.
+func (u *Usecase) ListRefusals(ctx context.Context, connectorID string) ([]domcb.Refusal, error) {
+	return u.repo.ListRefusals(ctx, connectorID)
+}
+
 func (u *Usecase) emitEndpoint(ctx context.Context, ep *domcb.Endpoint, eventType, actor string) error {
 	payload, err := json.Marshal(map[string]any{
 		"callback_endpoint_id":      ep.CallbackEndpointID,

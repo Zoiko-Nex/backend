@@ -136,6 +136,13 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		state.PortOutValidatorWired = h.callbacks.HasPortOutValidator()
+		refusals, err := h.callbacks.ListRefusals(r.Context(), connectorID)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "CertificationReadiness: callback refusals read failed", slog.String("error", err.Error()))
+			respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not read callback refusals")
+			return
+		}
+		state.CallbackRefusedSources = len(refusals)
 	}
 	// The registered operations are the other half: a gate report that ignored
 	// how many operations are actually certified would describe the adapter
