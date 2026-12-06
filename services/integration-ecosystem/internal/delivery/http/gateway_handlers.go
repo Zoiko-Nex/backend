@@ -134,6 +134,47 @@ func (h *HTTPHandler) CertifyOperation(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, mapper.MapOperation(op))
 }
 
+// SetOperationCompletionDeadline godoc
+// PUT /v1/operations/{id}/completion-deadline
+//
+// Body {"completion_deadline_seconds": 600} sets it; null clears it. The value
+// must be the provider's stated completion time for the operation: it decides
+// when reconciliation reports a PENDING write as lost (P1).
+func (h *HTTPHandler) SetOperationCompletionDeadline(w http.ResponseWriter, r *http.Request) {
+	operationID := r.PathValue("id")
+	if operationID == "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Operation ID is required.")
+		return
+	}
+	var req struct {
+		// A pointer distinguishes an explicit null (clear) from a missing field,
+		// which is refused rather than read as "clear".
+		CompletionDeadlineSeconds *int `json:"completion_deadline_seconds"`
+	}
+	raw := map[string]json.RawMessage{}
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	value, ok := raw["completion_deadline_seconds"]
+	if !ok {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT",
+			"completion_deadline_seconds is required (a positive number of seconds, or null to clear it).")
+		return
+	}
+	if err := json.Unmarshal(value, &req.CompletionDeadlineSeconds); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", domcap.ErrInvalidDeadline.Error())
+		return
+	}
+
+	op, err := h.capabilityUsecase.SetCompletionDeadline(r.Context(), operationID, req.CompletionDeadlineSeconds, ActorFromContext(r.Context()))
+	if err != nil {
+		h.writeCapabilityError(w, r, "SetOperationCompletionDeadline", err)
+		return
+	}
+	respond(w, http.StatusOK, mapper.MapOperation(op))
+}
+
 // DeleteOperation godoc
 // DELETE /v1/operations/{id}
 func (h *HTTPHandler) DeleteOperation(w http.ResponseWriter, r *http.Request) {
@@ -154,7 +195,7 @@ func (h *HTTPHandler) writeCapabilityError(w http.ResponseWriter, r *http.Reques
 	case errors.Is(err, capabilityUC.ErrConnectorNotFound), errors.Is(err, capabilityUC.ErrOperationNotFound):
 		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, domcap.ErrInvalidPathTemplate), errors.Is(err, domcap.ErrInvalidHTTPMethod),
-		errors.Is(err, domcap.ErrOperationNameRequired):
+		errors.Is(err, domcap.ErrOperationNameRequired), errors.Is(err, domcap.ErrInvalidDeadline):
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 	default:
 		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))

@@ -555,6 +555,23 @@ When settled, record it on the exception (scope `integration:reconciliation:reso
 you take it, then `{"status":"RESOLVED","resolution_note":"<what Nexus showed and
 what was done>"}`.
 
+**Overdue PENDING write** (reconciliation exception on a `ConnectorInvocation`
+whose description says "accepted for later completion … past its completion
+deadline"): Nexus answered `100 INPROGRESS` and the final callback never came.
+Before following steps 1–3 above, check why:
+
+- `GET /v1/connectors/{id}/callbacks` — were notifications refused (source
+  allowlist, URL secret) or stored `UNMATCHED`? An allowlist refusal means
+  **every** async write is affected, not this one: fix the endpoint first.
+- If a hold arrived ("held" in the description), the port is waiting on a
+  resolution at the other carrier — follow it up with MVNOC, do not re-submit.
+
+Completion deadlines are per operation and must be MVNOC's stated times:
+`PUT /v1/operations/{id}/completion-deadline` with `{"completion_deadline_seconds": N}`
+(`null` clears it). An operation without one is never reported; the readiness
+report lists those under G6. Do not set one to quieten a noisy operation — clear
+it and record why instead.
+
 ### 8.4 Emergency disablement (INT-ARC-004, 15 minutes absolute)
 
 ```

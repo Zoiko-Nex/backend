@@ -8,6 +8,7 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/adapter/nexus"
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
+	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
 )
 
 // fixtureDir is where captured provider responses live at runtime.
@@ -136,8 +137,6 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		}
 		state.PortOutValidatorWired = h.callbacks.HasPortOutValidator()
 	}
-	readiness := nexus.Assess(fixtureDir(nexus.ProviderName), credentialState, state)
-
 	// The registered operations are the other half: a gate report that ignored
 	// how many operations are actually certified would describe the adapter
 	// rather than the connection.
@@ -148,6 +147,8 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not list operations")
 		return
 	}
+	state.WriteOperations, state.WritesWithoutDeadline = writeDeadlineCoverage(operations)
+	readiness := nexus.Assess(fixtureDir(nexus.ProviderName), credentialState, state)
 
 	registered, certified := 0, 0
 	for _, op := range operations {
@@ -166,4 +167,21 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		"note": "no gate can be reported PASSED from code. A gate is passed by " +
 			"exercising it against the provider and recording evidence against the connection.",
 	})
+}
+
+// writeDeadlineCoverage counts the registered operations that change Nexus
+// state and names those without a completion deadline. An operation the
+// catalogue does not know is counted as a write: unknown is not proof it is a
+// read, and over-reporting a gap is the safe side.
+func writeDeadlineCoverage(ops []domcap.Operation) (writes int, missing []string) {
+	for _, op := range ops {
+		if entry, ok := nexus.Lookup(op.OperationName); ok && !entry.Mutates() {
+			continue
+		}
+		writes++
+		if op.CompletionDeadlineSeconds == nil {
+			missing = append(missing, op.OperationName)
+		}
+	}
+	return writes, missing
 }

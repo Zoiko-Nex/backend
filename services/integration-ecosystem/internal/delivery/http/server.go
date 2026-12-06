@@ -121,6 +121,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/connectors/{id}/operations", handler.ListOperations)
 	mux.Handle("POST /v1/operations/{id}/certify", scoped("integration:connector:certify", handler.CertifyOperation))
 	mux.Handle("DELETE /v1/operations/{id}", scoped("integration:connector:write", handler.DeleteOperation))
+	// When a PENDING write counts as lost (§11). Same authority as registering
+	// the operation: it is part of the operation's definition.
+	mux.Handle("PUT /v1/operations/{id}/completion-deadline", scoped("integration:connector:write", handler.SetOperationCompletionDeadline))
 
 	// Connector onboarding — ED-2026-08 §4.4 credentials and §10 maker-checker.
 	// A tenant admin configures and submits (maker); a different identity holding

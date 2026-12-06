@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.18.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.19.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -558,8 +558,25 @@ second leg to find the breaks that matter most here, each a P1:
   call may have reached Nexus with no ledger row. The claim is reported, never
   released — releasing it would let a retry send the write again.
 
+- a write Nexus accepted for later completion (`100 INPROGRESS`, recorded
+  `PENDING`) with no final callback within its operation's **completion
+  deadline** (0.19.0, migration 000029). A hold (a port awaiting resolution) is
+  not final and still counts. Until 0.19.0 nothing reported these, and with
+  MVNOC's callback IPs not yet allowlisted every async write would have stayed
+  `PENDING` silently.
+
 Each run judges the window one grace period (1 h) behind its own, so every row
-is judged once, by the first run in which it is old enough.
+is judged once, by the first run in which it is old enough. Overdue `PENDING`
+writes use the same rule with the operation's own deadline in place of the
+grace period: a row is judged by the run whose period contains
+`created_at + deadline`.
+
+The deadline is **data per operation** (`connector_operations.completion_deadline_seconds`,
+`PUT /v1/operations/{id}/completion-deadline`), not a default: an activation
+completes in seconds and a port in days, so one number would either page on
+every port or hide every lost activation. It must be MVNOC's stated completion
+time per operation (open item 23). An operation without one is not reported;
+the readiness report lists every registered write that has none under G6.
 
 The subscriber-state, eSIM and usage checks in the table above need a provider
 leg that reads Nexus state, and the port-SLA check needs the agreed SLA.
@@ -573,7 +590,7 @@ leg that reads Nexus state, and the port-SLA check needs the agreed SLA.
 | G3 Tenancy | ◐ | Outbound resolution ready; callbacks confirmed and the resolution order decided (§7), but the receiver is not built and sub-brand reseller approval is not enforced (§3) |
 | G4 Canonical | ◐ | Contract, ACL and mapping registry all implemented. Needs the actual T-Mobile plan codes and SOCs entered and attested by a second identity — the registry refuses to resolve through an unregistered mapping, so an activation still cannot resolve a plan until they are |
 | G5 Reliability | ◐ | The live gateway classifies every Nexus answer against the registry; writes are non-retryable (confirmed: no deduplication) and uncertain writes are `OUTCOME_UNKNOWN`. MVNOC's limits (§9) are not yet enforced |
-| G6 Reconciliation | ◐ | All three legs implemented; unresolved writes and unsettled claims surface as P1 exceptions (§11). finance-fabric-ledger now exposes `GET /v1/reconciliation/journal-entries`, and the ledger pairing matches on `correlation_id` since the ledger has never seen an idempotency key. Full coverage requires `LEDGER_URL` and `LEDGER_SERVICE_TOKEN` in the deployment; without them the leg reports unavailable and a run records INCOMPLETE_COVERAGE |
+| G6 Reconciliation | ◐ | All three legs implemented; unresolved writes and unsettled claims surface as P1 exceptions (§11). finance-fabric-ledger now exposes `GET /v1/reconciliation/journal-entries`, and the ledger pairing matches on `correlation_id` since the ledger has never seen an idempotency key. Full coverage requires `LEDGER_URL` and `LEDGER_SERVICE_TOKEN` in the deployment; without them the leg reports unavailable and a run records INCOMPLETE_COVERAGE. `PENDING` writes past their operation's completion deadline are P1 (0.19.0); the deadlines themselves await MVNOC's completion times (item 23) |
 | G7 Operations | ◐ | Runbook §8 written; independent disablement available (kill switch, per-operation revocation); readiness computed from code; UAT-on-production guard enforced (0.10.0). Connector alerts against MVNOC's limits evaluated every 5 min (RUNBOOK §8.6, 0.13.0); incidents and reconciliation exceptions listed over the API, exceptions worked to resolution. incidents worked to resolution (0.14.0) and published as `integration.incident.*.v1` events (0.15.0). No on-call consumer subscribes yet |
 | G8 Resilience | ◐ | A write interrupted by a process stop is never re-sent and is reported as a P1 (§11). Provider calls pass a per-connector circuit breaker and bulkhead (0.17.0, §9) — until 0.17.0 the readiness report listed these as done although only webhook delivery had them. A caller leaving mid-call (client disconnect, deploy cutting the drain short) no longer turns a write Nexus already has into OUTCOME_UNKNOWN or loses its ledger row (0.18.0). Dependency-failure and restart behaviour still to be exercised against the provider |
 
@@ -663,6 +680,11 @@ and is the largest single unblock available.
     meaning is undecided and must be settled before any write is exposed.
     ⛔ *(ask MVNOC)*
 
+23. MVNOC's expected completion time per asynchronous operation (activation,
+    plan change, SIM change, port-in, …): each becomes that operation's
+    completion deadline (§11). Until set, a write whose callback never arrives
+    is not reported. ⛔ *(ask MVNOC)*
+
 **Blocking (internal):**
 10. ✅ Result-code taxonomy → registry (§8). Nexus's own codes beyond 100/105
     still to capture. ◐
@@ -710,6 +732,7 @@ not in code — and every UAT call recorded as such.
 | 0.11.1 | 2026-10-21 | Phase 3 review: callback secret redacted from logs; a callback arriving before its invocation is applied when the invocation is written (or on redelivery); a port held for resolution is non-final and replaced by the next notification, a late one recorded `SUPERSEDED`; redelivery is "forever" only for notifications answering our requests and windowed (per endpoint) otherwise; every port-out validation recorded, and an approval that cannot be recorded not given; stored and evented payloads are a per-type allowlist (no SMS text, no port-out account details); explicit rotation; baseline columns and `ON DELETE RESTRICT`. Open items 19–21. |
 | 0.10.0 | 2026-10-21 | Phase 2 (migration 000024): UAT on production confined to registered test subscribers and flagged on the ledger; MVNOC's rate limits enforced as data across replicas; sub-brand carrier authorizations recorded and enforced; a SANDBOX activation opens UAT instead of going live; approvals made independent and final; qualification needs evidence and a recorder other than the maker; one open activation request per environment. |
 | 0.12.0 | 2026-11-30 | Canonical provisioning READS exposed through the provider gateway: `POST /v1/providers/provisioning/subscribers/lookup` and `…/devices/lookup` (no migration). Nexus adapter registered with a per-connector mapping factory (bound per call, tenant-filtered). The §8 warning is closed: the hard-coded one-code classifier is deleted and the adapter reads the invocation gateway's registry classification. Subscriber state comes only from registered STATUS mappings — UNKNOWN until they are recorded and attested (G4 data item). SANDBOX resolved for reads only in `PRODUCTION_TEST_SUBSCRIBERS` UAT; device lookups refused in UAT (IMEI/TAC not allowlist-verifiable). Identifiers masked to last four in responses. No provisioning write exposed. Device lookups also refused in UAT on the raw `/invoke` path (invocation layer, before dispatch). A bare HTTP 4xx with no result code on a canonical read is `UNMAPPED_PROVIDER_ERROR`, not `DECLINED` (open item 22). |
+| 0.19.0 | 2026-12-06 | G6 (#79), migration 000029. Reconciliation reported `TIMEOUT` and `OUTCOME_UNKNOWN` writes but never a `PENDING` one, so a write Nexus accepted ("100 INPROGRESS") whose callback never arrived — or was refused at the allowlist — stayed `PENDING` with nobody told. Each operation now carries an optional `completion_deadline_seconds` (`PUT /v1/operations/{id}/completion-deadline`, evented); a `PENDING` invocation not finally completed by then is a P1 `UNRESOLVED_OUTCOME`, holds included. No default: an operation without MVNOC's stated time is not reported, and readiness G6 lists every registered write without one. Open item 23. Partial index on open `PENDING` invocations. |
 | 0.18.0 | 2026-12-05 | G8 restart / disconnect (#79), behaviour fix, no migration. Each attempt ran on the caller's request context, so a client disconnecting — or a deploy's drain ending — while Nexus processed an activation cancelled it (a likely success recorded OUTCOME_UNKNOWN), and the ledger row and callback matching then ran on the cancelled context, which Postgres refuses: the activation existed at T-Mobile with no ledger row while the idempotency claim pointed at it. A write is now detached from the caller once dispatched (still bounded by the connector timeout); a caller gone before dispatch still sends nothing; ledger rows and callback matching never use the caller's cancellation. Found: production compose sets no `stop_grace_period`, so Docker kills after 10 s against a 15 s application drain (ops). |
 | 0.17.0 | 2026-12-05 | G8 (#79): circuit breaker and concurrency bulkhead on provider calls (§9), reusing the ED-2026-08 §8.2 registry. Health is the provider's, not the request's. Suspended calls are REJECTED with nothing sent, 503 PROVIDER_SUSPENDED / canonical PROVIDER_UNAVAILABLE, key freed; retries stop once it opens. New P1 alert "Provider failing" (until now a provider outage raised none) and P3 "concurrency limit". Readiness G8 had listed the breaker as done when no provider call used one; it now reports it only when the deployment wires it. Config `CONNECTOR_PER_CONNECTOR_CONCURRENCY` (10), `CONNECTOR_PER_TENANT_CONCURRENCY` (50). No migration. |
 | 0.16.0 | 2026-12-05 | Appendix B: X01–X09 mapped to evidence for Nexus (#79). New CI-run tests (no migration, no behaviour change): callback forgery, tenant binding, redelivery, out-of-order and store-before-ack in the receiver against an in-memory repository; domain rules for authentication, dedup and the port-out fallback, which had no unit tests; gateway transport failures on writes (timeout after submit and bare 5xx → OUTCOME_UNKNOWN, refused connection → TRANSPORT_ERROR, none re-sent); stale credential refused before dispatch and matching the G7 alert pattern; per-key claim stops a retry after OUTCOME_UNKNOWN reaching Nexus. Each new test was checked to fail when the rule it pins is removed. |

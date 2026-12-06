@@ -40,6 +40,9 @@ func (f *fakeUsecase) Get(context.Context, string) (*domcap.Operation, error)   
 func (f *fakeUsecase) Certify(_ context.Context, _, _, _ string) (*domcap.Operation, error) {
 	return nil, errors.New("the seeder must never certify anything")
 }
+func (f *fakeUsecase) SetCompletionDeadline(context.Context, string, *int, string) (*domcap.Operation, error) {
+	return nil, errors.New("the seeder must never set a completion deadline")
+}
 func (f *fakeUsecase) Delete(context.Context, string) error { return nil }
 
 func catalogue() []CatalogOperation {

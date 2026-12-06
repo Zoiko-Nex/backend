@@ -200,6 +200,12 @@ func (s *PlatformLegSource) unresolved(ctx context.Context, tenantID string, fro
 		return nil, err
 	}
 
+	stuck, err := s.overduePending(ctx, tenantID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, stuck...)
+
 	// A claim still IN_FLIGHT past the grace window was never settled. The
 	// gateway claims a key before dispatch and settles it after, in one process,
 	// so either that process stopped between the two (crash, OOM kill, node
@@ -231,6 +237,89 @@ func (s *PlatformLegSource) unresolved(ctx context.Context, tenantID string, fro
 		out = append(out, unsettledClaimException(connectorID, key, createdAt))
 	}
 	return out, claims.Err()
+}
+
+// overduePending finds writes the provider accepted for later completion
+// ("100 INPROGRESS") whose completing callback has not arrived within the
+// operation's completion deadline.
+//
+// Nothing else notices them. The gateway answered PENDING, the caller was told
+// the outcome would follow, and if the callback never comes — lost, refused at
+// the source allowlist, or never sent — the row stays PENDING for ever. A hold
+// (a port awaiting resolution) is completion_final = FALSE and still counts:
+// it has not finished either.
+//
+// The deadline is the operation's own (connector_operations), set from the
+// provider's stated completion time. An operation without one is skipped, not
+// given a default: activations finish in seconds and ports in days, so any
+// single default either floods on-call or hides the lost activation. The
+// readiness report lists the operations that have none.
+//
+// Each row is judged by the run whose period contains its due time (created_at
+// plus the deadline) — the same once-per-row rule as agedWindow, with a
+// per-operation window instead of the fixed grace. A later run reporting the
+// same row again (after a deadline change) updates the same exception, since
+// the subject reference is the invocation id.
+func (s *PlatformLegSource) overduePending(ctx context.Context, tenantID string, from, to time.Time) ([]recon.Exception, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT i.invocation_id::text, i.operation_name, COALESCE(i.idempotency_key, ''),
+		       i.created_at, o.completion_deadline_seconds,
+		       COALESCE(i.completed_outcome, '')
+		  FROM integration.connector_invocations i
+		  JOIN integration.connector_operations o
+		    ON o.connector_id = i.connector_id
+		   AND o.operation_name = i.operation_name
+		   AND o.tenant_id = i.tenant_id
+		 WHERE i.tenant_id = $1::uuid
+		   AND i.outcome = 'PENDING'
+		   AND i.completion_final = FALSE
+		   AND o.completion_deadline_seconds IS NOT NULL
+		   AND i.created_at + make_interval(secs => o.completion_deadline_seconds) >= $2
+		   AND i.created_at + make_interval(secs => o.completion_deadline_seconds) <  $3
+		 ORDER BY i.created_at`,
+		tenantID, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("read overdue pending invocations: %w", err)
+	}
+	defer rows.Close()
+
+	var out []recon.Exception
+	for rows.Next() {
+		var invocationID, operation, key, held string
+		var createdAt time.Time
+		var deadline int
+		if err := rows.Scan(&invocationID, &operation, &key, &createdAt, &deadline, &held); err != nil {
+			return nil, fmt.Errorf("scan overdue pending invocation: %w", err)
+		}
+		out = append(out, overduePendingException(invocationID, operation, key, createdAt,
+			time.Duration(deadline)*time.Second, held != ""))
+	}
+	return out, rows.Err()
+}
+
+// overduePendingException describes one write whose completion never came.
+// held reports that a non-final notification did arrive — a hold, which the
+// receiver records as a refusal awaiting resolution with completion_final false.
+func overduePendingException(invocationID, operation, key string, createdAt time.Time, deadline time.Duration, held bool) recon.Exception {
+	state := "no completing callback has been received"
+	if held {
+		state = "the provider reported it held and has not completed it since"
+	}
+	return recon.Exception{
+		Type: recon.ExceptionUnresolvedOutcome,
+		// P1, as for OUTCOME_UNKNOWN: the provider accepted the write and nobody
+		// knows whether it was applied. For an activation that is a customer
+		// without service, or a line live and unbilled (INT-TEL-006).
+		Materiality:       "P1",
+		SubjectType:       "ConnectorInvocation",
+		SubjectReference:  invocationID,
+		ProviderReference: key,
+		Description: fmt.Sprintf(
+			"%s was accepted for later completion at %s and is past its %s completion deadline: %s. "+
+				"Check the callback endpoint (allowlist refusals) and query provider state; do not "+
+				"re-send the write (INT-API-016)",
+			operation, createdAt.UTC().Format(time.RFC3339), deadline, state),
+	}
 }
 
 // unresolvedInvocationException describes one ambiguous ledger row.

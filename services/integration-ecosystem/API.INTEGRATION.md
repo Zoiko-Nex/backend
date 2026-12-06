@@ -168,7 +168,17 @@ operator has not registered here.
 | `POST /v1/connectors/{id}/operations` | `integration:connector:write` | `{operation_name, http_method, path_template, static_headers?, timeout_ms?, is_retryable?, description?}` | `201 {operation}` (UNCERTIFIED) |
 | `GET /v1/connectors/{id}/operations` | tenant | — | `200 {operations}` |
 | `POST /v1/operations/{id}/certify` | `integration:connector:certify` | `{status}` | `200 {operation}` |
+| `PUT /v1/operations/{id}/completion-deadline` | `integration:connector:write` | `{completion_deadline_seconds}` (positive integer, or `null` to clear; the field is required) | `200 {operation}` |
 | `DELETE /v1/operations/{id}` | `integration:connector:write` | — | `204` |
+
+`completion_deadline_seconds` is how long an invocation the provider accepted for
+later completion (`PENDING`, e.g. Nexus `100 INPROGRESS`) may wait for its final
+callback. Past it, reconciliation reports the invocation as a P1
+`UNRESOLVED_OUTCOME`. Set it from the provider's stated completion time for that
+operation, never a guess; `null` (the default) means none is stated, nothing is
+reported, and the Nexus readiness report lists the write under G6. Every
+operation response carries the field, `null` when unset. Each change is evented
+(`ConnectorOperationCompletionDeadlineSet`, with who set it).
 
 `path_template` must be rooted at `/` and may contain `{placeholders}` filled from
 the caller's `path_params`. Templates containing `..`, `//`, a scheme or a
