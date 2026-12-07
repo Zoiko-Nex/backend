@@ -64,6 +64,9 @@ type Config struct {
 	RequireConnectorCertification bool
 	ConnectorDefaultTimeout       time.Duration
 	ConnectorMaxAttempts          int
+	// OAuth2TokenRefreshMargin renews an OAUTH2_CLIENT_CREDENTIALS token this
+	// long before it expires (never more than half its lifetime).
+	OAuth2TokenRefreshMargin time.Duration
 
 	// ─── Outbound webhooks ───────────────────────────────────────────────────
 	// WebhookSecretEncKey seals subscription signing secrets at rest. Required,
@@ -132,6 +135,7 @@ func Load() Config {
 		RequireConnectorCertification: os.Getenv("REQUIRE_CONNECTOR_CERTIFICATION") != "false",
 		ConnectorDefaultTimeout:       envDuration("CONNECTOR_DEFAULT_TIMEOUT_MS", 5000),
 		ConnectorMaxAttempts:          envInt("CONNECTOR_MAX_ATTEMPTS", 3),
+		OAuth2TokenRefreshMargin:      envDuration("OAUTH2_TOKEN_REFRESH_MARGIN_MS", 300000),
 
 		WebhookSecretEncKey:   os.Getenv("WEBHOOK_SECRET_ENC_KEY"),
 		WebhookSecretKeyID:    envOrDefault("WEBHOOK_SECRET_KEY_ID", "k1"),

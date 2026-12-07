@@ -121,11 +121,33 @@ wholesale platform such as BT Wholesale: availability, ordering, appointing,
 fault and cease for fixed broadband lines. One connector per provider platform;
 its operations are registered in the capability matrix, not as separate types.
 
-**Auth types that are accepted but not yet callable.** `OAUTH2_CLIENT_CREDENTIALS`
-and `MTLS` can be registered and given credentials, but every invoke on such a
-connector is refused (`ErrUnsupportedAuth`) until the token cache and
-per-connector TLS client are implemented. `API_KEY`, `HMAC` and
-`JWT_PASSWORD_GRANT` are callable today.
+**Callable auth types.** `API_KEY`, `HMAC`, `JWT_PASSWORD_GRANT` and
+`OAUTH2_CLIENT_CREDENTIALS` are callable. `MTLS` can be registered and given
+credentials, but every invoke on such a connector is refused
+(`ErrUnsupportedAuth`) until the per-connector TLS client is implemented.
+
+**`OAUTH2_CLIENT_CREDENTIALS`** (RFC 6749 §4.4). The credential holds
+`client_id`, `client_secret`, `token_url` and optional `scope`. Before each token
+request the gateway checks that `token_url` is an absolute `https` URL, carries
+no embedded credentials, and is on the **same host as the connector's
+`base_url`** (the port may differ); otherwise the secret is not sent and the call
+is rejected as a login failure. The request is `POST token_url` with HTTP Basic
+client authentication and `grant_type=client_credentials` (+ `scope`) in a form
+body; redirects are not followed. The response must carry `access_token` and,
+when present, `token_type: Bearer`; `expires_in` is honoured (5 minutes assumed
+when absent, capped at 24 hours). Tokens are cached per tenant, connector and
+environment, shared by concurrent calls, renewed `OAUTH2_TOKEN_REFRESH_MARGIN_MS`
+(default `300000`, never more than half the token's lifetime) before expiry, and
+renewed once after a provider `401` (only the token that call carried is
+dropped, so a late `401` never discards a token another call has just renewed —
+the same now holds for `JWT_PASSWORD_GRANT`). The credential's Vault path must be
+the one derived for the connector, as for `JWT_PASSWORD_GRANT`, and tokens are
+only ever issued from the production credential path; the sandbox credential is
+never used to obtain one. The connector's `base_url` must be `https`, because the
+bearer token travels to it; plain `http` is accepted only to a literal loopback
+address (`127.0.0.0/8`, `::1`) for a local mock provider, which the production
+egress guard refuses to dial anyway. Otherwise the call is refused before a token
+is requested (`409 CONNECTOR_NOT_INVOCABLE`).
 
 **Tenant.** The connector is created in the authenticated tenant. Platform staff
 choose a tenant with the `X-Tenant-ID` header (honoured for platform admins only).
@@ -238,9 +260,10 @@ Read-only lookups against the tenant's `MVNE_PLATFORM` connection. No
 provisioning write (activation, suspension, restore) is exposed here.
 
 Adapters: Nexus (MVNOC / T-Mobile, RUNBOOK §8) and Transatel (Zoiko Mobile UK,
-RUNBOOK §9). Transatel is registered but **not callable yet**: it needs
-`OAUTH2_CLIENT_CREDENTIALS` (refused today, see the auth-type note above) and
-its operations registered once the UK interface pack confirms the paths.
+RUNBOOK §9). Transatel is registered but **not callable yet**: its operations
+are registered only once the UK interface pack confirms the paths.
+(`OAUTH2_CLIENT_CREDENTIALS`, which it authenticates with, is now supported — see
+the auth-type note above.)
 
 ```bash
 curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
@@ -1060,11 +1083,11 @@ may carry personal data. Headers kept alongside it are an allowlist —
 | `400` | `MISSING_IDEMPOTENCY_KEY` | A route that requires `Idempotency-Key` was called without one. |
 | `409` | `IDEMPOTENCY_IN_PROGRESS` | The first request with this key has not finished. |
 | `422` | `IDEMPOTENCY_KEY_REUSED` | The key was first used for a different request. |
-| `409` | `CONNECTOR_NOT_INVOCABLE` | Connector is not ACTIVE, or has no `base_url`. |
+| `409` | `CONNECTOR_NOT_INVOCABLE` | Connector is not ACTIVE, has no `base_url`, or is `OAUTH2_CLIENT_CREDENTIALS` with a non-`https` `base_url`. |
 | `422` | `VALIDATION_ERROR` | Invalid transition or validation failure (e.g. unknown connector_type, missing vault path). |
 | `429` | `RATE_LIMITED` | Refused by the connector's own `rate_limit_per_minute`, before dialling. |
 | `500` | `INTERNAL_ERROR` | Unexpected fault (`retryable: true`). |
-| `501` | `UNSUPPORTED_AUTH` | `OAUTH2_CLIENT_CREDENTIALS` / `MTLS` — see §8. |
+| `501` | `UNSUPPORTED_AUTH` | `MTLS`, or a token-based auth type whose token source is not configured — see §9. |
 | `502` | `PROVIDER_UNREACHABLE` | Reached us fine; the upstream provider failed. |
 | `503` | `PROVIDER_SUSPENDED` | Circuit breaker open or in-flight limit reached for this connector. Nothing was sent; retry later. |
 
@@ -1100,12 +1123,20 @@ misconfiguration, not absent configuration.
 
 Stated plainly so nobody discovers them in production:
 
-- **`OAUTH2_CLIENT_CREDENTIALS` and `MTLS` connectors return `501`.** Both need
-  more than a header: OAuth2 needs a per-connector token cache with expiry and
-  refresh (without one, every call mints a token and the provider throttles the
-  token endpoint), and mTLS needs a per-connector TLS client rather than the shared
-  pool. `API_KEY` and `HMAC` are complete. Failing loudly beats a half
+- **`MTLS` connectors return `501`.** mTLS needs a per-connector TLS client
+  rather than the shared pool. `API_KEY`, `HMAC`, `JWT_PASSWORD_GRANT` and
+  `OAUTH2_CLIENT_CREDENTIALS` are complete. Failing loudly beats a half
   implementation that passes a smoke test and breaks under load.
+- **The `https` base_url rule covers OAuth2 only.** `API_KEY`, `HMAC` and
+  `JWT_PASSWORD_GRANT` connectors keep today's behaviour and will send their
+  credential to an `http` `base_url` if one is registered.
+- **OAuth2 token caches are per process.** Each replica requests its own token
+  for a connector, so a token endpoint sees up to *N* requests per token
+  lifetime with *N* replicas.
+- **OAuth2 follows RFC 6749 only.** A provider whose token endpoint departs from
+  it (`grant_type` in the query string, camelCase `accessToken`/`expiresIn`, a
+  token host other than the API host) is refused, not guessed at, until its
+  actual behaviour is confirmed against its sandbox.
 - **Rate limiting is per process.** `rate_limit_per_minute` is enforced by an
   in-process token bucket, so with *N* replicas the effective ceiling is
   *limit × N*. A shared (Redis) bucket is the next step; the interface does not

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -42,18 +44,68 @@ type ResponseInterpreter interface {
 	Mutates(op *capability.Operation) bool
 }
 
-// TokenSource issues bearer tokens for auth types that log in before calling,
-// such as JWT_PASSWORD_GRANT. Implementations cache and refresh; the gateway
+// TokenSource issues bearer tokens for auth types that log in before calling:
+// JWT_PASSWORD_GRANT (Options.Tokens) and OAUTH2_CLIENT_CREDENTIALS
+// (Options.OAuth2Tokens). Implementations cache and refresh; the gateway
 // only asks for a token and reports when one stopped working.
 type TokenSource interface {
 	Token(ctx context.Context, conn *connector.Connector, vaultPath string) (string, error)
-	// Invalidate drops a cached token after the provider refused it, so the next
-	// call logs in again instead of reusing a dead token until it expires.
-	Invalidate(conn *connector.Connector)
+	// Invalidate drops the cached token after the provider refused it, so the
+	// next call logs in again instead of reusing a dead token until it expires.
+	// rejected is the bearer token the refused call carried: only that token is
+	// dropped, so a late 401 for an older token cannot evict a newer one that
+	// another call has already obtained. Implementations must never log it.
+	Invalidate(conn *connector.Connector, rejected string)
 }
 
-// authJWTPasswordGrant is the auth type that logs in for a bearer token.
-const authJWTPasswordGrant = "JWT_PASSWORD_GRANT"
+// ErrInsecureBaseURL: an OAUTH2_CLIENT_CREDENTIALS connector's base_url is not
+// https, so its bearer token would travel in clear. Nothing is sent and no token
+// is requested.
+var ErrInsecureBaseURL = errors.New("connector base_url must be https to carry an OAuth2 bearer token (plain http only to a loopback address)")
+
+// requireSecureBaseURL refuses a provider base_url that would carry a bearer
+// token in clear: it must be https. Plain http is accepted only to a literal
+// loopback address (127.0.0.0/8, ::1) — a local mock provider — which the
+// production egress guard refuses to dial anyway. A host name such as
+// "localhost" is not accepted, because what it resolves to is not ours to
+// decide here.
+func requireSecureBaseURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return ErrInsecureBaseURL
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if ip, perr := netip.ParseAddr(u.Hostname()); perr == nil && ip.Unmap().IsLoopback() {
+			return nil
+		}
+	}
+	return ErrInsecureBaseURL
+}
+
+// The auth types that log in for a bearer token before calling.
+const (
+	authJWTPasswordGrant        = "JWT_PASSWORD_GRANT"
+	authOAuth2ClientCredentials = "OAUTH2_CLIENT_CREDENTIALS"
+)
+
+// tokenSourceFor returns the token source for an auth type that logs in first,
+// and whether the auth type is one. Each auth type has its own source: a
+// JWT_PASSWORD_GRANT login and an OAuth2 token request are different exchanges
+// against different credential fields. The source is nil when the auth type
+// logs in but none is configured; the caller refuses the call.
+func (u *usecase) tokenSourceFor(authType string) (TokenSource, bool) {
+	switch authType {
+	case authJWTPasswordGrant:
+		return u.opts.Tokens, true
+	case authOAuth2ClientCredentials:
+		return u.opts.OAuth2Tokens, true
+	default:
+		return nil, false
+	}
+}
 
 // credentialEnvProduction is the environment the gateway's credential path
 // (connectors.vault_credential_path) is derived for.

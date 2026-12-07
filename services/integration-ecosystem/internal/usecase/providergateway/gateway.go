@@ -502,7 +502,8 @@ func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Err
 	case errors.Is(err, invocationUC.ErrRateLimited), errors.Is(err, guardrail.ErrRateLimited):
 		return pc.NewError(pc.ErrCodeRateLimited,
 			"refused by the connector's own rate limit before reaching the provider", "", err.Error())
-	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL):
+	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL),
+		errors.Is(err, invocationUC.ErrInsecureBaseURL):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the connection is not ready to serve traffic", "", err.Error())
 	case errors.Is(err, invocationUC.ErrProviderSuspended):

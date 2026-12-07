@@ -145,6 +145,9 @@ type Options struct {
 	// Tokens backs JWT_PASSWORD_GRANT. Nil leaves that auth type unsupported,
 	// which fails loudly rather than calling unauthenticated.
 	Tokens TokenSource
+	// OAuth2Tokens backs OAUTH2_CLIENT_CREDENTIALS. Nil leaves that auth type
+	// unsupported, in the same way.
+	OAuth2Tokens TokenSource
 	// Guardrails are the per-connector pre-dispatch checks. Nil disables them,
 	// except that UAT then refuses to run at all.
 	Guardrails *Guardrails
@@ -420,7 +423,18 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 
 	// Auth types that log in first get their bearer token here, once per call.
 	var bearer string
-	if conn.AuthType == authJWTPasswordGrant {
+	tokens, logsIn := u.tokenSourceFor(conn.AuthType)
+	// An OAuth2 bearer token is never sent in clear. Checked before the token is
+	// requested, so an insecure connector costs no token either.
+	if conn.AuthType == authOAuth2ClientCredentials {
+		if err := requireSecureBaseURL(conn.BaseURL); err != nil {
+			return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
+		}
+	}
+	if logsIn {
+		// The login sends a stored secret to a stored URL, so it only uses the
+		// path derived for this connector and tenant: a connector cannot be
+		// pointed at another tenant's credential.
 		if u.opts.VaultMount != "" {
 			want := domcred.VaultPathFor(u.opts.VaultMount, conn.TenantID, conn.ConnectorID, credentialEnvProduction)
 			if conn.VaultCredentialPath != want {
@@ -428,11 +442,11 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 					fmt.Errorf("credential path is not the one derived for this connector; submit the credential through onboarding"))
 			}
 		}
-		if u.opts.Tokens == nil {
+		if tokens == nil {
 			return u.reject(ctx, conn, req, op.HTTPMethod, started,
-				fmt.Errorf("%w: %s requires a token source, and none is configured", ErrUnsupportedAuth, authJWTPasswordGrant))
+				fmt.Errorf("%w: %s requires a token source, and none is configured", ErrUnsupportedAuth, conn.AuthType))
 		}
-		if bearer, err = u.opts.Tokens.Token(ctx, conn, conn.VaultCredentialPath); err != nil {
+		if bearer, err = tokens.Token(ctx, conn, conn.VaultCredentialPath); err != nil {
 			return u.reject(ctx, conn, req, op.HTTPMethod, started,
 				fmt.Errorf(invocation.LoginFailedFormat, conn.ProviderName, err))
 		}
@@ -524,8 +538,8 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		// every other failure on a write.
 		if err == nil && status == http.StatusUnauthorized && bearer != "" && !reauthenticated {
 			reauthenticated = true
-			u.opts.Tokens.Invalidate(conn)
-			fresh, terr := u.opts.Tokens.Token(ctx, conn, conn.VaultCredentialPath)
+			tokens.Invalidate(conn, bearer)
+			fresh, terr := tokens.Token(ctx, conn, conn.VaultCredentialPath)
 			if terr != nil {
 				// The original 401 stands and is what gets recorded; the reason the
 				// re-login failed is only here.
@@ -708,11 +722,11 @@ func (u *usecase) doAttempt(
 // applyAuth attaches connector credentials to the outbound request.
 func applyAuth(httpReq *http.Request, conn *connector.Connector, cred *domcred.Credential, bearer string, body []byte) error {
 	switch conn.AuthType {
-	case authJWTPasswordGrant:
-		// The login happened before the attempt loop; the password itself never
-		// travels on a business call.
+	case authJWTPasswordGrant, authOAuth2ClientCredentials:
+		// The login happened before the attempt loop; the password or client
+		// secret itself never travels on a business call.
 		if bearer == "" {
-			return fmt.Errorf("%s connector %s has no bearer token", authJWTPasswordGrant, conn.ConnectorID)
+			return fmt.Errorf("%s connector %s has no bearer token", conn.AuthType, conn.ConnectorID)
 		}
 		httpReq.Header.Set("Authorization", "Bearer "+bearer)
 		return nil
@@ -749,14 +763,6 @@ func applyAuth(httpReq *http.Request, conn *connector.Connector, cred *domcred.C
 		httpReq.Header.Set("X-ZoikoNex-Timestamp", ts)
 		httpReq.Header.Set("X-ZoikoNex-Signature", "t="+ts+",v1="+hex.EncodeToString(mac.Sum(nil)))
 		return nil
-
-	case "OAUTH2_CLIENT_CREDENTIALS":
-		// Deliberately not implemented inline. A correct implementation needs a
-		// token cache keyed by connector with expiry and refresh, otherwise every
-		// call mints a new token and the provider rate-limits the token endpoint.
-		// Failing loudly here is better than a broken half-implementation that
-		// looks like it works in a smoke test.
-		return fmt.Errorf("%w: OAUTH2_CLIENT_CREDENTIALS requires the token-cache adapter (not yet wired)", ErrUnsupportedAuth)
 
 	case "MTLS":
 		// Needs a per-connector TLS client certificate, which means a per-connector

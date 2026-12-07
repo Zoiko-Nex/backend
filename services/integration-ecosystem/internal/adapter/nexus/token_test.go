@@ -263,8 +263,8 @@ func TestInvalidateForcesReLogin(t *testing.T) {
 	ls := newLoginServer(t)
 	p := newProvider(t, ls)
 
-	_, _ = p.Token(context.Background(), req(tenantZoiko))
-	p.Invalidate(tenantZoiko, connectorID, "PRODUCTION")
+	rejected, _ := p.Token(context.Background(), req(tenantZoiko))
+	p.Invalidate(tenantZoiko, connectorID, "PRODUCTION", rejected)
 	_, _ = p.Token(context.Background(), req(tenantZoiko))
 
 	if got := ls.calls.Load(); got != 2 {
@@ -278,10 +278,13 @@ func TestInvalidateOnlyAffectsTheNamedTenant(t *testing.T) {
 	ls := newLoginServer(t)
 	p := newProvider(t, ls)
 
-	_, _ = p.Token(context.Background(), req(tenantZoiko))
+	zoiko, _ := p.Token(context.Background(), req(tenantZoiko))
 	driverxBefore, _ := p.Token(context.Background(), req(tenantDriverX))
 
-	p.Invalidate(tenantZoiko, connectorID, "PRODUCTION")
+	p.Invalidate(tenantZoiko, connectorID, "PRODUCTION", zoiko)
+	// Naming the other tenant's token under this tenant's key must not evict
+	// it either.
+	p.Invalidate(tenantZoiko, connectorID, "PRODUCTION", driverxBefore)
 
 	driverxAfter, _ := p.Token(context.Background(), req(tenantDriverX))
 	if driverxAfter != driverxBefore {
@@ -289,6 +292,60 @@ func TestInvalidateOnlyAffectsTheNamedTenant(t *testing.T) {
 	}
 	if got := ls.calls.Load(); got != 2 {
 		t.Fatalf("driverx re-logged in unnecessarily: %d logins", got)
+	}
+}
+
+// sequencedProvider is a provider whose login server issues a new token on every
+// login ("nexus-token-1", "-2", ...), so a test can tell an old token from a
+// renewed one. The clock is the returned pointer.
+func sequencedProvider(t *testing.T) (*TokenProvider, *atomic.Int32, *time.Time) {
+	t.Helper()
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := calls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": fmt.Sprintf("nexus-token-%d", n)})
+	}))
+	t.Cleanup(srv.Close)
+	p := NewTokenProvider(&fakeResolver{loginURL: srv.URL}, srv.Client(), quiet())
+	now := time.Now()
+	p.now = func() time.Time { return now }
+	return p, &calls, &now
+}
+
+// TestLate401ForAnOlderTokenKeepsTheRenewedOne: a call left with token 1, the
+// token was renewed by another call, and only then did the first call's 401
+// arrive. Invalidating token 1 must not discard token 2.
+func TestLate401ForAnOlderTokenKeepsTheRenewedOne(t *testing.T) {
+	p, calls, now := sequencedProvider(t)
+
+	old, _ := p.Token(context.Background(), req(tenantZoiko))
+	*now = now.Add(TokenLifetime) // past the refresh point: the next call renews
+	renewed, _ := p.Token(context.Background(), req(tenantZoiko))
+	if old == renewed {
+		t.Fatal("setup: token was not renewed")
+	}
+
+	p.Invalidate(tenantZoiko, connectorID, "PRODUCTION", old)
+
+	if got, _ := p.Token(context.Background(), req(tenantZoiko)); got != renewed {
+		t.Fatal("a late 401 for the old token evicted the renewed one")
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("logins = %d, want 2", n)
+	}
+}
+
+// TestInvalidateIgnoresAnEmptyOrUnknownToken: only the cached token's own value
+// evicts it.
+func TestInvalidateIgnoresAnEmptyOrUnknownToken(t *testing.T) {
+	p, calls, _ := sequencedProvider(t)
+	cached, _ := p.Token(context.Background(), req(tenantZoiko))
+
+	p.Invalidate(tenantZoiko, connectorID, "PRODUCTION", "")
+	p.Invalidate(tenantZoiko, connectorID, "PRODUCTION", "not-the-cached-token")
+
+	if got, _ := p.Token(context.Background(), req(tenantZoiko)); got != cached || calls.Load() != 1 {
+		t.Fatal("an empty or unknown token evicted the cached one")
 	}
 }
 
