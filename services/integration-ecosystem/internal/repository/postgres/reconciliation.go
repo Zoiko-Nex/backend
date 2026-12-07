@@ -90,13 +90,16 @@ func (r *ExtRepository) RaiseIncident(ctx context.Context, tenantID, partnerName
 	if partnerName == "" {
 		partnerName = "unknown"
 	}
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO integration.incidents
-		    (tenant_id, partner_name, severity, title, description, status)
-		VALUES ($1::uuid, $2, $3, $4, $5, 'OPEN')`,
-		tenantID, partnerName, severity, title, description)
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("raise incident: %w", err)
+		return fmt.Errorf("raise incident: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := insertIncident(ctx, tx, tenantID, partnerName, severity, title, description, false); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("raise incident: commit: %w", err)
 	}
 	return nil
 }

@@ -323,6 +323,7 @@ connector's result-code registry (below) and also carries:
 | `PROVIDER_REJECTED` | `422` · `429` (provider quota) · `409` (subscriber busy) | The provider refused; fix the request (`action_to_fix`), or back off. |
 | `OUTCOME_UNKNOWN` | `502` | A write whose effect is unknown. **Query provider state before retrying** — a retried activation can allocate a second number. |
 | `PROVIDER_ERROR`, `TIMEOUT`, `TRANSPORT_ERROR` | `502` | The provider failed or did not answer. |
+| `REJECTED` with `code` `PROVIDER_SUSPENDED` | `503` | Refused before dispatch: the connector's circuit breaker is open (≥50% of its last 20 calls failed or timed out; it probes again after 60 s, backing off to 15 min) or it is at its in-flight limit. **Nothing was sent**, so retrying later is safe, writes included. A business refusal or a `4xx` never opens the breaker. |
 
 Every non-2xx response also carries the standard error envelope fields (`code`
 = the outcome, `message`, `details`, `correlation_id`, `retryable`). Identifiers
@@ -583,8 +584,10 @@ would produce a full set of false breaks.
 not cover its expected legs, so the claim cannot be made loosely.
 
 **Findings that need no second leg.** An invocation whose outcome was `TIMEOUT`
-and which nothing since resolved is a subscriber whose provider state nobody has
-established (INT-API-016). Requiring two legs to agree would mean a poll-only
+or `OUTCOME_UNKNOWN` and which no final callback has since resolved is a
+subscriber whose provider state nobody has established (INT-API-016). So is an
+idempotency claim still `IN_FLIGHT` an hour after it was taken: the process
+stopped mid-call (subject `claim:<connector_id>:<key>`). Both are P1. Requiring two legs to agree would mean a poll-only
 integration never surfaces them. Same for one idempotency key with two different
 recorded outcomes — either reuse across requests (INT-API-011) or one request
 executed twice.
@@ -595,6 +598,30 @@ rather than inserting a second row: a break seen once may be timing, a break see
 twenty times is a defect, and two hundred rows for one problem is neither.
 Materiality escalates on repetition and never de-escalates. Resolving one
 requires an author and a note, by CHECK constraint.
+
+| Method & path | Scope | Body | Response |
+|---|---|---|---|
+| `GET /v1/reconciliation/exceptions` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|WRITTEN_OFF`, `?materiality=P1…P4`, `?limit=` (default 100, max 500) | `200 {exceptions}` — most material, then oldest, first |
+| `PATCH /v1/reconciliation/exceptions/{id}` | `integration:reconciliation:resolve` | `{"status":"INVESTIGATING"}` or `{"status":"RESOLVED","resolution_note":"…"}` | `200` exception · `400 INVALID_INPUT` (no note, or over 1000 chars) · `404` · `409 INVALID_TRANSITION` · `409 CONCURRENT_UPDATE` |
+| `GET /v1/incidents` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|CLOSED`, `?limit=` | `200 {incidents}` — connector alerts (RUNBOOK §8.6) and reconciliation escalations, most severe then newest first |
+| `PATCH /v1/incidents/{id}` | `integration:incident:write` | `{"status":"INVESTIGATING"}`, `{"status":"RESOLVED","resolution_note":"…"}` or `{"status":"CLOSED"}` | `200` incident · `400 INVALID_INPUT` · `404` · `409 INVALID_TRANSITION` · `409 CONCURRENT_UPDATE` |
+
+**Incident events** (outbox, same transaction as the incident row) are what an
+on-call integration consumes instead of polling:
+
+| Event | When | Payload |
+|---|---|---|
+| `integration.incident.opened.v1` | an alert or reconciliation escalation opens an incident | `incident_id, partner_name, severity, title, description, opened_at` |
+| `integration.incident.status_changed.v1` | `PATCH /v1/incidents/{id}` | `incident_id, severity, title, from_status, to_status, changed_by, changed_at` — no resolution note (free text; read the incident) |
+
+Allowed transitions: `OPEN → INVESTIGATING` (the caller becomes owner),
+`OPEN|INVESTIGATING → RESOLVED` (the caller, time and note are recorded). The
+actor comes from the token, never the body. `WRITTEN_OFF` is not reachable here:
+a write-off accepts a break rather than explaining it and needs a second identity.
+Incidents move `OPEN → INVESTIGATING → RESOLVED` (note required) `→ CLOSED`,
+each change attributed (migration 000028). While an incident is `OPEN` or
+`INVESTIGATING`, the same condition raises no new one; resolving it re-arms the
+alert. Nothing reopens — a recurrence is a new incident.
 
 
 ### Mapping registry — INT-ARC-012
@@ -1039,6 +1066,7 @@ may carry personal data. Headers kept alongside it are an allowlist —
 | `500` | `INTERNAL_ERROR` | Unexpected fault (`retryable: true`). |
 | `501` | `UNSUPPORTED_AUTH` | `OAUTH2_CLIENT_CREDENTIALS` / `MTLS` — see §8. |
 | `502` | `PROVIDER_UNREACHABLE` | Reached us fine; the upstream provider failed. |
+| `503` | `PROVIDER_SUSPENDED` | Circuit breaker open or in-flight limit reached for this connector. Nothing was sent; retry later. |
 
 ---
 

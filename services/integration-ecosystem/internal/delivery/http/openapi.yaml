@@ -820,6 +820,19 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/InvokeResult" }
+        "503":
+          description: |
+            Refused before anything was sent. PROVIDER_SUSPENDED: the connector's
+            circuit breaker is open (the provider has been failing) or it is at
+            its in-flight limit — retry later; safe for writes because nothing
+            reached the provider. MISCONFIGURED: the connector's guardrails are
+            not configured on this deployment.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/InvokeResult" }
+                  - { $ref: "#/components/schemas/ErrorResponse" }
 
   /v1/connectors/{id}/result-codes:
     get:

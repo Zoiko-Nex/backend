@@ -308,5 +308,8 @@ services:
     # requires_schema moves with it: the code accepts FIXED_BROADBAND at
     # registration, and on schema 26 the database constraint would reject that
     # insert after validation had already passed.
-    requires_schema: 27
-    ships_schema: 27
+    #
+    # 000028 adds incident owner, resolution and update attribution. The incident
+    # routes read and write them, so requires_schema moves too.
+    requires_schema: 28
+    ships_schema: 28

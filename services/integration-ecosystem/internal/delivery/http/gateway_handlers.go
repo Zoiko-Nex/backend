@@ -362,6 +362,10 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		respondInvokeError(w, r, result, http.StatusTooManyRequests, "RATE_LIMITED", err.Error())
+	case errors.Is(err, invocationUC.ErrProviderSuspended):
+		// Our breaker or bulkhead refused before dispatch: nothing reached the
+		// provider, so unlike a 502 a retry later is safe, writes included.
+		respondInvokeError(w, r, result, http.StatusServiceUnavailable, "PROVIDER_SUSPENDED", err.Error())
 	case errors.Is(err, guardrail.ErrNotATestSubscriber), errors.Is(err, guardrail.ErrNoSubscriberInCall):
 		// UAT on production: the call would have touched a real subscriber.
 		respondHTTPError(w, r, http.StatusForbidden, "UAT_SUBSCRIBER_NOT_ALLOWED", err.Error())

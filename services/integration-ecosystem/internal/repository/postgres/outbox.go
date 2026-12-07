@@ -82,6 +82,9 @@ var eventNames = map[string]string{
 	"WebhookSubscriptionPaused":           "integration.webhook.subscription_paused.v1",
 	"WebhookSubscriptionResumed":          "integration.webhook.subscription_resumed.v1",
 	"WebhookDeliveryFailed":               "integration.webhook.delivery_failed.v1",
+	// Incidents (RUNBOOK §8.6): what on-call routing subscribes to.
+	"IncidentOpened":        "integration.incident.opened.v1",
+	"IncidentStatusChanged": "integration.incident.status_changed.v1",
 }
 
 // canonicalEventName matches the platform naming convention,

@@ -22,8 +22,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	nexusadapter "zoikonex/integration-ecosystem/internal/adapter/nexus"
 	"zoikonex/integration-ecosystem/internal/domain/capability"
@@ -31,6 +34,7 @@ import (
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	dominv "zoikonex/integration-ecosystem/internal/domain/invocation"
+	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	domonb "zoikonex/integration-ecosystem/internal/domain/onboarding"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
@@ -69,19 +73,58 @@ type fakeNexus struct {
 	answers   []string
 	txnIDs    []string
 	authSeen  []string
+
+	// Transport behaviours for the X03/X06/X07 tests. Each applies to
+	// /subscriber/sim after the request has been read, i.e. once Nexus has it.
+	hang        time.Duration // receive the request, then answer only after this
+	bareStatus  int           // answer this HTTP status with no body
+	refuseLogin bool          // the password was changed at Nexus; ours is stale
+	delay       time.Duration // take this long before answering /subscriber/sim normally
+	gotSim      chan struct{} // signalled when an activation arrives (optional)
+	loginTries  int
+}
+
+// received is how many business requests reached Nexus.
+func (f *fakeNexus) received() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.txnIDs)
 }
 
 func (f *fakeNexus) handler(t *testing.T) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
 		body, _ := io.ReadAll(r.Body)
+		if r.URL.Path == "/subscriber/sim" {
+			f.mu.Lock()
+			delay, got := f.delay, f.gotSim
+			f.mu.Unlock()
+			if got != nil {
+				got <- struct{}{}
+			}
+			if delay > 0 {
+				time.Sleep(delay) // Nexus still working; the caller may leave meanwhile
+			}
+		}
+		f.mu.Lock()
+		hang := time.Duration(0)
+		defer func() {
+			f.mu.Unlock()
+			// Held after the request is recorded and outside the lock, so a
+			// timed-out caller can still read what Nexus received.
+			if hang > 0 {
+				select {
+				case <-time.After(hang):
+				case <-r.Context().Done():
+				}
+			}
+		}()
 
 		switch r.URL.Path {
 		case "/auth/login":
 			var creds map[string]string
 			_ = json.Unmarshal(body, &creds)
-			if creds["username"] != nexusUser || creds["password"] != nexusPassword {
+			f.loginTries++
+			if f.refuseLogin || creds["username"] != nexusUser || creds["password"] != nexusPassword {
 				// The pre-fix behaviour: a credential stored without its login.
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -103,6 +146,14 @@ func (f *fakeNexus) handler(t *testing.T) http.Handler {
 				t.Errorf("activation body is not JSON: %s", body)
 			}
 			f.txnIDs = append(f.txnIDs, sent["partnerTransactionId"])
+			if f.hang > 0 {
+				hang = f.hang
+				return
+			}
+			if f.bareStatus != 0 {
+				w.WriteHeader(f.bareStatus)
+				return
+			}
 			answer := f.answers[0]
 			f.answers = f.answers[1:]
 			_, _ = w.Write([]byte(answer))
@@ -683,5 +734,392 @@ func TestUATCannotBeSmuggledPastTheAllowlist(t *testing.T) {
 	}
 	if len(h.nexus.txnIDs) != 0 {
 		t.Fatalf("%d smuggled call(s) reached Nexus", len(h.nexus.txnIDs))
+	}
+}
+
+// ── X03 / X06 / X07 at the gateway: transport failures on a Nexus write ─────
+//
+// Nexus does not deduplicate writes (MVNOC, 2026-10-21), so what the gateway
+// records when a write fails in transit decides whether a customer is
+// activated twice. The rule (INT-API-016): if the request may have reached
+// Nexus, the outcome is OUTCOME_UNKNOWN and is settled by a status query and
+// reconciliation, never by a retry or a DLQ replay; only a failure that proves
+// the request never left (no connection) is safe to call a plain failure.
+//
+// Each harness registers the write as retryable with a retry policy, so any
+// path that lets a write be resent fails the test.
+
+func retryingWriteHarness(t *testing.T) *nexusHarness {
+	t.Helper()
+	h := newNexusHarness(t, nil, true, nil)
+	h.s.connectors.mu.Lock()
+	h.s.connectors.byID[h.connectorID].RetryPolicy = &domconn.RetryPolicy{MaxAttempts: 3, BackoffType: "FIXED"}
+	h.s.connectors.mu.Unlock()
+	return h
+}
+
+func (h *nexusHarness) assertNotResent(t *testing.T, res *invocationUC.Result) {
+	t.Helper()
+	if res.Attempts != 1 {
+		t.Fatalf("a write was attempted %d times", res.Attempts)
+	}
+	if res.DLQID != "" || len(h.s.dlq.enqueued) != 0 {
+		t.Fatal("a write was dead-lettered for replay")
+	}
+}
+
+// X03 — timeout after submit. Nexus received the activation and then said
+// nothing before the connector timeout.
+func TestNexusWriteTimingOutAfterSubmitIsOutcomeUnknown(t *testing.T) {
+	h := retryingWriteHarness(t)
+	h.s.connectors.mu.Lock()
+	h.s.connectors.byID[h.connectorID].TimeoutMs = 100
+	h.s.connectors.mu.Unlock()
+	h.nexus.mu.Lock()
+	h.nexus.hang = 2 * time.Second
+	h.nexus.mu.Unlock()
+
+	res, err := h.activate(t)
+	if err == nil {
+		t.Fatal("a timed-out write returned no error")
+	}
+	if got := h.nexus.received(); got != 1 {
+		t.Fatalf("Nexus received the activation %d times", got)
+	}
+	if res.Outcome != dominv.OutcomeOutcomeUnknown {
+		t.Fatalf("a write that timed out after reaching Nexus must be OUTCOME_UNKNOWN, got %s", res.Outcome)
+	}
+	h.assertNotResent(t, res)
+	rec := h.s.invocations.records[len(h.s.invocations.records)-1]
+	if rec.Outcome != dominv.OutcomeOutcomeUnknown || rec.ProviderTransactionID == "" {
+		t.Fatalf("the ledger must hold OUTCOME_UNKNOWN with the transaction id a callback or query can settle it by: %+v", rec)
+	}
+	if !strings.Contains(rec.ErrorSummary, "query provider state before retrying") {
+		t.Fatalf("the ledger does not tell the operator what to do: %q", rec.ErrorSummary)
+	}
+}
+
+// X06 — provider outage, request received. A bare 503 after Nexus read the
+// request says nothing about whether the activation was applied.
+func TestNexusWriteAnsweredWithABare5xxIsOutcomeUnknown(t *testing.T) {
+	h := retryingWriteHarness(t)
+	h.nexus.mu.Lock()
+	h.nexus.bareStatus = http.StatusServiceUnavailable
+	h.nexus.mu.Unlock()
+
+	res, _ := h.activate(t)
+	if got := h.nexus.received(); got != 1 {
+		t.Fatalf("Nexus received the activation %d times", got)
+	}
+	if res.Outcome != dominv.OutcomeOutcomeUnknown {
+		t.Fatalf("a bare 503 on a write must be OUTCOME_UNKNOWN, got %s", res.Outcome)
+	}
+	h.assertNotResent(t, res)
+}
+
+// X06 — provider outage, nothing listening. A refused connection proves the
+// request never left, so this is a plain transport failure, not an unknown
+// outcome: no reconciliation exception is owed for it. It is still not resent.
+func TestNexusWriteWithNoConnectionIsAKnownFailure(t *testing.T) {
+	h := retryingWriteHarness(t)
+	// Login still works (it is a different host in production too); the
+	// business endpoint is down.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := "https://" + ln.Addr().String()
+	_ = ln.Close()
+	h.s.connectors.mu.Lock()
+	h.s.connectors.byID[h.connectorID].BaseURL = dead
+	h.s.connectors.mu.Unlock()
+
+	res, err := h.activate(t)
+	if err == nil {
+		t.Fatal("a call to a dead endpoint returned no error")
+	}
+	if res.Outcome != dominv.OutcomeTransportError {
+		t.Fatalf("a refused connection proves nothing was sent; want TRANSPORT_ERROR, got %s", res.Outcome)
+	}
+	h.assertNotResent(t, res)
+}
+
+// X07 — credential failure. The partner password was rotated at Nexus but not
+// in the vault (INT-LCM-005). The call is refused before any business request,
+// is not retried, and the ledger row matches the pattern the G7 credential
+// alert counts (RUNBOOK §8.6).
+func TestNexusStaleCredentialIsRefusedBeforeDispatchAndAlertable(t *testing.T) {
+	h := retryingWriteHarness(t)
+	h.nexus.mu.Lock()
+	h.nexus.refuseLogin = true
+	h.nexus.mu.Unlock()
+
+	res, err := h.activate(t)
+	if err == nil {
+		t.Fatal("a refused login returned no error")
+	}
+	if got := h.nexus.received(); got != 0 {
+		t.Fatalf("%d business request(s) were sent without a valid login", got)
+	}
+	h.nexus.mu.Lock()
+	tries := h.nexus.loginTries
+	h.nexus.mu.Unlock()
+	if tries != 1 {
+		t.Fatalf("a rejected credential was tried %d times; retrying it risks locking the account", tries)
+	}
+	if res.Outcome != dominv.OutcomeRejected || res.Attempts != 0 {
+		t.Fatalf("want REJECTED with no attempts, got %s / %d", res.Outcome, res.Attempts)
+	}
+	rec := h.s.invocations.records[len(h.s.invocations.records)-1]
+	if !likeMatch(rec.ErrorSummary, dominv.LoginFailedPattern) {
+		t.Fatalf("ledger summary %q does not match the alert pattern %q", rec.ErrorSummary, dominv.LoginFailedPattern)
+	}
+	if strings.Contains(rec.ErrorSummary, nexusPassword) {
+		t.Fatal("the password reached the ledger")
+	}
+}
+
+// likeMatch evaluates a SQL LIKE pattern using only % (what the alert query uses).
+func likeMatch(s, pattern string) bool {
+	parts := strings.Split(pattern, "%")
+	if !strings.HasPrefix(s, parts[0]) {
+		return false
+	}
+	s = s[len(parts[0]):]
+	for i, p := range parts[1:] {
+		last := i == len(parts)-2
+		if last {
+			return strings.HasSuffix(s, p)
+		}
+		j := strings.Index(s, p)
+		if j < 0 {
+			return false
+		}
+		s = s[j+len(p):]
+	}
+	return true
+}
+
+// ── X02 at the gateway: a duplicate command never becomes a second write ────
+//
+// The HTTP idempotency layer replays only 2xx answers. A Nexus activation
+// that came back OUTCOME_UNKNOWN, PENDING or refused is therefore re-sent by
+// that layer on a client retry, and Nexus does not deduplicate. The gateway's
+// per-key claim (Options.Keys) is what stops it. The SQL claim store is tested
+// in invocation/idempotency_db_test.go; these pin the gateway's use of it
+// against the KeyStore contract, in CI.
+
+// memKeys follows invocation.KeyStore. Connector ids are tenant-bound, so the
+// connector scopes a key here as the tenant does in SQL.
+type memKeys struct {
+	mu     sync.Mutex
+	claims map[string]*dominv.KeyClaim
+}
+
+func (m *memKeys) Claim(_ context.Context, connectorID, key, fingerprint string) (*dominv.KeyClaim, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c, ok := m.claims[connectorID+"/"+key]; ok {
+		cp := *c
+		return &cp, nil
+	}
+	m.claims[connectorID+"/"+key] = &dominv.KeyClaim{Fingerprint: fingerprint, State: dominv.KeyInFlight}
+	return nil, nil
+}
+
+func (m *memKeys) Complete(_ context.Context, connectorID, key, invocationID string, resultJSON []byte, errMsg string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.claims[connectorID+"/"+key]
+	c.State, c.InvocationID, c.ResultJSON, c.ErrorMessage = dominv.KeyCompleted, invocationID, resultJSON, errMsg
+	return nil
+}
+
+func (m *memKeys) Release(_ context.Context, connectorID, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.claims, connectorID+"/"+key)
+	return nil
+}
+
+func keyedHarness(t *testing.T, answers []string) *nexusHarness {
+	t.Helper()
+	keys := &memKeys{claims: map[string]*dominv.KeyClaim{}}
+	return newNexusHarness(t, answers, false, func(o *invocationUC.Options) { o.Keys = keys })
+}
+
+const activationBody = `{"msisdn":"2065550100","iccid":"8901240180144139000","zip":"98101"}`
+
+func (h *nexusHarness) activateWithKey(key, body string) (*invocationUC.Result, error) {
+	return h.gateway.Invoke(context.Background(), invocationUC.Request{
+		ConnectorID: h.connectorID, Operation: "nexus_subscriber_sim", IdempotencyKey: key, Body: []byte(body),
+	})
+}
+
+func TestNexusRetryAfterOutcomeUnknownIsReplayedNotResent(t *testing.T) {
+	timeout := `{"result":[{"result":"GENS-0403","resultMsg":"T-Mobile System Timed out. Please Retry"}]}`
+	h := keyedHarness(t, []string{timeout, timeout})
+
+	first, _ := h.activateWithKey("order-1-activate", activationBody)
+	if first.Outcome != dominv.OutcomeOutcomeUnknown {
+		t.Fatalf("setup: want OUTCOME_UNKNOWN, got %s", first.Outcome)
+	}
+	// Exactly what Nexus's own message invites: "Please Retry".
+	again, _ := h.activateWithKey("order-1-activate", activationBody)
+	if got := h.nexus.received(); got != 1 {
+		t.Fatalf("a retry with the same key reached Nexus: %d activations sent", got)
+	}
+	if !again.Replayed || again.Outcome != dominv.OutcomeOutcomeUnknown || again.InvocationID != first.InvocationID {
+		t.Fatalf("the retry must replay the first answer: %+v", again)
+	}
+}
+
+func TestNexusKeyReusedForADifferentActivationIsRefused(t *testing.T) {
+	h := keyedHarness(t, []string{`{"result":[{"result":"100","status":"SUCCESS"}]}`})
+	if _, err := h.activateWithKey("order-2-activate", activationBody); err != nil {
+		t.Fatal(err)
+	}
+	other := `{"msisdn":"2065550199","iccid":"8901240180144139001","zip":"98101"}`
+	if _, err := h.activateWithKey("order-2-activate", other); !errors.Is(err, invocationUC.ErrIdempotencyKeyReused) {
+		t.Fatalf("a key reused for another subscriber: got %v", err)
+	}
+	if got := h.nexus.received(); got != 1 {
+		t.Fatalf("%d activations reached Nexus", got)
+	}
+}
+
+// A duplicate arriving while the first is still with Nexus is told to query,
+// not sent.
+func TestNexusDuplicateWhileTheFirstIsInFlightIsNotSent(t *testing.T) {
+	h := keyedHarness(t, []string{`{"result":[{"result":"100","status":"SUCCESS"}]}`})
+	h.nexus.mu.Lock()
+	h.nexus.hang = 300 * time.Millisecond
+	h.nexus.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = h.activateWithKey("order-3-activate", activationBody)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for h.nexus.received() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the first activation never reached Nexus")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := h.activateWithKey("order-3-activate", activationBody); !errors.Is(err, invocationUC.ErrIdempotencyInProgress) {
+		t.Fatalf("a duplicate during the first call: got %v", err)
+	}
+	<-done
+	if got := h.nexus.received(); got != 1 {
+		t.Fatalf("%d activations reached Nexus", got)
+	}
+}
+
+// A call refused before anything was sent (here: the stale credential of X07)
+// frees its key, so the same order can go through once the credential is
+// fixed — the key is not burnt by a failure Nexus never saw.
+func TestNexusKeyIsFreedWhenNothingWasSent(t *testing.T) {
+	h := keyedHarness(t, []string{`{"result":[{"result":"100","status":"SUCCESS"}]}`})
+	h.nexus.mu.Lock()
+	h.nexus.refuseLogin = true
+	h.nexus.mu.Unlock()
+	if _, err := h.activateWithKey("order-4-activate", activationBody); err == nil {
+		t.Fatal("setup: the refused login should fail the call")
+	}
+
+	h.nexus.mu.Lock()
+	h.nexus.refuseLogin = false
+	h.nexus.mu.Unlock()
+	res, err := h.activateWithKey("order-4-activate", activationBody)
+	if err != nil || res.Replayed || res.Outcome != dominv.OutcomeSuccess {
+		t.Fatalf("after the credential is fixed the order should go through: %+v %v", res, err)
+	}
+	if got := h.nexus.received(); got != 1 {
+		t.Fatalf("%d activations reached Nexus", got)
+	}
+}
+
+// ── G8 / X06: a failing carrier suspends the connector ──────────────────────
+
+// T-Mobile timing out (GENS-0403, TRANSIENT) on every activation is a failing
+// provider, even though Nexus answers HTTP 200. After the breaker's minimum
+// sample the connector is suspended: the next activation is refused with
+// nothing sent, and its idempotency key is freed so the same order can go
+// through once the carrier recovers.
+func TestNexusCarrierTimeoutsSuspendTheConnectorAndFreeTheKey(t *testing.T) {
+	timeout := `{"result":[{"result":"GENS-0403","resultMsg":"T-Mobile System Timed out. Please Retry"}]}`
+	answers := make([]string, 10)
+	for i := range answers {
+		answers[i] = timeout
+	}
+	keys := &memKeys{claims: map[string]*dominv.KeyClaim{}}
+	h := newNexusHarness(t, answers, false, func(o *invocationUC.Options) {
+		o.Keys = keys
+		o.Breakers = domwh.NewBreakerRegistry(10, 50)
+	})
+	for i := 0; i < len(answers); i++ {
+		if _, err := h.activateWithKey("order-"+itoa(i), activationBody); errors.Is(err, invocationUC.ErrProviderSuspended) {
+			t.Fatalf("suspended after %d carrier timeouts", i)
+		}
+	}
+
+	_, err := h.activateWithKey("order-next", activationBody)
+	if !errors.Is(err, invocationUC.ErrProviderSuspended) {
+		t.Fatalf("after %d carrier timeouts the connector should be suspended, got %v", len(answers), err)
+	}
+	if got := h.nexus.received(); got != len(answers) {
+		t.Fatalf("a suspended activation reached Nexus: %d sent", got)
+	}
+	keys.mu.Lock()
+	_, held := keys.claims[h.connectorID+"/order-next"]
+	keys.mu.Unlock()
+	if held {
+		t.Fatal("the suspended activation kept its key; the order could never be retried")
+	}
+}
+
+// ── G8 restart / disconnect: an activation already with Nexus is not abandoned ─
+
+// The caller goes away while Nexus is processing the activation — a client
+// disconnect, or a deploy cutting the HTTP drain short. Nexus then applies it.
+// The gateway must record what Nexus said (SUCCESS, with its transaction id),
+// not OUTCOME_UNKNOWN, and must record it at all.
+func TestNexusActivationIsRecordedWhenTheCallerLeavesMidFlight(t *testing.T) {
+	h := newNexusHarness(t, []string{`{"result":[{"result":"100","status":"SUCCESS"}]}`}, false, nil)
+	h.nexus.mu.Lock()
+	h.nexus.delay = 200 * time.Millisecond
+	h.nexus.gotSim = make(chan struct{}, 1)
+	got := h.nexus.gotSim
+	h.nexus.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	type out struct {
+		res *invocationUC.Result
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		res, err := h.gateway.Invoke(ctx, invocationUC.Request{
+			ConnectorID: h.connectorID, Operation: "nexus_subscriber_sim", Body: []byte(activationBody),
+		})
+		done <- out{res, err}
+	}()
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the activation never reached Nexus")
+	}
+	cancel()
+
+	o := <-done
+	if o.err != nil || o.res.Outcome != dominv.OutcomeSuccess {
+		t.Fatalf("Nexus applied the activation; the gateway recorded %+v / %v", o.res, o.err)
+	}
+	recs := h.s.invocations.records
+	last := recs[len(recs)-1]
+	if last.Outcome != dominv.OutcomeSuccess || last.ProviderTransactionID == "" {
+		t.Fatalf("ledger row does not record the applied activation: %+v", last)
 	}
 }

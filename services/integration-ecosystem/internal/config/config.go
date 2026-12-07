@@ -80,6 +80,11 @@ type Config struct {
 	// domain/webhook, so no environment can weaken a P0 control by config.
 	WebhookPerEndpointConcurrency int
 	WebhookPerTenantConcurrency   int
+	// INT-API-019 bulkheads on outbound provider calls: in-flight attempts per
+	// connector and per tenant, per replica. The breaker thresholds are the same
+	// directive constants as above and equally not configurable.
+	ConnectorPerConnectorConcurrency int
+	ConnectorPerTenantConcurrency    int
 
 	// ─── Egress / SSRF policy (§9.1) ─────────────────────────────────────────
 	// EgressAllowPrivate permits otherwise-blocked address ranges. Test and local
@@ -138,6 +143,8 @@ func Load() Config {
 		// §8.2 default: 10 in-flight per endpoint.
 		WebhookPerEndpointConcurrency: envInt("WEBHOOK_PER_ENDPOINT_CONCURRENCY", 10),
 		WebhookPerTenantConcurrency:   envInt("WEBHOOK_PER_TENANT_CONCURRENCY", 50),
+		ConnectorPerConnectorConcurrency: envInt("CONNECTOR_PER_CONNECTOR_CONCURRENCY", 10),
+		ConnectorPerTenantConcurrency:    envInt("CONNECTOR_PER_TENANT_CONCURRENCY", 50),
 
 		EgressAllowPrivate: os.Getenv("EGRESS_ALLOW_PRIVATE_ADDRESSES") == "true",
 		EgressBlockedCIDRs: splitNonEmpty(os.Getenv("EGRESS_BLOCKED_CIDRS")),

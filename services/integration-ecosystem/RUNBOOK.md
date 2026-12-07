@@ -537,11 +537,23 @@ INT-API-016: query provider state, then decide.
    are safe to repeat.
 3. Compare against what was intended.
    - Effect applied → record it; do not repeat the call.
-   - Effect not applied → the original call may be re-issued with the **same**
-     idempotency key.
+   - Effect not applied → re-issue the call with a **new** idempotency key. The
+     original key is spent: the gateway answers it with the recorded result
+     (migration 000026), or with "in progress" if its claim was never settled.
    - Still ambiguous → escalate to MVNOC. Do not guess.
 
 Never resolve this by retrying and seeing what happens.
+
+**Unsettled claim** (reconciliation exception, subject `claim:<connector>:<key>`):
+the process stopped while the call was in flight, so there may be no
+`IntegrationExecution` row at all. Find the subscriber from the caller's own
+records for that idempotency key, then follow steps 2–3. The claim stays
+`IN_FLIGHT`; it is kept as the record that the call was attempted.
+
+When settled, record it on the exception (scope `integration:reconciliation:resolve`):
+`PATCH /v1/reconciliation/exceptions/{id}` with `{"status":"INVESTIGATING"}` when
+you take it, then `{"status":"RESOLVED","resolution_note":"<what Nexus showed and
+what was done>"}`.
 
 ### 8.4 Emergency disablement (INT-ARC-004, 15 minutes absolute)
 
@@ -573,17 +585,41 @@ right one when a single provider endpoint is misbehaving.
 
 ### 8.6 Alerting
 
-⛔ **Not configured, and cannot be yet.** The provider's rate limits are
-undocumented, so there is no threshold to alert against — item 9 in
-ZN-INT-IDD-001 §13. What should be alerted once numbers exist:
+Every 5 minutes the service reads the invocation ledger and opens an incident in
+`integration.incidents` for each connector that showed one of these signals. Any
+occurrence counts: each names a specific condition with a specific owner, and a
+count threshold would be a number nobody chose from evidence. One incident stays
+open per connector and signal until someone closes it, so a sustained condition
+does not produce one incident every 5 minutes.
 
-| Signal | Why it matters |
-|---|---|
-| Login failure rate | A credential problem presents as every call failing at once |
-| `OUTCOME_UNKNOWN` count | Each one is a subscriber whose state nobody knows |
-| `UNMAPPED_PROVIDER_ERROR` count | Measures how much of the taxonomy is still missing |
-| Ports in flight beyond the agreed SLA | INT-TEL-006: a timeliness breach is an incident, not something to wait out |
-| Token refresh failures | Predicts a total outage 15 minutes ahead of it |
+| Signal | Severity | Counted from | What to do |
+|---|---|---|---|
+| Provider refused credentials | P1 | login before the call failed, result class `AUTH_FAILURE`, or HTTP 401 | §8.1 — check credential state and rotation first |
+| Provider throttled calls our rate policies allowed | P1 | result class `RATE_LIMITED` or HTTP 429 from the provider | The rate-policy data (`reference-data/nexus/rate-policies.json`) is below MVNOC's real limit. Correct the data and confirm the limit with MVNOC |
+| Traffic reached the provider's rate limit | P3 | outcome `RATE_LIMITED` (our policies refused before dispatch) | Expected protection. Sustained, it means demand exceeds 4 TPS bulk or 20 provisioning calls per subscriber per hour |
+| Provider answers not in the result-code registry | P3 | result class `UNMAPPED` | Register the codes (IDD §8) |
+| Provider failing: calls suspended by the circuit breaker | P1 | outcome `REJECTED`, breaker `OPEN` / `HALF_OPEN` | At least half of the connector's last 20 calls failed or timed out (5xx, 408/425/429, transport, or a result class `TRANSIENT` / `PROVIDER_FAULT` / `RATE_LIMITED` such as T-Mobile's GENS-0403). Callers get `503 PROVIDER_SUSPENDED`; nothing is sent. Check the provider's status with MVNOC, then look for `OUTCOME_UNKNOWN` writes from just before it opened (§8.3). It recovers by itself: one probe after 60 s, three good probes close it; a failed probe doubles the wait up to 15 min. Do **not** restart replicas to "reset" it — that only lets every replica hit a failing provider again |
+| Provider calls reached the concurrency limit | P3 | outcome `REJECTED`, breaker `CLOSED` | The connector had `CONNECTOR_PER_CONNECTOR_CONCURRENCY` calls in flight on one replica. Nothing was sent. Sustained: the provider is slow (check latency) or demand exceeds the limit |
+
+`OUTCOME_UNKNOWN` writes and idempotency claims left in flight by a stopped
+process are raised by reconciliation as P1 exceptions (IDD §11), where they are
+resolved — see §8.3.
+
+List them with `GET /v1/incidents?status=OPEN`, and the reconciliation P1s with
+`GET /v1/reconciliation/exceptions?status=OPEN&materiality=P1`.
+
+Work them with `PATCH /v1/incidents/{id}` (scope `integration:incident:write`):
+`INVESTIGATING` when taken, `RESOLVED` with a note saying what was found and done,
+then `CLOSED`. A signal raises no new incident while its last one is `OPEN` or
+`INVESTIGATING`, so **resolve an incident once handled** — otherwise a recurrence
+goes unreported. Reconciliation escalations follow the same rule.
+
+Every incident opened or moved also publishes `integration.incident.opened.v1`
+/ `integration.incident.status_changed.v1` through the outbox (API.INTEGRATION.md).
+
+⛔ **Still open:** nothing consumes those events yet. Until a pager or chat
+integration subscribes to them, someone must poll the list. Ports in flight
+beyond the agreed SLA need the SLA (IDD §13).
 
 ### 8.7 Canonical provisioning reads
 

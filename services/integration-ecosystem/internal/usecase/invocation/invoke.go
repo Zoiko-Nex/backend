@@ -41,6 +41,8 @@ import (
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
+	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 )
 
@@ -55,6 +57,10 @@ var (
 	ErrIdempotencyKeyReused = errors.New("this Idempotency-Key was already used for a different request")
 	// ErrIdempotencyInProgress: the first request with the key has not finished.
 	ErrIdempotencyInProgress = errors.New("a request with this Idempotency-Key is still in progress; query its outcome before retrying")
+	// ErrProviderSuspended: the connector's circuit breaker is open or its
+	// concurrency bulkhead is full. Nothing was sent, so the call may be retried
+	// later, writes included.
+	ErrProviderSuspended = errors.New(invocation.ProviderSuspendedMessage)
 )
 
 // maxResponseBytes caps what we read from a provider. Without it a
@@ -154,6 +160,15 @@ type Options struct {
 	// outcome. Nil leaves a retried key to the HTTP idempotency layer, which
 	// replays only 2xx answers.
 	Keys invocation.KeyStore
+	// Breakers is the per-connector circuit breaker and concurrency bulkhead
+	// (INT-REL-001, INT-API-019; thresholds per ED-2026-08 §8.2, ZN-INT-IDD-001
+	// §9). Keyed by connector, with a per-tenant ceiling. Nil disables both.
+	//
+	// State is per replica, like the local rate limiter: with N replicas the
+	// effective concurrency is N × the limit. MVNOC's own limits are enforced
+	// across replicas by Guardrails; this protects the provider and our workers
+	// from a failing partner, not a contractual quota.
+	Breakers *domwh.BreakerRegistry
 }
 
 // CompletionMatcher applies stored provider notifications to an invocation
@@ -419,7 +434,7 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		}
 		if bearer, err = u.opts.Tokens.Token(ctx, conn, conn.VaultCredentialPath); err != nil {
 			return u.reject(ctx, conn, req, op.HTTPMethod, started,
-				fmt.Errorf("login to %s failed: %w", conn.ProviderName, err))
+				fmt.Errorf(invocation.LoginFailedFormat, conn.ProviderName, err))
 		}
 	}
 
@@ -467,6 +482,40 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 			break
 		}
 
+		// A caller already gone before anything is sent gets nothing sent. Checked
+		// before admission so a refusal here never holds a breaker slot.
+		if writes {
+			if cerr := ctx.Err(); cerr != nil {
+				return u.reject(ctx, conn, req, op.HTTPMethod, started,
+					fmt.Errorf("caller cancelled before dispatch; nothing was sent: %w", cerr))
+			}
+		}
+
+		// Admitted after the rate reservation, so a refused attempt never feeds
+		// the breaker a fake observation (a released slot must carry a real
+		// outcome). The reserved budget is spent unused — the safe direction.
+		if u.opts.Breakers != nil {
+			state, admitted := u.opts.Breakers.Admit(conn.ConnectorID, conn.TenantID)
+			if !admitted {
+				if attempt == 1 {
+					return u.reject(ctx, conn, req, op.HTTPMethod, started,
+						fmt.Errorf(invocation.ProviderSuspendedFormat, ErrProviderSuspended, state))
+				}
+				// A later retry is not sent; the previous attempt's answer stands.
+				attemptsMade = attempt - 1
+				break
+			}
+		}
+
+		// From here a write runs to its own answer. Cancelling it cannot undo it
+		// at the provider; it can only turn a known outcome into OUTCOME_UNKNOWN
+		// (INT-API-016) — a client disconnecting, or a deploy cutting the HTTP
+		// drain short. The connector timeout still bounds it. A read stays
+		// cancellable: abandoning it changes nothing.
+		if writes {
+			ctx = context.WithoutCancel(ctx)
+		}
+
 		markDispatched(ctx)
 		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
 
@@ -496,12 +545,19 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		lastStatus, lastBody, lastHeaders, lastErr = status, body, headers, err
 		lastSentBytes = len(send.Body)
 
+		var reading *providerReading
 		if interpreter != nil && err == nil {
-			reading := &providerReading{
+			reading = &providerReading{
 				interpreted: true,
 				interp:      interpreter.Interpret(ctx, conn, op, status, body, writes),
 				txnID:       txnID,
 			}
+		}
+		if u.opts.Breakers != nil {
+			u.opts.Breakers.Release(conn.ConnectorID, conn.TenantID, providerHealthy(status, err, reading))
+		}
+
+		if reading != nil {
 			lastReading = reading
 			if reading.interp.Outcome == invocation.OutcomeSuccess || reading.interp.Outcome == invocation.OutcomePending {
 				res := u.record(ctx, conn, op, req, targetURL, started, status, len(send.Body), len(body),
@@ -775,6 +831,34 @@ func sanitizeCallerHeaders(in map[string]string) map[string]string {
 	return out
 }
 
+// providerHealthy says whether one attempt is evidence the provider is
+// working, for the circuit breaker. It measures the provider, not the request:
+// a refused activation, a validation error or a missing subscriber is a healthy
+// provider giving a correct answer, and counting it would let one bad caller
+// suspend a partner for every tenant. Failures are the transient classes of
+// ED-2026-08 §8.3 — transport errors, timeouts, 408/425/429 and 5xx — plus an
+// interpreted answer that says the provider (or the carrier behind it) is
+// failing or throttling.
+func providerHealthy(status int, err error, r *providerReading) bool {
+	if err != nil {
+		// The caller giving up, or a configuration error before sending, says
+		// nothing about the provider.
+		return errors.Is(err, context.Canceled) || errors.Is(err, ErrUnsupportedAuth)
+	}
+	switch {
+	case status >= 500, status == http.StatusRequestTimeout, status == http.StatusTooEarly,
+		status == http.StatusTooManyRequests:
+		return false
+	}
+	if r != nil && r.interpreted {
+		switch r.interp.Class {
+		case resultcode.ClassTransient, resultcode.ClassProviderFault, resultcode.ClassRateLimited:
+			return false
+		}
+	}
+	return true
+}
+
 // shouldRetry decides whether another attempt is worth making.
 func (u *usecase) shouldRetry(status int, err error) bool {
 	if err != nil {
@@ -874,6 +958,9 @@ func (u *usecase) reject(ctx context.Context, conn *connector.Connector, req Req
 		IdempotencyKey: req.IdempotencyKey, CorrelationID: correlationFrom(ctx),
 		CreatedAt: time.Now().UTC(), IsUAT: isUAT(ctx),
 	}
+	// Written whatever happened to the caller: a ledger row lost to a cancelled
+	// context is lost exactly when the provider may have acted.
+	ctx = context.WithoutCancel(ctx)
 	if err := u.ledger.Create(ctx, rec); err != nil {
 		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))
 	}
@@ -929,6 +1016,9 @@ func (u *usecase) record(
 		ProviderWarningCodes: res.WarningCodes, ProviderTransactionID: res.ProviderTransactionID,
 		IsUAT: res.UAT,
 	}
+	// Written whatever happened to the caller: a ledger row lost to a cancelled
+	// context is lost exactly when the provider may have acted.
+	ctx = context.WithoutCancel(ctx)
 	if err := u.ledger.Create(ctx, rec); err != nil {
 		u.logger.ErrorContext(ctx, "failed to write invocation ledger row", slog.String("error", err.Error()))
 		return res

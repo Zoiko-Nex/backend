@@ -19,8 +19,8 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/adapter/claude"
 	nexusadapter "zoikonex/integration-ecosystem/internal/adapter/nexus"
-	transateladapter "zoikonex/integration-ecosystem/internal/adapter/transatel"
 	stripeadapter "zoikonex/integration-ecosystem/internal/adapter/stripe"
+	transateladapter "zoikonex/integration-ecosystem/internal/adapter/transatel"
 	"zoikonex/integration-ecosystem/internal/config"
 	grpcDelivery "zoikonex/integration-ecosystem/internal/delivery/grpc"
 	httpDelivery "zoikonex/integration-ecosystem/internal/delivery/http"
@@ -28,6 +28,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/docproposal"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/providercontract"
+	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
 	ledgerrepo "zoikonex/integration-ecosystem/internal/repository/ledger"
@@ -220,7 +221,12 @@ func main() {
 	guardrails := pgstore.NewGuardrailRepository(pool)
 
 	var invocationUsecase invocationUC.Usecase
+	// INT-REL-001 / INT-API-019: a failing partner is suspended before it ties
+	// up workers or is hammered during an outage. Nil while the gateway is off,
+	// and the readiness report reads that rather than assuming it.
+	var providerBreakers *domwh.BreakerRegistry
 	if cfg.GatewayEnabled() {
+		providerBreakers = domwh.NewBreakerRegistry(cfg.ConnectorPerConnectorConcurrency, cfg.ConnectorPerTenantConcurrency)
 		nexusTokens := nexusadapter.NewTokenProvider(credResolver, outboundClient, logger)
 		invocationUsecase = invocationUC.NewUsecase(
 			connectorRepo, operationRepo, invocationRepo, credResolver, dlqUsecase,
@@ -239,6 +245,7 @@ func main() {
 				// A fast provider can call back before the ledger row exists.
 				Completions: callbackUsecase,
 				Keys:        pgstore.NewInvocationKeyStore(pool),
+				Breakers:    providerBreakers,
 				Guardrails: &invocationUC.Guardrails{
 					TestSubscribers:     guardrails.TestSubscribers(),
 					RatePolicies:        guardrails.RatePolicies(),
@@ -413,6 +420,8 @@ func main() {
 		callbackUsecase,
 		httpDelivery.CallbackConfig{PublicBaseURL: cfg.PublicCallbackBaseURL, TrustedProxies: trustedProxies},
 	)
+	httpHandler.SetLedgerReadable(cfg.LedgerReadable())
+	httpHandler.SetProviderBreakerWired(providerBreakers != nil)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("integration-ecosystem").
@@ -474,6 +483,12 @@ func main() {
 	reconciliationCtx, cancelReconciliation := context.WithCancel(context.Background())
 	defer cancelReconciliation()
 	go recRunner.Start(reconciliationCtx)
+
+	// ─── Connector Alerts (G7, RUNBOOK §8.6) ──────────────────────────────────
+	// Opens an incident when a connector's calls show a credential failure,
+	// provider throttling, our own rate policies refusing, or unmapped answers.
+	alertRunner := scheduler.NewConnectorAlertRunner(5*time.Minute, extRepo, extRepo, logger)
+	go alertRunner.Start(reconciliationCtx)
 
 	// ─── Webhook Dispatcher ───────────────────────────────────────────────────
 	// Separate from the outbox relay on purpose: the relay publishes ZoikoNex's own

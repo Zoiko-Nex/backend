@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	"zoikonex/integration-ecosystem/internal/scheduler"
 	recon "zoikonex/integration-ecosystem/internal/usecase/reconciliation"
 )
@@ -41,7 +42,8 @@ const unresolvedGrace = time.Hour
 // Fetch reads the platform leg for a period.
 //
 // The valuable finding here needs no second leg at all: an invocation whose
-// outcome was TIMEOUT and which nothing since has resolved. INT-API-016 says such
+// outcome was TIMEOUT or OUTCOME_UNKNOWN and which nothing since has resolved,
+// or a call whose idempotency claim was never settled. INT-API-016 says such
 // an operation must be settled by querying provider state, and an unresolved one
 // is a subscriber whose state is unknown to us. A poll-only integration would
 // never surface these if breaks required two legs to agree.
@@ -103,27 +105,16 @@ func (s *PlatformLegSource) Fetch(ctx context.Context, profile scheduler.Profile
 			SubjectType:   "ConnectorInvocation",
 			OccurredAt:    createdAt,
 		}
-
-		// TIMEOUT is the INT-API-016 case: transmitted, acceptance unknown.
-		if outcome == "TIMEOUT" && time.Since(createdAt) > unresolvedGrace {
-			data.Exceptions = append(data.Exceptions, recon.Exception{
-				Type: recon.ExceptionUnresolvedOutcome,
-				// P1: until this is settled, nobody knows whether a provisioning
-				// effect happened. That is worse than a known break.
-				Materiality:       "P1",
-				SubjectType:       "ConnectorInvocation",
-				SubjectReference:  invocationID,
-				ProviderReference: idempotencyKey,
-				Description: fmt.Sprintf(
-					"%s timed out at %s and has not been resolved; provider state must be "+
-						"queried before retrying or compensating (INT-API-016)",
-					operation, createdAt.UTC().Format(time.RFC3339)),
-			})
-		}
 	}
 	if err := rows.Err(); err != nil {
 		return recon.LegData{}, err
 	}
+
+	unresolved, err := s.unresolved(ctx, profile.TenantID, from, to)
+	if err != nil {
+		return recon.LegData{}, err
+	}
+	data.Exceptions = append(data.Exceptions, unresolved...)
 
 	for key, outcomes := range outcomesByKey {
 		if len(outcomes) <= 1 {
@@ -146,6 +137,136 @@ func (s *PlatformLegSource) Fetch(ctx context.Context, profile scheduler.Profile
 	}
 
 	return data, nil
+}
+
+// unresolvedInvocation reports whether a recorded call left a provider effect
+// nobody has established.
+//
+// TIMEOUT is the INT-API-016 case: transmitted, acceptance unknown.
+// OUTCOME_UNKNOWN is the same thing said by an interpreter: a provider that
+// answers in the body (Nexus) records an uncertain write as OUTCOME_UNKNOWN,
+// never TIMEOUT, so checking TIMEOUT alone missed every one of them. A final
+// callback settles either; a non-final one (a port on hold) does not.
+func unresolvedInvocation(outcome string, completionFinal bool) bool {
+	if completionFinal {
+		return false
+	}
+	return outcome == invocation.OutcomeTimeout || outcome == invocation.OutcomeOutcomeUnknown
+}
+
+// agedWindow is the slice of history whose ambiguous outcomes this run judges:
+// the run's own period, moved back by the grace window.
+//
+// Judging rows in [from, to) that are older than the grace window skipped every
+// row created in the last grace window of a period — too young in this run, and
+// outside the next run's period. Moving the window back means each row is judged
+// once, by the first run in which it is old enough.
+func agedWindow(from, to time.Time) (time.Time, time.Time) {
+	return from.Add(-unresolvedGrace), to.Add(-unresolvedGrace)
+}
+
+// unresolved finds the provider effects in this run's aged window that nobody
+// has established: ledger rows left ambiguous, and claims never settled.
+func (s *PlatformLegSource) unresolved(ctx context.Context, tenantID string, from, to time.Time) ([]recon.Exception, error) {
+	agedFrom, agedTo := agedWindow(from, to)
+	var out []recon.Exception
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT invocation_id::text, operation_name, outcome,
+		       COALESCE(idempotency_key, ''), created_at, completion_final
+		  FROM integration.connector_invocations
+		 WHERE tenant_id = $1::uuid
+		   AND created_at >= $2 AND created_at < $3
+		   AND outcome IN ('TIMEOUT', 'OUTCOME_UNKNOWN')
+		 ORDER BY created_at`,
+		tenantID, agedFrom, agedTo)
+	if err != nil {
+		return nil, fmt.Errorf("read unresolved invocations: %w", err)
+	}
+	for rows.Next() {
+		var invocationID, operation, outcome, key string
+		var createdAt time.Time
+		var final bool
+		if err := rows.Scan(&invocationID, &operation, &outcome, &key, &createdAt, &final); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan unresolved invocation: %w", err)
+		}
+		if unresolvedInvocation(outcome, final) {
+			out = append(out, unresolvedInvocationException(invocationID, operation, outcome, key, createdAt))
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// A claim still IN_FLIGHT past the grace window was never settled. The
+	// gateway claims a key before dispatch and settles it after, in one process,
+	// so either that process stopped between the two (crash, OOM kill, node
+	// loss) — possibly after the request reached the provider and before any
+	// ledger row was written — or settling the claim failed. Either way every
+	// retry with the key is answered "in progress" indefinitely and, in the
+	// first case, nothing else records the call.
+	//
+	// The claim is reported, never released: releasing it would let a retry send
+	// the write again, and Nexus does not deduplicate (INT-API-016).
+	claims, err := s.pool.Query(ctx, `
+		SELECT connector_id::text, idempotency_key, created_at
+		  FROM integration.invocation_idempotency_keys
+		 WHERE tenant_id = $1::uuid
+		   AND state = 'IN_FLIGHT'
+		   AND created_at >= $2 AND created_at < $3
+		 ORDER BY created_at`,
+		tenantID, agedFrom, agedTo)
+	if err != nil {
+		return nil, fmt.Errorf("read unsettled idempotency claims: %w", err)
+	}
+	defer claims.Close()
+	for claims.Next() {
+		var connectorID, key string
+		var createdAt time.Time
+		if err := claims.Scan(&connectorID, &key, &createdAt); err != nil {
+			return nil, fmt.Errorf("scan idempotency claim: %w", err)
+		}
+		out = append(out, unsettledClaimException(connectorID, key, createdAt))
+	}
+	return out, claims.Err()
+}
+
+// unresolvedInvocationException describes one ambiguous ledger row.
+func unresolvedInvocationException(invocationID, operation, outcome, key string, createdAt time.Time) recon.Exception {
+	return recon.Exception{
+		Type: recon.ExceptionUnresolvedOutcome,
+		// P1: until this is settled, nobody knows whether a provisioning
+		// effect happened. That is worse than a known break.
+		Materiality:       "P1",
+		SubjectType:       "ConnectorInvocation",
+		SubjectReference:  invocationID,
+		ProviderReference: key,
+		Description: fmt.Sprintf(
+			"%s ended %s at %s and has not been resolved; provider state must be "+
+				"queried before retrying or compensating (INT-API-016)",
+			operation, outcome, createdAt.UTC().Format(time.RFC3339)),
+	}
+}
+
+// unsettledClaimException describes one stuck claim. The subject reference is
+// stable across runs, so a later run updates the same exception rather than
+// opening another.
+func unsettledClaimException(connectorID, key string, claimedAt time.Time) recon.Exception {
+	return recon.Exception{
+		Type:              recon.ExceptionUnresolvedOutcome,
+		Materiality:       "P1",
+		SubjectType:       "IdempotencyClaim",
+		SubjectReference:  "claim:" + connectorID + ":" + key,
+		ProviderReference: key,
+		Description: fmt.Sprintf(
+			"a call on connector %s claimed at %s was never settled: the process stopped while "+
+				"it was in flight (it may have reached the provider with no ledger record) or "+
+				"settling the claim failed; query provider state before releasing the claim or "+
+				"retrying (INT-API-016)",
+			connectorID, claimedAt.UTC().Format(time.RFC3339)),
+	}
 }
 
 // ─── Provider leg ────────────────────────────────────────────────────────────

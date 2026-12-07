@@ -42,6 +42,30 @@ const (
 	OutcomeOutcomeUnknown = "OUTCOME_UNKNOWN"
 )
 
+// LoginFailedFormat is the error a call is REJECTED with when the provider
+// login that precedes it fails (JWT password grant). LoginFailedPattern is the
+// SQL LIKE pattern that finds those rows in the ledger, for alerting: a
+// credential problem presents as every call failing at once (RUNBOOK §8.6).
+// They are defined together so the two cannot drift apart.
+const (
+	LoginFailedFormat  = "login to %s failed: %w"
+	LoginFailedPattern = "login to % failed:%"
+)
+
+// ProviderSuspendedMessage is the error a call is REJECTED with when the
+// gateway's circuit breaker or concurrency bulkhead refuses it before
+// dispatch; ProviderSuspendedFormat appends the breaker state. The two
+// patterns tell the cases apart in the ledger, for alerting (RUNBOOK §8.6):
+// a breaker OPEN or HALF_OPEN means the provider is failing, CLOSED means the
+// bulkhead was full. Defined together so the summary and the patterns cannot
+// drift apart.
+const (
+	ProviderSuspendedMessage = "provider calls suspended by the circuit breaker or concurrency bulkhead; nothing was sent"
+	ProviderSuspendedFormat  = "%w (breaker %s)"
+	BreakerOpenPattern       = ProviderSuspendedMessage + " (breaker %OPEN)"
+	BulkheadFullPattern      = ProviderSuspendedMessage + " (breaker CLOSED)"
+)
+
 // maxErrorSummary bounds what we keep of a provider error.
 const maxErrorSummary = 500
 
