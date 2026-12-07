@@ -11,6 +11,7 @@ package nexus
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -161,20 +162,29 @@ func (p *TokenProvider) Token(ctx context.Context, req TokenRequest) (string, er
 	return p.loginOnce(ctx, key, req)
 }
 
-// Invalidate drops a cached token, so the next call logs in again.
+// Invalidate drops a cached token, so the next call logs in again — but only
+// if the cached token is the one Nexus refused.
 //
 // Called when Nexus answers 401 on a business endpoint. A token can stop being
 // accepted before its expiry — a revoked account, a provider-side rotation — and
 // without this the cache would keep serving a dead token until its own clock ran
-// out.
-func (p *TokenProvider) Invalidate(tenantID, connectorID, environment string) {
+// out. The comparison matters because a 401 can arrive late, for a call that
+// left with an older token after another call already logged in again; deleting
+// whatever is cached would then discard the working token. An empty rejected
+// token matches nothing.
+func (p *TokenProvider) Invalidate(tenantID, connectorID, environment, rejected string) {
+	if rejected == "" {
+		return
+	}
 	if environment == "" {
 		environment = "PRODUCTION"
 	}
 	key := tokenKey{tenantID, connectorID, strings.ToUpper(environment)}
 
 	p.mu.Lock()
-	delete(p.tokens, key)
+	if entry, ok := p.tokens[key]; ok && subtle.ConstantTimeCompare([]byte(entry.token), []byte(rejected)) == 1 {
+		delete(p.tokens, key)
+	}
 	p.mu.Unlock()
 }
 
