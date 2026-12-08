@@ -342,6 +342,9 @@ func CapabilityOf(op Operation) (Capability, error) {
 		if IsProvisioning(op) {
 			return CapabilityProvisioning, nil
 		}
+		if IsBroadband(op) {
+			return CapabilityFixedBroadband, nil
+		}
 		return "", NewError(ErrCodeUnsupported,
 			fmt.Sprintf("operation %q is not part of canonical contract v%s", op, ContractVersion), "", "")
 	}
