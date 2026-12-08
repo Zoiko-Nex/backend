@@ -36,12 +36,21 @@ func TestEveryQueryPreparesAgainstTheMigratedSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checked, dynamic := 0, 0
+	var sources []string
 	for _, path := range files {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
+		if !strings.HasSuffix(path, "_test.go") {
+			sources = append(sources, path)
 		}
-		for _, q := range extractQueries(t, path, &dynamic) {
+	}
+	// Column lists are often constants declared in another file of the
+	// package, so constants are gathered package-wide first.
+	consts := map[string]string{}
+	for _, path := range sources {
+		collectConsts(t, path, consts)
+	}
+	checked, dynamic := 0, 0
+	for _, path := range sources {
+		for _, q := range extractQueries(t, path, consts, &dynamic) {
 			checked++
 			if _, err := conn.Conn().Prepare(ctx, "", q.sql); err != nil {
 				t.Errorf("%s: %v", q.pos, err)
@@ -59,10 +68,7 @@ type sourceQuery struct {
 	sql string
 }
 
-// extractQueries returns the constant SQL passed as the second argument of
-// Exec, Query and QueryRow calls in one file. Package-level string constants
-// in the same file are folded in, so `SELECT `+columns+` FROM …` resolves.
-func extractQueries(t *testing.T, path string, dynamic *int) []sourceQuery {
+func parseSource(t *testing.T, path string) (*token.FileSet, *ast.File) {
 	t.Helper()
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -73,7 +79,15 @@ func extractQueries(t *testing.T, path string, dynamic *int) []sourceQuery {
 	if err != nil {
 		t.Fatal(err)
 	}
-	consts := map[string]string{}
+	return fset, f
+}
+
+// collectConsts adds the file's package-level string constants and variables
+// to consts. Files are visited in name order and a constant may use one from a
+// file read earlier; one built from a later file is simply not folded.
+func collectConsts(t *testing.T, path string, consts map[string]string) {
+	t.Helper()
+	_, f := parseSource(t, path)
 	for _, decl := range f.Decls {
 		gd, ok := decl.(*ast.GenDecl)
 		if !ok {
@@ -93,6 +107,14 @@ func extractQueries(t *testing.T, path string, dynamic *int) []sourceQuery {
 			}
 		}
 	}
+}
+
+// extractQueries returns the constant SQL passed as the second argument of
+// Exec, Query and QueryRow calls in one file, folding package constants in so
+// `SELECT `+columns+` FROM …` resolves.
+func extractQueries(t *testing.T, path string, consts map[string]string, dynamic *int) []sourceQuery {
+	t.Helper()
+	fset, f := parseSource(t, path)
 	var out []sourceQuery
 	ast.Inspect(f, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
