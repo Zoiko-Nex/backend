@@ -37,8 +37,11 @@ x-labels: &prod-labels
   com.zoikonex.environment: "production"
 
 # Shared restart + logging policy for every long-running app service.
+# stop_grace_period: every service using this anchor drains for up to 15s
+# (GracefulShutdownTimeout); Docker's 10s default would SIGKILL mid-drain.
 x-svc-defaults: &svc-defaults
   restart: always
+  stop_grace_period: 20s
   logging:
     driver: "json-file"
     options:
