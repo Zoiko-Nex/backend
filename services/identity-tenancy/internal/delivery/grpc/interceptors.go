@@ -81,7 +81,7 @@ func RecoveryInterceptor(logger *slog.Logger) grpc.UnaryServerInterceptor {
 // for every inbound RPC. Bypasses the check for health-checks and tenant provisioning.
 func TenantInterceptor() grpc.UnaryServerInterceptor {
 	bypass := map[string]bool{
-		"/grpc.health.v1.Health/Check":                                 true,
+		"/grpc.health.v1.Health/Check":                               true,
 		"/zoikonex.identity.tenancy.v1.TenancyService/ProvisionTenant": true,
 	}
 

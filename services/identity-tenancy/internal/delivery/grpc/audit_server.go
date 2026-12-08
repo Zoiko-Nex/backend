@@ -4,10 +4,9 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
 	auditUsecase "zoikonex/identity-tenancy/internal/usecase/audit"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type auditServer struct {
