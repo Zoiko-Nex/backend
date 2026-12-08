@@ -148,6 +148,11 @@ func (m Material) Validate(credentialType string) error {
 		if m.TokenURL == "" {
 			return errors.New("token_url is required for OAUTH2_CLIENT_CREDENTIALS")
 		}
+		// The client secret is sent to this URL on every token request. The
+		// gateway also checks it against the connector's host before each one.
+		if u, err := url.Parse(m.TokenURL); err != nil || u.Scheme != "https" || u.Host == "" {
+			return errors.New("token_url must be an absolute https URL: the client secret is sent to it")
+		}
 	case "MTLS":
 		if m.ClientCert == "" || m.ClientKey == "" {
 			return errors.New("client_cert and client_key are required for MTLS")

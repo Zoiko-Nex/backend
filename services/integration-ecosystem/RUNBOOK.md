@@ -705,10 +705,11 @@ it is broken, UK customers cannot be activated or looked up.
 
 **Status: not callable.** Two independent blockers, both outside the adapter:
 
-1. Transatel issues OAuth2 client-credentials tokens. `OAUTH2_CLIENT_CREDENTIALS`
-   connectors can be registered, but every invoke is refused with
-   `ErrUnsupportedAuth` until the token cache exists (see the auth-type note in
-   `API.INTEGRATION.md`).
+1. Transatel issues OAuth2 client-credentials tokens. The gateway now supports
+   `OAUTH2_CLIENT_CREDENTIALS` (RFC 6749, see the auth-type note in
+   `API.INTEGRATION.md`), but it has not been exercised against Transatel: its
+   token endpoint must be on the connector's `base_url` host and answer in RFC
+   6749 form, which is unconfirmed until the UK pack or sandbox shows it.
 2. The UK MVNA interface pack has not been received, so no operation path is
    confirmed and none is shipped. The France "Light MVNO" guide is **not** a UK
    contract and must not be used to fill the gap.
@@ -746,7 +747,9 @@ is read from the problem-JSON `detail` / `title` fields.
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| Every call refused with `ErrUnsupportedAuth` | OAuth2 token cache not implemented | Not fixable in the connector. Blocker 1 above |
+| Every call rejected "login to transatel failed: oauth2: token_url refused" | `token_url` is not `https`, or not on the `base_url` host | Correct the credential or `base_url`; the secret is never sent to another host |
+| Every call rejected "login to transatel failed: oauth2: token request rejected: HTTP 401 (invalid_client)" | Wrong or revoked client id/secret | Re-submit the credential through onboarding |
+| Every call rejected "… token response is not a usable bearer token" | Token endpoint does not answer in RFC 6749 form | Capture the response shape (without the token) and raise it; see blocker 1 |
 | `501` "not registered in the capability matrix" | Operation not registered | 9.1 step 1 |
 | Every `state` is `UNKNOWN` | No STATUS mapping for the status Transatel returned | Capture the status value, register the mapping (9.1 step 2) |
 | `plan_reference` empty on lookups | Rate plan not mapped back to a product | 9.1 step 3 |

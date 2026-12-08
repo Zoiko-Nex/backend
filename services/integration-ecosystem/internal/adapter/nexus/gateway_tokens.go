@@ -28,7 +28,8 @@ func (g GatewayTokens) Token(ctx context.Context, conn *connector.Connector, vau
 	})
 }
 
-// Invalidate drops the connector's cached token after the provider refused it.
-func (g GatewayTokens) Invalidate(conn *connector.Connector) {
-	g.Provider.Invalidate(conn.TenantID, conn.ConnectorID, domonb.EnvProduction)
+// Invalidate drops the connector's cached token if it is the one the provider
+// refused.
+func (g GatewayTokens) Invalidate(conn *connector.Connector, rejected string) {
+	g.Provider.Invalidate(conn.TenantID, conn.ConnectorID, domonb.EnvProduction, rejected)
 }

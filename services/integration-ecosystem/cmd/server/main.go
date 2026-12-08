@@ -32,6 +32,7 @@ import (
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
 	ledgerrepo "zoikonex/integration-ecosystem/internal/repository/ledger"
+	"zoikonex/integration-ecosystem/internal/repository/oauth2cc"
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 	"zoikonex/integration-ecosystem/internal/repository/secretseal"
 	callbackUC "zoikonex/integration-ecosystem/internal/usecase/callback"
@@ -228,6 +229,10 @@ func main() {
 	if cfg.GatewayEnabled() {
 		providerBreakers = domwh.NewBreakerRegistry(cfg.ConnectorPerConnectorConcurrency, cfg.ConnectorPerTenantConcurrency)
 		nexusTokens := nexusadapter.NewTokenProvider(credResolver, outboundClient, logger)
+		// OAUTH2_CLIENT_CREDENTIALS: provider-neutral, configured entirely by
+		// each connector's credential and base_url.
+		oauth2Tokens := oauth2cc.NewTokenProvider(credResolver, outboundClient, logger,
+			oauth2cc.Options{RefreshMargin: cfg.OAuth2TokenRefreshMargin})
 		invocationUsecase = invocationUC.NewUsecase(
 			connectorRepo, operationRepo, invocationRepo, credResolver, dlqUsecase,
 			invocationUC.NewRateLimiter(), outboundClient, logger,
@@ -240,8 +245,9 @@ func main() {
 				Interpreters: map[string]invocationUC.ResponseInterpreter{
 					nexusadapter.ProviderName: nexusadapter.NewInterpreter(resultCodeRepo, logger),
 				},
-				Tokens:     nexusadapter.GatewayTokens{Provider: nexusTokens},
-				VaultMount: cfg.VaultMount,
+				Tokens:       nexusadapter.GatewayTokens{Provider: nexusTokens},
+				OAuth2Tokens: oauth2cc.GatewayTokens{Provider: oauth2Tokens},
+				VaultMount:   cfg.VaultMount,
 				// A fast provider can call back before the ledger row exists.
 				Completions: callbackUsecase,
 				Keys:        pgstore.NewInvocationKeyStore(pool),

@@ -10,13 +10,14 @@ Issue: Zoiko-Nex/backend#72 · Handoff: ZN-INT-MVNO-001 v2.0 §5C · Route tier:
 | `provisioning.sim.activate` | Translation implemented (Build/Parse). **Not callable** — the canonical gateway refuses every provisioning write until idempotency, evidence and compensation are designed |
 | Suspend, restore, swap, port | Not implemented — no evidence of their Transatel shape |
 | eSIM profile lifecycle | Not started — needs new canonical operations (see below) |
-| Authentication | Not in the adapter by design. Needs `OAUTH2_CLIENT_CREDENTIALS` in the invocation gateway — tracked in #67 |
+| Authentication | Not in the adapter by design. `OAUTH2_CLIENT_CREDENTIALS` is handled by the invocation gateway (`repository/oauth2cc`); not yet exercised against Transatel's token endpoint |
 | Contract fixtures | None — see `testdata/README.md` |
 
 ## Dependencies on other issues
 
-- **#67** — OAuth2 client-credentials auth. Until it lands, a Transatel connector
-  is refused by the invocation gateway with `ErrUnsupportedAuth`.
+- OAuth2 client-credentials auth — now in the gateway (RFC 6749). Transatel's
+  token endpoint must be on the connector's `base_url` host and answer in RFC
+  6749 form; unconfirmed until the UK pack or sandbox shows it.
 - **#71** — two-tenant isolation test (gate before release).
 - **#66** — *not* a blocker: routing is per tenant, and Zoiko Mobile UK has one
   provisioning connector.

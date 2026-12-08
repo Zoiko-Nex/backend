@@ -192,6 +192,17 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
 	}
+	if capability == pc.CapabilityFixedBroadband {
+		// Only broadband reads are dispatchable. Writes (address registration,
+		// appointment booking, order submission) wait for their idempotency,
+		// evidence and compensation design, as provisioning writes do.
+		// Qualification waits with them: its side effect is unconfirmed, so it is
+		// not treated as a read either.
+		if spec, ok := pc.BroadbandSpec(op); !ok || !spec.IsRead() {
+			return nil, pc.NewError(pc.ErrCodeUnsupported,
+				fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
+		}
+	}
 
 	conn, err := u.resolveConnector(ctx, capability, op)
 	if err != nil {
@@ -502,7 +513,8 @@ func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Err
 	case errors.Is(err, invocationUC.ErrRateLimited), errors.Is(err, guardrail.ErrRateLimited):
 		return pc.NewError(pc.ErrCodeRateLimited,
 			"refused by the connector's own rate limit before reaching the provider", "", err.Error())
-	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL):
+	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL),
+		errors.Is(err, invocationUC.ErrInsecureBaseURL):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the connection is not ready to serve traffic", "", err.Error())
 	case errors.Is(err, invocationUC.ErrProviderSuspended):

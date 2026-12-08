@@ -121,11 +121,33 @@ wholesale platform such as BT Wholesale: availability, ordering, appointing,
 fault and cease for fixed broadband lines. One connector per provider platform;
 its operations are registered in the capability matrix, not as separate types.
 
-**Auth types that are accepted but not yet callable.** `OAUTH2_CLIENT_CREDENTIALS`
-and `MTLS` can be registered and given credentials, but every invoke on such a
-connector is refused (`ErrUnsupportedAuth`) until the token cache and
-per-connector TLS client are implemented. `API_KEY`, `HMAC` and
-`JWT_PASSWORD_GRANT` are callable today.
+**Callable auth types.** `API_KEY`, `HMAC`, `JWT_PASSWORD_GRANT` and
+`OAUTH2_CLIENT_CREDENTIALS` are callable. `MTLS` can be registered and given
+credentials, but every invoke on such a connector is refused
+(`ErrUnsupportedAuth`) until the per-connector TLS client is implemented.
+
+**`OAUTH2_CLIENT_CREDENTIALS`** (RFC 6749 §4.4). The credential holds
+`client_id`, `client_secret`, `token_url` and optional `scope`. Before each token
+request the gateway checks that `token_url` is an absolute `https` URL, carries
+no embedded credentials, and is on the **same host as the connector's
+`base_url`** (the port may differ); otherwise the secret is not sent and the call
+is rejected as a login failure. The request is `POST token_url` with HTTP Basic
+client authentication and `grant_type=client_credentials` (+ `scope`) in a form
+body; redirects are not followed. The response must carry `access_token` and,
+when present, `token_type: Bearer`; `expires_in` is honoured (5 minutes assumed
+when absent, capped at 24 hours). Tokens are cached per tenant, connector and
+environment, shared by concurrent calls, renewed `OAUTH2_TOKEN_REFRESH_MARGIN_MS`
+(default `300000`, never more than half the token's lifetime) before expiry, and
+renewed once after a provider `401` (only the token that call carried is
+dropped, so a late `401` never discards a token another call has just renewed —
+the same now holds for `JWT_PASSWORD_GRANT`). The credential's Vault path must be
+the one derived for the connector, as for `JWT_PASSWORD_GRANT`, and tokens are
+only ever issued from the production credential path; the sandbox credential is
+never used to obtain one. The connector's `base_url` must be `https`, because the
+bearer token travels to it; plain `http` is accepted only to a literal loopback
+address (`127.0.0.0/8`, `::1`) for a local mock provider, which the production
+egress guard refuses to dial anyway. Otherwise the call is refused before a token
+is requested (`409 CONNECTOR_NOT_INVOCABLE`).
 
 **Tenant.** The connector is created in the authenticated tenant. Platform staff
 choose a tenant with the `X-Tenant-ID` header (honoured for platform admins only).
@@ -248,9 +270,10 @@ Read-only lookups against the tenant's `MVNE_PLATFORM` connection. No
 provisioning write (activation, suspension, restore) is exposed here.
 
 Adapters: Nexus (MVNOC / T-Mobile, RUNBOOK §8) and Transatel (Zoiko Mobile UK,
-RUNBOOK §9). Transatel is registered but **not callable yet**: it needs
-`OAUTH2_CLIENT_CREDENTIALS` (refused today, see the auth-type note above) and
-its operations registered once the UK interface pack confirms the paths.
+RUNBOOK §9). Transatel is registered but **not callable yet**: its operations
+are registered only once the UK interface pack confirms the paths.
+(`OAUTH2_CLIENT_CREDENTIALS`, which it authenticates with, is now supported — see
+the auth-type note above.)
 
 ```bash
 curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
@@ -281,6 +304,106 @@ curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
 | `PROVIDER_UNAVAILABLE` | `502` | yes | Provider fault or timeout. |
 | `UNMAPPED_PROVIDER_ERROR` | `502` | no | The registry does not classify the answer, a read answered "pending", or a bare HTTP 4xx arrived with no result code (meaning undefined by the provider contract). |
 | `AUTHENTICATION_FAILED` | `502` | no | Our credential for the provider was rejected. |
+
+#### Fixed broadband contract (FIXED_BROADBAND — issue #69, stage 2)
+
+The canonical contract for fixed-access wholesale broadband is defined
+(`internal/domain/providercontract/broadband.go`), but **no HTTP route serves it
+yet** and no supplier adapter is registered. Until the adapter lands, every
+broadband operation answers `501 UNSUPPORTED_OPERATION`. This section describes the
+contract the routes will carry, so domain teams can build against it.
+
+| Operation | Side effect | `idempotency_key` | Auto-retry | Gateway today |
+|---|---|---|---|---|
+| `broadband.address.search` | none (read) | not used | yes | dispatchable |
+| `broadband.line.availability` | none (read) | not used | yes | dispatchable |
+| `broadband.appointment.search` | none (read) | not used | yes | dispatchable |
+| `broadband.offering.qualify` | **unconfirmed** | optional | **no** | refused (`501`) |
+| `broadband.address.register` | write | **required** | no | refused (`501`) |
+| `broadband.appointment.book` | write | **required** | no | refused (`501`) |
+| `broadband.order.submit` | write | **required** | no | refused (`501`) |
+
+- **Classification is by effect, not HTTP verb.** A supplier may implement a
+  search as a POST; it is still a read. Qualification is a POST whose side effect
+  the supplier has not documented, so it is neither retried automatically nor
+  treated as a provisioning write. A key is accepted, not required.
+- **Writes are not exposed yet**, as with MVNE provisioning writes: they wait for
+  their idempotency, evidence and compensation design. Qualification waits with them.
+- **Two address references, never interchangeable.**
+  `openreach_address {nad_id, district_code, uprn?}` is the Openreach NAD key that
+  identifies the line. Availability, qualification and appointing use it.
+  `site_address {site_address_id}` is the site record that
+  `broadband.address.register` returns. An order carries **both**, each in its own
+  field. A missing or whitespace-containing identifier is `400 INVALID_REQUEST`.
+- **Identifier prefixes are advisory.** The supplier's samples show NADs starting
+  `A` and site ids starting `R`, but the supplier has not confirmed either format.
+  An identifier with a different prefix is **accepted**. The contract exposes the
+  check as an advisory note (`PrefixAdvisory`) for logging or review. It becomes
+  validation only once the supplier confirms the formats.
+- **No supplier account data in a request.** Closed-user-group, reseller and
+  wholesale billing-account ids, and supplier product codes, are connection
+  configuration or registered mappings. Products travel as canonical references
+  (`product_offering_ref`, `add_on_offering_refs`, `product_family_ref`), and
+  billing as a canonical `billing_reference`.
+- **Customer details travel as a reference** (`customer_contact_ref`), never as
+  name or email in the body. See the contact resolution contract below.
+- **Speeds are integer kbps** (`advertised_download_kbps`; 0.5 Mbit/s = `500`).
+  Availability is `YES`/`NO`/`UNKNOWN`, never a bare boolean.
+- **No order-status read and no service test** are modelled: no supplier contract
+  documents one. Order progress will arrive by callback in a later stage.
+- A `FIXED_BROADBAND` connection is resolved only when `ACTIVE`. UAT on
+  production is an MVNE arrangement and does not apply here.
+
+**Site contact resolution contract (stage 3 — documented, not implemented).**
+The supplier's order needs a primary site contact with a **given name, family
+name and email address**. The canonical order carries only
+`customer_contact_ref`, an opaque identifier, never a name or an email. Before
+order submission is enabled, the following must hold:
+
+1. **Upstream resolution.** The three values are resolved from
+   `customer_contact_ref`, from the domain that owns party and contact data,
+   *before* the adapter runs. The adapter receives them in-process and only
+   translates them. It makes no service-to-service call. The resolution
+   interface is not defined yet and is a stage 3 decision.
+2. **All three required.** A missing given name, family name or email refuses the
+   order before dispatch. Nothing is defaulted or filled with a placeholder.
+3. **Memory only.** The values live only for one translation and provider call.
+   They are not cached, and never written back to the canonical request.
+4. **Never persisted.** The table shows where each record stands today:
+
+| Record | What it holds today | Contact PII? |
+|---|---|---|
+| Invocation ledger | `request_bytes` (a count), not the request body | no |
+| Idempotency claim | a SHA-256 fingerprint of the request, and the result without its body | no plaintext, but see below |
+| DLQ payload | connector, operation, path params, idempotency key; no body | no, and a write is never dead-lettered, whatever `is_retryable` says (INT-API-015) |
+| Logs (gateway) | identifiers only | no; the adapter must not log its built call |
+| Outbox events | stage 3 order events | must carry `customer_contact_ref` only |
+| Canonical error details | adapter-built messages | must not include resolved values; the gateway's identifier masking covers MVNE digits only, not names or emails |
+| `error_summary` and DLQ `failure_reason` | **the provider's non-2xx response body, truncated** | **possible, if the provider echoes contact fields in an error** |
+
+The last row is an existing gap, not something this contract closes. Stage 3 must
+stop provider error bodies for order submission reaching `error_summary`, for
+example by classifying answers through a result-code interpreter rather than
+copying the body, before order submission is enabled. Separately, because the
+idempotency fingerprint covers the provider-shaped body, a retry with the same
+key must resolve the same contact values, or it is refused as a reused key.
+
+Order body (canonical):
+
+```json
+{"idempotency_key":"…","order_reference":"ord_…",
+ "product_offering_ref":"…","add_on_offering_refs":["…"],"billing_reference":"…",
+ "site_address":{"site_address_id":"R…"},
+ "openreach_address":{"nad_id":"A…","district_code":"…","uprn":"…"},
+ "appointment":{"appointment_id":"…","start":"2030-01-07T08:00:00Z"},
+ "customer_contact_ref":"…","access_technology":"SOGEA","line_type":"NEW",
+ "end_user_type":"RESIDENTIAL","contract_term":{"length":12,"unit":"MONTH"},
+ "requested_completion_date":"2030-01-07T08:00:00Z"}
+```
+
+`access_technology` ∈ `FTTP`, `SOGEA`, `FTTC`, `SOADSL`, `ADSL`.
+`line_type` ∈ `NEW`, `EXISTING`. Booking results and submission results carry
+`confirmed` / `accepted`. An accepted order is not a live line.
 
 Amounts are integer minor units in both directions (`4999` = 49.99 for a
 2-exponent currency; do not assume 2 — JPY is 0, KWD is 3). An adapter may change
@@ -1071,11 +1194,11 @@ may carry personal data. Headers kept alongside it are an allowlist —
 | `400` | `MISSING_IDEMPOTENCY_KEY` | A route that requires `Idempotency-Key` was called without one. |
 | `409` | `IDEMPOTENCY_IN_PROGRESS` | The first request with this key has not finished. |
 | `422` | `IDEMPOTENCY_KEY_REUSED` | The key was first used for a different request. |
-| `409` | `CONNECTOR_NOT_INVOCABLE` | Connector is not ACTIVE, or has no `base_url`. |
+| `409` | `CONNECTOR_NOT_INVOCABLE` | Connector is not ACTIVE, has no `base_url`, or is `OAUTH2_CLIENT_CREDENTIALS` with a non-`https` `base_url`. |
 | `422` | `VALIDATION_ERROR` | Invalid transition or validation failure (e.g. unknown connector_type, missing vault path). |
 | `429` | `RATE_LIMITED` | Refused by the connector's own `rate_limit_per_minute`, before dialling. |
 | `500` | `INTERNAL_ERROR` | Unexpected fault (`retryable: true`). |
-| `501` | `UNSUPPORTED_AUTH` | `OAUTH2_CLIENT_CREDENTIALS` / `MTLS` — see §8. |
+| `501` | `UNSUPPORTED_AUTH` | `MTLS`, or a token-based auth type whose token source is not configured — see §9. |
 | `502` | `PROVIDER_UNREACHABLE` | Reached us fine; the upstream provider failed. |
 | `503` | `PROVIDER_SUSPENDED` | Circuit breaker open or in-flight limit reached for this connector. Nothing was sent; retry later. |
 
@@ -1111,12 +1234,24 @@ misconfiguration, not absent configuration.
 
 Stated plainly so nobody discovers them in production:
 
-- **`OAUTH2_CLIENT_CREDENTIALS` and `MTLS` connectors return `501`.** Both need
-  more than a header: OAuth2 needs a per-connector token cache with expiry and
-  refresh (without one, every call mints a token and the provider throttles the
-  token endpoint), and mTLS needs a per-connector TLS client rather than the shared
-  pool. `API_KEY` and `HMAC` are complete. Failing loudly beats a half
+- **`MTLS` connectors return `501`.** mTLS needs a per-connector TLS client
+  rather than the shared pool. `API_KEY`, `HMAC`, `JWT_PASSWORD_GRANT` and
+  `OAUTH2_CLIENT_CREDENTIALS` are complete. Failing loudly beats a half
   implementation that passes a smoke test and breaks under load.
+- **The `https` base_url rule covers OAuth2 only.** `API_KEY`, `HMAC` and
+  `JWT_PASSWORD_GRANT` connectors keep today's behaviour and will send their
+  credential to an `http` `base_url` if one is registered.
+- **OAuth2 token caches are per process.** Each replica requests its own token
+  for a connector, so a token endpoint sees up to *N* requests per token
+  lifetime with *N* replicas.
+- **OAuth2 follows RFC 6749 only.** A provider whose token endpoint departs from
+  it (`grant_type` in the query string, camelCase `accessToken`/`expiresIn`, a
+  token host other than the API host) is refused, not guessed at, until its
+  actual behaviour is confirmed against its sandbox.
+- **Fixed broadband is contract-only.** The canonical `FIXED_BROADBAND`
+  contract exists, but no supplier adapter, HTTP route or callback handling does.
+  Broadband writes and qualification are refused by the gateway until their
+  idempotency, evidence and side-effect behaviour are confirmed.
 - **Rate limiting is per process.** `rate_limit_per_minute` is enforced by an
   in-process token bucket, so with *N* replicas the effective ceiling is
   *limit × N*. A shared (Redis) bucket is the next step; the interface does not

@@ -388,7 +388,8 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 		respondHTTPError(w, r, http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS", err.Error())
 	case errors.Is(err, invocationUC.ErrOperationNotFound):
 		respondHTTPError(w, r, http.StatusNotFound, "OPERATION_NOT_REGISTERED", err.Error())
-	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL):
+	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL),
+		errors.Is(err, invocationUC.ErrInsecureBaseURL):
 		respondHTTPError(w, r, http.StatusConflict, "CONNECTOR_NOT_INVOCABLE", err.Error())
 	case errors.Is(err, domcap.ErrNotCertified), errors.Is(err, domcap.ErrOperationRevoked):
 		respondHTTPError(w, r, http.StatusForbidden, "NOT_CERTIFIED", err.Error())
