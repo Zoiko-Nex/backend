@@ -176,7 +176,12 @@ func (h *HTTPHandler) CreateConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := h.extRepo.CreateConnection(r.Context(), tenantID, pgstore.Connection{
+	if problem := validateConnection(req.ConnectorID, req.Environment, req.ConnectionMode, req.Status, req.ConnectionName); problem != "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", problem)
+		return
+	}
+
+	id, status, err := h.extRepo.CreateConnection(r.Context(), tenantID, pgstore.Connection{
 		ConnectorID:    req.ConnectorID,
 		ConnectionName: req.ConnectionName,
 		Environment:    req.Environment,
@@ -185,12 +190,46 @@ func (h *HTTPHandler) CreateConnection(w http.ResponseWriter, r *http.Request) {
 		EndpointURL:    req.EndpointURL,
 		Region:         req.Region,
 	})
+	if errors.Is(err, pgstore.ErrConnectorNotFound) {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "No such connector for this tenant.")
+		return
+	}
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "CreateConnection failed", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create connection.")
 		return
 	}
-	respond(w, http.StatusCreated, map[string]any{"connection_id": id, "status": "ACTIVE"})
+	// The stored status, not an assumed "ACTIVE": a caller may create a
+	// connection as QUARANTINE or READ_ONLY.
+	respond(w, http.StatusCreated, map[string]any{"connection_id": id, "status": status})
+}
+
+// validateConnection mirrors the CHECK constraints of
+// integration.integration_connections (migration 000010), so a bad value is a
+// 400 naming the field instead of a database 500.
+func validateConnection(connectorID, environment, mode, status, name string) string {
+	if _, err := uuid.Parse(connectorID); err != nil {
+		return "connector_id must be a UUID."
+	}
+	if len(name) > 120 {
+		return "connection_name must be at most 120 characters."
+	}
+	switch environment {
+	case "SANDBOX", "PRODUCTION":
+	default:
+		return "environment must be SANDBOX or PRODUCTION."
+	}
+	switch mode {
+	case "DEDICATED_TENANT", "SHARED_PARTNER_MULTI_TENANT":
+	default:
+		return "connection_mode must be DEDICATED_TENANT or SHARED_PARTNER_MULTI_TENANT."
+	}
+	switch status {
+	case "", "ACTIVE", "READ_ONLY", "INBOUND_DISABLED", "OUTBOUND_DISABLED", "QUARANTINE", "DISABLED":
+	default:
+		return "status must be one of ACTIVE, READ_ONLY, INBOUND_DISABLED, OUTBOUND_DISABLED, QUARANTINE, DISABLED."
+	}
+	return ""
 }
 
 // KillSwitchConnection sets a connection to DISABLED state (NFR-INT-05: ≤15 min kill switch).

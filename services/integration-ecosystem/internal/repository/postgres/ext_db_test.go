@@ -18,7 +18,7 @@ import (
 func createTestConnection(t *testing.T, pool *pgxpool.Pool, tenantID string) string {
 	t.Helper()
 	connector := createTestConnector(t, pool, tenantID)
-	id, err := NewExtRepository(pool).CreateConnection(context.Background(), tenantID, Connection{
+	id, _, err := NewExtRepository(pool).CreateConnection(context.Background(), tenantID, Connection{
 		ConnectorID: connector, ConnectionName: "ext test", Environment: "SANDBOX",
 		ConnectionMode: "DEDICATED_TENANT", EndpointURL: "https://partner.invalid", Region: "us-east-1",
 	})
@@ -151,5 +151,29 @@ func TestMTLSProfileBindsToTheTenantsOwnConnection(t *testing.T) {
 	})
 	if !errors.Is(err, ErrConnectionNotFound) {
 		t.Fatalf("cross-tenant create = %v; want ErrConnectionNotFound", err)
+	}
+}
+
+func TestCreateConnectionOnlyOnTheTenantsOwnConnectorAndReturnsStoredStatus(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	repo := NewExtRepository(pool)
+	tenant := uuid.NewString()
+	connector := createTestConnector(t, pool, tenant)
+
+	_, status, err := repo.CreateConnection(ctx, tenant, Connection{
+		ConnectorID: connector, ConnectionName: "q", Environment: "SANDBOX",
+		ConnectionMode: "DEDICATED_TENANT", Status: "QUARANTINE",
+	})
+	if err != nil || status != "QUARANTINE" {
+		t.Fatalf("create = %q, %v; want the stored QUARANTINE status", status, err)
+	}
+
+	// Another tenant cannot attach a connection to this tenant's connector.
+	_, _, err = repo.CreateConnection(ctx, uuid.NewString(), Connection{
+		ConnectorID: connector, ConnectionName: "x", Environment: "SANDBOX", ConnectionMode: "DEDICATED_TENANT",
+	})
+	if !errors.Is(err, ErrConnectorNotFound) {
+		t.Fatalf("cross-tenant create = %v; want ErrConnectorNotFound", err)
 	}
 }

@@ -23,6 +23,17 @@ import (
 func main() {
 	_ = godotenv.Load()
 
+	// The seed is demo data (an "Acme Telecom" tenant, sample connectors and
+	// DLQ records). It must never reach a real database, so it runs only when
+	// APP_ENV explicitly names a dev/test environment; unset counts as
+	// production, the same rule config.IntegrationEnvironment applies.
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) {
+	case "development", "dev", "local", "test", "sandbox":
+	default:
+		fmt.Fprintf(os.Stderr, "refusing to load demo seed data: APP_ENV=%q is not a dev/test environment\n", os.Getenv("APP_ENV"))
+		os.Exit(1)
+	}
+
 	dsn := os.Getenv("POSTGRES_DSN")
 	if dsn == "" {
 		dsn = os.Getenv("DATABASE_URL")
