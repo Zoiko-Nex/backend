@@ -19,6 +19,14 @@ var (
 	ErrMissingTenantID     = errors.New("tenant ID is required")
 	ErrMissingRawSignal    = errors.New("raw signal data is required")
 	ErrAIModelMissingMeta  = errors.New("AI model signals must include model_id, model_version, and model_confidence")
+	ErrMissingFailureReason = errors.New("an unscored signal must record why it was not scored")
+)
+
+// Scoring status. An UNSCORED signal has no score at all (NULL in the
+// database): it must never be read as score 0, which would mean "low risk".
+const (
+	ScoringStatusScored   = "SCORED"
+	ScoringStatusUnscored = "UNSCORED"
 )
 
 // ─── Signal Source Constants ────────────────────────────────────────────────
@@ -58,7 +66,12 @@ type RiskSignal struct {
 
 	SignalSource string `json:"signal_source"`
 	SignalType   string `json:"signal_type"`
-	SignalScore  int    `json:"signal_score"`
+	SignalScore  int    `json:"signal_score"` // meaningless when ScoringStatus is UNSCORED
+
+	// ScoringStatus is SCORED, or UNSCORED when the AI scorer failed or is not
+	// configured. Empty is treated as SCORED (signals built before this field).
+	ScoringStatus        string `json:"scoring_status"`
+	ScoringFailureReason string `json:"scoring_failure_reason,omitempty"`
 
 	// AI guardrail metadata (ZN-ADR AI Guardrail)
 	// Every AI-generated signal MUST record these fields.
@@ -95,6 +108,13 @@ func (rs *RiskSignal) Validate() error {
 	}
 	if rs.RawSignal == "" {
 		return ErrMissingRawSignal
+	}
+
+	if !rs.IsScored() {
+		if rs.ScoringFailureReason == "" {
+			return ErrMissingFailureReason
+		}
+		return nil
 	}
 
 	// AI guardrail: AI_MODEL signals must have model metadata
@@ -153,6 +173,33 @@ func NewAIRiskSignal(id, tenantID, caseID, signalType string, score int, rawSign
 	return rs, nil
 }
 
+// NewUnscoredRiskSignal records an event the AI scorer could not score. It
+// carries no score and no model metadata, only the reason, so it is never
+// mistaken for a model verdict or an analyst decision.
+func NewUnscoredRiskSignal(id, tenantID, caseID, signalType, rawSignal, reason string) (*RiskSignal, error) {
+	rs := &RiskSignal{
+		ID:                   id,
+		FraudCaseID:          caseID,
+		TenantID:             tenantID,
+		SignalSource:         SourceAIModel,
+		SignalType:           signalType,
+		ScoringStatus:        ScoringStatusUnscored,
+		ScoringFailureReason: reason,
+		RawSignal:            rawSignal,
+		DetectedAt:           time.Now().UTC(),
+		DataResidencyRegion:  "us-east-1",
+	}
+	if err := rs.Validate(); err != nil {
+		return nil, err
+	}
+	return rs, nil
+}
+
+// IsScored reports whether SignalScore holds a real score.
+func (rs *RiskSignal) IsScored() bool {
+	return rs.ScoringStatus != ScoringStatusUnscored
+}
+
 // WithAIMetadata attaches AI model metadata to the signal.
 func (rs *RiskSignal) WithAIMetadata(modelID, modelVersion string, confidence float64, explanation string) {
 	rs.ModelID = modelID
@@ -165,7 +212,14 @@ func (rs *RiskSignal) WithAIMetadata(modelID, modelVersion string, confidence fl
 
 // AggregateScore computes a weighted aggregate risk score from multiple signals.
 // Uses recency-weighted averaging: more recent signals have higher weight.
-func AggregateScore(signals []RiskSignal) int {
+// Unscored signals carry no score and are left out.
+func AggregateScore(all []RiskSignal) int {
+	signals := make([]RiskSignal, 0, len(all))
+	for _, s := range all {
+		if s.IsScored() {
+			signals = append(signals, s)
+		}
+	}
 	if len(signals) == 0 {
 		return 0
 	}

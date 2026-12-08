@@ -40,7 +40,7 @@ below are read by `internal/config/config.go` unless noted otherwise.
 | `ALLOW_DEV_JWT` | No | `false` | Must be `"true"` to allow a self-signed dev JWT when `IDENTITY_JWKS_URL` is empty. Never set in staging/prod (auth bypass risk). |
 | `REDIS_ADDR` | No | `localhost:6379` | Redis connection address. |
 | `REDIS_PASSWORD` | No | empty | Redis auth password. |
-| `AI_SCORER_URL` | No | empty | External AI fraud-scoring endpoint; empty = `NoOpScorer` (dev mode). |
+| `AI_SCORER_URL` | No | empty | External AI fraud-scoring endpoint; empty = no scoring: signals are stored `UNSCORED` (null score, reason recorded) for manual review.  |
 | `AI_SCORER_TIMEOUT` | No | `5s` | Timeout for AI scorer HTTP calls (Go duration syntax). |
 | `KAFKA_BROKERS` | No | empty | Comma-separated broker list; empty disables the outbox poller/consumer (dev mode). |
 | `KAFKA_GROUP_ID` | No | `fraud-risk-consumer` | Kafka consumer group id. |
@@ -189,6 +189,11 @@ Ingest a risk signal (append-only).
 > AI signals **must** include `model_id`, `model_version`, `model_confidence`, and `model_explanation`.
 
 Returns **201** with the created signal.
+
+Signals from the event pipeline carry `scoring_status`: `SCORED`, or `UNSCORED` when the
+AI scorer failed or `AI_SCORER_URL` is unset. An `UNSCORED` signal has **no score**
+(stored NULL, never 0) and a `scoring_failure_reason`. Treat it as "needs a person",
+never as low risk. Unscored signals are left out of the aggregate case score.
 
 #### `GET /v1/risk-signals`
 List all signals for the tenant. Query params: `page_size` (default 50), `cursor`.

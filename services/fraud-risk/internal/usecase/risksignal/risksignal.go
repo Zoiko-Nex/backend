@@ -1,6 +1,7 @@
 package risksignal
 
 import (
+	"errors"
 	"context"
 	"encoding/json"
 
@@ -60,25 +61,19 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 		RawPayload:    rawMap,
 	}
 
-	scoreResp, err := u.scorer.Score(ctx, scoreReq)
-	aiScoringFailed := err != nil
-	if aiScoringFailed {
-		// Fallback to NoOpScorer logic if external AI fails (fail-open/safe per ADR).
-		// This is NOT an AI-sourced score, so it must not claim SourceAIModel —
-		// doing so would either fail the AI guardrail (zero confidence) or,
-		// if allowed through, misrepresent a manual fallback as a model decision.
-		scoreResp = &risksignal.AIScoreResponse{
-			Score:       0,
-			Confidence:  0.0,
-			Explanation: "AI Scoring failed, falling back to manual: " + err.Error(),
-			ModelID:     "fallback-noop",
-		}
+	scoreResp, scoreErr := u.scorer.Score(ctx, scoreReq)
+	if scoreErr == nil && scoreResp == nil {
+		scoreErr = errors.New("scorer returned no response")
 	}
+	// A failed or missing scorer must not produce a score: score 0 reads as
+	// "low risk" and a MANUAL source would claim an analyst looked at it.
+	// The event is kept as an UNSCORED signal with the reason.
+	aiScoringFailed := scoreErr != nil
 
 	var created *risksignal.RiskSignal
 
 	// 2. Transact: Create Signal + Auto-Escalate Case
-	err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		// Identify which case this signal belongs to (logic omitted for brevity, assuming existing mapping or new case)
 		// For now, we'll try to find an open case for this correlation_id or tenant
 		// (In a real system, this would be more complex event-to-case mapping)
@@ -87,7 +82,7 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 		var signal *risksignal.RiskSignal
 		var err error
 		if aiScoringFailed {
-			signal, err = risksignal.NewRiskSignal("", tenantID, caseID, risksignal.SourceManual, eventType, scoreResp.Score, rawPayload)
+			signal, err = risksignal.NewUnscoredRiskSignal("", tenantID, caseID, eventType, rawPayload, "AI scoring failed: "+scoreErr.Error())
 		} else {
 			signal, err = risksignal.NewAIRiskSignal("", tenantID, caseID, eventType, scoreResp.Score, rawPayload,
 				scoreResp.ModelID, scoreResp.ModelVersion, scoreResp.Confidence, scoreResp.Explanation)
@@ -101,7 +96,7 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 		}
 
 		// 3. Auto-Escalation Logic
-		if caseID != "" && signal.SignalScore >= u.scoreThreshold {
+		if caseID != "" && signal.IsScored() && signal.SignalScore >= u.scoreThreshold {
 			fc, err := u.caseRepo.GetByID(ctx, tenantID, caseID)
 			if err == nil && fc != nil {
 				// Auto-move to INVESTIGATING if OPEN
@@ -124,13 +119,24 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 		}
 
 		// Publish signal event
-		payload, _ := json.Marshal(map[string]any{
-			"signal_id":     signal.ID,
-			"tenant_id":     signal.TenantID,
-			"signal_source": signal.SignalSource,
-			"signal_score":  signal.SignalScore,
-			"model_explanation": scoreResp.Explanation,
-		})
+		event := map[string]any{
+			"signal_id":      signal.ID,
+			"tenant_id":      signal.TenantID,
+			"signal_source":  signal.SignalSource,
+			"scoring_status": risksignal.ScoringStatusScored,
+		}
+		if aiScoringFailed {
+			event["scoring_status"] = risksignal.ScoringStatusUnscored
+			event["signal_score"] = nil
+			event["scoring_failure_reason"] = signal.ScoringFailureReason
+		} else {
+			event["signal_score"] = signal.SignalScore
+			event["model_explanation"] = scoreResp.Explanation
+		}
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
 
 		outboxMsg := &fraudcase.Outbox{
 			AggregateType: "RiskSignal",

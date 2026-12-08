@@ -1,6 +1,9 @@
 package risksignal
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // ─── AI Scorer Interface ─────────────────────────────────────────────────────
 // Domain 16: Fraud & Risk
@@ -70,18 +73,14 @@ type AIScorer interface {
 	Score(ctx context.Context, req AIScoreRequest) (*AIScoreResponse, error)
 }
 
-// NoOpScorer is a fallback scorer used when no AI provider is configured.
-// It returns a neutral score of 0 with a canned explanation.
-// Used in local development or when AI_SCORER_URL is not set.
-type NoOpScorer struct{}
+// ErrScorerNotConfigured is returned by UnconfiguredScorer. Signals scored
+// with it are stored UNSCORED, never with an invented score.
+var ErrScorerNotConfigured = errors.New("no AI scorer configured (AI_SCORER_URL unset)")
 
-func (n *NoOpScorer) Score(_ context.Context, req AIScoreRequest) (*AIScoreResponse, error) {
-	return &AIScoreResponse{
-		Score:        0,
-		Confidence:   1.0,
-		Explanation:  "No AI scorer configured — NoOpScorer returned neutral score.",
-		ModelID:      "noop",
-		ModelVersion: "0.0.0",
-		SignalType:   req.EventType,
-	}, nil
+// UnconfiguredScorer stands in when AI_SCORER_URL is not set. It does not
+// score anything: every call fails with ErrScorerNotConfigured.
+type UnconfiguredScorer struct{}
+
+func (UnconfiguredScorer) Score(context.Context, AIScoreRequest) (*AIScoreResponse, error) {
+	return nil, ErrScorerNotConfigured
 }
