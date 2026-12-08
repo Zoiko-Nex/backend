@@ -256,25 +256,27 @@ func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, tenantID string, 
 	logDetail := ""
 
 	// Check chain continuity.
-	if err := evidence.VerifyChain(records); err != nil {
+	// An empty range stays vacuously valid (existing, tested behaviour).
+	switch err := evidence.VerifyChain(records); {
+	case err != nil:
 		out.ChainValid = false
-		out.Valid = false
 		out.FailureReason = err.Error()
 		logResult = "CHAIN_BREAK"
 		logDetail = err.Error()
-	} else {
-		out.ChainValid = true
-		// Check each record's hash and signature.
+	default:
+		// Check each record's hash and signature. The first failure decides
+		// the result; a tampered payload also invalidates its signature.
 		for _, r := range records {
 			if err := r.Verify(uc.signer); err != nil {
-				out.Valid = false
 				out.EvidenceID = r.EvidenceID
 				out.ChainSequence = r.ChainSequence
 				out.FailureReason = fmt.Sprintf("record seq=%d: %v", r.ChainSequence, err)
-				if errors.Is(err, evidence.ErrPayloadTampered) {
-					logResult = "TAMPERED"
-				} else {
+				out.SignatureValid = false
+				if errors.Is(err, evidence.ErrSignatureInvalid) {
 					logResult = "SIGNATURE_INVALID"
+				} else {
+					out.HashValid = false
+					logResult = "TAMPERED"
 				}
 				logDetail = out.FailureReason
 				break
@@ -282,8 +284,11 @@ func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, tenantID string, 
 		}
 	}
 
-	if out.Valid || (out.ChainValid && out.HashValid) {
-		out.Valid = true
+	// Valid only when every check passed. (This used to be
+	// `out.Valid || (out.ChainValid && out.HashValid)`, and HashValid was never
+	// cleared, so a range containing a tampered record reported Valid.)
+	out.Valid = out.ChainValid && out.HashValid && out.SignatureValid
+	if out.Valid {
 		if len(records) > 0 {
 			last := records[len(records)-1]
 			out.EvidenceID = last.EvidenceID
