@@ -192,6 +192,17 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
 	}
+	if capability == pc.CapabilityFixedBroadband {
+		// Only broadband reads are dispatchable. Writes (address registration,
+		// appointment booking, order submission) wait for their idempotency,
+		// evidence and compensation design, as provisioning writes do.
+		// Qualification waits with them: its side effect is unconfirmed, so it is
+		// not treated as a read either.
+		if spec, ok := pc.BroadbandSpec(op); !ok || !spec.IsRead() {
+			return nil, pc.NewError(pc.ErrCodeUnsupported,
+				fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
+		}
+	}
 
 	conn, err := u.resolveConnector(ctx, capability, op)
 	if err != nil {
