@@ -26,6 +26,10 @@ var (
 	// field on an ISSUED invoice. This enforces the Class A immutability invariant.
 	ErrImmutableAfterIssuance = errors.New("invoice is ISSUED — monetary fields are immutable (ZN-ADR-012). Use credit/debit notes for corrections")
 	ErrMissingEvidenceID      = errors.New("evidence_id is required before issuing an invoice (ZN-ADR-012)")
+	// ErrTaxDeterminationFailed is returned when the tax-jurisdiction service
+	// cannot give a decision for a line. Billing must never invent tax or accept
+	// a caller-supplied figure in its place (CLAUDE.md P1-7).
+	ErrTaxDeterminationFailed = errors.New("tax determination failed; line item not added")
 )
 
 // Invoice lifecycle states.
