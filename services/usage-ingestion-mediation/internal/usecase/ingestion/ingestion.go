@@ -3,7 +3,9 @@ package ingestion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"zoikonex/usage-ingestion-mediation/internal/domain/normalised"
@@ -46,15 +48,36 @@ type IngestRequest struct {
 
 type IngestResult struct {
 	RawRecordID   string `json:"raw_record_id"`
-	Status        string `json:"status"`        // RECEIVED, NORMALISED, SUSPENDED, DUPLICATE
+	Status        string `json:"status"` // RECEIVED, NORMALISED, SUSPENDED, DUPLICATE
 	NormalisedID  string `json:"normalised_id,omitempty"`
 	SuspenseID    string `json:"suspense_id,omitempty"`
 	FailureReason string `json:"failure_reason,omitempty"`
 }
 
+// RecycleRequest carries the operator's correction for a suspended record.
+// The raw record is immutable: corrected identifiers go on the new normalised
+// record and are written into the suspense entry's resolution notes.
+type RecycleRequest struct {
+	SubscriberID string `json:"subscriber_id"`
+	AccountID    string `json:"account_id"`
+	CustomerID   string `json:"customer_id"`
+	Notes        string `json:"notes"`
+	CorrectedBy  string `json:"corrected_by"`
+}
+
+var (
+	// ErrRecycleInputsMissing: the raw record predates migration 000005 and has
+	// no stored quantity, so recycling it would mean inventing usage.
+	ErrRecycleInputsMissing = errors.New("raw record has no stored quantity (ingested before mediation inputs were kept); it cannot be recycled, write it off and re-ingest from source")
+	// ErrRecycleStillInvalid: the record would fail mediation again, so the
+	// suspense entry is left open.
+	ErrRecycleStillInvalid  = errors.New("record still fails mediation")
+	ErrRecycleNotesRequired = errors.New("notes is required: a recycle must record what was corrected")
+)
+
 type Usecase interface {
 	Ingest(ctx context.Context, req IngestRequest) (*IngestResult, error)
-	Recycle(ctx context.Context, tenantID, suspenseID string) (*IngestResult, error)
+	Recycle(ctx context.Context, tenantID, suspenseID string, req RecycleRequest) (*IngestResult, error)
 	ListNormalised(ctx context.Context, tenantID, status, usageType string, limit, offset int) ([]*normalised.NormalisedRecord, int, error)
 }
 
@@ -97,6 +120,12 @@ func (u *usecase) Ingest(ctx context.Context, req IngestRequest) (*IngestResult,
 	if isDup {
 		rec.Status = rawrecord.StatusDuplicate
 	}
+	q := req.Quantity
+	rec.Quantity = &q
+	rec.QuantityUnit = req.QuantityUnit
+	rec.ProductID = req.ProductID
+	rec.CatalogVersionID = req.CatalogVersionID
+	rec.ChargingModel = req.ChargingModel
 
 	var result *IngestResult
 	txErr := u.txMgr.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -178,13 +207,13 @@ func (u *usecase) Ingest(ctx context.Context, req IngestRequest) (*IngestResult,
 
 		// Outbox event
 		payload, _ := json.Marshal(map[string]any{
-			"raw_record_id":  rec.ID,
-			"normalised_id":  norm.ID,
-			"tenant_id":      req.TenantID,
-			"usage_type":     usageType,
-			"status":         norm.Status,
-			"subscriber_id":  req.SubscriberID,
-			"account_id":     req.AccountID,
+			"raw_record_id": rec.ID,
+			"normalised_id": norm.ID,
+			"tenant_id":     req.TenantID,
+			"usage_type":    usageType,
+			"status":        norm.Status,
+			"subscriber_id": req.SubscriberID,
+			"account_id":    req.AccountID,
 		})
 		_ = u.outboxRepo.Create(ctx, &outbox.OutboxEntry{
 			AggregateType: "NormalisedRecord",
@@ -209,7 +238,10 @@ func (u *usecase) Ingest(ctx context.Context, req IngestRequest) (*IngestResult,
 	return result, nil
 }
 
-func (u *usecase) Recycle(ctx context.Context, tenantID, suspenseID string) (*IngestResult, error) {
+func (u *usecase) Recycle(ctx context.Context, tenantID, suspenseID string, rr RecycleRequest) (*IngestResult, error) {
+	if strings.TrimSpace(rr.Notes) == "" {
+		return nil, ErrRecycleNotesRequired
+	}
 	entry, err := u.suspenseRepo.GetByID(ctx, tenantID, suspenseID)
 	if err != nil {
 		return nil, err
@@ -219,62 +251,97 @@ func (u *usecase) Recycle(ctx context.Context, tenantID, suspenseID string) (*In
 	}
 
 	raw, err := u.rawRepo.GetByID(ctx, tenantID, entry.RawRecordID)
-	if err != nil || raw == nil {
-		return nil, fmt.Errorf("raw record not found for suspense entry")
+	if err != nil {
+		return nil, fmt.Errorf("load raw record: %w", err)
+	}
+	if raw == nil {
+		return nil, rawrecord.ErrNotFound
+	}
+	if raw.Quantity == nil {
+		return nil, ErrRecycleInputsMissing
 	}
 
+	// Operator corrections win; otherwise use what arrived with the record.
+	req := IngestRequest{
+		TenantID: tenantID, BrandID: raw.BrandID,
+		DataResidencyRegion: raw.DataResidencyRegion, JurisdictionCode: raw.JurisdictionCode,
+		SourceType: raw.SourceType, SourceSystem: raw.SourceSystem,
+		MSISDN: raw.MSISDN, IMSI: raw.IMSI, ICCID: raw.ICCID,
+		SubscriberID: firstNonEmpty(rr.SubscriberID, raw.SubscriberID),
+		AccountID:    firstNonEmpty(rr.AccountID, raw.AccountID),
+		CustomerID:   firstNonEmpty(rr.CustomerID, raw.CustomerID),
+		ProductID:    raw.ProductID, CatalogVersionID: raw.CatalogVersionID,
+		ChargingModel: raw.ChargingModel,
+		Quantity:      *raw.Quantity, QuantityUnit: raw.QuantityUnit,
+		UsageStartAt: raw.UsageStartAt, UsageEndAt: raw.UsageEndAt,
+		CorrelationID: raw.CorrelationID, CausationID: raw.CausationID, TraceID: raw.TraceID,
+	}
+	usageType := rawrecord.UsageTypeFromSource(raw.SourceType, raw.RawPayload)
+	// Validate before changing any state, so a failed attempt leaves the
+	// suspense entry open for another correction.
+	if code, reason := validate(req, usageType); code != "" {
+		return nil, fmt.Errorf("%w: %s (%s)", ErrRecycleStillInvalid, reason, code)
+	}
+	isLate := time.Since(req.UsageStartAt) > 24*time.Hour
+	norm, err := normalised.New(
+		raw.ID, tenantID, req.BrandID, req.DataResidencyRegion, req.JurisdictionCode,
+		req.SubscriberID, req.AccountID, req.CustomerID,
+		req.ProductID, req.CatalogVersionID,
+		usageType, req.ChargingModel, req.QuantityUnit,
+		req.CorrelationID, req.CausationID, req.TraceID,
+		req.Quantity, req.UsageStartAt, req.UsageEndAt, isLate,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrRecycleStillInvalid, err)
+	}
+
+	notes := rr.Notes + recycleCorrectionNote(rr, raw)
 	var result *IngestResult
 	txErr := u.txMgr.WithinTransaction(ctx, func(ctx context.Context) error {
-		// Mark suspense recycled
-		if err := entry.Recycle("Reprocessed via recycle API"); err != nil {
+		if err := entry.Recycle(notes); err != nil {
 			return err
 		}
 		if err := u.suspenseRepo.Update(ctx, entry); err != nil {
 			return err
 		}
-
-		// Reattempt mediation
-		usageType := rawrecord.UsageTypeFromSource(raw.SourceType, raw.RawPayload)
-		req := IngestRequest{
-			TenantID: tenantID, SubscriberID: raw.SubscriberID,
-			AccountID: raw.AccountID, CustomerID: raw.CustomerID,
-			JurisdictionCode: raw.JurisdictionCode, Quantity: 1,
-			QuantityUnit: "UNITS", UsageStartAt: raw.UsageStartAt, UsageEndAt: raw.UsageEndAt,
-		}
-		failureCode, failureReason := validate(req, usageType)
-		if failureCode != "" {
-			result = &IngestResult{
-				RawRecordID:   raw.ID,
-				Status:        rawrecord.StatusSuspended,
-				SuspenseID:    entry.ID,
-				FailureReason: failureReason,
-			}
-			return nil
-		}
-
-		norm, err := normalised.New(
-			raw.ID, tenantID, raw.BrandID, raw.DataResidencyRegion, raw.JurisdictionCode,
-			raw.SubscriberID, raw.AccountID, raw.CustomerID,
-			"", "",
-			usageType, normalised.ChargingModelOffline, "",
-			raw.CorrelationID, raw.CausationID, raw.TraceID,
-			1, raw.UsageStartAt, raw.UsageEndAt, false,
-		)
-		if err != nil {
-			return err
-		}
 		if err := u.normRepo.Create(ctx, norm); err != nil {
-			return err
+			return fmt.Errorf("create normalised: %w", err)
 		}
 		raw.Status = rawrecord.StatusRecycled
 		raw.Version++
 		if err := u.rawRepo.Update(ctx, raw); err != nil {
+			return fmt.Errorf("update raw to recycled: %w", err)
+		}
+		payload, err := json.Marshal(map[string]any{
+			"raw_record_id": raw.ID,
+			"normalised_id": norm.ID,
+			"suspense_id":   entry.ID,
+			"tenant_id":     tenantID,
+			"usage_type":    usageType,
+			"status":        norm.Status,
+			"subscriber_id": req.SubscriberID,
+			"account_id":    req.AccountID,
+			"recycled":      true,
+		})
+		if err != nil {
 			return err
+		}
+		if err := u.outboxRepo.Create(ctx, &outbox.OutboxEntry{
+			AggregateType: "NormalisedRecord",
+			AggregateID:   norm.ID,
+			EventType:     "UsageNormalised",
+			PayloadJSON:   payload,
+			SchemaVersion: "v1",
+			TenantID:      tenantID,
+			BrandID:       req.BrandID,
+		}); err != nil {
+			return fmt.Errorf("outbox: %w", err)
 		}
 		result = &IngestResult{
 			RawRecordID:  raw.ID,
 			Status:       rawrecord.StatusRecycled,
 			NormalisedID: norm.ID,
+			SuspenseID:   entry.ID,
 		}
 		return nil
 	})
@@ -282,6 +349,35 @@ func (u *usecase) Recycle(ctx context.Context, tenantID, suspenseID string) (*In
 		return nil, txErr
 	}
 	return result, nil
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// recycleCorrectionNote records which identifiers the operator changed, since
+// the raw record itself keeps the values as received.
+func recycleCorrectionNote(rr RecycleRequest, raw *rawrecord.RawRecord) string {
+	var parts []string
+	add := func(field, newV, oldV string) {
+		if newV != "" && newV != oldV {
+			parts = append(parts, fmt.Sprintf("%s %q -> %q", field, oldV, newV))
+		}
+	}
+	add("subscriber_id", rr.SubscriberID, raw.SubscriberID)
+	add("account_id", rr.AccountID, raw.AccountID)
+	add("customer_id", rr.CustomerID, raw.CustomerID)
+	if len(parts) == 0 {
+		return ""
+	}
+	by := rr.CorrectedBy
+	if by == "" {
+		by = "unknown"
+	}
+	return " [corrected by " + by + ": " + strings.Join(parts, "; ") + "]"
 }
 
 func (u *usecase) ListNormalised(ctx context.Context, tenantID, status, usageType string, limit, offset int) ([]*normalised.NormalisedRecord, int, error) {
