@@ -1,12 +1,13 @@
 // Package mailer provides outbound email for identity-tenancy (invite links,
 // account notices). It offers an SMTP implementation (implicit TLS on 465 or
-// STARTTLS) and a log-only fallback used when SMTP is not configured, so local
-// development works without real credentials.
+// STARTTLS) and a log-only fallback used when SMTP is not configured. The
+// fallback never logs message bodies and reports every send as not delivered.
 package mailer
 
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -32,8 +33,7 @@ type Config struct {
 }
 
 // New returns an SMTP-backed Mailer when cfg.Host is set, otherwise a log-only
-// mailer that records what would have been sent (invite links included) so a
-// developer without SMTP credentials can still exercise the flow.
+// mailer whose every Send fails with ErrNotDelivered.
 func New(cfg Config, logger *slog.Logger) Mailer {
 	if strings.TrimSpace(cfg.Host) == "" {
 		logger.Warn("SMTP host not configured — using log-only mailer; no email will be delivered")
@@ -155,11 +155,20 @@ type logMailer struct {
 	logger *slog.Logger
 }
 
+// ErrNotDelivered is returned by the log-only mailer: nothing was sent, and
+// callers must not report the email as delivered.
+var ErrNotDelivered = errors.New("email not delivered: SMTP is not configured")
+
+// Send records that a message was NOT sent and returns ErrNotDelivered.
+//
+// It logs only the recipient and subject. These bodies carry temporary
+// passwords and invite tokens, which must never reach the logs. It used to
+// log the full text body and return nil, so the API reported credentials as
+// emailed when they had only been written to the log.
 func (m *logMailer) Send(ctx context.Context, to, subject, htmlBody, textBody string) error {
-	m.logger.Warn("email not sent (log-only mailer); SMTP is not configured",
+	m.logger.Warn("email not sent: SMTP is not configured",
 		slog.String("to", to),
 		slog.String("subject", subject),
-		slog.String("text_body", textBody),
 	)
-	return nil
+	return ErrNotDelivered
 }

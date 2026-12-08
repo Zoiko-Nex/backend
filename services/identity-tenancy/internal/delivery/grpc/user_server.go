@@ -4,14 +4,19 @@ import (
 	"context"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
 	identityUsecase "zoikonex/identity-tenancy/internal/usecase/identity"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type userServer struct {
-	userUsecase  identityUsecase.UserUsecase
-	credUsecase  identityUsecase.CredentialUsecase
+	userUsecase identityUsecase.UserUsecase
+	credUsecase identityUsecase.CredentialUsecase
 }
 
 func NewUserServer(userUsecase identityUsecase.UserUsecase, credUsecase identityUsecase.CredentialUsecase) pb.UserServiceServer {
@@ -35,7 +40,7 @@ func (s *userServer) RegisterUser(ctx context.Context, req *pb.RegisterUserReque
 		return nil, err
 	}
 
-	userID := "u-" + time.Now().Format("20060102150405")
+	userID := uuid.NewString()
 	err = s.userUsecase.RegisterUser(ctx, userID, info.TenantID, req.BrandId, req.Email, req.FullName)
 	if err != nil {
 		return nil, err
@@ -49,10 +54,9 @@ func (s *userServer) RegisterUser(ctx context.Context, req *pb.RegisterUserReque
 }
 
 func (s *userServer) ListUsers(ctx context.Context, req *pb.ListUsersRequest) (*pb.ListUsersResponse, error) {
-	// Simple mock or query implementation for user listings.
-	return &pb.ListUsersResponse{
-		Users: []*pb.UserProfile{},
-	}, nil
+	// Not implemented. This used to answer an empty list, which reads as
+	// "this tenant has no users".
+	return nil, status.Error(codes.Unimplemented, "ListUsers is not implemented over gRPC; use the HTTP users API")
 }
 
 func (s *userServer) TerminateUser(ctx context.Context, req *pb.TerminateUserRequest) (*pb.TerminateUserResponse, error) {
@@ -67,9 +71,14 @@ func (s *userServer) TerminateUser(ctx context.Context, req *pb.TerminateUserReq
 }
 
 func (s *credentialServer) SetPassword(ctx context.Context, req *pb.SetPasswordRequest) (*pb.SetPasswordResponse, error) {
-	// Simple Argon2id simulation verify/set password.
+	// Same scheme as the HTTP API and the login path: bcrypt. This used to
+	// compare the stored hash to the raw password (so it only accepted a
+	// password stored in clear) and stored the new password unhashed.
+	if len(req.NewPassword) < minPasswordLength {
+		return nil, status.Errorf(codes.InvalidArgument, "new password must be at least %d characters", minPasswordLength)
+	}
 	verifyFn := func(storedHash, rawPassword string) bool {
-		return storedHash == rawPassword // for compilation and simplification
+		return bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(rawPassword)) == nil
 	}
 
 	ok, err := s.credUsecase.VerifyPassword(ctx, req.UserId, req.OldPassword, verifyFn)
@@ -80,7 +89,11 @@ func (s *credentialServer) SetPassword(ctx context.Context, req *pb.SetPasswordR
 		return &pb.SetPasswordResponse{Success: false}, nil
 	}
 
-	err = s.credUsecase.UpdatePassword(ctx, req.UserId, req.NewPassword)
+	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, status.Error(codes.Internal, "could not hash password")
+	}
+	err = s.credUsecase.UpdatePassword(ctx, req.UserId, string(newHash))
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +102,7 @@ func (s *credentialServer) SetPassword(ctx context.Context, req *pb.SetPasswordR
 }
 
 func (s *credentialServer) RegisterWebAuthnKey(ctx context.Context, req *pb.WebAuthnRegisterRequest) (*pb.WebAuthnRegisterResponse, error) {
-	id := "w-" + time.Now().Format("20060102150405")
+	id := uuid.NewString()
 	err := s.credUsecase.AddWebAuthn(ctx, id, req.UserId, req.CredentialId, req.PublicKey)
 	if err != nil {
 		return nil, err
