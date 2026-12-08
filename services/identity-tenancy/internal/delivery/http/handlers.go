@@ -156,6 +156,18 @@ func (h *HTTPHandler) respondError(w http.ResponseWriter, status int, code, msg 
 // customer tenant. Everyone else gets their real assigned role names plus
 // the raw action patterns granted by GetEffectivePermissions — no user is
 // silently treated as an admin just for having logged in.
+// deriveGroups returns the user's real group memberships in this tenant for
+// the groups claim. On a lookup failure it returns none, never a default
+// group: a missing claim denies, a made-up one would grant.
+func (h *HTTPHandler) deriveGroups(ctx context.Context, tenantID, userID string) []string {
+	names, err := h.authzUC.GetUserGroupNames(ctx, tenantID, userID)
+	if err != nil {
+		h.logger.Warn("failed to resolve user group names", slog.String("user_id", userID), slog.String("error", err.Error()))
+		return nil
+	}
+	return names
+}
+
 func (h *HTTPHandler) deriveRoles(ctx context.Context, tenantID, userID string) []string {
 	isWildcard, err := h.authzUC.HasWildcardAccess(ctx, tenantID, "User", userID)
 	if err != nil {
@@ -432,7 +444,7 @@ func (h *HTTPHandler) issueSession(ctx context.Context, u *user.User, deviceFing
 		BrandID:      u.BrandID,
 		IdentityType: "Human",
 		Email:        u.Email,
-		Groups:       []string{"grp_finance_operators"},
+		Groups:       h.deriveGroups(ctx, u.TenantID, u.ID),
 		Roles:        h.deriveRoles(ctx, u.TenantID, u.ID),
 	}
 
@@ -615,7 +627,7 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		BrandID:      refreshedUser.BrandID,
 		IdentityType: "Human",
 		Email:        refreshedUser.Email,
-		Groups:       []string{"grp_finance_operators"},
+		Groups:       h.deriveGroups(r.Context(), refreshedUser.TenantID, refreshedUser.ID),
 		Roles:        h.deriveRoles(r.Context(), refreshedUser.TenantID, refreshedUser.ID),
 	}
 

@@ -339,6 +339,34 @@ func TestAuthorizationUsecase_GetUserRoleNames(t *testing.T) {
 	})
 }
 
+func TestAuthorizationUsecase_GetUserGroupNames(t *testing.T) {
+	t.Run("returns only the tenant's groups the user is in", func(t *testing.T) {
+		groupRepo := newFakeGroupRepo()
+		groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "billing-ops"}
+		groupRepo.groups["grp_2"] = &authorization.Group{ID: "grp_2", TenantID: "tn_2", Name: "other-tenant-group"}
+		groupRepo.groups["grp_3"] = &authorization.Group{ID: "grp_3", TenantID: "tn_1", Name: "not-a-member"}
+		groupRepo.members["grp_1"] = []string{"usr_1"}
+		groupRepo.members["grp_2"] = []string{"usr_1"}
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, &fakeOutboxRepo{})
+
+		names, err := uc.GetUserGroupNames(context.Background(), "tn_1", "usr_1")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(names) != 1 || names[0] != "billing-ops" {
+			t.Errorf("expected [billing-ops], got %v", names)
+		}
+	})
+
+	t.Run("user in no groups gets none", func(t *testing.T) {
+		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), &fakeOutboxRepo{})
+		names, err := uc.GetUserGroupNames(context.Background(), "tn_1", "usr_1")
+		if err != nil || len(names) != 0 {
+			t.Errorf("expected no groups, got %v (err %v)", names, err)
+		}
+	})
+}
+
 func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 	t.Run("adds a member to a group and writes outbox event", func(t *testing.T) {
 		groupRepo := newFakeGroupRepo()

@@ -70,6 +70,9 @@ type AuthorizationUsecase interface {
 	// in delivery/http/handlers.go — so a non-wildcard user's token carries
 	// their real assigned role names instead of a blanket admin claim.
 	GetUserRoleNames(ctx context.Context, tenantID, userID string) ([]string, error)
+	// GetUserGroupNames returns the names of the groups (scoped to tenantID)
+	// the user belongs to. Used for the access token's groups claim.
+	GetUserGroupNames(ctx context.Context, tenantID, userID string) ([]string, error)
 }
 
 type authorizationUsecase struct {
@@ -648,4 +651,23 @@ func (u *authorizationUsecase) SetGroupPermissions(ctx context.Context, tenantID
 		}
 		return u.CreatePolicy(ctx, newPolicyID(), tenantID, "Group-"+groupName, "Group", groupID, rules, hmacKey)
 	})
+}
+
+func (u *authorizationUsecase) GetUserGroupNames(ctx context.Context, tenantID, userID string) ([]string, error) {
+	groupIDs, err := u.groupRepo.GetUserGroupIDs(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	var names []string
+	for _, groupID := range groupIDs {
+		g, err := u.groupRepo.GetByID(ctx, groupID)
+		if err != nil {
+			return nil, err
+		}
+		if g != nil && g.TenantID == tenantID {
+			names = append(names, g.Name)
+		}
+	}
+	return names, nil
 }
