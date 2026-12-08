@@ -121,8 +121,8 @@ services:
     dir: usage-ingestion-mediation
     table: usage_schema_migrations
     dsn_var: USAGE_MIGRATE_DSN
-    requires_schema: 4
-    ships_schema: 4
+    requires_schema: 5 # ingest writes the 000005 mediation-input columns
+    ships_schema: 5
 
   # ── Domain 7 ──────────────────────────────────────────────────────────────
   rating:
