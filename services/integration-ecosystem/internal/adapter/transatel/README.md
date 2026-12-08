@@ -77,4 +77,9 @@ pack confirms the profile model.
 ## Certification pack (M01–M09, X01–X09)
 
 None runnable yet: M-tests need writes exposed through the gateway; X-tests need a sandbox connector.
-Track blocked/unavailable cases explicitly rather than marking them passed.
+
+What blocks each test is computed, not kept here: `readiness.go`, served at
+`GET /v1/connectors/{id}/certification-readiness` for a Transatel connector. It
+reads the adapter's operations, API version, captured fixtures and the
+connector's credentials, test subscribers and registered mappings. No test can
+be reported passed; that needs a run against Transatel with evidence recorded.
