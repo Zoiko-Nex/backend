@@ -142,6 +142,14 @@ type Options struct {
 	// Interpreters read provider answers that HTTP status cannot, keyed by
 	// connector provider_name. A provider without one keeps 2xx-is-success.
 	Interpreters map[string]ResponseInterpreter
+	// Decorators add provider-specific request headers, keyed by connector
+	// provider_name. A provider without one sends exactly what it did before.
+	Decorators map[string]RequestDecorator
+	// CapabilityPolicies reserve operations for the canonical gateway by
+	// connector_type (upper case), whatever the connector's provider_name.
+	// A FIXED_BROADBAND connector with no entry here has every operation
+	// reserved. See DispatchPolicy.
+	CapabilityPolicies map[string]DispatchPolicy
 	// Tokens backs JWT_PASSWORD_GRANT. Nil leaves that auth type unsupported,
 	// which fails loudly rather than calling unauthenticated.
 	Tokens TokenSource
@@ -356,6 +364,11 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 	if op == nil {
 		return u.reject(ctx, conn, req, "", started, ErrOperationNotFound)
 	}
+	// Before certification, so neither certifying the operation nor turning
+	// REQUIRE_CONNECTOR_CERTIFICATION off opens it to a direct call.
+	if err := u.canonicalOnlyAllowed(ctx, conn, interpreter, op, req); err != nil {
+		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
+	}
 	// Certification is what UAT exists to produce, so it is not required during
 	// UAT — but a REVOKED operation is refused in every state.
 	if err := op.IsInvocable(u.opts.RequireCertification && !uat); err != nil {
@@ -402,6 +415,10 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		// provider 401 and look like the provider's fault.
 		return u.reject(ctx, conn, req, op.HTTPMethod, started,
 			fmt.Errorf("credential resolution failed for %s: %w", conn.ProviderName, err))
+	}
+	decorate, err := u.decoratorFor(conn, op, cred)
+	if err != nil {
+		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}
 
 	timeout := u.opts.DefaultTimeout
@@ -531,7 +548,7 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		markDispatched(ctx)
-		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
+		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout, decorate)
 
 		// A refused bearer token is renewed once. The provider rejected the call
 		// before acting on it, so repeating it is safe even for a write — unlike
@@ -553,7 +570,7 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 					slog.String("connector_id", conn.ConnectorID), slog.String("error", rerr.Error()))
 			} else {
 				bearer = fresh
-				status, body, headers, err = u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout)
+				status, body, headers, err = u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout, decorate)
 			}
 		}
 		lastStatus, lastBody, lastHeaders, lastErr = status, body, headers, err
@@ -656,6 +673,7 @@ func (u *usecase) doAttempt(
 	cred *domcred.Credential,
 	bearer string,
 	timeout time.Duration,
+	decorate func(http.Header),
 ) (int, []byte, map[string]string, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -691,6 +709,12 @@ func (u *usecase) doAttempt(
 	// the same id that appears in our ledger.
 	if corr := correlationFrom(ctx); corr != "" {
 		httpReq.Header.Set("X-Correlation-ID", corr)
+	}
+
+	// Provider-required headers go after the caller's, so a caller cannot
+	// override them, and before auth, which always has the last word.
+	if decorate != nil {
+		decorate(httpReq.Header)
 	}
 
 	if err := applyAuth(httpReq, conn, cred, bearer, req.Body); err != nil {

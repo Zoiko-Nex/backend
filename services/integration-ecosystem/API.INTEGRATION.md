@@ -305,88 +305,184 @@ curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
 | `UNMAPPED_PROVIDER_ERROR` | `502` | no | The registry does not classify the answer, a read answered "pending", or a bare HTTP 4xx arrived with no result code (meaning undefined by the provider contract). |
 | `AUTHENTICATION_FAILED` | `502` | no | Our credential for the provider was rejected. |
 
-#### Fixed broadband contract (FIXED_BROADBAND — issue #69, stage 2)
+#### Fixed broadband (FIXED_BROADBAND — issue #69)
 
-The canonical contract for fixed-access wholesale broadband is defined
-(`internal/domain/providercontract/broadband.go`), but **no HTTP route serves it
-yet** and no supplier adapter is registered. Until the adapter lands, every
-broadband operation answers `501 UNSUPPORTED_OPERATION`. This section describes the
-contract the routes will carry, so domain teams can build against it.
+The canonical contract for fixed-access wholesale broadband
+(`internal/domain/providercontract/broadband.go`) is served by the **BT Wholesale
+adapter** (`internal/adapter/btwholesale`, `provider_name` `bt-wholesale`). The
+gateway exposes it in-process as `providergateway.Broadband`. **No northbound HTTP
+route serves broadband yet**, and no inbound BT callback route exists.
 
-| Operation | Side effect | `idempotency_key` | Auto-retry | Gateway today |
-|---|---|---|---|---|
-| `broadband.address.search` | none (read) | not used | yes | dispatchable |
-| `broadband.line.availability` | none (read) | not used | yes | dispatchable |
-| `broadband.appointment.search` | none (read) | not used | yes | dispatchable |
-| `broadband.offering.qualify` | **unconfirmed** | optional | **no** | refused (`501`) |
-| `broadband.address.register` | write | **required** | no | refused (`501`) |
-| `broadband.appointment.book` | write | **required** | no | refused (`501`) |
-| `broadband.order.submit` | write | **required** | no | refused (`501`) |
+| Operation | BT API (April 2026 DOCX) | Side effect | `idempotency_key` | Auto-retry | Gateway in `cmd/server` |
+|---|---|---|---|---|---|
+| `broadband.address.search` | 2 · `GET /common/geographicAddressManagement/v1/geographicAddress` | none (read) | not used | yes | dispatched |
+| `broadband.line.availability` | 3 · `GET /v1/line-availability/line` | none (read) | not used | yes | dispatched |
+| `broadband.appointment.search` | 6 · `POST /common/appointmentManagement/v4/searchTimeSlot` | none presumed, **unconfirmed** | not used | **no** | dispatched, one attempt |
+| `broadband.offering.qualify` | 5 · `POST /hubco/tmf/productOfferingQualification/v4/productOfferingQualification` | **unconfirmed** | optional | no | **refused always** (`501`) |
+| `broadband.address.register` | 4 · `POST /common/geographicAddressManagement/v1/geographicAddress` | write | **required** | no | refused (`501`): writes not enabled |
+| `broadband.appointment.book` | 7 · `POST /common/appointmentManagement/v4/appointment` | write | **required** | no | refused (`501`): writes not enabled |
+| `broadband.order.submit` | 9 · `POST /hubco/tmf/productOrderingManagement/v4/productOrder` | write | **required** | no | refused (`501`): writes not enabled, and needs a contact resolver |
 
-- **Classification is by effect, not HTTP verb.** A supplier may implement a
-  search as a POST; it is still a read. Qualification is a POST whose side effect
-  the supplier has not documented, so it is neither retried automatically nor
-  treated as a provisioning write. A key is accepted, not required.
-- **Writes are not exposed yet**, as with MVNE provisioning writes: they wait for
-  their idempotency, evidence and compensation design. Qualification waits with them.
+API 1 (token) is the OAuth2 exchange, not an operation. API 8 is BT's inbound
+notification. API 10 is a second example of API 4, not a separate operation. Order
+status and service test are **not implemented**: no document describes them.
+
+- **Classification is by effect, not HTTP verb.** Appointment search is a POST
+  that BT has not confirmed is side-effect-free, so it is dispatched like a read
+  but attempted once and never dead-lettered. Qualification's effect is
+  undocumented, so it is refused by the gateway in every configuration until BT
+  confirms it. The adapter still builds and parses it, and both are tested.
+- **Writes are an explicit opt-in.** The gateway dispatches the three writes only
+  when built `WithBroadbandWrites(resolver)` with a non-nil resolver
+  (`WithBroadbandWrites(nil)` enables nothing). `cmd/server` does not enable them.
+  Writes and qualification are refused on `POST /v1/connectors/{id}/invoke` with
+  `403 CANONICAL_GATEWAY_ONLY`, whatever their certification and whether or not
+  `REQUIRE_CONNECTOR_CERTIFICATION` is on, on every `FIXED_BROADBAND` connector
+  whatever its `provider_name`; only rows matching a catalogue read exactly (name,
+  method and path) remain callable there. A write
+  is also refused, with nothing sent, if the invocation gateway has no idempotency
+  key store.
+  Every write needs an `idempotency_key` (validated before dispatch) and is attempted
+  once. The BT interpreter reports every operation except the two reads as
+  effectful, so that holds **even if the capability-matrix row says
+  `is_retryable: true`**. A 5xx, timeout or unreadable 2xx on a write is
+  `OUTCOME_UNKNOWN`: reconcile with BT before repeating it (INT-API-016).
 - **Two address references, never interchangeable.**
   `openreach_address {nad_id, district_code, uprn?}` is the Openreach NAD key that
   identifies the line. Availability, qualification and appointing use it.
   `site_address {site_address_id}` is the site record that
-  `broadband.address.register` returns. An order carries **both**, each in its own
-  field. A missing or whitespace-containing identifier is `400 INVALID_REQUEST`.
-- **Identifier prefixes are advisory.** The supplier's samples show NADs starting
-  `A` and site ids starting `R`, but the supplier has not confirmed either format.
-  An identifier with a different prefix is **accepted**. The contract exposes the
-  check as an advisory note (`PrefixAdvisory`) for logging or review. It becomes
-  validation only once the supplier confirms the formats.
-- **No supplier account data in a request.** Closed-user-group, reseller and
-  wholesale billing-account ids, and supplier product codes, are connection
-  configuration or registered mappings. Products travel as canonical references
-  (`product_offering_ref`, `add_on_offering_refs`, `product_family_ref`), and
-  billing as a canonical `billing_reference`.
-- **Customer details travel as a reference** (`customer_contact_ref`), never as
-  name or email in the body. See the contact resolution contract below.
-- **Speeds are integer kbps** (`advertised_download_kbps`; 0.5 Mbit/s = `500`).
-  Availability is `YES`/`NO`/`UNKNOWN`, never a bare boolean.
-- **No order-status read and no service test** are modelled: no supplier contract
-  documents one. Order progress will arrive by callback in a later stage.
-- A `FIXED_BROADBAND` connection is resolved only when `ACTIVE`. UAT on
-  production is an MVNE arrangement and does not apply here.
+  `broadband.address.register` returns. An order carries **both**. BT receives them
+  as `place[]` with roles `SiteAddress` and `OpenreachAddress` (the latter with
+  `districtCode`). A missing or whitespace-containing identifier is
+  `400 INVALID_REQUEST`.
+- **Identifier prefixes are advisory.** BT's samples show NADs starting `A` and
+  site ids starting `R`, but BT has not confirmed either format. An identifier with
+  a different prefix is **accepted**. `PrefixAdvisory` exposes the check for review
+  only.
+- **No supplier account data in a request.** CUG, reseller and billing-account
+  ids, and BT product codes, come from the connector's registered mappings (below).
+  Products travel as canonical references, and billing as a canonical
+  `billing_reference`.
+- **Speeds are integer kbps.** Availability is `YES`/`NO`/`UNKNOWN`, never a bare
+  boolean. A BT state the document does not show (anything but `done`, `approved`,
+  `confirmed`, `acknowledged`) reads as `UNKNOWN`, never as success.
+- A `FIXED_BROADBAND` connection is resolved only when `ACTIVE`. UAT on production
+  is an MVNE arrangement; the BT interpreter refuses every BT operation in that mode.
 
-**Site contact resolution contract (stage 3 — documented, not implemented).**
-The supplier's order needs a primary site contact with a **given name, family
-name and email address**. The canonical order carries only
-`customer_contact_ref`, an opaque identifier, never a name or an email. Before
-order submission is enabled, the following must hold:
+**BT request headers.** The adapter and the invocation gateway add these. A
+canonical caller cannot set or override them.
 
-1. **Upstream resolution.** The three values are resolved from
-   `customer_contact_ref`, from the domain that owns party and contact data,
-   *before* the adapter runs. The adapter receives them in-process and only
-   translates them. It makes no service-to-service call. The resolution
-   interface is not defined yet and is a stage 3 decision.
-2. **All three required.** A missing given name, family name or email refuses the
-   order before dispatch. Nothing is defaulted or filled with a placeholder.
-3. **Memory only.** The values live only for one translation and provider call.
-   They are not cached, and never written back to the canonical request.
-4. **Never persisted.** The table shows where each record stands today:
-
-| Record | What it holds today | Contact PII? |
+| Header | Where | Source |
 |---|---|---|
-| Invocation ledger | `request_bytes` (a count), not the request body | no |
-| Idempotency claim | a SHA-256 fingerprint of the request, and the result without its body | no plaintext, but see below |
-| DLQ payload | connector, operation, path params, idempotency key; no body | no, and a write is never dead-lettered, whatever `is_retryable` says (INT-API-015) |
-| Logs (gateway) | identifiers only | no; the adapter must not log its built call |
-| Outbox events | stage 3 order events | must carry `customer_contact_ref` only |
-| Canonical error details | adapter-built messages | must not include resolved values; the gateway's identifier masking covers MVNE digits only, not names or emails |
-| `error_summary` and DLQ `failure_reason` | **the provider's non-2xx response body, truncated** | **possible, if the provider echoes contact fields in an error** |
+| `Authorization: Bearer …` | every request | OAuth2 client-credentials token source |
+| `APIGW-Tracking-Header` | every HTTP request, retries and the re-send after a token refresh included | a fresh UUID v4 per request (BT `RequestDecorator`) |
+| `Accept: application/json` | every request | adapter |
+| `Destination-System: XMLGW` | line availability | adapter (fixed, per the DOCX) |
+| `target: Enterprise-ROBT` | address registration | adapter (fixed, per the DOCX) |
+| `productFamily` | appointment search and booking | mapping `bt.appointment_product_family` |
+| `apigw-client-id` | order submission only | the connector's Vault credential (`value`) |
 
-The last row is an existing gap, not something this contract closes. Stage 3 must
-stop provider error bodies for order submission reaching `error_summary`, for
-example by classifying answers through a result-code interpreter rather than
-copying the body, before order submission is enabled. Separately, because the
-idempotency fingerprint covers the provider-shaped body, a retry with the same
+The tracking header is generated per request in the invocation layer, not by the
+adapter. Adapter headers are part of the idempotency fingerprint, so a random
+value there would make every retry of a key look like a different request.
+
+**Authentication.** The connector is `OAUTH2_CLIENT_CREDENTIALS` and uses the
+existing provider-neutral token source unchanged. It sends an RFC 6749 form-body
+token request (`grant_type=client_credentials`, HTTP Basic client authentication)
+and reads a snake_case response (`access_token`, `token_type`, `expires_in`), as
+the April 2026 DOCX documents. **Discrepancy for BT to confirm:** the supplementary
+HTML shows a camelCase response (`accessToken`, `tokenType`, `expiresIn`). It is
+not accommodated. If BT answers in camelCase, the token request fails closed
+(`ErrInvalidTokenResponse`) and no call is made.
+
+**Configuring a BT connector.**
+
+1. Register a `FIXED_BROADBAND` connector with `provider_name` `bt-wholesale`,
+   `auth_type` `OAUTH2_CLIENT_CREDENTIALS` and an `https` `base_url` (BT's API
+   host). The token URL must be on the same host.
+2. Submit the credential through onboarding: `client_id`, `client_secret` and
+   `token_url` (BT's `/oauth/accesstoken`). For orders, also `value` = the
+   `apigw-client-id` and `header_name` = `apigw-client-id`. Without it, an order is
+   refused before anything is sent (`501`, "lacks configuration"). Reads do not need
+   it. No credential value is in code, configuration files or these docs.
+3. Seed the capability matrix: `POST /v1/connectors/{id}/operations/seed`
+   registers the seven operations above, all `UNCERTIFIED`. Only address search and
+   line availability are seeded `is_retryable`.
+4. Register the connector's mappings (INT-ARC-012, maker-checker). An unmapped
+   value refuses the call before dispatch. Nothing has a default.
+
+| Mapping kind | Canonical value | BT value |
+|---|---|---|
+| `PLAN` | `product_offering_ref` | product offering id (order) |
+| `PLAN` | `product_family_ref` | offering family (qualification) |
+| `FEATURE` | each of `add_on_offering_refs` | add-on offering id (order sub-items) |
+| `BILLING_CODE` | `billing_reference` | billing account id |
+| `BILLING_CODE` | `bt.cug_id` | CUG id (`relatedParty` role `BtCug`) |
+| `BILLING_CODE` | `bt.reseller_id` | `ATT_RT_ResellerID` |
+| `BILLING_CODE` | `bt.appointment_product_family` | `productFamily` header |
+| `BILLING_CODE` | `bt.appointment_product_specification` | `productSpecification.id` |
+| `BILLING_CODE` | `bt.install_type.new` / `bt.install_type.existing` | `ATT_RT_InstallType` for `line_type` |
+
+The `bt.` canonical values are reserved for connector settings. A
+`billing_reference` starting `bt.` is refused, so a caller cannot ask for the CUG by
+naming it.
+
+**Errors and PII.** A BT error body may echo what it was sent, and an order carries
+the site contact. So no BT prose is kept anywhere. The BT interpreter classifies
+answers by HTTP status. The ledger's `error_summary` and a DLQ `failure_reason`
+read `<code> BT Wholesale answered HTTP <status>`, where `<code>` is BT's `subCode`
+or `code` only if it is a short token (letters, digits, `.` `_` `:` `-`, at most 32
+characters). The canonical error carries the same code as `provider_code` and
+never a `provider_message`. No BT error code is given a meaning: they are recorded,
+not interpreted.
+
+| BT answer | Read | Write (or appointment search, qualification) |
+|---|---|---|
+| 401 / 403 | `AUTHENTICATION_FAILED` | `AUTHENTICATION_FAILED` |
+| 429 | `RATE_LIMITED` (retried) | `RATE_LIMITED` (not retried) |
+| 400 / 409 / 422 | `INVALID_REQUEST` | `DECLINED`: nothing applied |
+| 404 with a code / bare | `RESOURCE_NOT_FOUND` / `UNMAPPED_PROVIDER_ERROR` | same |
+| 408 / 5xx | `PROVIDER_UNAVAILABLE` (retried) | `OUTCOME_UNKNOWN` (not retried) |
+| 1xx / 3xx | `PROVIDER_UNAVAILABLE` | `OUTCOME_UNKNOWN` |
+| 2xx that cannot be read | `UNMAPPED_PROVIDER_ERROR` | `OUTCOME_UNKNOWN` |
+
+**Site contact resolution.** BT's order needs a primary site contact with a
+**given name, family name and email address**. The canonical order carries only
+`customer_contact_ref`.
+
+1. **Upstream resolution.** `providercontract.SiteContactResolver` resolves the
+   reference, within the caller's tenant, before the adapter runs. The gateway
+   passes the result to the adapter in-process as an `OrderSubmission`. The adapter
+   calls no service. No implementation is wired in `cmd/server`: without one, an
+   order is refused before any connector is resolved (`501`).
+2. **All three required.** A missing or malformed value refuses the order before
+   dispatch (`400`). Nothing is defaulted or filled with a placeholder. A resolver
+   error is reported as "could not be resolved", and its text is neither returned
+   nor logged.
+3. **Memory only.** `SiteContact` formats, logs and marshals as
+   `[site contact redacted]`. The values appear only in the body sent to BT.
+4. **Never persisted.** Where each record stands:
+
+| Record | What it holds | Contact PII? |
+|---|---|---|
+| Invocation ledger | `request_bytes` (a count), redacted URL, status-only summary | no |
+| Idempotency claim | a SHA-256 fingerprint of the request, and the result without its body | no |
+| DLQ | connector, operation, path params, key; writes are never dead-lettered | no |
+| `error_summary` / DLQ `failure_reason` | for BT: code token and HTTP status only | no |
+| Logs | identifiers and `customer_contact_ref` only | no |
+| Canonical errors | fixed adapter text and a code token | no |
+| Outbox events | none emitted for broadband yet; must carry `customer_contact_ref` only | n/a |
+
+The idempotency fingerprint covers the body sent to BT, so a retry with the same
 key must resolve the same contact values, or it is refused as a reused key.
+
+**Order notifications (API 8).** `btwholesale.ParseNotification` reads BT's
+`ProductOrderStateChangeEvent` / `ProductOrderCreationNotification` payload into
+identifiers, event time, a canonical order state (`ACKNOWLEDGED` only when BT
+says `acknowledged`) and error `subCode`s. BT's message and reason text are dropped.
+**It is not wired to any route.** BT's webhook registration, the authentication it
+applies to calls it makes to us, and its source addresses are unconfirmed. The
+existing Nexus callback endpoint and its behaviour are unchanged.
 
 Order body (canonical):
 
@@ -418,7 +514,7 @@ operation yet — prefer the canonical routes above where one exists.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|
-| `POST /v1/connectors/{id}/invoke` | `integration:connector:invoke` | `{operation, path_params?, query?, headers?, payload?}`; `Idempotency-Key` required | `200` · `202` · `409` · `422` · `429` · `502` — see the outcome table; every one carries the invocation once it reached the ledger |
+| `POST /v1/connectors/{id}/invoke` | `integration:connector:invoke` | `{operation, path_params?, query?, headers?, payload?}`; `Idempotency-Key` required | `200` · `202` · `403` · `409` · `422` · `429` · `502` — see the outcome table (`403 CANONICAL_GATEWAY_ONLY`: an operation reserved for the canonical gateway, such as a broadband write); every one carries the invocation once it reached the ledger |
 | `GET /v1/invocations` | tenant | `?connector_id&limit` | `200 {invocations}` |
 
 ```bash
@@ -1279,10 +1375,25 @@ Stated plainly so nobody discovers them in production:
   it (`grant_type` in the query string, camelCase `accessToken`/`expiresIn`, a
   token host other than the API host) is refused, not guessed at, until its
   actual behaviour is confirmed against its sandbox.
-- **Fixed broadband is contract-only.** The canonical `FIXED_BROADBAND`
-  contract exists, but no supplier adapter, HTTP route or callback handling does.
-  Broadband writes and qualification are refused by the gateway until their
-  idempotency, evidence and side-effect behaviour are confirmed.
+- **Fixed broadband (BT Wholesale) serves reads only in this deployment.** The
+  adapter implements APIs 2-7 and 9, but there is no northbound HTTP route, writes
+  are not enabled (`WithBroadbandWrites`), no `SiteContactResolver` is wired, and
+  qualification is refused until BT confirms its side effect. Open questions for BT:
+  the camelCase token response in the HTML (the DOCX is followed); whether
+  appointment search and qualification hold anything; whether API 7 needs the
+  install address (its sample has none, so none is sent); BT's value for a business
+  end user (only `Residential` is documented, so `BUSINESS` is refused); the
+  synchronous error body shape; the `isTechonologyMarkersRequired` spelling (sent as
+  documented); `districtCode` in address-search results (read if present, absent
+  from the sample); and API 8 webhook registration, authentication and source
+  addresses (the notification parser is not routed). No hint is returned for an
+  OAuth2 credential on a `FIXED_BROADBAND` connector, including records stored before
+  this correction whose hint came from `value` (`apigw-client-id`); stored records and
+  Vault are left untouched. A new record's stored hint comes from the client secret; its
+  fingerprint covers the client id, client secret and `value`, so rotating any of
+  them changes it. `apigw-client-id` is sent only when stored under `value` with
+  `header_name` exactly `apigw-client-id`, as onboarding writes it; a legacy alias
+  (`api_key`, `secret`, `token`) or a missing header name fails closed.
 - **Rate limiting is per process.** `rate_limit_per_minute` is enforced by an
   in-process token bucket, so with *N* replicas the effective ceiling is
   *limit × N*. A shared (Redis) bucket is the next step; the interface does not

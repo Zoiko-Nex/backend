@@ -17,6 +17,7 @@ import (
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
 
+	btadapter "zoikonex/integration-ecosystem/internal/adapter/btwholesale"
 	"zoikonex/integration-ecosystem/internal/adapter/claude"
 	nexusadapter "zoikonex/integration-ecosystem/internal/adapter/nexus"
 	stripeadapter "zoikonex/integration-ecosystem/internal/adapter/stripe"
@@ -229,6 +230,7 @@ func main() {
 	if cfg.GatewayEnabled() {
 		providerBreakers = domwh.NewBreakerRegistry(cfg.ConnectorPerConnectorConcurrency, cfg.ConnectorPerTenantConcurrency)
 		nexusTokens := nexusadapter.NewTokenProvider(credResolver, outboundClient, logger)
+		btInterpreter := btadapter.NewInterpreter()
 		// OAUTH2_CLIENT_CREDENTIALS: provider-neutral, configured entirely by
 		// each connector's credential and base_url.
 		oauth2Tokens := oauth2cc.NewTokenProvider(credResolver, outboundClient, logger,
@@ -244,6 +246,22 @@ func main() {
 				// interpreter a refused activation is recorded as a success.
 				Interpreters: map[string]invocationUC.ResponseInterpreter{
 					nexusadapter.ProviderName: nexusadapter.NewInterpreter(resultCodeRepo, logger),
+					// BT Wholesale: status-only classification that keeps BT error
+					// prose (which may echo a site contact) out of the ledger and DLQ,
+					// and no automatic retry for anything not auto-retry-safe.
+					btadapter.ProviderName: btInterpreter,
+				},
+				// BT requires a fresh APIGW-Tracking-Header on every request, and
+				// apigw-client-id (from the connector credential) on orders.
+				Decorators: map[string]invocationUC.RequestDecorator{
+					btadapter.ProviderName: btInterpreter,
+				},
+				// Broadband writes and qualification are reserved for the
+				// canonical gateway on every FIXED_BROADBAND connector, whatever
+				// its provider_name; only the catalogue's reads stay invocable
+				// on POST /v1/connectors/{id}/invoke.
+				CapabilityPolicies: map[string]invocationUC.DispatchPolicy{
+					string(providercontract.CapabilityFixedBroadband): btadapter.BroadbandPolicy{},
 				},
 				Tokens:       nexusadapter.GatewayTokens{Provider: nexusTokens},
 				OAuth2Tokens: oauth2cc.GatewayTokens{Provider: oauth2Tokens},
@@ -304,10 +322,20 @@ func main() {
 		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
+	// BT Wholesale fixed broadband (issue #69). Bound per connector, so every
+	// BT identifier (CUG, reseller, offerings, billing account) comes from that
+	// connector's registered mappings. The gateway dispatches the reads only:
+	// broadband writes are not enabled here (no WithBroadbandWrites), and
+	// qualification is refused until BT confirms its side effect.
+	if err := adapterRegistry.Register(btadapter.New(pgstore.NewMappingRepository(pool))); err != nil {
+		logger.Error("failed to register provider adapter", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 	logger.Info("provider adapters registered",
 		slog.String("contract_version", providercontract.ContractVersion),
 		slog.Any("payment_providers", adapterRegistry.Providers(providercontract.CapabilityPayment)),
-		slog.Any("provisioning_providers", adapterRegistry.Providers(providercontract.CapabilityProvisioning)))
+		slog.Any("provisioning_providers", adapterRegistry.Providers(providercontract.CapabilityProvisioning)),
+		slog.Any("fixed_broadband_providers", adapterRegistry.Providers(providercontract.CapabilityFixedBroadband)))
 
 	var providerGateway providergatewayUC.Usecase
 	if invocationUsecase != nil {

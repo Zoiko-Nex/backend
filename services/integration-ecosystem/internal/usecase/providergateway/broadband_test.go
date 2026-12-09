@@ -22,7 +22,8 @@ import (
 //     an MVNE provisioning arrangement only.
 
 type stubBroadbandAdapter struct {
-	built []pc.Operation
+	built     []pc.Operation
+	canonical []any
 }
 
 func (s *stubBroadbandAdapter) Provider() string          { return "stub-wholesale" }
@@ -32,8 +33,9 @@ func (s *stubBroadbandAdapter) Operations() []pc.Operation {
 	return pc.BroadbandOperations()
 }
 
-func (s *stubBroadbandAdapter) Build(_ context.Context, op pc.Operation, _ any) (*pc.ProviderCall, error) {
+func (s *stubBroadbandAdapter) Build(_ context.Context, op pc.Operation, canonical any) (*pc.ProviderCall, error) {
 	s.built = append(s.built, op)
+	s.canonical = append(s.canonical, canonical)
 	return &pc.ProviderCall{OperationName: "stub." + string(op)}, nil
 }
 
@@ -45,6 +47,12 @@ func (s *stubBroadbandAdapter) Parse(_ context.Context, op pc.Operation, _ int, 
 		return &pc.LineAvailabilityResponse{}, nil
 	case pc.OpBroadbandAppointmentSearch:
 		return &pc.AppointmentSearchResponse{}, nil
+	case pc.OpBroadbandAddressRegister:
+		return &pc.AddressRegisterResponse{}, nil
+	case pc.OpBroadbandAppointmentBook:
+		return &pc.AppointmentBookingResult{}, nil
+	case pc.OpBroadbandOrderSubmit:
+		return &pc.OrderSubmitResponse{}, nil
 	}
 	return nil, pc.NewError(pc.ErrCodeUnsupported, "stub", "", "")
 }
@@ -69,6 +77,10 @@ type bbHarness struct {
 }
 
 func newBBHarness(t *testing.T, rows ...connector.Connector) *bbHarness {
+	return newBBHarnessWith(t, nil, rows...)
+}
+
+func newBBHarnessWith(t *testing.T, opts []Option, rows ...connector.Connector) *bbHarness {
 	t.Helper()
 	h := &bbHarness{
 		conns:   &fakeConnectors{rows: rows},
@@ -79,7 +91,7 @@ func newBBHarness(t *testing.T, rows ...connector.Connector) *bbHarness {
 	if err := registry.Register(h.adapter); err != nil {
 		t.Fatalf("register stub: %v", err)
 	}
-	h.u = NewUsecase(h.conns, registry, h.invoker, slog.New(slog.NewTextHandler(io.Discard, nil))).(*usecase)
+	h.u = NewUsecase(h.conns, registry, h.invoker, slog.New(slog.NewTextHandler(io.Discard, nil)), opts...).(*usecase)
 	return h
 }
 

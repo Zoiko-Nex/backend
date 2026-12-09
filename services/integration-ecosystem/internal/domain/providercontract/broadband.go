@@ -91,9 +91,20 @@ type OperationSpec struct {
 func (s OperationSpec) IsRead() bool { return s.SideEffect == SideEffectNone }
 
 var broadbandSpecs = map[Operation]OperationSpec{
-	OpBroadbandAddressSearch:     broadbandRead(OpBroadbandAddressSearch),
-	OpBroadbandLineAvailability:  broadbandRead(OpBroadbandLineAvailability),
-	OpBroadbandAppointmentSearch: broadbandRead(OpBroadbandAppointmentSearch),
+	OpBroadbandAddressSearch:    broadbandRead(OpBroadbandAddressSearch),
+	OpBroadbandLineAvailability: broadbandRead(OpBroadbandLineAvailability),
+
+	// Appointment search is a search, so it is dispatched as a read. But it is
+	// a POST, and the supplier has not confirmed that it holds nothing (a
+	// provisional slot reservation would be an effect). Until it does, it is
+	// not retried automatically: one attempt, never dead-lettered for replay.
+	OpBroadbandAppointmentSearch: {
+		Operation:              OpBroadbandAppointmentSearch,
+		Capability:             CapabilityFixedBroadband,
+		SideEffect:             SideEffectNone,
+		RequiresIdempotencyKey: false,
+		AutoRetrySafe:          false,
+	},
 
 	OpBroadbandAddressRegister: broadbandWrite(OpBroadbandAddressRegister),
 	OpBroadbandAppointmentBook: broadbandWrite(OpBroadbandAppointmentBook),
@@ -699,16 +710,17 @@ type OrderSubmitRequest struct {
 	// party and contact data. It is an opaque identifier, never a name or an
 	// email address.
 	//
-	// Resolution contract (stage 3; documented here, not yet implemented):
+	// Resolution contract (see SiteContactResolver and OrderSubmission):
 	//
 	//   - The supplier's order needs the primary site contact's given name,
 	//     family name and email address. All three are required. A missing one
 	//     refuses the order before dispatch. None is defaulted or replaced by a
 	//     placeholder.
 	//   - The values are resolved from this reference UPSTREAM of the adapter,
-	//     from the domain that owns contact data. The adapter receives them
-	//     in-process and only translates them. It never calls another service.
-	//     How they are fetched is not defined yet and is a stage 3 decision.
+	//     through a SiteContactResolver supplied by whoever wires the gateway.
+	//     The adapter receives them in-process, as an OrderSubmission, and only
+	//     translates them. It never calls another service. With no resolver
+	//     configured, an order is refused before dispatch.
 	//   - The resolved values exist only in memory for the duration of one
 	//     translation and call. They are never cached, and never written to this
 	//     request, the invocation ledger, logs, outbox events, DLQ payloads or

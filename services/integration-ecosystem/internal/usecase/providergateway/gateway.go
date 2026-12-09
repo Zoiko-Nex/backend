@@ -97,6 +97,13 @@ type usecase struct {
 	// step is skipped and only exact-brand and tenant-default selection apply.
 	brandAuths guardrail.BrandAuthorizationRepository
 	now        func() time.Time
+	// broadbandWrites enables the FIXED_BROADBAND writes. Off unless the
+	// gateway is built WithBroadbandWrites with a non-nil contacts, which
+	// resolves an order's site contact. broadbandWritesRefused records that
+	// writes were asked for without one, so NewUsecase can report it.
+	broadbandWrites        bool
+	broadbandWritesRefused bool
+	contacts               pc.SiteContactResolver
 }
 
 // Option configures optional gateway dependencies.
@@ -119,6 +126,9 @@ func NewUsecase(
 	u := &usecase{connectors: connectors, registry: registry, invoker: invoker, logger: logger, now: time.Now}
 	for _, opt := range opts {
 		opt(u)
+	}
+	if u.broadbandWritesRefused && !u.broadbandWrites && logger != nil {
+		logger.Error("broadband writes were requested without a site contact resolver; they stay disabled")
 	}
 	return u
 }
@@ -193,14 +203,12 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 			fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
 	}
 	if capability == pc.CapabilityFixedBroadband {
-		// Only broadband reads are dispatchable. Writes (address registration,
-		// appointment booking, order submission) wait for their idempotency,
-		// evidence and compensation design, as provisioning writes do.
-		// Qualification waits with them: its side effect is unconfirmed, so it is
-		// not treated as a read either.
-		if spec, ok := pc.BroadbandSpec(op); !ok || !spec.IsRead() {
-			return nil, pc.NewError(pc.ErrCodeUnsupported,
-				fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
+		// Broadband reads are dispatchable. Writes (address registration,
+		// appointment booking, order submission) are refused unless the gateway
+		// was built WithBroadbandWrites, and qualification is refused always:
+		// its side effect is unconfirmed, so it is neither a read nor a write.
+		if err := u.broadbandDispatchable(op); err != nil {
+			return nil, err
 		}
 	}
 
@@ -236,7 +244,9 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 	// The operation name comes from the adapter but the capability matrix decides
 	// whether it may be called at all, which is what keeps an adapter from
 	// reaching an unregistered provider endpoint.
-	res, invokeErr := u.invoker.Invoke(ctx, invocationUC.Request{
+	// Marked as the canonical gateway's call: operations a provider reserves for
+	// this path (broadband writes) are refused on any other.
+	res, invokeErr := u.invoker.Invoke(invocationUC.WithCanonicalDispatch(ctx), invocationUC.Request{
 		ConnectorID:    conn.ConnectorID,
 		Operation:      call.OperationName,
 		PathParams:     call.PathParams,
@@ -525,6 +535,16 @@ func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Err
 	case errors.Is(err, invocationUC.ErrOperationNotFound):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the operation this adapter needs is not registered in the capability matrix", "", err.Error())
+	case errors.Is(err, invocationUC.ErrRequestNotPrepared):
+		// Configuration the provider requires is missing (for BT, the
+		// operation-scoped apigw-client-id). Nothing was sent, and repeating
+		// the call cannot succeed until the connection is configured.
+		return pc.NewError(pc.ErrCodeUnsupported,
+			"not attempted: the connection lacks configuration this operation requires; nothing was sent", "", err.Error())
+	case errors.Is(err, invocationUC.ErrIdempotencyStoreRequired):
+		// The deployment cannot track this write's key. Nothing was sent.
+		return pc.NewError(pc.ErrCodeUnsupported,
+			"not attempted: this operation requires a tracked idempotency key, and the gateway cannot track one; nothing was sent", "", err.Error())
 	case errors.Is(err, invocationUC.ErrUnsupportedAuth):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the connector's authentication method is not yet supported by the gateway", "", err.Error())

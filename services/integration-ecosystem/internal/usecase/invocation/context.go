@@ -40,3 +40,20 @@ func markDispatched(ctx context.Context) {
 		*sent = true
 	}
 }
+
+type canonicalDispatchKey struct{}
+
+// WithCanonicalDispatch marks a call as made by the canonical provider
+// gateway, which applies its own write gate, input validation and mandatory
+// idempotency key before dispatching. An operation a provider's DispatchPolicy
+// reserves for that gateway is refused on any call not marked this way, such
+// as one from the raw POST /v1/connectors/{id}/invoke route.
+func WithCanonicalDispatch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, canonicalDispatchKey{}, true)
+}
+
+// isCanonicalDispatch reports whether the canonical gateway made the call.
+func isCanonicalDispatch(ctx context.Context) bool {
+	v, _ := ctx.Value(canonicalDispatchKey{}).(bool)
+	return v
+}

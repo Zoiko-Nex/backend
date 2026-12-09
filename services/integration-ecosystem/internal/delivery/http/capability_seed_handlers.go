@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"zoikonex/integration-ecosystem/internal/adapter/btwholesale"
 	"zoikonex/integration-ecosystem/internal/adapter/nexus"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 )
@@ -29,6 +30,22 @@ func providerCatalogs(provider string) ([]capabilityUC.CatalogOperation, bool) {
 				// disagree about whether the same provider call is safe to repeat.
 				IsRetryable: e.Effect.Retryable(),
 				Description: e.Description,
+			})
+		}
+		return out, true
+	case btwholesale.ProviderName:
+		// BT Wholesale (issue #69): the documented APIs 2-7 and 9. Retryability
+		// comes from the canonical broadband spec: only address search and line
+		// availability are retryable.
+		entries := btwholesale.Catalog()
+		out := make([]capabilityUC.CatalogOperation, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, capabilityUC.CatalogOperation{
+				Name:         e.Name,
+				Method:       e.Method,
+				PathTemplate: e.Path,
+				IsRetryable:  e.Retryable(),
+				Description:  e.Description,
 			})
 		}
 		return out, true

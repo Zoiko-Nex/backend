@@ -391,6 +391,13 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL),
 		errors.Is(err, invocationUC.ErrInsecureBaseURL):
 		respondHTTPError(w, r, http.StatusConflict, "CONNECTOR_NOT_INVOCABLE", err.Error())
+	case errors.Is(err, invocationUC.ErrCanonicalGatewayOnly):
+		// Broadband writes and qualification: only the canonical gateway applies
+		// their write gate, contact resolution and mandatory idempotency key.
+		respondHTTPError(w, r, http.StatusForbidden, "CANONICAL_GATEWAY_ONLY", err.Error())
+	case errors.Is(err, invocationUC.ErrIdempotencyStoreRequired):
+		h.logger.ErrorContext(r.Context(), "InvokeConnector idempotency key store required", logArgs...)
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "MISCONFIGURED", err.Error())
 	case errors.Is(err, domcap.ErrNotCertified), errors.Is(err, domcap.ErrOperationRevoked):
 		respondHTTPError(w, r, http.StatusForbidden, "NOT_CERTIFIED", err.Error())
 	case errors.Is(err, domcap.ErrUnknownPlaceholder), errors.Is(err, domcap.ErrInvalidPathParam):

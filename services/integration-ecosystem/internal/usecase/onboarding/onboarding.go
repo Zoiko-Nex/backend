@@ -23,6 +23,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	dom "zoikonex/integration-ecosystem/internal/domain/onboarding"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
+	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
 )
 
@@ -172,7 +173,9 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 	// another tenant's Vault path.
 	vaultPath := domcred.VaultPathFor(u.vaultMount, conn.TenantID, conn.ConnectorID, env)
 
-	secret := req.Material.PrimarySecret()
+	// The hint never comes from supplementary material (BT's apigw-client-id),
+	// and the fingerprint covers every secret the credential holds.
+	hintSecret := req.Material.HintSecret(req.CredentialType)
 	now := time.Now().UTC()
 	cred := &dom.Credential{
 		CredentialID:        u.newID(),
@@ -182,8 +185,8 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 		Environment:         env,
 		CredentialType:      req.CredentialType,
 		VaultPath:           vaultPath,
-		Fingerprint:         domcred.Fingerprint(secret),
-		HintSuffix:          domcred.HintSuffix(secret),
+		Fingerprint:         req.Material.FingerprintFor(req.CredentialType),
+		HintSuffix:          domcred.HintSuffix(hintSecret),
 		Status:              dom.CredActive,
 		ExpiresAt:           req.ExpiresAt,
 		SubmittedBy:         req.SubmittedBy,
@@ -270,11 +273,41 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 	if err != nil {
 		return nil, err
 	}
-	return cred, nil
+	// The returned view follows the same rule as a listed one.
+	view := *cred
+	hideBroadbandHint(conn, &view)
+	return &view, nil
 }
 
 func (u *usecase) ListCredentials(ctx context.Context, connectorID string) ([]dom.Credential, error) {
-	return u.creds.ListByConnector(ctx, connectorID)
+	creds, err := u.creds.ListByConnector(ctx, connectorID)
+	if err != nil || len(creds) == 0 {
+		return creds, err
+	}
+	conn, err := u.connectors.GetByID(ctx, connectorID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range creds {
+		hideBroadbandHint(conn, &creds[i])
+	}
+	return creds, nil
+}
+
+// hideBroadbandHint drops the display hint of an OAuth2 credential on a
+// FIXED_BROADBAND connector (or on a connector that cannot be read, to fail
+// closed). Such a credential holds BT's apigw-client-id in value, and records
+// written before hints were taken from the client secret carry the last four
+// characters of that id. They cannot be told apart from newer records, so no
+// hint is shown for any of them. The stored record and the Vault secret are
+// untouched; the fingerprint still identifies the credential.
+func hideBroadbandHint(conn *connector.Connector, c *dom.Credential) {
+	if c.CredentialType != "OAUTH2_CLIENT_CREDENTIALS" {
+		return
+	}
+	if conn == nil || strings.EqualFold(strings.TrimSpace(conn.ConnectorType), string(pc.CapabilityFixedBroadband)) {
+		c.HintSuffix = ""
+	}
 }
 
 // RevokeCredential removes the secret from Vault and records the transition.
