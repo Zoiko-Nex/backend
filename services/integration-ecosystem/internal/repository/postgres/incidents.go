@@ -108,15 +108,18 @@ func insertIncident(ctx context.Context, tx pgx.Tx, tenantID, partnerName, sever
 		guard = `
 		 WHERE NOT EXISTS (
 		       SELECT 1 FROM integration.incidents
-		        WHERE tenant_id = $1::uuid AND partner_name = $2 AND title = $4
+		        WHERE tenant_id = $1::uuid AND partner_name = $2::text AND title = $4::text
 		          AND status IN ('OPEN', 'INVESTIGATING'))`
 	}
 	var id string
 	var openedAt time.Time
+	// Every parameter is cast: $2 and $4 appear both in the select list and in
+	// the guard, and without a declared type Postgres deduces a different one
+	// for each use and refuses the statement (SQLSTATE 42P08).
 	err := tx.QueryRow(ctx, `
 		INSERT INTO integration.incidents
 		    (tenant_id, partner_name, severity, title, description, status)
-		SELECT $1::uuid, $2, $3, $4, $5, 'OPEN'`+guard+`
+		SELECT $1::uuid, $2::text, $3::text, $4::text, $5::text, 'OPEN'`+guard+`
 		RETURNING incident_id::text, created_at`,
 		tenantID, partnerName, severity, title, description).Scan(&id, &openedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
