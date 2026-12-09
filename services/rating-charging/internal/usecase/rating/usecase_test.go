@@ -777,3 +777,54 @@ func TestRatePostpaidUsage(t *testing.T) {
 		}
 	})
 }
+
+func TestPrepaidRetriesOnVersionConflict(t *testing.T) {
+	tenantID := uuid.NewString()
+	subscriberID := uuid.NewString()
+	accountID := uuid.NewString()
+	customerID := uuid.NewString()
+
+	t.Run("reserve and debit succeed after transient version conflicts", func(t *testing.T) {
+		repo := newFakeRatingRepository()
+		seedActiveBalance(repo, tenantID, subscriberID, accountID, customerID, "USD", 1000)
+		u := newTestUsecase(repo)
+
+		repo.updateBalanceConflicts = 2
+		res, err := u.ReservePrepaid(context.Background(), tenantID, subscriberID, uuid.NewString(), "USD", 300, "cause-1", "corr-1", "trace-1")
+		if err != nil {
+			t.Fatalf("reserve should succeed after retrying conflicts, got %v", err)
+		}
+
+		repo.updateBalanceConflicts = 2
+		if err := u.DebitPrepaid(context.Background(), tenantID, res.ReservationID, 300, "ev-1", "cause-2", "corr-2"); err != nil {
+			t.Fatalf("debit should succeed after retrying conflicts, got %v", err)
+		}
+
+		ba := repo.balanceForSubscriber(tenantID, subscriberID)
+		if ba.BalanceMinorUnits != 700 || ba.ReservedMinorUnits != 0 {
+			t.Fatalf("expected balance 700 reserved 0 (applied exactly once), got balance %d reserved %d", ba.BalanceMinorUnits, ba.ReservedMinorUnits)
+		}
+	})
+
+	t.Run("persistent conflict gives up and leaves no partial state", func(t *testing.T) {
+		repo := newFakeRatingRepository()
+		seedActiveBalance(repo, tenantID, subscriberID, accountID, customerID, "USD", 1000)
+		u := newTestUsecase(repo)
+
+		res, err := u.ReservePrepaid(context.Background(), tenantID, subscriberID, uuid.NewString(), "USD", 300, "cause-1", "corr-1", "trace-1")
+		if err != nil {
+			t.Fatalf("reserve failed: %v", err)
+		}
+
+		repo.updateBalanceConflicts = maxVersionConflictAttempts
+		err = u.DebitPrepaid(context.Background(), tenantID, res.ReservationID, 300, "ev-1", "cause-2", "corr-2")
+		if !errors.Is(err, rating.ErrVersionConflict) {
+			t.Fatalf("expected ErrVersionConflict after exhausting retries, got %v", err)
+		}
+
+		ba := repo.balanceForSubscriber(tenantID, subscriberID)
+		if ba.BalanceMinorUnits != 1000 || ba.ReservedMinorUnits != 300 {
+			t.Fatalf("expected untouched balance 1000 reserved 300, got balance %d reserved %d", ba.BalanceMinorUnits, ba.ReservedMinorUnits)
+		}
+	})
+}
