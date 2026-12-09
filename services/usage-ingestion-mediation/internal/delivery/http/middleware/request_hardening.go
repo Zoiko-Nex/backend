@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"fmt"
 	"net/http"
 	"strconv"
 )
@@ -40,18 +39,6 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-XSS-Protection", "1; mode=block")
 
-		next.ServeHTTP(w, r)
-	})
-}
-
-func CorrelationIDMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get("X-Correlation-Id")
-		if id == "" {
-			// In production, use the one from the edge gateway if available
-			id = fmt.Sprintf("req_%d", r.Context().Value("timestamp")) // Mock UUID for code-only artifact
-		}
-		w.Header().Set("X-Correlation-Id", id)
 		next.ServeHTTP(w, r)
 	})
 }

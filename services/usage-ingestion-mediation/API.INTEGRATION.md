@@ -16,8 +16,7 @@ billable charges. Platform invariants the frontend must respect:
 - **Append-only mediation.** Raw and normalised records move through a state
   machine (`RECEIVED → NORMALISED | SUSPENDED | DUPLICATE`, then `→ RATED`); they
   are never edited or deleted. Re-rating a record returns `422 ALREADY_RATED`.
-  (Suspense review/recycle/write-off transitions are modeled in the domain but
-  not yet exposed as HTTP routes — see §8.)
+  Suspended records are worked through review → recycle | write-off (§8).
 
 ---
 
@@ -231,17 +230,37 @@ record not in a pending/late state → `422 INVALID_STATUS`.
 
 Records the pipeline could not resolve, parked for operator investigation.
 
-> **Read-only today.** Only listing/fetching is registered in
-> `internal/delivery/http/server.go`. Review/recycle/write-off actions
-> (`POST /v1/usage/suspense/{id}/review|recycle|write-off`) are **not**
-> registered routes yet, despite the state-machine language in the platform
-> invariants above (`UNDER_REVIEW`, `RECYCLED`, `WRITTEN_OFF`) — do not build
-> against those paths until they ship.
-
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/v1/usage/suspense` | List entries (filters: `status`, `limit`, `offset`) |
 | GET | `/v1/usage/suspense/{id}` | Fetch one entry |
+| POST | `/v1/usage/suspense/{id}/review` | Assign to an operator. Body `{"assigned_to"}` → `UNDER_REVIEW` |
+| POST | `/v1/usage/suspense/{id}/write-off` | Close as unrecoverable. Body `{"notes"}` (required) → `WRITTEN_OFF` |
+| POST | `/v1/usage/suspense/{id}/recycle` | Re-run mediation after a correction (below) |
+
+### Recycle
+
+```json
+POST /v1/usage/suspense/{id}/recycle
+{
+  "corrected_by": "ops.user@tenant",          // required
+  "notes": "account resolved from MNO roster", // required
+  "subscriber_id": "uuid",                     // optional corrections
+  "account_id": "uuid",
+  "customer_id": "uuid"
+}
+```
+
+- The raw record is never changed. Quantity, unit, product, catalogue version
+  and charging model come from what was stored at ingest. Corrected ids go on
+  the new normalised record, and the change is written into the suspense
+  `resolution_notes` with `corrected_by`.
+- `200` → `{raw_record_id, status: "RECYCLED", normalised_id, suspense_id}`; a
+  `UsageNormalised` outbox event is written, the same as a fresh ingest.
+- `422 STILL_INVALID`: it would fail mediation again; the entry stays open.
+- `409 RECYCLE_INPUTS_MISSING`: the record was ingested before quantity was
+  stored (migration `000005`). Write it off and re-ingest from source.
+- `409 STATE_CONFLICT`: entry already recycled or written off.
 
 `GET /v1/usage/suspense` returns `{ "suspense_entries": [...], "count": N }`.
 

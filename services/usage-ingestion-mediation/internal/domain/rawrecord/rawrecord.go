@@ -78,6 +78,14 @@ type RawRecord struct {
 	Version              int             `json:"version"`
 	CreatedBy            string          `json:"created_by"`
 	CreatedAt            time.Time       `json:"created_at"`
+
+	// Mediation inputs as received with the record. Quantity is nil for rows
+	// stored before migration 000005; such rows cannot be recycled.
+	Quantity         *float64 `json:"quantity,omitempty"`
+	QuantityUnit     string   `json:"quantity_unit,omitempty"`
+	ProductID        string   `json:"product_id,omitempty"`
+	CatalogVersionID string   `json:"catalog_version_id,omitempty"`
+	ChargingModel    string   `json:"charging_model,omitempty"`
 }
 
 func New(
