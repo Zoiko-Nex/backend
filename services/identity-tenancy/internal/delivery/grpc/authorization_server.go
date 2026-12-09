@@ -4,10 +4,12 @@ import (
 	"context"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	authorizationUsecase "zoikonex/identity-tenancy/internal/usecase/authorization"
+
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type authorizationServer struct {
@@ -36,7 +38,7 @@ func (s *authorizationServer) CreateRole(ctx context.Context, req *pb.CreateRole
 		return nil, err
 	}
 
-	roleID := "role-" + time.Now().Format("20060102150405")
+	roleID := uuid.NewString()
 	err = s.usecase.CreateRole(ctx, roleID, info.TenantID, req.Name, req.Description)
 	if err != nil {
 		return nil, err
@@ -55,7 +57,7 @@ func (s *authorizationServer) MapAccessPolicy(ctx context.Context, req *pb.MapPo
 		return nil, err
 	}
 
-	policyID := "pol-" + time.Now().Format("20060102150405")
+	policyID := uuid.NewString()
 	var rules []authorization.PolicyRule
 	for _, r := range req.Rules {
 		rules = append(rules, authorization.PolicyRule{
@@ -75,7 +77,9 @@ func (s *authorizationServer) MapAccessPolicy(ctx context.Context, req *pb.MapPo
 		PolicyId:  policyID,
 		SubjectId: req.SubjectId,
 		Status:    "Active",
-		Signature: "hmac-sig-placeholder",
+		// The policy's HMAC is computed and stored by CreatePolicy but not
+		// returned to this layer. Left empty rather than the constant
+		// "hmac-sig-placeholder" this used to return.
 	}, nil
 }
 
@@ -110,7 +114,7 @@ func (s *accessEvaluatorServer) CheckAccess(ctx context.Context, req *pb.CheckAc
 
 	return &pb.CheckAccessResponse{
 		Allowed:      allowed,
-		EvaluationId: "eval-" + time.Now().Format("20060102150405"),
+		EvaluationId: uuid.NewString(),
 	}, nil
 }
 

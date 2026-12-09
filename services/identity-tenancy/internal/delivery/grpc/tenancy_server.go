@@ -4,10 +4,14 @@ import (
 	"context"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
 	tenantUsecase "zoikonex/identity-tenancy/internal/usecase/tenant"
+
+	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type tenancyServer struct {
@@ -19,8 +23,8 @@ func NewTenancyServer(usecase tenantUsecase.TenantUsecase) pb.TenancyServiceServ
 }
 
 func (s *tenancyServer) ProvisionTenant(ctx context.Context, req *pb.ProvisionTenantRequest) (*pb.ProvisionTenantResponse, error) {
-	tenantID := "t-" + time.Now().Format("20060102150405")
-	brandID := "b-" + time.Now().Format("20060102150405")
+	tenantID := uuid.NewString()
+	brandID := uuid.NewString()
 
 	brands := []tenant.Brand{
 		{
@@ -55,9 +59,7 @@ func (s *tenancyServer) SuspendTenant(ctx context.Context, req *pb.SuspendTenant
 }
 
 func (s *tenancyServer) CreateBrand(ctx context.Context, req *pb.CreateBrandRequest) (*pb.CreateBrandResponse, error) {
-	// Not fully orchestrated in TenantUsecase, but we can write a placeholder brand creation.
-	brandID := "b-" + time.Now().Format("20060102150405")
-	return &pb.CreateBrandResponse{
-		BrandId: brandID,
-	}, nil
+	// Not wired to the tenant usecase yet. This used to return an invented
+	// brand id without saving anything, so callers believed a brand existed.
+	return nil, status.Error(codes.Unimplemented, "CreateBrand is not implemented over gRPC; use the HTTP brands API")
 }

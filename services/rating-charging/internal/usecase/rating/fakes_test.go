@@ -15,14 +15,21 @@ import (
 // isolation from a database. It optionally emulates rollback-on-error by
 // snapshotting fakeRatingRepository state, matching the real pgxTxManager's
 // guarantee that a failed step leaves no partial state change behind.
+//
+// Transactions are serialised: rollback restores a whole-repo snapshot, so two
+// overlapping fake transactions would let one's rollback erase the other's
+// committed writes — a lost update a real database never produces.
 type fakeTxManager struct {
 	repo *fakeRatingRepository
+	mu   sync.Mutex
 }
 
 func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	if f.repo == nil {
 		return fn(ctx)
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 
 	snapshot := f.repo.snapshot()
 	if err := fn(ctx); err != nil {
@@ -60,6 +67,9 @@ type fakeRatingRepository struct {
 	getBalanceErr     error
 	updateBalanceErr  error
 	getReservationErr error
+	// updateBalanceConflicts makes the next N UpdateBalanceAccount calls fail
+	// with rating.ErrVersionConflict, as if a concurrent writer won the race.
+	updateBalanceConflicts int
 
 	updateBalanceCalls int
 }
@@ -194,6 +204,10 @@ func (f *fakeRatingRepository) UpdateBalanceAccount(ctx context.Context, ba *rat
 	f.updateBalanceCalls++
 	if f.updateBalanceErr != nil {
 		return f.updateBalanceErr
+	}
+	if f.updateBalanceConflicts > 0 {
+		f.updateBalanceConflicts--
+		return rating.ErrVersionConflict
 	}
 	existing, ok := f.balancesByID[rkey(ba.TenantID, ba.BalanceAccountID)]
 	if !ok {

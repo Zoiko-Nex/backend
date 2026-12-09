@@ -113,10 +113,33 @@ func (u *ratingUsecase) CreateBalanceAccount(ctx context.Context, tenantID, bran
 	return ba, nil
 }
 
+// maxVersionConflictAttempts bounds how many times a prepaid transaction is
+// re-run after losing an optimistic-lock race on the balance account.
+const maxVersionConflictAttempts = 5
+
+// withVersionConflictRetry runs fn in a transaction and re-runs it from scratch
+// when it fails with rating.ErrVersionConflict. Concurrent reserves/debits
+// against one subscriber's balance account are normal OCS traffic (several
+// sessions share a balance); without a retry the loser of the race fails a
+// legitimate charge. Each attempt is a fresh transaction that re-reads the
+// balance, so the version check still prevents lost updates (ZN-ADR-004).
+// Must not be called from inside an outer transaction: the retry relies on the
+// failed attempt having been rolled back.
+func (u *ratingUsecase) withVersionConflictRetry(ctx context.Context, fn func(ctx context.Context) error) error {
+	var err error
+	for attempt := 0; attempt < maxVersionConflictAttempts; attempt++ {
+		err = u.txManager.WithinTransaction(ctx, fn)
+		if !errors.Is(err, rating.ErrVersionConflict) || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
+}
+
 func (u *ratingUsecase) ReservePrepaid(ctx context.Context, tenantID, subscriberID, idempotencyKey, currencyCode string, amount int64, causationID, correlationID, traceID string) (*rating.OCSReservation, error) {
 	var reservation *rating.OCSReservation
 
-	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+	err := u.withVersionConflictRetry(ctx, func(ctx context.Context) error {
 		// 1. Idempotency Check
 		existing, err := u.repo.GetOCSReservationByIdempotencyKey(ctx, tenantID, idempotencyKey)
 		if err != nil {
@@ -211,7 +234,7 @@ func (u *ratingUsecase) ReservePrepaid(ctx context.Context, tenantID, subscriber
 }
 
 func (u *ratingUsecase) DebitPrepaid(ctx context.Context, tenantID, reservationID string, amount int64, evidenceID, causationID, correlationID string) error {
-	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+	return u.withVersionConflictRetry(ctx, func(ctx context.Context) error {
 		// 1. Fetch Reservation
 		res, err := u.repo.GetOCSReservation(ctx, tenantID, reservationID)
 		if err != nil {
