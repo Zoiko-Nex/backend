@@ -2,8 +2,12 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
 
 	pgstore "zoikonex/integration-ecosystem/internal/repository/postgres"
 )
@@ -205,8 +209,16 @@ func (h *HTTPHandler) KillSwitchConnection(w http.ResponseWriter, r *http.Reques
 		Reason string `json:"reason"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	if req.Reason == "" {
+	if _, err := uuid.Parse(connectionID); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "connection id must be a UUID.")
+		return
+	}
+	if strings.TrimSpace(req.Reason) == "" {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "reason is required - a kill switch must record why.")
+		return
+	}
+	if len(req.Reason) > 500 {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "reason must be at most 500 characters.")
 		return
 	}
 
@@ -253,6 +265,10 @@ func (h *HTTPHandler) ListInterfaces(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) GetConnectionHealth(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
 	connectionID := r.PathValue("id")
+	if _, err := uuid.Parse(connectionID); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "connection id must be a UUID.")
+		return
+	}
 
 	snapshot, err := h.extRepo.GetConnectionHealth(r.Context(), tenantID, connectionID)
 	if err != nil {
@@ -447,24 +463,83 @@ func (h *HTTPHandler) ListMTLSProfiles(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]any{"mtls_profiles": items})
 }
 
-// CreateMTLSProfile registers an mTLS profile. Previously fabricated its
-// response without inserting.
+// mtlsProfileRequest is the body of POST /v1/security/mtls-profiles. A profile
+// belongs to one connection and carries Vault paths only (INT-SEC-007).
+type mtlsProfileRequest struct {
+	ConnectionID        string `json:"connection_id"`
+	ClientCertVaultPath string `json:"client_cert_vault_path"`
+	CABundleVaultPath   string `json:"ca_bundle_vault_path"`
+	ServerNameIndicator string `json:"server_name_indicator"`
+	RiskTier            string `json:"risk_tier"`
+	TLSMinVersion       string `json:"tls_min_version"`
+}
+
+// validate returns the first problem with the request, or "" when it is fine.
+// Every check mirrors a constraint in migration 000010, so bad input is a 400
+// naming the field instead of a 500 from the database.
+func (q mtlsProfileRequest) validate() string {
+	if _, err := uuid.Parse(q.ConnectionID); err != nil {
+		return "connection_id must be the UUID of one of this tenant's connections."
+	}
+	for _, f := range []struct{ name, value string }{
+		{"client_cert_vault_path", q.ClientCertVaultPath},
+		{"ca_bundle_vault_path", q.CABundleVaultPath},
+	} {
+		if strings.TrimSpace(f.value) == "" {
+			return f.name + " is required."
+		}
+		if len(f.value) > 500 {
+			return f.name + " must be at most 500 characters."
+		}
+		// A path, never the material itself: a pasted PEM would put a
+		// certificate or private key in this table and in logs.
+		if strings.Contains(f.value, "-----BEGIN") || strings.ContainsAny(f.value, "\r\n") {
+			return f.name + " must be a Vault path, not certificate or key content."
+		}
+	}
+	if len(q.ServerNameIndicator) > 255 {
+		return "server_name_indicator must be at most 255 characters."
+	}
+	switch q.RiskTier {
+	case "", "HIGH", "MEDIUM", "LOW":
+	default:
+		return "risk_tier must be HIGH, MEDIUM or LOW."
+	}
+	switch q.TLSMinVersion {
+	case "", "TLS1.2", "TLS1.3":
+	default:
+		return "tls_min_version must be TLS1.2 or TLS1.3 (TLS 1.0/1.1 are prohibited)."
+	}
+	return ""
+}
+
+// CreateMTLSProfile registers an mTLS profile against one of the tenant's
+// connections. Certificates are bound in Vault; this records where.
 func (h *HTTPHandler) CreateMTLSProfile(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
 
-	var req struct {
-		ProfileName string `json:"profile_name"`
-	}
+	var req mtlsProfileRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body.")
 		return
 	}
-	if req.ProfileName == "" {
-		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "profile_name is required.")
+	if problem := req.validate(); problem != "" {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", problem)
 		return
 	}
 
-	id, err := h.extRepo.CreateMTLSProfile(r.Context(), tenantID, req.ProfileName)
+	id, err := h.extRepo.CreateMTLSProfile(r.Context(), tenantID, pgstore.NewMTLSProfile{
+		ConnectionID:        req.ConnectionID,
+		RiskTier:            req.RiskTier,
+		ClientCertVaultPath: req.ClientCertVaultPath,
+		CABundleVaultPath:   req.CABundleVaultPath,
+		ServerNameIndicator: req.ServerNameIndicator,
+		TLSMinVersion:       req.TLSMinVersion,
+	})
+	if errors.Is(err, pgstore.ErrConnectionNotFound) {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "No such connection for this tenant.")
+		return
+	}
 	if err != nil {
 		h.logger.ErrorContext(r.Context(), "CreateMTLSProfile failed", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create mTLS profile.")

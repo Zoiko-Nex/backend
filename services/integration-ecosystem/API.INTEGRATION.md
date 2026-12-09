@@ -1176,6 +1176,37 @@ may carry personal data. Headers kept alongside it are an allowlist —
 `User-Agent`, `Content-Type`, `X-Correlation-Id`, `X-Forwarded-For` — so
 `Authorization`, cookies and the signature itself are absent by construction.
 
+### Connections, kill switch, health, AS2 and mTLS — INT-EXT-001
+
+| Method | Path | Scope | Body / response |
+|---|---|---|---|
+| GET | `/v1/connections` | tenant | `{connections: [...]}`: each has `scope_type`, and `kill_switch_reason` / `kill_switched_at` once switched |
+| POST | `/v1/connections/{id}/kill-switch` | `integration:connector:write` | `{reason}` (required, ≤500). Sets `DISABLED` and `kill_switched_at`. Inbound webhooks for the connection are refused from then on. A repeat press keeps the first time and reason. `404` if it is not the tenant's connection |
+| GET | `/v1/connections/{id}/health` | tenant | Latest snapshot: `health_state`, `availability_pct` / `error_rate_pct` (exact decimal strings), `latency_p95_ms`, `dlq_depth`, `sampled_at`… `404` = never probed, which is **not** healthy |
+| GET | `/v1/b2b/as2/partners` | tenant | `{as2_partners: [...]}`: `as2_id_local`, `as2_id_remote`, `partner_url`, signing / encryption / MDN settings, `cert_expires_at` |
+| GET | `/v1/security/mtls-profiles` | tenant | `{mtls_profiles: [...]}`: `connection_id`, `risk_tier`, vault paths, `tls_min_version`, cert and rotation dates |
+| POST | `/v1/security/mtls-profiles` | `integration:connector:write` | see below |
+
+`POST /v1/security/mtls-profiles` registers a profile against **one of the
+tenant's connections**. Certificates stay in Vault; the profile records only
+where they are:
+
+```json
+{
+  "connection_id": "uuid",                 // required, the tenant's connection
+  "client_cert_vault_path": "secret/...",  // required, ≤500, a path, never PEM
+  "ca_bundle_vault_path": "secret/...",    // required, ≤500
+  "server_name_indicator": "partner.example", // optional
+  "risk_tier": "HIGH",                     // optional: HIGH (default) | MEDIUM | LOW
+  "tls_min_version": "TLS1.3"              // optional: TLS1.3 (default) | TLS1.2
+}
+```
+
+`201 {mtls_profile_id, status: "ACTIVE"}`; `400 INVALID_INPUT` naming the
+field; `404 NOT_FOUND` when the connection is not the tenant's. The earlier
+`{profile_name}` body never worked: the table has no such column, so every
+call failed with a 500.
+
 
 ## 6. Error envelope
 
