@@ -22,7 +22,7 @@ type Config struct {
 
 	// ─── AI Scorer ──────────────────────────────────────────────────────────
 	// HTTP endpoint of the external AI fraud-scoring model.
-	// Empty = NoOpScorer fallback (dev mode).
+	// Empty = no scorer: every signal is stored UNSCORED for manual review.
 	AIScorerURL     string
 	AIScorerTimeout time.Duration
 

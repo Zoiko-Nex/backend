@@ -2,42 +2,49 @@ package risksignal
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
-// NOTE: scorer.go contains only the AIScorer port (interface) plus the
-// NoOpScorer fallback implementation — there is no scoring algorithm here.
-// The actual weighted risk-scoring algorithm (weights, blending, thresholds)
-// lives in AggregateScore in risksignal.go and is covered exhaustively in
-// risksignal_test.go. This file exercises the one piece of real behavior
-// in scorer.go: NoOpScorer.Score.
-
-func TestNoOpScorer_Score(t *testing.T) {
-	n := &NoOpScorer{}
-	req := AIScoreRequest{
-		TenantID:      "tn_1",
-		EventType:     "HIGH_USAGE",
-		RawPayload:    map[string]any{"x": 1},
-		CorrelationID: "cor_1",
+func TestUnconfiguredScorerNeverScores(t *testing.T) {
+	resp, err := UnconfiguredScorer{}.Score(context.Background(), AIScoreRequest{TenantID: "tn_1", EventType: "HIGH_USAGE"})
+	if !errors.Is(err, ErrScorerNotConfigured) {
+		t.Fatalf("expected ErrScorerNotConfigured, got %v", err)
 	}
-
-	resp, err := n.Score(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp.Score != 0 {
-		t.Errorf("expected neutral score 0, got %d", resp.Score)
-	}
-	if resp.Confidence != 1.0 {
-		t.Errorf("expected confidence 1.0, got %f", resp.Confidence)
-	}
-	if resp.ModelID != "noop" {
-		t.Errorf("expected model_id 'noop', got %s", resp.ModelID)
-	}
-	if resp.SignalType != req.EventType {
-		t.Errorf("expected signal type to echo event type %s, got %s", req.EventType, resp.SignalType)
+	if resp != nil {
+		t.Fatalf("expected no response, got %+v", resp)
 	}
 }
 
-// AIScorer is satisfied by NoOpScorer at compile time.
-var _ AIScorer = (*NoOpScorer)(nil)
+func TestUnscoredSignal(t *testing.T) {
+	rs, err := NewUnscoredRiskSignal("", "tn_1", "", "SIM_SWAP", `{"a":1}`, "AI scoring failed: timeout")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rs.IsScored() || rs.ScoringStatus != ScoringStatusUnscored {
+		t.Fatalf("expected UNSCORED, got %q", rs.ScoringStatus)
+	}
+	if rs.ModelID != "" || rs.ModelConfidence != 0 {
+		t.Errorf("unscored signal must carry no model verdict, got model=%q confidence=%v", rs.ModelID, rs.ModelConfidence)
+	}
+	if _, err := NewUnscoredRiskSignal("", "tn_1", "", "SIM_SWAP", `{}`, ""); !errors.Is(err, ErrMissingFailureReason) {
+		t.Errorf("expected ErrMissingFailureReason without a reason, got %v", err)
+	}
+}
+
+func TestAggregateScoreIgnoresUnscoredSignals(t *testing.T) {
+	scored := []RiskSignal{{SignalScore: 90}}
+	withUnscored := []RiskSignal{
+		{SignalScore: 90},
+		{ScoringStatus: ScoringStatusUnscored},
+		{ScoringStatus: ScoringStatusUnscored},
+	}
+	if a, b := AggregateScore(scored), AggregateScore(withUnscored); a != b {
+		t.Fatalf("unscored signals changed the aggregate: %d vs %d", a, b)
+	}
+	if got := AggregateScore([]RiskSignal{{ScoringStatus: ScoringStatusUnscored}}); got != 0 {
+		t.Errorf("only-unscored aggregate = %d, want 0 (no evidence)", got)
+	}
+}
+
+var _ AIScorer = UnconfiguredScorer{}

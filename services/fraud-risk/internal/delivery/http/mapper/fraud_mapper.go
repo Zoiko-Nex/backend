@@ -76,6 +76,12 @@ func MapToRiskSignalResponse(s *risksignal.RiskSignal) *dto.RiskSignalResponse {
 		SignalSource: s.SignalSource,
 		SignalType:   s.SignalType,
 		DetectedAt:   s.DetectedAt,
+
+		ScoringStatus:        risksignal.ScoringStatusScored,
+		ScoringFailureReason: s.ScoringFailureReason,
+	}
+	if !s.IsScored() {
+		res.ScoringStatus = risksignal.ScoringStatusUnscored
 	}
 
 	// AI telemetry (Conditional - hidden by default unless scoped)

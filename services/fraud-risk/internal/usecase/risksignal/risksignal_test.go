@@ -3,6 +3,7 @@ package risksignal
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	domainfraudcase "zoikonex/fraud-risk/internal/domain/fraudcase"
@@ -143,7 +144,7 @@ func TestRiskSignalUsecase_ScoreAndIngest(t *testing.T) {
 		}
 	})
 
-	t.Run("scorer failure falls back to a manual-sourced zero score, not a fake AI source", func(t *testing.T) {
+	t.Run("scorer failure is stored UNSCORED, not as a zero score or a manual decision", func(t *testing.T) {
 		signalRepo := &fakeSignalRepo{}
 		caseRepo := newFakeCaseRepo()
 		outboxRepo := &fakeOutboxRepo{}
@@ -154,14 +155,33 @@ func TestRiskSignalUsecase_ScoreAndIngest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if signal.SignalSource != domainrisksignal.SourceManual {
-			t.Errorf("expected fallback source %s, got %s", domainrisksignal.SourceManual, signal.SignalSource)
+		if signal.IsScored() {
+			t.Fatalf("expected UNSCORED signal, got status %q", signal.ScoringStatus)
 		}
-		if signal.SignalScore != 0 {
-			t.Errorf("expected fallback score 0, got %d", signal.SignalScore)
+		if signal.SignalSource == domainrisksignal.SourceManual {
+			t.Errorf("unscored signal must not claim a MANUAL source")
+		}
+		if !strings.Contains(signal.ScoringFailureReason, "ai provider unreachable") {
+			t.Errorf("failure reason = %q, want the scorer error", signal.ScoringFailureReason)
 		}
 		if signalRepo.createCalls != 1 {
-			t.Errorf("expected 1 signal persisted despite scorer failure (fail-open), got %d", signalRepo.createCalls)
+			t.Errorf("expected the event kept as 1 signal, got %d", signalRepo.createCalls)
+		}
+		if len(outboxRepo.messages) != 1 || !strings.Contains(outboxRepo.messages[0].PayloadJSON, `"scoring_status":"UNSCORED"`) ||
+			!strings.Contains(outboxRepo.messages[0].PayloadJSON, `"signal_score":null`) {
+			t.Errorf("outbox event must say UNSCORED with a null score, got %+v", outboxRepo.messages)
+		}
+	})
+
+	t.Run("unconfigured scorer is stored UNSCORED", func(t *testing.T) {
+		signalRepo := &fakeSignalRepo{}
+		uc := NewRiskSignalUsecase(signalRepo, newFakeCaseRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, domainrisksignal.UnconfiguredScorer{}, 80)
+		signal, err := uc.ScoreAndIngest(context.Background(), "tn_1", "cor_1", "SIM_SWAP", `{}`)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if signal.IsScored() || !strings.Contains(signal.ScoringFailureReason, "no AI scorer configured") {
+			t.Errorf("got status=%q reason=%q", signal.ScoringStatus, signal.ScoringFailureReason)
 		}
 	})
 

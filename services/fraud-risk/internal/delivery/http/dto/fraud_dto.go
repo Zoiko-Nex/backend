@@ -44,6 +44,10 @@ type RiskSignalResponse struct {
 	SignalType   string    `json:"signal_type"`
 	DetectedAt   time.Time `json:"detected_at"`
 
+	// SCORED, or UNSCORED when the AI scorer failed or is not configured.
+	ScoringStatus        string `json:"scoring_status"`
+	ScoringFailureReason string `json:"scoring_failure_reason,omitempty"`
+
 	// AI telemetry (Conditional - hidden by default unless scoped)
 	ModelConfidence *float64 `json:"model_confidence,omitempty"`
 	
