@@ -983,23 +983,34 @@ func (r *ExtRepository) GetGatewaySession(ctx context.Context, tenantID, gateway
 
 // ─── Writes ──────────────────────────────────────────────────────────────────
 
-// CreateConnection inserts a connection and returns its generated id. This used
-// to be a handler that fabricated a response without writing anything, so a
-// connection "created" through the console did not exist.
-func (r *ExtRepository) CreateConnection(ctx context.Context, tenantID string, c Connection) (string, error) {
-	var id string
-	err := r.pool.QueryRow(ctx, `
+// ErrConnectorNotFound means no connector with that id belongs to the tenant.
+var ErrConnectorNotFound = errors.New("connector not found for tenant")
+
+// CreateConnection inserts a connection and returns its id and stored status.
+//
+// The connector is read in the same statement, so a tenant can only attach a
+// connection to its own connector (the foreign key alone would accept any
+// tenant's). An empty status or region takes the table default.
+func (r *ExtRepository) CreateConnection(ctx context.Context, tenantID string, c Connection) (id, status string, err error) {
+	err = r.pool.QueryRow(ctx, `
 		INSERT INTO integration.integration_connections
 			(tenant_id, connector_id, connection_name, environment, connection_mode,
 			 status, endpoint_url, region)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, COALESCE(NULLIF($6, ''), 'ACTIVE'), $7, $8)
-		RETURNING connection_id`,
+		SELECT k.tenant_id, k.connector_id, $3::text, $4::text, $5::text,
+		       COALESCE(NULLIF($6::text, ''), 'ACTIVE'), NULLIF($7::text, ''),
+		       COALESCE(NULLIF($8::text, ''), 'us-east-1')
+		  FROM integration.connectors k
+		 WHERE k.tenant_id = $1::uuid AND k.connector_id = $2::uuid
+		RETURNING connection_id::text, status`,
 		tenantID, c.ConnectorID, c.ConnectionName, c.Environment, c.ConnectionMode,
-		c.Status, c.EndpointURL, c.Region).Scan(&id)
-	if err != nil {
-		return "", fmt.Errorf("create connection: %w", err)
+		c.Status, c.EndpointURL, c.Region).Scan(&id, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrConnectorNotFound
 	}
-	return id, nil
+	if err != nil {
+		return "", "", fmt.Errorf("create connection: %w", err)
+	}
+	return id, status, nil
 }
 
 // ErrConnectionNotFound means no connection with that id belongs to the tenant.
