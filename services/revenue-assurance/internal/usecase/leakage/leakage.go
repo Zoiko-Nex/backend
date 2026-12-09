@@ -20,7 +20,7 @@ type LeakageCaseUsecase interface {
 	MarkFalsePositive(ctx context.Context, tenantID, caseID, reason, updatedBy string) error
 	GetCase(ctx context.Context, tenantID, caseID string) (*domain.LeakageCase, error)
 	ListCases(ctx context.Context, tenantID, status, leakageType, severity string, limit int, cursor string) ([]domain.LeakageCase, string, error)
-	ListByRun(ctx context.Context, runID string, limit int) ([]domain.LeakageCase, error)
+	ListByRun(ctx context.Context, tenantID, runID string, limit int) ([]domain.LeakageCase, error)
 	GetDashboard(ctx context.Context, tenantID string) (map[string]any, error)
 }
 
@@ -243,8 +243,8 @@ func (uc *leakageCaseUsecase) ListCases(ctx context.Context, tenantID, status, l
 	return uc.caseRepo.ListByTenant(ctx, tenantID, status, leakageType, severity, limit, cursor)
 }
 
-func (uc *leakageCaseUsecase) ListByRun(ctx context.Context, runID string, limit int) ([]domain.LeakageCase, error) {
-	return uc.caseRepo.ListByRun(ctx, runID, limit)
+func (uc *leakageCaseUsecase) ListByRun(ctx context.Context, tenantID, runID string, limit int) ([]domain.LeakageCase, error) {
+	return uc.caseRepo.ListByRun(ctx, tenantID, runID, limit)
 }
 
 func (uc *leakageCaseUsecase) GetDashboard(ctx context.Context, tenantID string) (map[string]any, error) {

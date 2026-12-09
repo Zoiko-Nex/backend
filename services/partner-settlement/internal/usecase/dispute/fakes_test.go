@@ -73,13 +73,13 @@ func (f *fakeDisputeRepo) ListByTenant(ctx context.Context, tenantID, status str
 	return out, "", nil
 }
 
-func (f *fakeDisputeRepo) ListByRun(ctx context.Context, runID string, limit int) ([]domain.SettlementDispute, error) {
+func (f *fakeDisputeRepo) ListByRun(ctx context.Context, tenantID, runID string, limit int) ([]domain.SettlementDispute, error) {
 	if f.listByRunErr != nil {
 		return nil, f.listByRunErr
 	}
 	var out []domain.SettlementDispute
 	for _, d := range f.disputes {
-		if d.RunID == runID {
+		if d.RunID == runID && d.TenantID == tenantID {
 			out = append(out, *d)
 		}
 	}

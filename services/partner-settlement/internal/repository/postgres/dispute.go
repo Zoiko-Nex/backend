@@ -205,7 +205,7 @@ func (r *disputeRepository) ListByTenant(ctx context.Context, tenantID, status s
 	return disputes, nextCursor, rows.Err()
 }
 
-func (r *disputeRepository) ListByRun(ctx context.Context, runID string, limit int) ([]dispute.SettlementDispute, error) {
+func (r *disputeRepository) ListByRun(ctx context.Context, tenantID, runID string, limit int) ([]dispute.SettlementDispute, error) {
 	db := GetQueryer(ctx, r.pool)
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -214,10 +214,10 @@ func (r *disputeRepository) ListByRun(ctx context.Context, runID string, limit i
 	query := `SELECT dispute_id, tenant_id, brand_id, run_id, partner_id, status,
 	                 reason, opened_at, created_at, version
 	          FROM settlement.settlement_disputes
-	          WHERE run_id = $1::uuid AND deleted_at IS NULL
-	          ORDER BY opened_at DESC LIMIT $2`
+	          WHERE run_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL
+	          ORDER BY opened_at DESC LIMIT $3`
 
-	rows, err := db.Query(ctx, query, runID, limit)
+	rows, err := db.Query(ctx, query, runID, tenantID, limit)
 	if err != nil {
 		return nil, err
 	}

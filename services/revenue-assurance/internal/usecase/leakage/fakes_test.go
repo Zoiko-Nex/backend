@@ -70,10 +70,10 @@ func (f *fakeCaseRepo) ListByTenant(ctx context.Context, tenantID, status, leaka
 	return out, "", nil
 }
 
-func (f *fakeCaseRepo) ListByRun(ctx context.Context, runID string, limit int) ([]domain.LeakageCase, error) {
+func (f *fakeCaseRepo) ListByRun(ctx context.Context, tenantID, runID string, limit int) ([]domain.LeakageCase, error) {
 	var out []domain.LeakageCase
 	for _, lc := range f.cases {
-		if lc.RunID == runID {
+		if lc.RunID == runID && lc.TenantID == tenantID {
 			out = append(out, *lc)
 		}
 	}
