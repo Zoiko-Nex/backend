@@ -166,7 +166,9 @@ func TestBroadbandOperationClassification(t *testing.T) {
 		{OpBroadbandAddressSearch, SideEffectNone, false, true},
 		{OpBroadbandAddressRegister, SideEffectWrite, true, false},
 		{OpBroadbandLineAvailability, SideEffectNone, false, true},
-		{OpBroadbandAppointmentSearch, SideEffectNone, false, true},
+		// A search, but a POST whose lack of effect the supplier has not
+		// confirmed: dispatched as a read, never retried automatically.
+		{OpBroadbandAppointmentSearch, SideEffectNone, false, false},
 		{OpBroadbandAppointmentBook, SideEffectWrite, true, false},
 		{OpBroadbandOrderSubmit, SideEffectWrite, true, false},
 		// Qualification is not confirmed either way: no mandatory key, no

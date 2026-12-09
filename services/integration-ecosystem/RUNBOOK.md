@@ -792,3 +792,112 @@ cheapest first, none needs a migration:
 arrives. Signals to alert on once thresholds exist: token-fetch failures,
 `OUTCOME_UNKNOWN` count on activation, `UNKNOWN` state rate on lookups (missing
 STATUS mappings), activations `PENDING` beyond the agreed SLA.
+
+## 10. BT Wholesale — Zoiko Broadband (issue #69)
+
+The fixed-broadband supplier: address lookup, line availability, appointments and
+orders. Adapter: `internal/adapter/btwholesale`, `provider_name` `bt-wholesale`,
+capability `FIXED_BROADBAND`. Source: the April 2026 BT handover DOCX (the HTML flow
+document is supplementary). Behaviour, headers, mappings and error classes are in
+`API.INTEGRATION.md`, "Fixed broadband".
+
+**Status: reads only.**
+
+- Address search (API 2), line availability (API 3) and appointment search (API 6)
+  are dispatched by the canonical gateway. There is no northbound HTTP route yet.
+- Address registration, appointment booking and order submission (APIs 4, 7, 9) are
+  implemented but **not enabled**. `cmd/server` does not build the gateway
+  `WithBroadbandWrites`, and no `SiteContactResolver` exists to supply an order's
+  site contact. `WithBroadbandWrites(nil)` enables nothing and logs an error.
+- Writes and qualification are refused on `POST /v1/connectors/{id}/invoke`
+  (`403 CANONICAL_GATEWAY_ONLY`) whatever their certification, so certifying them
+  does not open a direct path around the gateway. This applies to every
+  `FIXED_BROADBAND` connector, whatever its `provider_name`. The reads stay callable there.
+- Credential views show no hint for an OAuth2 credential on a `FIXED_BROADBAND`
+  connector, so a hint stored before the hint correction (taken from
+  `apigw-client-id`) is never shown. No resubmission is needed.
+- Qualification (API 5) is refused in every configuration until BT confirms
+  whether it holds anything.
+- The API 8 notification parser exists but **no inbound route** is exposed.
+
+Enabling writes is a code change plus a review, not a configuration toggle. It needs:
+a resolver implementation owned with the customer-account domain, a decision on
+evidence and compensation for each write, and BT's answers to the open questions in
+`API.INTEGRATION.md` §9.
+
+### 10.1 Onboarding a connection
+
+1. Register the connector: `connector_type` `FIXED_BROADBAND`, `provider_name`
+   `bt-wholesale`, `auth_type` `OAUTH2_CLIENT_CREDENTIALS`, `base_url` = BT's API
+   host over `https`.
+2. Submit the credential through onboarding: `client_id`, `client_secret`,
+   `token_url` (BT's `/oauth/accesstoken` on the same host). For orders, also `value`
+   = the apigw-client-id and `header_name` = `apigw-client-id`. Take the values from
+   BT's credential issue through the secrets process. **Never** copy them from the
+   handover documents, which contain sample credentials that must be treated as
+   exposed.
+3. Seed the matrix: `POST /v1/connectors/{id}/operations/seed`. Seven operations,
+   all `UNCERTIFIED`. Certify the two reads first. Do not set `is_retryable` on
+   anything else. The BT interpreter ignores it for every other operation anyway.
+4. Register the connector's mappings and have a **second identity** register them
+   (INT-ARC-012). The minimum for reads is none. Appointment search needs
+   `bt.appointment_product_family` and `bt.appointment_product_specification`
+   (`BILLING_CODE`). The full table is in `API.INTEGRATION.md`. An unmapped value
+   is refused with `501` naming the missing mapping, and is never sent with a default.
+
+### 10.2 Diagnosing a failure
+
+The ledger never holds BT's error text, only `<code> BT Wholesale answered HTTP
+<status>`. That is deliberate: BT error bodies may echo customer contact details.
+To see the body, reproduce against BT's sandbox, and give BT the request's
+`APIGW-Tracking-Header`. Note it is not stored in the ledger. Correlate by time,
+operation and `X-Correlation-ID` (sent whenever the call carries a correlation id).
+
+| Symptom | Likely cause | Action |
+|---|---|---|
+| Every call rejected "… oauth2: token_url refused" | `token_url` not `https`, or not on the `base_url` host | Correct the credential or `base_url` |
+| Every call rejected "… token request rejected: HTTP 401" | Wrong or revoked client id/secret | Re-submit the credential through onboarding |
+| Every call rejected "… token response is not a usable bearer token" | BT answered the token request in a non-RFC shape (the HTML shows camelCase) | Capture the response shape (without the token) and raise it with BT. Do not patch the generic OAuth2 source |
+| `501` "lacks configuration this operation requires" on orders | Credential has no `value` (apigw-client-id), or `header_name` is not `apigw-client-id` | 10.1 step 2 |
+| `501` "… is not configured: register a … mapping" | Missing mapping | 10.1 step 4 |
+| `501` "not registered in the capability matrix" | Matrix not seeded | 10.1 step 3 |
+| `501` "broadband writes are not enabled" | Expected in this deployment | None. See Status |
+| `501` "no site contact resolver is configured" | Expected in this deployment | None. See Status |
+| `AUTHENTICATION_FAILED` on calls, token fine | Token not accepted for that API, or apigw-client-id wrong | Check the BT account's API entitlements |
+| `UNMAPPED_PROVIDER_ERROR` on a bare `404` | Probably a wrong path | Compare the registered path with the catalogue |
+| `UNMAPPED_PROVIDER_ERROR` on a 2xx read | Response shape differs from the DOCX sample | Capture the shape from the sandbox and raise it |
+| Address search returns candidates without `district_code` | Matches the DOCX sample, which has none | Line availability needs it. Confirm with BT where it comes from |
+| `OUTCOME_UNKNOWN` | 5xx, timeout or unreadable 2xx on a write, appointment search or qualification | **Do not retry.** See 10.3 |
+
+### 10.3 OUTCOME_UNKNOWN on a write
+
+INT-API-016 applies: establish what happened, then decide. There is **no documented
+order-status or appointment-status API**, so this cannot be done from ZoikoNex.
+
+1. Find the ledger row (`bt_product_order_create`, `bt_appointment_create` or
+   `bt_geographic_address_create`) and its idempotency key.
+2. Ask BT, giving the time, the `order_reference` (sent as `externalId`) and the
+   operation. For an order, an API 8 notification for that `externalId` (once
+   notifications are routed) also settles it.
+3. Effect applied → record it and do not resubmit. Not applied → resubmit with a
+   **new** idempotency key only after confirming. The old key replays the recorded
+   answer and never reaches BT again.
+
+### 10.4 Emergency disablement and rollback
+
+Kill switch and operation revocation work as for Nexus (8.4). Rollback, cheapest
+first, none needs a migration:
+
+1. **Data, no deploy:** revoke the operations (`DELETE /v1/operations/{id}`) or use
+   the connection kill switch.
+2. **One-line revert:** remove the `btadapter.New(...)` registration in
+   `cmd/server/main.go`. Broadband calls answer `501`.
+3. **Full revert** of the change. No schema to unwind. The invocation gateway's
+   `Decorators` option is unused without the BT registration.
+
+### 10.5 Alerting
+
+⛔ **Not configured.** BT's rate limits and SLAs are not documented. Signals to
+alert on once thresholds exist: token-fetch failures; `AUTHENTICATION_FAILED` rate;
+`OUTCOME_UNKNOWN` on any BT operation (every one needs a human); `501`
+"lacks configuration" (a connection missing its apigw-client-id).

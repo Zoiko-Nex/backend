@@ -327,16 +327,24 @@ func envKeyFor(vaultPath string) string {
 // credFromMap is shared by both backends so the secret key names are identical
 // whichever one is in use.
 func credFromMap(m map[string]string) *domcred.Credential {
-	pick := func(keys ...string) string {
+	pickFrom := func(keys ...string) (string, string) {
 		for _, k := range keys {
 			if v, ok := m[k]; ok && v != "" {
-				return v
+				return v, k
 			}
 		}
-		return ""
+		return "", ""
 	}
+	pick := func(keys ...string) string {
+		v, _ := pickFrom(keys...)
+		return v
+	}
+	// Which key Value came from is kept, so a consumer that must not accept a
+	// legacy alias (BT's apigw-client-id) can tell.
+	value, valueKey := pickFrom(domcred.ValueKeyCanonical, "api_key", "secret", "token")
 	return &domcred.Credential{
-		Value:        pick("value", "api_key", "secret", "token"),
+		Value:        value,
+		ValueKey:     valueKey,
 		HeaderName:   pick("header_name", "header"),
 		Scheme:       pick("scheme"),
 		ClientID:     pick("client_id"),

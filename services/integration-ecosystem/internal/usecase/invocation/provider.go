@@ -3,7 +3,9 @@ package invocation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -11,7 +13,9 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
+	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
+	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 )
 
@@ -42,6 +46,118 @@ type ResponseInterpreter interface {
 	// deduplicate that is a second activation. An operation the catalogue does
 	// not know must be reported as a write.
 	Mutates(op *capability.Operation) bool
+}
+
+// RequestDecorator adds provider-specific headers to outbound requests, for a
+// provider whose gateway requires headers that neither the adapter nor the
+// capability matrix can supply.
+//
+// An adapter cannot add them: its headers are part of the request fingerprint
+// an Idempotency-Key is checked against, so a per-request value there would
+// make every retry of a key look like a different request, and a credential
+// there would be in adapter code. Decorators are registered per provider_name
+// in Options.Decorators; a provider without one is unaffected.
+type RequestDecorator interface {
+	// Prepare runs once per call, after the credential is resolved and before
+	// anything is sent. It returns headers that hold for every request of the
+	// call, such as a client id held in the connector's credential that only
+	// some operations need. An error refuses the call with nothing sent, so a
+	// missing header surfaces as configuration, not as a provider 401 or, on a
+	// write, an unknown outcome. Its text is recorded: it must name what is
+	// missing, never a credential value.
+	Prepare(op *capability.Operation, cred *domcred.Credential) (map[string]string, error)
+	// PerRequest returns headers that must differ on every HTTP request,
+	// retries and the re-send after a re-login included, such as a tracking id.
+	PerRequest() map[string]string
+}
+
+// ErrRequestNotPrepared: a provider's RequestDecorator refused the call before
+// anything was sent, because the connection lacks configuration the operation
+// needs.
+var ErrRequestNotPrepared = errors.New("the request could not be prepared for this provider")
+
+// DispatchPolicy is optionally implemented by a ResponseInterpreter. It names
+// the operations that may be dispatched only by the canonical provider
+// gateway (see WithCanonicalDispatch), because only that path applies the
+// controls they depend on: an explicit write gate, upstream data resolution
+// and a mandatory idempotency key.
+//
+// For such an operation the gateway refuses, before certification is
+// considered and before anything is sent:
+//
+//   - a call not made by the canonical gateway (ErrCanonicalGatewayOnly);
+//   - a call with no idempotency key store configured, or no key supplied
+//     (ErrIdempotencyStoreRequired), so it can never become an untracked
+//     provider write.
+//
+// Providers without a policy behave exactly as before.
+type DispatchPolicy interface {
+	CanonicalOnly(op *capability.Operation) bool
+}
+
+var (
+	// ErrCanonicalGatewayOnly: the operation is reserved for the canonical
+	// provider gateway and was asked for through another route.
+	ErrCanonicalGatewayOnly = errors.New("this operation can only be dispatched through the canonical provider gateway, not invoked directly")
+	// ErrIdempotencyStoreRequired: the operation needs a tracked idempotency
+	// key, and the gateway has no key store or the call carried no key.
+	ErrIdempotencyStoreRequired = errors.New("this operation requires an Idempotency-Key held by the gateway's idempotency key store, and none is configured or none was supplied")
+)
+
+// canonicalOnly reports whether op is reserved for the canonical gateway, by
+// the provider's DispatchPolicy or by the connector type's. The type's
+// policy (Options.CapabilityPolicies) is what keeps a connector registered
+// under another provider_name from bypassing its capability's restrictions.
+// A FIXED_BROADBAND connector with no type policy configured reserves every
+// operation: fail closed.
+func (u *usecase) canonicalOnly(conn *connector.Connector, interpreter ResponseInterpreter, op *capability.Operation) bool {
+	if p, ok := interpreter.(DispatchPolicy); ok && p.CanonicalOnly(op) {
+		return true
+	}
+	kind := strings.ToUpper(strings.TrimSpace(conn.ConnectorType))
+	if p := u.opts.CapabilityPolicies[kind]; p != nil {
+		return p.CanonicalOnly(op)
+	}
+	return kind == string(pc.CapabilityFixedBroadband)
+}
+
+// canonicalOnlyAllowed applies the dispatch policies to a call.
+func (u *usecase) canonicalOnlyAllowed(ctx context.Context, conn *connector.Connector, interpreter ResponseInterpreter, op *capability.Operation, req Request) error {
+	if !u.canonicalOnly(conn, interpreter, op) {
+		return nil
+	}
+	if !isCanonicalDispatch(ctx) {
+		return ErrCanonicalGatewayOnly
+	}
+	// Mirrors the condition under which Invoke claims the key: anything else
+	// would send the request without a claim.
+	if u.opts.Keys == nil || req.IdempotencyKey == "" {
+		return ErrIdempotencyStoreRequired
+	}
+	return nil
+}
+
+// decoratorFor returns the header function for a call, or nil when the
+// provider has no decorator. Auth, hop-by-hop and framing headers are dropped
+// from whatever a decorator returns, as they are from a caller's.
+func (u *usecase) decoratorFor(conn *connector.Connector, op *capability.Operation, cred *domcred.Credential) (func(http.Header), error) {
+	d := u.opts.Decorators[strings.ToLower(strings.TrimSpace(conn.ProviderName))]
+	if d == nil {
+		return nil, nil
+	}
+	fixed, err := d.Prepare(op, cred)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRequestNotPrepared, err)
+	}
+	fixed = sanitizeCallerHeaders(fixed)
+	return func(h http.Header) {
+		for k, v := range fixed {
+			h.Set(k, v)
+		}
+		for k, v := range sanitizeCallerHeaders(d.PerRequest()) {
+			h.Set(k, v)
+		}
+	}, nil
 }
 
 // TokenSource issues bearer tokens for auth types that log in before calling:

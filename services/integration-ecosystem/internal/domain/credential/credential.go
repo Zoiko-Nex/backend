@@ -40,6 +40,10 @@ var (
 type Credential struct {
 	// Value is the API key or HMAC shared secret.
 	Value string
+	// ValueKey is the stored key Value was read from: ValueKeyCanonical, or a
+	// legacy alias ("api_key", "secret", "token"). Empty when the backend
+	// cannot say. It is provenance, not material, and is never written.
+	ValueKey string
 	// HeaderName overrides the default header an API key is sent in.
 	HeaderName string
 	// Scheme prefixes an API key value, e.g. "Bearer".
@@ -59,6 +63,9 @@ type Credential struct {
 	Password string
 	LoginURL string
 }
+
+// ValueKeyCanonical is the stored key onboarding writes Value under.
+const ValueKeyCanonical = "value"
 
 // Resolver fetches credential material for a vault path.
 type Resolver interface {
@@ -130,6 +137,37 @@ func (m Material) PrimarySecret() string {
 		return m.Password
 	}
 	return m.ClientKey
+}
+
+// HintSecret is the secret a credential's display hint may be taken from.
+// For OAUTH2_CLIENT_CREDENTIALS it is the client secret, never Value: an
+// OAuth2 credential's Value is supplementary material (BT's apigw-client-id),
+// which must not appear in a hint or stand in for the client secret. Every
+// other type keeps PrimarySecret.
+func (m Material) HintSecret(credentialType string) string {
+	if credentialType == "OAUTH2_CLIENT_CREDENTIALS" {
+		return m.ClientSecret
+	}
+	return m.PrimarySecret()
+}
+
+// FingerprintFor is the stored, non-reversible fingerprint of the material.
+//
+// It is Fingerprint(HintSecret) for every credential that holds a single
+// secret, so existing fingerprints are unchanged. An OAuth2 credential that
+// also holds a Value is fingerprinted over the client id, the client secret
+// and the Value together, so rotating any one of them changes it. Fields are
+// length-prefixed, so no two different combinations hash the same input.
+// Only the digest is kept.
+func (m Material) FingerprintFor(credentialType string) string {
+	if credentialType != "OAUTH2_CLIENT_CREDENTIALS" || m.Value == "" {
+		return Fingerprint(m.HintSecret(credentialType))
+	}
+	h := sha256.New()
+	for _, f := range []string{"oauth2+value", m.ClientID, m.ClientSecret, m.Value} {
+		fmt.Fprintf(h, "%d:%s;", len(f), f)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Validate checks that the fields required by credentialType are present, so a
