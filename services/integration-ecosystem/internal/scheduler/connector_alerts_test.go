@@ -26,16 +26,17 @@ func TestConnectorAlertsFor_EachSignalItsOwnSeverity(t *testing.T) {
 	s := ConnectorSignals{
 		TenantID: "t", ConnectorID: "c1", ConnectorName: "Zoiko Mobile — Nexus", ProviderName: "nexus",
 		LimiterRefusals: 3, ProviderThrottled: 1, AuthFailures: 2, Unmapped: 4,
-		BreakerOpen: 5, BulkheadFull: 6,
+		BreakerOpen: 5, BulkheadFull: 6, RefusedCallbackSources: []string{"198.51.100.7"},
 	}
 	got := ConnectorAlertsFor(s, alertFrom, alertTo)
 	want := map[string]string{
-		"Provider refused credentials":                             "P1",
-		"Provider throttled calls our rate policies allowed":       "P1",
-		"Traffic reached the provider's rate limit":                "P3",
-		"Provider answers not in the result-code registry":         "P3",
-		"Provider failing: calls suspended by the circuit breaker": "P1",
-		"Provider calls reached the concurrency limit":             "P3",
+		"Provider refused credentials":                               "P1",
+		"Provider throttled calls our rate policies allowed":         "P1",
+		"Traffic reached the provider's rate limit":                  "P3",
+		"Provider answers not in the result-code registry":           "P3",
+		"Provider failing: calls suspended by the circuit breaker":   "P1",
+		"Provider calls reached the concurrency limit":               "P3",
+		"Provider callbacks refused: source address not allowlisted": "P1",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d alerts, want %d: %+v", len(got), len(want), got)
@@ -132,5 +133,23 @@ func TestConnectorAlertRunner_RaisesForSignals(t *testing.T) {
 	r.Evaluate(context.Background())
 	if len(inc.titles) != 1 || !strings.HasPrefix(inc.titles[0], "Provider refused credentials") {
 		t.Fatalf("raised %v", inc.titles)
+	}
+}
+
+// The refused-callback alert names the addresses so on-call can ask the
+// provider about them, and tells them not to allowlist an address on sight.
+func TestConnectorAlertsFor_RefusedCallbacksNameSourcesNotCounts(t *testing.T) {
+	a := ConnectorAlertsFor(ConnectorSignals{TenantID: "t", ConnectorID: "c",
+		RefusedCallbackSources: []string{"198.51.100.7", "198.51.100.8"}}, alertFrom, alertTo)
+	if len(a) != 1 || a[0].Severity != "P1" {
+		t.Fatalf("alerts = %+v", a)
+	}
+	for _, want := range []string{"198.51.100.7, 198.51.100.8", "Do NOT add an address", "/v1/connectors/c/callback-refusals"} {
+		if !strings.Contains(a[0].Description, want) {
+			t.Errorf("description lacks %q: %s", want, a[0].Description)
+		}
+	}
+	if strings.Contains(a[0].Title, "198.51") {
+		t.Errorf("title carries an address, so it would change as sources change: %q", a[0].Title)
 	}
 }

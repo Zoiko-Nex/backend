@@ -84,6 +84,9 @@ func (f *fakeAuthzUsecase) GetRoleMembers(ctx context.Context, roleID string) ([
 func (f *fakeAuthzUsecase) GetUserRoleNames(ctx context.Context, tenantID, userID string) ([]string, error) {
 	return nil, nil
 }
+func (f *fakeAuthzUsecase) GetUserGroupNames(ctx context.Context, tenantID, userID string) ([]string, error) {
+	return nil, nil
+}
 
 var _ authzUC.AuthorizationUsecase = (*fakeAuthzUsecase)(nil)
 

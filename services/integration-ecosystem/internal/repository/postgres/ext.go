@@ -35,27 +35,30 @@ func NewExtRepository(pool *pgxpool.Pool) *ExtRepository {
 // ─── Connections ─────────────────────────────────────────────────────────────
 
 type Connection struct {
-	ConnectionID   string     `json:"connection_id"`
-	TenantID       string     `json:"tenant_id"`
-	ConnectorID    string     `json:"connector_id"`
-	ConnectionName string     `json:"connection_name"`
-	Environment    string     `json:"environment"`
-	ConnectionMode string     `json:"connection_mode"`
-	Status         string     `json:"status"`
-	EndpointURL    string     `json:"endpoint_url"`
-	Region         string     `json:"region"`
-	DisabledReason string     `json:"disabled_reason,omitempty"`
-	DisabledAt     *time.Time `json:"disabled_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
+	ConnectionID     string     `json:"connection_id"`
+	TenantID         string     `json:"tenant_id"`
+	ConnectorID      string     `json:"connector_id"`
+	ConnectionName   string     `json:"connection_name"`
+	Environment      string     `json:"environment"`
+	ConnectionMode   string     `json:"connection_mode"`
+	Status           string     `json:"status"`
+	EndpointURL      string     `json:"endpoint_url"`
+	Region           string     `json:"region"`
+	ScopeType        string     `json:"scope_type"`
+	KillSwitchReason string     `json:"kill_switch_reason,omitempty"`
+	KillSwitchedAt   *time.Time `json:"kill_switched_at,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
+// The table (migration 000010) has no soft delete: a connection is disabled,
+// never deleted, so nothing here filters on deleted_at.
 func (r *ExtRepository) ListConnections(ctx context.Context, tenantID string) ([]Connection, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT connection_id, tenant_id, connector_id, connection_name, environment,
-		       connection_mode, status, COALESCE(endpoint_url, ''), COALESCE(region, ''),
-		       COALESCE(disabled_reason, ''), disabled_at, created_at
+		SELECT connection_id::text, tenant_id::text, connector_id::text, connection_name, environment,
+		       connection_mode, status, COALESCE(endpoint_url, ''), COALESCE(region, ''), scope_type,
+		       COALESCE(kill_switch_reason, ''), kill_switched_at, created_at
 		FROM integration.integration_connections
-		WHERE tenant_id = $1::uuid AND deleted_at IS NULL
+		WHERE tenant_id = $1::uuid
 		ORDER BY created_at DESC`, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list connections: %w", err)
@@ -66,8 +69,8 @@ func (r *ExtRepository) ListConnections(ctx context.Context, tenantID string) ([
 	for rows.Next() {
 		var c Connection
 		if err := rows.Scan(&c.ConnectionID, &c.TenantID, &c.ConnectorID, &c.ConnectionName,
-			&c.Environment, &c.ConnectionMode, &c.Status, &c.EndpointURL, &c.Region,
-			&c.DisabledReason, &c.DisabledAt, &c.CreatedAt); err != nil {
+			&c.Environment, &c.ConnectionMode, &c.Status, &c.EndpointURL, &c.Region, &c.ScopeType,
+			&c.KillSwitchReason, &c.KillSwitchedAt, &c.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan connection: %w", err)
 		}
 		out = append(out, c)
@@ -79,11 +82,19 @@ func (r *ExtRepository) ListConnections(ctx context.Context, tenantID string) ([
 // matched, so the handler can answer 404 instead of reporting success for a
 // connection that does not exist — the failure mode that makes an emergency
 // control untrustworthy.
+//
+// kill_switched_at is what the inbound webhook path checks (inboundwebhook.go),
+// so setting it is what actually stops traffic, not only the status. An
+// already-engaged switch keeps its first time and reason: the record of when
+// the connection was cut must not move on a repeat press.
 func (r *ExtRepository) KillSwitchConnection(ctx context.Context, tenantID, connectionID, reason string) (bool, error) {
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE integration.integration_connections
-		SET status = 'DISABLED', disabled_reason = $3, disabled_at = NOW(), updated_at = NOW()
-		WHERE tenant_id = $1::uuid AND connection_id = $2::uuid AND deleted_at IS NULL`,
+		SET status             = 'DISABLED',
+		    kill_switch_reason = COALESCE(kill_switch_reason, $3::text),
+		    kill_switched_at   = COALESCE(kill_switched_at, NOW()),
+		    updated_at         = NOW()
+		WHERE tenant_id = $1::uuid AND connection_id = $2::uuid`,
 		tenantID, connectionID, reason)
 	if err != nil {
 		return false, fmt.Errorf("kill switch: %w", err)
@@ -326,18 +337,31 @@ func (r *ExtRepository) ListTelecomGateways(ctx context.Context, tenantID string
 	return out, rows.Err()
 }
 
+// AS2Partner mirrors integration.as2_partners (migration 000010). AS2 has two
+// identifiers per relationship, ours and the partner's (RFC 4130).
 type AS2Partner struct {
-	PartnerID   string    `json:"as2_partner_id"`
-	TenantID    string    `json:"tenant_id"`
-	PartnerName string    `json:"partner_name"`
-	AS2ID       string    `json:"as2_id"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
+	PartnerID          string     `json:"as2_partner_id"`
+	TenantID           string     `json:"tenant_id"`
+	PartnerName        string     `json:"partner_name"`
+	AS2IDLocal         string     `json:"as2_id_local"`
+	AS2IDRemote        string     `json:"as2_id_remote"`
+	PartnerURL         string     `json:"partner_url"`
+	SigningRequired    bool       `json:"signing_required"`
+	EncryptionRequired bool       `json:"encryption_required"`
+	MDNMode            string     `json:"mdn_mode"`
+	MDNSigningRequired bool       `json:"mdn_signing_required"`
+	CertSerial         string     `json:"cert_serial,omitempty"`
+	CertExpiresAt      *time.Time `json:"cert_expires_at,omitempty"`
+	CertAlertDays      int        `json:"cert_alert_days"`
+	Status             string     `json:"status"`
+	CreatedAt          time.Time  `json:"created_at"`
 }
 
 func (r *ExtRepository) ListAS2Partners(ctx context.Context, tenantID string) ([]AS2Partner, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT as2_partner_id, tenant_id, partner_name, COALESCE(as2_id, ''), status, created_at
+		SELECT as2_partner_id::text, tenant_id::text, partner_name, as2_id_local, as2_id_remote,
+		       partner_url, signing_required, encryption_required, mdn_mode, mdn_signing_required,
+		       COALESCE(cert_serial, ''), cert_expires_at, cert_alert_days, status, created_at
 		FROM integration.as2_partners
 		WHERE tenant_id = $1::uuid
 		ORDER BY partner_name`, tenantID)
@@ -349,8 +373,9 @@ func (r *ExtRepository) ListAS2Partners(ctx context.Context, tenantID string) ([
 	out := make([]AS2Partner, 0)
 	for rows.Next() {
 		var p AS2Partner
-		if err := rows.Scan(&p.PartnerID, &p.TenantID, &p.PartnerName, &p.AS2ID,
-			&p.Status, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.PartnerID, &p.TenantID, &p.PartnerName, &p.AS2IDLocal, &p.AS2IDRemote,
+			&p.PartnerURL, &p.SigningRequired, &p.EncryptionRequired, &p.MDNMode, &p.MDNSigningRequired,
+			&p.CertSerial, &p.CertExpiresAt, &p.CertAlertDays, &p.Status, &p.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan as2 partner: %w", err)
 		}
 		out = append(out, p)
@@ -358,20 +383,35 @@ func (r *ExtRepository) ListAS2Partners(ctx context.Context, tenantID string) ([
 	return out, rows.Err()
 }
 
+// MTLSProfile mirrors integration.mtls_profiles (migration 000010). A profile
+// belongs to one connection and holds only Vault paths: certificates and keys
+// never pass through this service (INT-SEC-007).
 type MTLSProfile struct {
-	ProfileID   string    `json:"mtls_profile_id"`
-	TenantID    string    `json:"tenant_id"`
-	ProfileName string    `json:"profile_name"`
-	Status      string    `json:"status"`
-	CreatedAt   time.Time `json:"created_at"`
+	ProfileID           string     `json:"mtls_profile_id"`
+	ConnectionID        string     `json:"connection_id"`
+	TenantID            string     `json:"tenant_id"`
+	RiskTier            string     `json:"risk_tier"`
+	ClientCertVaultPath string     `json:"client_cert_vault_path"`
+	CABundleVaultPath   string     `json:"ca_bundle_vault_path"`
+	ServerNameIndicator string     `json:"server_name_indicator,omitempty"`
+	TLSMinVersion       string     `json:"tls_min_version"`
+	CertSerial          string     `json:"cert_serial,omitempty"`
+	CertExpiresAt       *time.Time `json:"cert_expires_at,omitempty"`
+	RotationDueAt       *time.Time `json:"rotation_due_at,omitempty"`
+	LastVerifiedAt      *time.Time `json:"last_verified_at,omitempty"`
+	Status              string     `json:"status"`
+	CreatedAt           time.Time  `json:"created_at"`
 }
 
 func (r *ExtRepository) ListMTLSProfiles(ctx context.Context, tenantID string) ([]MTLSProfile, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT mtls_profile_id, tenant_id, profile_name, status, created_at
+		SELECT mtls_profile_id::text, connection_id::text, tenant_id::text, risk_tier,
+		       client_cert_vault_path, ca_bundle_vault_path, COALESCE(server_name_indicator, ''),
+		       tls_min_version, COALESCE(cert_serial, ''), cert_expires_at, rotation_due_at,
+		       last_verified_at, status, created_at
 		FROM integration.mtls_profiles
 		WHERE tenant_id = $1::uuid
-		ORDER BY profile_name`, tenantID)
+		ORDER BY created_at DESC`, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list mtls profiles: %w", err)
 	}
@@ -380,7 +420,10 @@ func (r *ExtRepository) ListMTLSProfiles(ctx context.Context, tenantID string) (
 	out := make([]MTLSProfile, 0)
 	for rows.Next() {
 		var p MTLSProfile
-		if err := rows.Scan(&p.ProfileID, &p.TenantID, &p.ProfileName, &p.Status, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.ProfileID, &p.ConnectionID, &p.TenantID, &p.RiskTier,
+			&p.ClientCertVaultPath, &p.CABundleVaultPath, &p.ServerNameIndicator,
+			&p.TLSMinVersion, &p.CertSerial, &p.CertExpiresAt, &p.RotationDueAt,
+			&p.LastVerifiedAt, &p.Status, &p.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan mtls profile: %w", err)
 		}
 		out = append(out, p)
@@ -390,12 +433,22 @@ func (r *ExtRepository) ListMTLSProfiles(ctx context.Context, tenantID string) (
 
 // ─── Health snapshots ────────────────────────────────────────────────────────
 
+// HealthSnapshot mirrors integration.integration_health_snapshots (migration
+// 000010). Percentages are returned as the database's exact decimal text, not
+// a float, so 99.95 reads as 99.95.
 type HealthSnapshot struct {
-	SnapshotID   string    `json:"snapshot_id"`
-	ConnectionID string    `json:"connection_id"`
-	TenantID     string    `json:"tenant_id"`
-	HealthState  string    `json:"health_state"`
-	CapturedAt   time.Time `json:"captured_at"`
+	SnapshotID      string     `json:"snapshot_id"`
+	ConnectionID    string     `json:"connection_id"`
+	TenantID        string     `json:"tenant_id"`
+	HealthState     string     `json:"health_state"`
+	AvailabilityPct *string    `json:"availability_pct,omitempty"`
+	LatencyP95Ms    *int       `json:"latency_p95_ms,omitempty"`
+	ErrorRatePct    *string    `json:"error_rate_pct,omitempty"`
+	DLQDepth        int        `json:"dlq_depth"`
+	LastSuccessAt   *time.Time `json:"last_success_at,omitempty"`
+	LastFailureAt   *time.Time `json:"last_failure_at,omitempty"`
+	FailureReason   string     `json:"failure_reason,omitempty"`
+	SampledAt       time.Time  `json:"sampled_at"`
 }
 
 // GetConnectionHealth returns the most recent snapshot, or nil when the
@@ -405,12 +458,16 @@ type HealthSnapshot struct {
 func (r *ExtRepository) GetConnectionHealth(ctx context.Context, tenantID, connectionID string) (*HealthSnapshot, error) {
 	var h HealthSnapshot
 	err := r.pool.QueryRow(ctx, `
-		SELECT snapshot_id, connection_id, tenant_id, health_state, captured_at
+		SELECT snapshot_id::text, connection_id::text, tenant_id::text, health_state,
+		       availability_pct::text, latency_p95_ms, error_rate_pct::text, dlq_depth,
+		       last_success_at, last_failure_at, COALESCE(failure_reason, ''), sampled_at
 		FROM integration.integration_health_snapshots
 		WHERE tenant_id = $1::uuid AND connection_id = $2::uuid
-		ORDER BY captured_at DESC
+		ORDER BY sampled_at DESC
 		LIMIT 1`, tenantID, connectionID).
-		Scan(&h.SnapshotID, &h.ConnectionID, &h.TenantID, &h.HealthState, &h.CapturedAt)
+		Scan(&h.SnapshotID, &h.ConnectionID, &h.TenantID, &h.HealthState,
+			&h.AvailabilityPct, &h.LatencyP95Ms, &h.ErrorRatePct, &h.DLQDepth,
+			&h.LastSuccessAt, &h.LastFailureAt, &h.FailureReason, &h.SampledAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
@@ -926,32 +983,70 @@ func (r *ExtRepository) GetGatewaySession(ctx context.Context, tenantID, gateway
 
 // ─── Writes ──────────────────────────────────────────────────────────────────
 
-// CreateConnection inserts a connection and returns its generated id. This used
-// to be a handler that fabricated a response without writing anything, so a
-// connection "created" through the console did not exist.
-func (r *ExtRepository) CreateConnection(ctx context.Context, tenantID string, c Connection) (string, error) {
-	var id string
-	err := r.pool.QueryRow(ctx, `
+// ErrConnectorNotFound means no connector with that id belongs to the tenant.
+var ErrConnectorNotFound = errors.New("connector not found for tenant")
+
+// CreateConnection inserts a connection and returns its id and stored status.
+//
+// The connector is read in the same statement, so a tenant can only attach a
+// connection to its own connector (the foreign key alone would accept any
+// tenant's). An empty status or region takes the table default.
+func (r *ExtRepository) CreateConnection(ctx context.Context, tenantID string, c Connection) (id, status string, err error) {
+	err = r.pool.QueryRow(ctx, `
 		INSERT INTO integration.integration_connections
 			(tenant_id, connector_id, connection_name, environment, connection_mode,
 			 status, endpoint_url, region)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, COALESCE(NULLIF($6, ''), 'ACTIVE'), $7, $8)
-		RETURNING connection_id`,
+		SELECT k.tenant_id, k.connector_id, $3::text, $4::text, $5::text,
+		       COALESCE(NULLIF($6::text, ''), 'ACTIVE'), NULLIF($7::text, ''),
+		       COALESCE(NULLIF($8::text, ''), 'us-east-1')
+		  FROM integration.connectors k
+		 WHERE k.tenant_id = $1::uuid AND k.connector_id = $2::uuid
+		RETURNING connection_id::text, status`,
 		tenantID, c.ConnectorID, c.ConnectionName, c.Environment, c.ConnectionMode,
-		c.Status, c.EndpointURL, c.Region).Scan(&id)
-	if err != nil {
-		return "", fmt.Errorf("create connection: %w", err)
+		c.Status, c.EndpointURL, c.Region).Scan(&id, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrConnectorNotFound
 	}
-	return id, nil
+	if err != nil {
+		return "", "", fmt.Errorf("create connection: %w", err)
+	}
+	return id, status, nil
 }
 
-// CreateMTLSProfile inserts an mTLS profile and returns its generated id.
-func (r *ExtRepository) CreateMTLSProfile(ctx context.Context, tenantID, profileName string) (string, error) {
+// ErrConnectionNotFound means no connection with that id belongs to the tenant.
+var ErrConnectionNotFound = errors.New("connection not found for tenant")
+
+// NewMTLSProfile is what registering an mTLS profile needs (migration 000010).
+// Empty RiskTier and TLSMinVersion take the table defaults (HIGH, TLS1.3).
+type NewMTLSProfile struct {
+	ConnectionID        string
+	RiskTier            string
+	ClientCertVaultPath string
+	CABundleVaultPath   string
+	ServerNameIndicator string
+	TLSMinVersion       string
+}
+
+// CreateMTLSProfile registers a profile against one of the tenant's
+// connections and returns its id. The connection is read in the same
+// statement, so a profile can never be attached to another tenant's
+// connection; ErrConnectionNotFound when it is not the tenant's.
+func (r *ExtRepository) CreateMTLSProfile(ctx context.Context, tenantID string, p NewMTLSProfile) (string, error) {
 	var id string
 	err := r.pool.QueryRow(ctx, `
-		INSERT INTO integration.mtls_profiles (tenant_id, profile_name, status)
-		VALUES ($1::uuid, $2, 'ACTIVE')
-		RETURNING mtls_profile_id`, tenantID, profileName).Scan(&id)
+		INSERT INTO integration.mtls_profiles
+		       (connection_id, tenant_id, risk_tier, client_cert_vault_path, ca_bundle_vault_path,
+		        server_name_indicator, tls_min_version, status)
+		SELECT c.connection_id, c.tenant_id, COALESCE(NULLIF($3::text, ''), 'HIGH'), $4::text, $5::text,
+		       NULLIF($6::text, ''), COALESCE(NULLIF($7::text, ''), 'TLS1.3'), 'ACTIVE'
+		  FROM integration.integration_connections c
+		 WHERE c.tenant_id = $1::uuid AND c.connection_id = $2::uuid
+		RETURNING mtls_profile_id::text`,
+		tenantID, p.ConnectionID, p.RiskTier, p.ClientCertVaultPath, p.CABundleVaultPath,
+		p.ServerNameIndicator, p.TLSMinVersion).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrConnectionNotFound
+	}
 	if err != nil {
 		return "", fmt.Errorf("create mtls profile: %w", err)
 	}

@@ -83,8 +83,8 @@ func main() {
 		aiScorer = httpDelivery.NewScorerClient(cfg.AIScorerURL, cfg.AIScorerTimeout)
 		logger.Info("AI Scorer initialized", slog.String("url", cfg.AIScorerURL))
 	} else {
-		aiScorer = &risksignalDomain.NoOpScorer{}
-		logger.Warn("AI Scorer bypassed: Using NoOpScorer (dev mode)")
+		aiScorer = risksignalDomain.UnconfiguredScorer{}
+		logger.Warn("AI_SCORER_URL not set: risk signals will be stored UNSCORED for manual review, not scored")
 	}
 
 	// ─── Repositories ────────────────────────────────────────────────────────

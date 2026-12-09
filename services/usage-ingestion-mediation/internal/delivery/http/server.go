@@ -59,6 +59,7 @@ func NewServer(
 	// never been registered, so every call fell through to a 404.
 	mux.HandleFunc("POST /v1/usage/suspense/{id}/review", h.ReviewSuspense)
 	mux.HandleFunc("POST /v1/usage/suspense/{id}/write-off", h.WriteOffSuspense)
+	mux.HandleFunc("POST /v1/usage/suspense/{id}/recycle", h.RecycleSuspense)
 
 	// ── Middleware Chain ────────────────────────────────────────────────────────
 	// Sequence: Security -> CorrelationID -> Gzip -> Auth -> TenantGuard -> Handler
@@ -70,7 +71,7 @@ func NewServer(
 	// is wrapped first (inner) and AuthMiddleware last (outer/runs first).
 	root = RequireTenantID(root)
 	root = AuthMiddleware(verifier)(root) // Local verifier bound to domain-specific context
-	root = middleware.CorrelationIDMiddleware(root)
+	root = CorrelationIDMiddleware(root) // binds the id into the context for logs, error envelopes and repositories
 	root = middleware.SecurityHeadersMiddleware(root)
 	root = LoggingMiddleware(logger)(root)
 	root = RecoveryMiddleware(logger)(root)

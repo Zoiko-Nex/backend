@@ -190,7 +190,17 @@ operator has not registered here.
 | `POST /v1/connectors/{id}/operations` | `integration:connector:write` | `{operation_name, http_method, path_template, static_headers?, timeout_ms?, is_retryable?, description?}` | `201 {operation}` (UNCERTIFIED) |
 | `GET /v1/connectors/{id}/operations` | tenant | — | `200 {operations}` |
 | `POST /v1/operations/{id}/certify` | `integration:connector:certify` | `{status}` | `200 {operation}` |
+| `PUT /v1/operations/{id}/completion-deadline` | `integration:connector:write` | `{completion_deadline_seconds}` (positive integer, or `null` to clear; the field is required) | `200 {operation}` |
 | `DELETE /v1/operations/{id}` | `integration:connector:write` | — | `204` |
+
+`completion_deadline_seconds` is how long an invocation the provider accepted for
+later completion (`PENDING`, e.g. Nexus `100 INPROGRESS`) may wait for its final
+callback. Past it, reconciliation reports the invocation as a P1
+`UNRESOLVED_OUTCOME`. Set it from the provider's stated completion time for that
+operation, never a guess; `null` (the default) means none is stated, nothing is
+reported, and the Nexus readiness report lists the write under G6. Every
+operation response carries the field, `null` when unset. Each change is evented
+(`ConnectorOperationCompletionDeadlineSet`, with who set it).
 
 `path_template` must be rooted at `/` and may contain `{placeholders}` filled from
 the caller's `path_params`. Templates containing `..`, `//`, a scheme or a
@@ -958,6 +968,7 @@ a source-address allowlist.
 | `POST /v1/connectors/{id}/callback-endpoints` | `integration:connector:activate` | `{allowed_source_cidrs?:[…], enforce_source_allowlist?: true, port_out_unavailable_code?: "6H", redelivery_window_seconds?: 900, rotate?: false}` | `201 {endpoint, url_path, url?}` — **the URL contains the secret and is shown only now** · `409 CALLBACK_ENDPOINT_EXISTS` when one is active and `rotate` is not `true` |
 | `GET /v1/connectors/{id}/callback-endpoints` | tenant | — | `200` endpoint (no secret) · `404` none |
 | `PUT /v1/connectors/{id}/callback-endpoints/{endpoint_id}` | `integration:connector:activate` | any of the create fields but `rotate` | `200` |
+| `GET /v1/connectors/{id}/callback-refusals` | tenant | — | `200 {refusals[{refusal_id, connector_id, callback_endpoint_id, source_address, reason, refusal_count, first_seen_at, last_seen_at}]}` — callbacks that presented the endpoint's secret from an address not on its allowlist, one row per source, newest first (max 200). **Not an allowlist to copy:** confirm each address with the provider first. A wrong secret is never recorded. |
 | `GET /v1/connectors/{id}/callbacks` | tenant | `?limit` | `200 {callbacks[{callback_id, request_type, provider_transaction_id, batch_id, result_code, result_class, outcome, outcome_final, matched_invocation_id, status, answered_code, received_at, delivery_count}]}` |
 | `POST /v1/callbacks/nexus/{endpoint_id}/{token}` | **public** (URL secret + allowlist) | the provider's notification | `200` the reply Nexus expects · `401` token · `403` source · `404` endpoint (also a malformed id) |
 
@@ -1175,6 +1186,37 @@ failed verification, so it is unauthenticated input of unknown provenance that
 may carry personal data. Headers kept alongside it are an allowlist —
 `User-Agent`, `Content-Type`, `X-Correlation-Id`, `X-Forwarded-For` — so
 `Authorization`, cookies and the signature itself are absent by construction.
+
+### Connections, kill switch, health, AS2 and mTLS — INT-EXT-001
+
+| Method | Path | Scope | Body / response |
+|---|---|---|---|
+| GET | `/v1/connections` | tenant | `{connections: [...]}`: each has `scope_type`, and `kill_switch_reason` / `kill_switched_at` once switched |
+| POST | `/v1/connections/{id}/kill-switch` | `integration:connector:write` | `{reason}` (required, ≤500). Sets `DISABLED` and `kill_switched_at`. Inbound webhooks for the connection are refused from then on. A repeat press keeps the first time and reason. `404` if it is not the tenant's connection |
+| GET | `/v1/connections/{id}/health` | tenant | Latest snapshot: `health_state`, `availability_pct` / `error_rate_pct` (exact decimal strings), `latency_p95_ms`, `dlq_depth`, `sampled_at`… `404` = never probed, which is **not** healthy |
+| GET | `/v1/b2b/as2/partners` | tenant | `{as2_partners: [...]}`: `as2_id_local`, `as2_id_remote`, `partner_url`, signing / encryption / MDN settings, `cert_expires_at` |
+| GET | `/v1/security/mtls-profiles` | tenant | `{mtls_profiles: [...]}`: `connection_id`, `risk_tier`, vault paths, `tls_min_version`, cert and rotation dates |
+| POST | `/v1/security/mtls-profiles` | `integration:connector:write` | see below |
+
+`POST /v1/security/mtls-profiles` registers a profile against **one of the
+tenant's connections**. Certificates stay in Vault; the profile records only
+where they are:
+
+```json
+{
+  "connection_id": "uuid",                 // required, the tenant's connection
+  "client_cert_vault_path": "secret/...",  // required, ≤500, a path, never PEM
+  "ca_bundle_vault_path": "secret/...",    // required, ≤500
+  "server_name_indicator": "partner.example", // optional
+  "risk_tier": "HIGH",                     // optional: HIGH (default) | MEDIUM | LOW
+  "tls_min_version": "TLS1.3"              // optional: TLS1.3 (default) | TLS1.2
+}
+```
+
+`201 {mtls_profile_id, status: "ACTIVE"}`; `400 INVALID_INPUT` naming the
+field; `404 NOT_FOUND` when the connection is not the tenant's. The earlier
+`{profile_name}` body never worked: the table has no such column, so every
+call failed with a 500.
 
 
 ## 6. Error envelope

@@ -166,19 +166,36 @@ func TestAddLineItem(t *testing.T) {
 		}
 	})
 
-	t.Run("tax client error falls back to caller-supplied tax amount", func(t *testing.T) {
+	t.Run("tax client error refuses the line and leaves the invoice unchanged", func(t *testing.T) {
 		repo := newFakeInvoiceRepository()
 		taxClient := &fakeTaxClient{err: errors.New("tax service unavailable")}
 		u := newTestUsecase(repo, taxClient)
 		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
 
-		item, err := u.AddLineItem(context.Background(), "tenant-1", inv.InvoiceID, "prod-1", "cat-v1",
+		_, err := u.AddLineItem(context.Background(), "tenant-1", inv.InvoiceID, "prod-1", "cat-v1",
 			"Plan", "DATA", "GB", 1, 1000, 1000, 50, 1050)
+		if !errors.Is(err, billing.ErrTaxDeterminationFailed) {
+			t.Fatalf("expected ErrTaxDeterminationFailed, got %v", err)
+		}
+		updated, items, err := u.GetInvoice(context.Background(), "tenant-1", inv.InvoiceID)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if item.TaxAmountMinorUnits != 50 {
-			t.Errorf("TaxAmountMinorUnits = %d, want fallback 50", item.TaxAmountMinorUnits)
+		if len(items) != 0 || updated.TaxAmountMinorUnits != 0 || updated.TotalMinorUnits != 0 {
+			t.Errorf("invoice changed after failed tax decision: items=%d tax=%d total=%d",
+				len(items), updated.TaxAmountMinorUnits, updated.TotalMinorUnits)
+		}
+	})
+
+	t.Run("nil tax response is refused, not treated as zero tax", func(t *testing.T) {
+		repo := newFakeInvoiceRepository()
+		u := newTestUsecase(repo, &fakeTaxClient{})
+		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
+
+		_, err := u.AddLineItem(context.Background(), "tenant-1", inv.InvoiceID, "prod-1", "cat-v1",
+			"Plan", "DATA", "GB", 1, 1000, 1000, 50, 1050)
+		if !errors.Is(err, billing.ErrTaxDeterminationFailed) {
+			t.Fatalf("expected ErrTaxDeterminationFailed, got %v", err)
 		}
 	})
 

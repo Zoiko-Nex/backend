@@ -420,6 +420,8 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		errors.Is(err, billing.ErrMissingNoteNumber),
 		errors.Is(err, billing.ErrMissingEvidenceID):
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, billing.ErrTaxDeterminationFailed):
+		writeError(w, http.StatusServiceUnavailable, "TAX_DETERMINATION_FAILED", err.Error())
 	case err.Error() == "invoice not found" || err.Error() == "bill cycle not found":
 		writeError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 	default:

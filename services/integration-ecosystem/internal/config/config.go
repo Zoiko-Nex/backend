@@ -226,8 +226,25 @@ func (c Config) Validate() error {
 	if c.SubscriberHashKey != "" && len(c.SubscriberHashKey) < 32 {
 		return errors.New("SUBSCRIBER_HASH_KEY must be at least 32 bytes")
 	}
-	if c.WebhookAllowInsecure && os.Getenv("APP_ENV") == "production" {
-		return errors.New("WEBHOOK_ALLOW_INSECURE_CALLBACKS must not be enabled in production")
+	// Dev-only escape hatches are refused in production. "Production" is
+	// anything not explicitly a dev/test APP_ENV (IntegrationEnvironment), so
+	// an unset APP_ENV cannot switch them on. Each one silently weakens a
+	// control: env-var secrets instead of Vault, plain-HTTP webhook callbacks,
+	// outbound calls to private addresses (SSRF), self-minted JWT keys.
+	if c.IntegrationEnvironment() == "PRODUCTION" {
+		for _, flag := range []struct {
+			name string
+			on   bool
+		}{
+			{"WEBHOOK_ALLOW_INSECURE_CALLBACKS", c.WebhookAllowInsecure},
+			{"ALLOW_DEV_CREDENTIALS", c.AllowDevCredentials},
+			{"EGRESS_ALLOW_PRIVATE_ADDRESSES", c.EgressAllowPrivate},
+			{"ALLOW_DEV_JWT", os.Getenv("ALLOW_DEV_JWT") == "true"},
+		} {
+			if flag.on {
+				return fmt.Errorf("%s must not be enabled in production (APP_ENV=%q)", flag.name, os.Getenv("APP_ENV"))
+			}
+		}
 	}
 	return nil
 }

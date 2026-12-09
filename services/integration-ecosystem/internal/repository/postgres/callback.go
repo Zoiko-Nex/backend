@@ -310,3 +310,52 @@ func (r *CallbackRepository) ListReceived(ctx context.Context, connectorID strin
 	}
 	return out, rows.Err()
 }
+
+// RecordRefusal upserts the endpoint's row for this source and reason. The
+// tenant, brand and residency are the endpoint's own, read in the same
+// statement, so a refusal can never be filed under another tenant.
+func (r *CallbackRepository) RecordRefusal(ctx context.Context, ep callback.Endpoint, sourceAddress, reason string) error {
+	_, err := GetQueryer(ctx, r.pool).Exec(ctx, `
+		INSERT INTO integration.provider_callback_refusals
+		       (tenant_id, brand_id, data_residency_region, connector_id, callback_endpoint_id,
+		        source_address, reason)
+		SELECT e.tenant_id, e.brand_id, e.data_residency_region, e.connector_id, e.callback_endpoint_id,
+		       $2, $3
+		  FROM integration.provider_callback_endpoints e
+		 WHERE e.callback_endpoint_id = $1::uuid
+		ON CONFLICT (callback_endpoint_id, source_address, reason) DO UPDATE
+		   SET refusal_count = integration.provider_callback_refusals.refusal_count + 1,
+		       last_seen_at  = NOW(),
+		       updated_at    = NOW(),
+		       version       = integration.provider_callback_refusals.version + 1`,
+		ep.CallbackEndpointID, sourceAddress, reason)
+	if err != nil {
+		return fmt.Errorf("record callback refusal: %w", err)
+	}
+	return nil
+}
+
+// ListRefusals lists the connector's refused sources for the caller's tenant.
+func (r *CallbackRepository) ListRefusals(ctx context.Context, connectorID string) ([]callback.Refusal, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
+		SELECT refusal_id::text, connector_id::text, callback_endpoint_id::text, source_address,
+		       reason, refusal_count, first_seen_at, last_seen_at
+		  FROM integration.provider_callback_refusals
+		 WHERE tenant_id = $1::uuid AND connector_id = $2::uuid AND deleted_at IS NULL
+		 ORDER BY last_seen_at DESC
+		 LIMIT 200`, GetTenantID(ctx), connectorID)
+	if err != nil {
+		return nil, fmt.Errorf("list callback refusals: %w", err)
+	}
+	defer rows.Close()
+	var out []callback.Refusal
+	for rows.Next() {
+		var f callback.Refusal
+		if err := rows.Scan(&f.RefusalID, &f.ConnectorID, &f.CallbackEndpointID, &f.SourceAddress,
+			&f.Reason, &f.Count, &f.FirstSeenAt, &f.LastSeenAt); err != nil {
+			return nil, fmt.Errorf("scan callback refusal: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}

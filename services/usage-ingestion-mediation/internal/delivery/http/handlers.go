@@ -2,10 +2,13 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"zoikonex/usage-ingestion-mediation/internal/delivery/http/dto"
 	"zoikonex/usage-ingestion-mediation/internal/delivery/http/mapper"
@@ -272,6 +275,50 @@ func (h *Handler) WriteOffSuspense(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.respondJSON(w, http.StatusOK, map[string]string{"status": "WRITTEN_OFF"})
+}
+
+// RecycleSuspense re-runs mediation for a suspended record after the operator
+// has corrected what made it fail: POST /v1/usage/suspense/{id}/recycle.
+//
+// The raw record is not changed. Corrected identifiers go on the new
+// normalised record and into the suspense resolution notes. If the record
+// would still fail mediation the entry stays open and a 422 says why.
+func (h *Handler) RecycleSuspense(w http.ResponseWriter, r *http.Request) {
+	tenantID := GetTenantID(r.Context())
+
+	var req ingestionUC.RecycleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse recycle request.")
+		return
+	}
+	if strings.TrimSpace(req.CorrectedBy) == "" {
+		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "corrected_by is required.")
+		return
+	}
+	for field, v := range map[string]string{"subscriber_id": req.SubscriberID, "account_id": req.AccountID, "customer_id": req.CustomerID} {
+		if v != "" {
+			if _, err := uuid.Parse(v); err != nil {
+				h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", field+" must be a UUID.")
+				return
+			}
+		}
+	}
+
+	result, err := h.ingestionUC.Recycle(r.Context(), tenantID, r.PathValue("id"), req)
+	if err != nil {
+		switch {
+		case errors.Is(err, ingestionUC.ErrRecycleNotesRequired):
+			h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		case errors.Is(err, ingestionUC.ErrRecycleStillInvalid):
+			h.respondError(w, r, http.StatusUnprocessableEntity, "STILL_INVALID", err.Error())
+		case errors.Is(err, ingestionUC.ErrRecycleInputsMissing):
+			h.respondError(w, r, http.StatusConflict, "RECYCLE_INPUTS_MISSING", err.Error())
+		default:
+			h.respondSuspenseError(w, r, err)
+		}
+		return
+	}
+	h.respondJSON(w, http.StatusOK, result)
 }
 
 // respondRatingError maps rating failures to the right status. A missing

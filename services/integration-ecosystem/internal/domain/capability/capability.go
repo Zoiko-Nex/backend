@@ -26,6 +26,7 @@ var (
 	ErrInvalidPathParam      = errors.New("path parameter contains characters that are not allowed in a URL path segment")
 	ErrNotCertified          = errors.New("operation is not certified for production invocation")
 	ErrOperationRevoked      = errors.New("operation certification has been revoked")
+	ErrInvalidDeadline       = errors.New("completion_deadline_seconds must be a positive number of seconds, or null to clear it")
 )
 
 // Certification states. v2.2 §11 requires a sandbox gate before an integration
@@ -52,23 +53,30 @@ var pathParamRe = regexp.MustCompile(`^[a-zA-Z0-9._~\-]{1,128}$`)
 
 // Operation is one callable provider capability.
 type Operation struct {
-	OperationID         string            `json:"operation_id"`
-	ConnectorID         string            `json:"connector_id"`
-	TenantID            string            `json:"tenant_id"`
-	OperationName       string            `json:"operation_name"`
-	HTTPMethod          string            `json:"http_method"`
-	PathTemplate        string            `json:"path_template"`
-	StaticHeaders       map[string]string `json:"static_headers,omitempty"`
-	TimeoutMs           int               `json:"timeout_ms,omitempty"`
-	IsRetryable         bool              `json:"is_retryable"`
-	CertificationStatus string            `json:"certification_status"`
-	CertifiedAt         *time.Time        `json:"certified_at,omitempty"`
-	CertifiedBy         string            `json:"certified_by,omitempty"`
-	Description         string            `json:"description,omitempty"`
-	CorrelationID       string            `json:"correlation_id,omitempty"`
-	CreatedAt           time.Time         `json:"created_at"`
-	UpdatedAt           time.Time         `json:"updated_at"`
-	Version             int               `json:"version"`
+	OperationID   string            `json:"operation_id"`
+	ConnectorID   string            `json:"connector_id"`
+	TenantID      string            `json:"tenant_id"`
+	OperationName string            `json:"operation_name"`
+	HTTPMethod    string            `json:"http_method"`
+	PathTemplate  string            `json:"path_template"`
+	StaticHeaders map[string]string `json:"static_headers,omitempty"`
+	TimeoutMs     int               `json:"timeout_ms,omitempty"`
+	IsRetryable   bool              `json:"is_retryable"`
+	// CompletionDeadlineSeconds is how long a PENDING invocation of this
+	// operation (accepted, outcome to follow by callback) may stay incomplete
+	// before reconciliation reports it. The provider's figure, recorded by an
+	// operator; nil means the provider has not stated one, and nothing is
+	// reported — a guessed deadline would either page on every slow port or
+	// miss every lost activation.
+	CompletionDeadlineSeconds *int       `json:"completion_deadline_seconds,omitempty"`
+	CertificationStatus       string     `json:"certification_status"`
+	CertifiedAt               *time.Time `json:"certified_at,omitempty"`
+	CertifiedBy               string     `json:"certified_by,omitempty"`
+	Description               string     `json:"description,omitempty"`
+	CorrelationID             string     `json:"correlation_id,omitempty"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	UpdatedAt                 time.Time  `json:"updated_at"`
+	Version                   int        `json:"version"`
 }
 
 // Validate enforces the structural invariants before persistence.
@@ -92,6 +100,16 @@ func (o *Operation) Validate() error {
 			return fmt.Errorf("static header %q is not allowed — credentials are resolved from the connector vault path", k)
 		}
 	}
+	return nil
+}
+
+// SetCompletionDeadline records or clears (nil) the completion deadline.
+func (o *Operation) SetCompletionDeadline(seconds *int) error {
+	if seconds != nil && *seconds <= 0 {
+		return ErrInvalidDeadline
+	}
+	o.CompletionDeadlineSeconds = seconds
+	o.UpdatedAt = time.Now().UTC()
 	return nil
 }
 

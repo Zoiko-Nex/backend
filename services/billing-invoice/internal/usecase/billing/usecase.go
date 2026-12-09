@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"time"
 
@@ -112,11 +113,17 @@ func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, p
 				CustomerID:              inv.CustomerID,
 			}
 			taxResp, err := u.taxClient.DetermineTax(ctx, taxReq)
-			if err == nil && taxResp != nil {
-				taxAmount = taxResp.TaxAmountMinorUnits
-				taxDecisionID = taxResp.TaxDecisionID
-				totalAmount = lineAmount + taxAmount
+			if err != nil {
+				// Fail closed: keeping the caller's own tax figure would put an
+				// unevidenced, client-chosen tax amount on the invoice.
+				return fmt.Errorf("%w: %v", billing.ErrTaxDeterminationFailed, err)
 			}
+			if taxResp == nil {
+				return fmt.Errorf("%w: empty response from tax service", billing.ErrTaxDeterminationFailed)
+			}
+			taxAmount = taxResp.TaxAmountMinorUnits
+			taxDecisionID = taxResp.TaxDecisionID
+			totalAmount = lineAmount + taxAmount
 		}
 
 		// Calculate new totals

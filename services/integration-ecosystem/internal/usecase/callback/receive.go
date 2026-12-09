@@ -105,7 +105,22 @@ func (u *Usecase) Receive(ctx context.Context, in Inbound) Reply {
 			slog.String("callback_endpoint_id", ep.CallbackEndpointID),
 			slog.String("source", in.Source.String()), slog.String("reason", err.Error()))
 		if errors.Is(err, domcb.ErrBadToken) {
+			// Not recorded: anyone can send a wrong secret, and a table they
+			// can write to is a table they can fill.
 			return plain(http.StatusUnauthorized, "unauthorized")
+		}
+		// The secret matched, so this is MVNOC from an address we do not
+		// allow, or a leaked secret. Recorded so it alerts (RUNBOOK §8.6);
+		// failing to record never changes the answer.
+		if errors.Is(err, domcb.ErrSourceNotAllowed) {
+			source := "unknown"
+			if in.Source.IsValid() {
+				source = in.Source.String()
+			}
+			if rerr := u.repo.RecordRefusal(ctx, *ep, source, domcb.RefusalSourceNotAllowed); rerr != nil {
+				u.logger.ErrorContext(ctx, "callback refusal not recorded",
+					slog.String("callback_endpoint_id", ep.CallbackEndpointID), slog.String("error", rerr.Error()))
+			}
 		}
 		return plain(http.StatusForbidden, "forbidden")
 	}

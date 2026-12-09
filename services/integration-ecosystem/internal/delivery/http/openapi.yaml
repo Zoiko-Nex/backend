@@ -434,6 +434,39 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/BusinessError" }
 
+  /v1/operations/{id}/completion-deadline:
+    put:
+      summary: Set or clear an operation's completion deadline (ZN-INT-IDD-001 §11)
+      description: |
+        How long a PENDING invocation of this operation (accepted by the
+        provider, outcome to follow by callback) may wait for its final
+        callback before reconciliation reports it as a P1 UNRESOLVED_OUTCOME.
+        Must be the provider's stated completion time; `null` clears it, after
+        which nothing is reported for the operation. The field is required, so
+        an empty body is refused rather than read as "clear".
+        Requires the `integration:connector:write` scope.
+      operationId: setOperationCompletionDeadline
+      tags: [Capability]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [completion_deadline_seconds]
+              properties:
+                completion_deadline_seconds: { type: integer, minimum: 1, nullable: true }
+      responses:
+        "200":
+          description: Deadline updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Operation" }
+        "400": { $ref: "#/components/responses/InvalidInput" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /v1/operations/{id}:
     delete:
       summary: Remove an operation from the capability matrix
@@ -1641,6 +1674,40 @@ paths:
                 properties:
                   callbacks: { type: array, items: { $ref: "#/components/schemas/ProviderCallback" } }
 
+  /v1/connectors/{id}/callback-refusals:
+    get:
+      summary: Callback sources refused by the endpoint's allowlist
+      description: |
+        Deliveries that presented the endpoint's secret from an address not on
+        its allowlist, counted per source (migration 000030). Either the
+        provider is sending from an address it has not given us, or the secret
+        has leaked. Not an allowlist to copy: confirm each address with the
+        provider. A wrong secret is never recorded.
+      operationId: listCallbackRefusals
+      tags: [Connectors]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Most recently seen first, at most 200
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  refusals:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        refusal_id: { type: string, format: uuid }
+                        connector_id: { type: string, format: uuid }
+                        callback_endpoint_id: { type: string, format: uuid }
+                        source_address: { type: string, description: "IP address, or 'unknown'" }
+                        reason: { type: string, enum: [SOURCE_NOT_ALLOWED] }
+                        refusal_count: { type: integer, format: int64 }
+                        first_seen_at: { type: string, format: date-time }
+                        last_seen_at: { type: string, format: date-time }
+
 components:
   parameters:
     PathID:
@@ -1955,6 +2022,12 @@ components:
           additionalProperties: { type: string }
         timeout_ms: { type: integer }
         is_retryable: { type: boolean }
+        completion_deadline_seconds:
+          type: integer
+          nullable: true
+          description: >-
+            Seconds a PENDING invocation may wait for its final callback before
+            reconciliation reports it (P1). null = not stated by the provider.
         certification_status: { $ref: "#/components/schemas/CertificationStatus" }
         certified_at: { type: string, format: date-time }
         certified_by: { type: string }

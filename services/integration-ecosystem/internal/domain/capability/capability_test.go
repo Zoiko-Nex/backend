@@ -169,3 +169,24 @@ func TestCertify_TransitionRules(t *testing.T) {
 		t.Fatal("expected an unknown status to be refused")
 	}
 }
+
+// A completion deadline is the provider's stated time, so the only values
+// accepted are a positive number of seconds or none at all.
+func TestSetCompletionDeadline(t *testing.T) {
+	seconds := func(n int) *int { return &n }
+	op := &Operation{}
+	for _, bad := range []*int{seconds(0), seconds(-1)} {
+		if err := op.SetCompletionDeadline(bad); !errors.Is(err, ErrInvalidDeadline) {
+			t.Errorf("deadline %d accepted: %v", *bad, err)
+		}
+	}
+	if op.CompletionDeadlineSeconds != nil {
+		t.Fatal("a refused deadline was recorded")
+	}
+	if err := op.SetCompletionDeadline(seconds(600)); err != nil || *op.CompletionDeadlineSeconds != 600 {
+		t.Fatalf("600 s not recorded: %v", err)
+	}
+	if err := op.SetCompletionDeadline(nil); err != nil || op.CompletionDeadlineSeconds != nil {
+		t.Fatalf("clearing failed: %v", err)
+	}
+}

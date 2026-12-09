@@ -40,8 +40,9 @@ func MapOperation(o *capability.Operation) dto.OperationResponse {
 	return dto.OperationResponse{
 		OperationID: o.OperationID, ConnectorID: o.ConnectorID, OperationName: o.OperationName,
 		HTTPMethod: o.HTTPMethod, PathTemplate: o.PathTemplate, StaticHeaders: o.StaticHeaders,
-		TimeoutMs: o.TimeoutMs, IsRetryable: o.IsRetryable, CertificationStatus: o.CertificationStatus,
-		CertifiedAt: o.CertifiedAt, CertifiedBy: o.CertifiedBy, Description: o.Description,
+		TimeoutMs: o.TimeoutMs, IsRetryable: o.IsRetryable, CompletionDeadlineSeconds: o.CompletionDeadlineSeconds,
+		CertificationStatus: o.CertificationStatus,
+		CertifiedAt:         o.CertifiedAt, CertifiedBy: o.CertifiedBy, Description: o.Description,
 		CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt, Version: o.Version,
 	}
 }
