@@ -55,7 +55,49 @@ func (r *ExtRepository) ConnectorSignals(ctx context.Context, from, to time.Time
 		}
 		out = append(out, s)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return r.withRefusedCallbacks(ctx, out, from, to)
+}
+
+// withRefusedCallbacks adds the callback sources refused in [from, to) to the
+// signals, as a new entry for a connector with no invocation signal. A
+// connector whose callbacks are all refused may make no failing call at all —
+// its writes simply stay PENDING — so this cannot ride on the ledger query.
+func (r *ExtRepository) withRefusedCallbacks(ctx context.Context, signals []scheduler.ConnectorSignals, from, to time.Time) ([]scheduler.ConnectorSignals, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT f.tenant_id::text, f.connector_id::text,
+		       COALESCE(c.connector_name, ''), COALESCE(c.provider_name, ''),
+		       array_agg(f.source_address ORDER BY f.source_address)
+		  FROM integration.provider_callback_refusals f
+		  LEFT JOIN integration.connectors c
+		    ON c.connector_id = f.connector_id AND c.tenant_id = f.tenant_id
+		 WHERE f.last_seen_at >= $1 AND f.last_seen_at < $2 AND f.deleted_at IS NULL
+		 GROUP BY f.tenant_id, f.connector_id, c.connector_name, c.provider_name`, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("read refused callbacks: %w", err)
+	}
+	defer rows.Close()
+
+	index := map[string]int{}
+	for i, s := range signals {
+		index[s.TenantID+"/"+s.ConnectorID] = i
+	}
+	for rows.Next() {
+		var s scheduler.ConnectorSignals
+		if err := rows.Scan(&s.TenantID, &s.ConnectorID, &s.ConnectorName, &s.ProviderName,
+			&s.RefusedCallbackSources); err != nil {
+			return nil, fmt.Errorf("scan refused callbacks: %w", err)
+		}
+		if i, ok := index[s.TenantID+"/"+s.ConnectorID]; ok {
+			signals[i].RefusedCallbackSources = s.RefusedCallbackSources
+			continue
+		}
+		signals = append(signals, s)
+	}
+	return signals, rows.Err()
 }
 
 // RaiseIncidentOnce opens an incident unless one with the same tenant, partner

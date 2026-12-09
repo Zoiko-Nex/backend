@@ -44,6 +44,9 @@ type Usecase interface {
 	List(ctx context.Context, connectorID string) ([]domcap.Operation, error)
 	Get(ctx context.Context, operationID string) (*domcap.Operation, error)
 	Certify(ctx context.Context, operationID, status, actor string) (*domcap.Operation, error)
+	// SetCompletionDeadline records (or, with nil, clears) how long a PENDING
+	// invocation of the operation may wait for its completing callback.
+	SetCompletionDeadline(ctx context.Context, operationID string, seconds *int, actor string) (*domcap.Operation, error)
 	Delete(ctx context.Context, operationID string) error
 }
 
@@ -145,6 +148,49 @@ func (u *usecase) Certify(ctx context.Context, operationID, status, actor string
 			eventType = "ConnectorOperationRevoked"
 		}
 		if err := u.emit(ctx, op, eventType); err != nil {
+			return err
+		}
+		out = op
+		return nil
+	})
+	return out, err
+}
+
+// SetCompletionDeadline changes what reconciliation treats as a lost completion
+// for this operation, so it is evented like certification: who set which value
+// is part of the record an incident is later judged against.
+func (u *usecase) SetCompletionDeadline(ctx context.Context, operationID string, seconds *int, actor string) (*domcap.Operation, error) {
+	var out *domcap.Operation
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		op, err := u.operations.GetByID(ctx, operationID)
+		if err != nil {
+			return err
+		}
+		if op == nil {
+			return ErrOperationNotFound
+		}
+		if err := op.SetCompletionDeadline(seconds); err != nil {
+			return err
+		}
+		if err := u.operations.Update(ctx, op); err != nil {
+			return err
+		}
+		deadline := "null"
+		if seconds != nil {
+			deadline = fmt.Sprintf("%d", *seconds)
+		}
+		payload := fmt.Sprintf(
+			`{"operation_id":%q,"connector_id":%q,"tenant_id":%q,"operation_name":%q,"completion_deadline_seconds":%s,"set_by":%q,"timestamp":%q}`,
+			op.OperationID, op.ConnectorID, op.TenantID, op.OperationName, deadline, actor,
+			time.Now().UTC().Format(time.RFC3339),
+		)
+		if err := u.outboxRepo.Create(ctx, &outbox.Outbox{
+			AggregateType: "ConnectorOperation",
+			AggregateID:   op.OperationID,
+			EventType:     "ConnectorOperationCompletionDeadlineSet",
+			PayloadJSON:   payload,
+			Status:        "PENDING",
+		}); err != nil {
 			return err
 		}
 		out = op

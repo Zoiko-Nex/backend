@@ -269,3 +269,24 @@ func (h *HTTPHandler) ListProviderCallbacks(w http.ResponseWriter, r *http.Reque
 	}
 	respond(w, http.StatusOK, map[string]any{"callbacks": rows})
 }
+
+// ListCallbackRefusals godoc
+// GET /v1/connectors/{id}/callback-refusals
+//
+// Source addresses that presented the endpoint's secret and were refused by
+// its allowlist, with counts and first/last seen. Not an allowlist to copy: an
+// address is added only once the provider confirms it.
+func (h *HTTPHandler) ListCallbackRefusals(w http.ResponseWriter, r *http.Request) {
+	if !h.callbacksReady(w, r) {
+		return
+	}
+	rows, err := h.callbacks.ListRefusals(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.writeCallbackError(w, r, "ListCallbackRefusals", err)
+		return
+	}
+	if rows == nil {
+		rows = []domcb.Refusal{}
+	}
+	respond(w, http.StatusOK, map[string]any{"refusals": rows})
+}

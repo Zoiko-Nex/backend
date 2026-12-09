@@ -1,6 +1,7 @@
 package nexus
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,7 +72,7 @@ type Readiness struct {
 // hand, which is a small inconsistency in a file about not trusting hand-
 // maintained state — but the alternative is parsing a markdown table at runtime,
 // and a stale version string is a much cheaper error than that.
-const iddVersion = "0.18.0"
+const iddVersion = "0.20.0"
 
 // Assess computes readiness.
 //
@@ -105,6 +106,9 @@ type ConnectorState struct {
 	CallbackEndpoint      bool
 	CallbackSourceCIDRs   int
 	PortOutValidatorWired bool
+	// CallbackRefusedSources: distinct addresses that presented the endpoint's
+	// secret and were refused by its allowlist (provider_callback_refusals).
+	CallbackRefusedSources int
 	// LedgerReadable: the deployment has LEDGER_URL and LEDGER_SERVICE_TOKEN, so
 	// reconciliation can read the ledger leg (§11, G6).
 	LedgerReadable bool
@@ -112,6 +116,11 @@ type ConnectorState struct {
 	// per-connector circuit breaker and concurrency bulkhead (INT-REL-001,
 	// INT-API-019). Process wiring, read from the deployment, not assumed.
 	ProviderBreakerWired bool
+	// WriteOperations is how many registered operations change provider state;
+	// WritesWithoutDeadline names those with no completion deadline, whose
+	// PENDING invocations reconciliation therefore cannot report (§11, G6).
+	WriteOperations       int
+	WritesWithoutDeadline []string
 }
 
 func Assess(fixtureDir string, credentials CredentialState, state ConnectorState) Readiness {
@@ -215,6 +224,13 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 			"the callback endpoint allows no source addresses, so every MVNOC callback is refused — "+
 				"MVNOC has not yet provided the IPs it sends from")
 	}
+	if state.CallbackRefusedSources > 0 {
+		g3.Blockers = append(g3.Blockers, fmt.Sprintf(
+			"%d source address(es) presented this endpoint's secret and were refused by its allowlist "+
+				"(GET /v1/connectors/{id}/callback-refusals): MVNOC sending from an address it has not "+
+				"given us, or a leaked secret. Confirm each with MVNOC before allowlisting; never copy them",
+			state.CallbackRefusedSources))
+	}
 	if !state.PortOutValidatorWired {
 		g3.Blockers = append(g3.Blockers,
 			"port-out validation has no validator: customer-account holds no port-out account number/PIN, "+
@@ -281,6 +297,20 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 			"LEDGER_URL and LEDGER_SERVICE_TOKEN are not both set in this deployment, so a run "+
 				"compares two of three legs and is recorded INCOMPLETE_COVERAGE rather than "+
 				"MATCHED (INT-REC-001)")
+	}
+	switch {
+	case state.WriteOperations == 0:
+		// Nothing registered can pend; the gap appears when writes are seeded.
+	case len(state.WritesWithoutDeadline) > 0:
+		g6.Blockers = append(g6.Blockers, fmt.Sprintf(
+			"%d of %d registered write operations have no completion deadline, so a write Nexus "+
+				"accepted (\"100 INPROGRESS\") whose callback never arrives is never reported: %s. "+
+				"Set each from MVNOC's stated completion time (PUT /v1/operations/{id}/completion-deadline)",
+			len(state.WritesWithoutDeadline), state.WriteOperations, join(state.WritesWithoutDeadline)))
+	default:
+		g6.Done = append(g6.Done, fmt.Sprintf(
+			"all %d registered write operations have a completion deadline; a PENDING write "+
+				"past it is reported P1", state.WriteOperations))
 	}
 	g6.Status = statusFrom(g6.Done, g6.Blockers)
 	r.Gates = append(r.Gates, g6)

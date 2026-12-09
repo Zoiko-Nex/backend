@@ -21,7 +21,7 @@ func NewOperationRepository(pool *pgxpool.Pool) capability.OperationRepository {
 
 const operationColumns = `
 	operation_id, connector_id, tenant_id, operation_name, http_method, path_template,
-	static_headers, COALESCE(timeout_ms,0), is_retryable,
+	static_headers, COALESCE(timeout_ms,0), is_retryable, completion_deadline_seconds,
 	certification_status, certified_at, COALESCE(certified_by,''),
 	COALESCE(description,''), COALESCE(correlation_id,''),
 	created_at, updated_at, version`
@@ -43,17 +43,17 @@ func (r *operationRepository) Create(ctx context.Context, o *capability.Operatio
 			operation_id, connector_id, tenant_id, operation_name, http_method,
 			path_template, static_headers, timeout_ms, is_retryable,
 			certification_status, description, correlation_id,
-			created_at, updated_at, version
+			created_at, updated_at, version, completion_deadline_seconds
 		) VALUES (
 			$1::uuid, $2::uuid, $3::uuid, $4, $5,
 			$6, $7::jsonb, NULLIF($8,0), $9,
 			$10, NULLIF($11,''), NULLIF($12,''),
-			$13, $14, $15
+			$13, $14, $15, $16
 		)`,
 		o.OperationID, o.ConnectorID, o.TenantID, o.OperationName, o.HTTPMethod,
 		o.PathTemplate, headersJSON, o.TimeoutMs, o.IsRetryable,
 		o.CertificationStatus, o.Description, o.CorrelationID,
-		o.CreatedAt, o.UpdatedAt, o.Version,
+		o.CreatedAt, o.UpdatedAt, o.Version, o.CompletionDeadlineSeconds,
 	)
 	return err
 }
@@ -128,12 +128,13 @@ func (r *operationRepository) Update(ctx context.Context, o *capability.Operatio
 			certified_by         = NULLIF($8,''),
 			description          = NULLIF($9,''),
 			updated_at           = $10,
+			completion_deadline_seconds = $14,
 			version              = version + 1
 		WHERE operation_id = $11::uuid AND tenant_id = $12::uuid AND version = $13
 	`,
 		o.HTTPMethod, o.PathTemplate, headersJSON, o.TimeoutMs, o.IsRetryable,
 		o.CertificationStatus, o.CertifiedAt, o.CertifiedBy, o.Description,
-		time.Now().UTC(), o.OperationID, o.TenantID, o.Version,
+		time.Now().UTC(), o.OperationID, o.TenantID, o.Version, o.CompletionDeadlineSeconds,
 	)
 	if err != nil {
 		return err
@@ -167,7 +168,7 @@ func scanOperation(s scanner) (*capability.Operation, error) {
 
 	err := s.Scan(
 		&o.OperationID, &o.ConnectorID, &o.TenantID, &o.OperationName, &o.HTTPMethod,
-		&o.PathTemplate, &headersJSON, &o.TimeoutMs, &o.IsRetryable,
+		&o.PathTemplate, &headersJSON, &o.TimeoutMs, &o.IsRetryable, &o.CompletionDeadlineSeconds,
 		&o.CertificationStatus, &certifiedAt, &o.CertifiedBy,
 		&o.Description, &o.CorrelationID,
 		&o.CreatedAt, &o.UpdatedAt, &o.Version,

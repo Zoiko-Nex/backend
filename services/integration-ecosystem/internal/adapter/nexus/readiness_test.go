@@ -300,3 +300,46 @@ func TestProviderBreakerWiringMovesG8(t *testing.T) {
 		t.Fatalf("wired G8 should keep only the provider-exercise blocker: %v", with.Blockers)
 	}
 }
+
+// A write with no completion deadline is a PENDING invocation nobody would ever
+// report, so G6 must name it, and stop naming it once every write has one.
+func TestCompletionDeadlinesMoveG6(t *testing.T) {
+	base := ConnectorState{LedgerReadable: true}
+
+	none := gateByID(t, Assess("testdata", CredentialsActive, base), "G6")
+	if none.Status != GateReady {
+		t.Fatalf("with no writes registered G6 = %s %v", none.Status, none.Blockers)
+	}
+
+	gap := base
+	gap.WriteOperations, gap.WritesWithoutDeadline = 3, []string{"nexus_subscriber_deactivate", "nexus_port_activate"}
+	missing := gateByID(t, Assess("testdata", CredentialsActive, gap), "G6")
+	if len(missing.Blockers) != 1 || !strings.Contains(missing.Blockers[0], "2 of 3") ||
+		!strings.Contains(missing.Blockers[0], "nexus_port_activate, nexus_subscriber_deactivate") {
+		t.Fatalf("G6 does not name the writes without a deadline: %v", missing.Blockers)
+	}
+
+	set := base
+	set.WriteOperations = 3
+	covered := gateByID(t, Assess("testdata", CredentialsActive, set), "G6")
+	if covered.Status != GateReady || !strings.Contains(strings.Join(covered.Done, "|"), "all 3 registered write operations") {
+		t.Fatalf("covered G6 = %s %v %v", covered.Status, covered.Blockers, covered.Done)
+	}
+}
+
+// A source refused with the right secret is evidence that callbacks are being
+// lost; G3 must say so, and must not tell anyone to copy the address.
+func TestRefusedCallbackSourcesBlockG3(t *testing.T) {
+	base := ConnectorState{CallbackEndpoint: true, CallbackSourceCIDRs: 1, PortOutValidatorWired: true}
+	clean := gateByID(t, Assess("testdata", CredentialsActive, base), "G3")
+	refused := base
+	refused.CallbackRefusedSources = 2
+	got := gateByID(t, Assess("testdata", CredentialsActive, refused), "G3")
+	if len(got.Blockers) != len(clean.Blockers)+1 {
+		t.Fatalf("refused sources did not add a G3 blocker: %v", got.Blockers)
+	}
+	last := got.Blockers[len(got.Blockers)-1]
+	if !strings.Contains(last, "2 source address") || !strings.Contains(last, "never copy") {
+		t.Fatalf("G3 blocker = %q", last)
+	}
+}

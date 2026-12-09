@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -48,6 +49,11 @@ type ConnectorSignals struct {
 	// BulkheadFull: calls refused before dispatch because the connector was at
 	// its in-flight limit while the breaker was closed.
 	BulkheadFull int
+	// RefusedCallbackSources: addresses that presented the callback endpoint's
+	// secret in the window and were refused by its allowlist. MVNOC sending from
+	// an address we have not allowlisted (every async result lost), or a leaked
+	// secret. Read from provider_callback_refusals, not the invocation ledger.
+	RefusedCallbackSources []string
 }
 
 // ConnectorAlert is one incident to open.
@@ -110,6 +116,16 @@ func ConnectorAlertsFor(s ConnectorSignals, from, to time.Time) []ConnectorAlert
 				"The breaker probes again after 60 s, backing off to 15 min. Check the provider's status "+
 				"and any OUTCOME_UNKNOWN writes from before it opened (RUNBOOK §8.3).",
 				s.BreakerOpen, window, partner))
+	}
+	if len(s.RefusedCallbackSources) > 0 {
+		add("P1", "Provider callbacks refused: source address not allowlisted",
+			fmt.Sprintf("Callbacks carrying this connector's endpoint secret were refused %s because they "+
+				"came from address(es) not on the endpoint's allowlist: %s. Either the provider is sending "+
+				"from an address it has not given us — every result it sends is lost and async writes stay "+
+				"PENDING — or the endpoint secret has leaked. Do NOT add an address because it appears here: "+
+				"confirm it with the provider first, and rotate the endpoint secret if it is not theirs "+
+				"(RUNBOOK §8.6). The refused addresses are listed at GET /v1/connectors/%s/callback-refusals.",
+				window, strings.Join(s.RefusedCallbackSources, ", "), s.ConnectorID))
 	}
 	if s.ProviderThrottled > 0 {
 		add("P1", "Provider throttled calls our rate policies allowed",

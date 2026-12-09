@@ -75,3 +75,23 @@ func TestUnresolvedInvocationExceptionNamesOutcome(t *testing.T) {
 		t.Fatalf("unexpected exception: %+v", e)
 	}
 }
+
+// A PENDING write past its deadline is as unknown as OUTCOME_UNKNOWN, keyed by
+// the invocation so a later run updates the same exception, and must say
+// whether anything at all arrived — the remedy differs.
+func TestOverduePendingException(t *testing.T) {
+	at := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	silent := overduePendingException("inv-1", "nexus_subscriber_activate", "k", at, 10*time.Minute, false)
+	if silent.Type != recon.ExceptionUnresolvedOutcome || silent.Materiality != "P1" || silent.SubjectReference != "inv-1" {
+		t.Fatalf("unexpected exception: %+v", silent)
+	}
+	for _, want := range []string{"10m0s", "no completing callback", "do not re-send", "allowlist"} {
+		if !strings.Contains(silent.Description, want) {
+			t.Errorf("description lacks %q: %s", want, silent.Description)
+		}
+	}
+	held := overduePendingException("inv-2", "nexus_port_activate", "k", at, 72*time.Hour, true)
+	if !strings.Contains(held.Description, "held") || strings.Contains(held.Description, "no completing callback") {
+		t.Errorf("a held write must be described as held: %s", held.Description)
+	}
+}

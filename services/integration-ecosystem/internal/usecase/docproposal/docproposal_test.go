@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	dom "zoikonex/integration-ecosystem/internal/domain/docproposal"
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
+	dom "zoikonex/integration-ecosystem/internal/domain/docproposal"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 )
 
@@ -68,8 +68,11 @@ func (f *fakeCapability) Register(_ context.Context, req capabilityUC.RegisterRe
 	return &domcap.Operation{OperationName: req.OperationName}, nil
 }
 func (f *fakeCapability) List(context.Context, string) ([]domcap.Operation, error) { return nil, nil }
-func (f *fakeCapability) Get(context.Context, string) (*domcap.Operation, error)    { return nil, nil }
+func (f *fakeCapability) Get(context.Context, string) (*domcap.Operation, error)   { return nil, nil }
 func (f *fakeCapability) Certify(context.Context, string, string, string) (*domcap.Operation, error) {
+	return nil, nil
+}
+func (f *fakeCapability) SetCompletionDeadline(context.Context, string, *int, string) (*domcap.Operation, error) {
 	return nil, nil
 }
 func (f *fakeCapability) Delete(context.Context, string) error { return nil }

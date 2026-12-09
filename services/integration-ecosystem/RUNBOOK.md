@@ -555,6 +555,23 @@ When settled, record it on the exception (scope `integration:reconciliation:reso
 you take it, then `{"status":"RESOLVED","resolution_note":"<what Nexus showed and
 what was done>"}`.
 
+**Overdue PENDING write** (reconciliation exception on a `ConnectorInvocation`
+whose description says "accepted for later completion … past its completion
+deadline"): Nexus answered `100 INPROGRESS` and the final callback never came.
+Before following steps 1–3 above, check why:
+
+- `GET /v1/connectors/{id}/callbacks` — were notifications refused (source
+  allowlist, URL secret) or stored `UNMATCHED`? An allowlist refusal means
+  **every** async write is affected, not this one: fix the endpoint first.
+- If a hold arrived ("held" in the description), the port is waiting on a
+  resolution at the other carrier — follow it up with MVNOC, do not re-submit.
+
+Completion deadlines are per operation and must be MVNOC's stated times:
+`PUT /v1/operations/{id}/completion-deadline` with `{"completion_deadline_seconds": N}`
+(`null` clears it). An operation without one is never reported; the readiness
+report lists those under G6. Do not set one to quieten a noisy operation — clear
+it and record why instead.
+
 ### 8.4 Emergency disablement (INT-ARC-004, 15 minutes absolute)
 
 ```
@@ -585,7 +602,7 @@ right one when a single provider endpoint is misbehaving.
 
 ### 8.6 Alerting
 
-Every 5 minutes the service reads the invocation ledger and opens an incident in
+Every 5 minutes the service reads the invocation ledger (and refused callbacks) and opens an incident in
 `integration.incidents` for each connector that showed one of these signals. Any
 occurrence counts: each names a specific condition with a specific owner, and a
 count threshold would be a number nobody chose from evidence. One incident stays
@@ -600,6 +617,7 @@ does not produce one incident every 5 minutes.
 | Provider answers not in the result-code registry | P3 | result class `UNMAPPED` | Register the codes (IDD §8) |
 | Provider failing: calls suspended by the circuit breaker | P1 | outcome `REJECTED`, breaker `OPEN` / `HALF_OPEN` | At least half of the connector's last 20 calls failed or timed out (5xx, 408/425/429, transport, or a result class `TRANSIENT` / `PROVIDER_FAULT` / `RATE_LIMITED` such as T-Mobile's GENS-0403). Callers get `503 PROVIDER_SUSPENDED`; nothing is sent. Check the provider's status with MVNOC, then look for `OUTCOME_UNKNOWN` writes from just before it opened (§8.3). It recovers by itself: one probe after 60 s, three good probes close it; a failed probe doubles the wait up to 15 min. Do **not** restart replicas to "reset" it — that only lets every replica hit a failing provider again |
 | Provider calls reached the concurrency limit | P3 | outcome `REJECTED`, breaker `CLOSED` | The connector had `CONNECTOR_PER_CONNECTOR_CONCURRENCY` calls in flight on one replica. Nothing was sent. Sustained: the provider is slow (check latency) or demand exceeds the limit |
+| Provider callbacks refused: source address not allowlisted | P1 | `provider_callback_refusals` (migration 000030): a callback with the endpoint's correct secret from an address not on its allowlist | Every result MVNOC sends from that address is lost and async writes stay `PENDING` (§8.3). List the addresses: `GET /v1/connectors/{id}/callback-refusals`. Send them to MVNOC and ask whether they are theirs. **Do not allowlist an address because it appears here** — a leaked secret looks the same. If MVNOC confirms it, add it (`PATCH` the endpoint's `allowed_source_cidrs`); if not, rotate the endpoint secret (`POST /v1/connectors/{id}/callback-endpoints` with `rotate`) and give MVNOC the new URL. A wrong secret is never recorded here (only logged), so this table is not a list of probes |
 
 `OUTCOME_UNKNOWN` writes and idempotency claims left in flight by a stopped
 process are raised by reconciliation as P1 exceptions (IDD §11), where they are

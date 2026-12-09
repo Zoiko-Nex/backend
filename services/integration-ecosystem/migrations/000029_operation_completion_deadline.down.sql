@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS integration.idx_connector_invocations_open_pending;
+ALTER TABLE integration.connector_operations DROP COLUMN IF EXISTS completion_deadline_seconds;
