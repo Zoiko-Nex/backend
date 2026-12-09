@@ -7,8 +7,10 @@ import (
 	"os"
 
 	"zoikonex/integration-ecosystem/internal/adapter/nexus"
+	"zoikonex/integration-ecosystem/internal/adapter/transatel"
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
+	dommap "zoikonex/integration-ecosystem/internal/domain/mapping"
 )
 
 // fixtureDir is where captured provider responses live at runtime.
@@ -62,6 +64,10 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if transatel.IsProvider(connector.ProviderName) {
+		h.transatelReadiness(w, r, connectorID, connector.Status)
+		return
+	}
 	if !nexus.IsProvider(connector.ProviderName) {
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "NO_READINESS_REPORT",
 			"no readiness assessment is implemented for provider "+connector.ProviderName)
@@ -173,6 +179,92 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		"operations_certified":  certified,
 		"note": "no gate can be reported PASSED from code. A gate is passed by " +
 			"exercising it against the provider and recording evidence against the connection.",
+	})
+}
+
+// transatelReadiness serves the M01–M09 / X01–X09 report for a Transatel
+// connector (#72). Every input is read from the connector or the deployment;
+// a read that fails is a 500, never reported as "none configured".
+func (h *HTTPHandler) transatelReadiness(w http.ResponseWriter, r *http.Request, connectorID, connectorStatus string) {
+	ctx := r.Context()
+	fail := func(what string, err error) {
+		h.logger.ErrorContext(ctx, "CertificationReadiness: "+what+" failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not read "+what)
+	}
+
+	state := transatel.State{
+		Credentials:          transatel.CredentialsUnknown,
+		ProviderBreakerWired: h.providerBreakerWired,
+		// server.go routes canonical provisioning reads only; writes are a
+		// separately approved phase. Change this with that route, not before.
+		ProvisioningWritesRouted: false,
+	}
+	if credentials, err := h.onboardingUsecase.ListCredentials(ctx, connectorID); err == nil {
+		state.Credentials = transatel.CredentialsAbsent
+		for _, c := range credentials {
+			switch c.Status {
+			case "COMPROMISED":
+				state.Credentials = transatel.CredentialsCompromised
+			case "ACTIVE":
+				if state.Credentials != transatel.CredentialsCompromised {
+					state.Credentials = transatel.CredentialsActive
+				}
+			}
+		}
+	}
+	if h.guardrails != nil {
+		subs, err := h.guardrails.ListTestSubscribers(ctx, connectorID)
+		if err != nil {
+			fail("test subscribers", err)
+			return
+		}
+		state.TestSubscribers = len(subs)
+	}
+	if h.mappings != nil {
+		defs, err := h.mappings.ListDefinitions(ctx, connectorID)
+		if err != nil {
+			fail("mappings", err)
+			return
+		}
+		for _, d := range defs {
+			if !d.IsActive || !d.IsRegistered {
+				continue // an unregistered mapping does not resolve (INT-ARC-012)
+			}
+			for kind, count := range map[dommap.Kind]*int{dommap.KindPlan: &state.PlanMappings, dommap.KindStatus: &state.StatusMappings} {
+				entries, err := h.mappings.ListEntries(ctx, d.MappingID, kind)
+				if err != nil {
+					fail("mapping entries", err)
+					return
+				}
+				for _, e := range entries {
+					if e.IsActive {
+						*count++
+					}
+				}
+			}
+		}
+	}
+
+	operations, err := h.capabilityUsecase.List(ctx, connectorID)
+	if err != nil {
+		fail("operations", err)
+		return
+	}
+	certified := 0
+	for _, op := range operations {
+		if op.CertificationStatus == "CERTIFIED" {
+			certified++
+		}
+	}
+
+	respond(w, http.StatusOK, map[string]any{
+		"connector_id":          connectorID,
+		"connector_status":      connectorStatus,
+		"readiness":             transatel.Assess(fixtureDir(transatel.ProviderName), state),
+		"operations_registered": len(operations),
+		"operations_certified":  certified,
+		"note": "no test can be reported PASSED from code. A test is passed by " +
+			"running it against Transatel and recording evidence against the connection.",
 	})
 }
 

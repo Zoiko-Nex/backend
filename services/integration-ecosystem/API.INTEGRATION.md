@@ -940,6 +940,17 @@ No gate can be reported as `PASSED`. The vocabulary is:
 | `PARTIAL` | the code-side work is done; something outside the code is needed — a credential, test data, an answer from the provider |
 | `READY_TO_ASSESS` | everything this process can verify is verified. Still not passed: passing requires evidence recorded against the connection |
 
+**Transatel connectors** (`provider_name = transatel`, Zoiko Mobile UK, #72) get a
+different `readiness` body: the brand pack **M01–M09** and cross-cutting pack
+**X01–X09** from the Seven-Brand Integration Handoff, as
+`{provider, api_version, captured_fixtures, implemented_operations[], tests[{id, name, status, blockers[], done[]}], activatable, why_not}`.
+`status` is `BLOCKED` or `READY_TO_ASSESS` only. What it reads: the adapter's implemented
+operations and pinned API version, captured fixtures, the connector's credentials,
+UAT test subscribers, active registered PLAN/STATUS mapping entries, and whether the
+provider circuit breaker is wired. Every test is `BLOCKED` today: the UK interface pack
+has not arrived, so the API version is unconfirmed and no response has been captured.
+Any other provider still gets `422 NO_READINESS_REPORT`.
+
 `activatable` is the only summary worth acting on, and `why_not` gives the
 earliest open gate's first blocker rather than a percentage that reads like
 progress.
