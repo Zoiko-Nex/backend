@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"zoikonex/order-management-provisioning/internal/domain/fulfilmentroute"
 	"zoikonex/order-management-provisioning/internal/domain/manualtask"
 	"zoikonex/order-management-provisioning/internal/domain/order"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
@@ -258,6 +259,10 @@ func (h *HTTPHandler) CompleteManualTask(w http.ResponseWriter, r *http.Request)
 		OperatorNotes:     req.OperatorNotes,
 	})
 	if err != nil {
+		// Issue #70: the order activation check could not be evaluated.
+		if errors.Is(err, fulfilmentroute.ErrRoutingUnavailable) && respondRoutingError(w, r, err) {
+			return
+		}
 		respondManualTaskError(w, r, err)
 		return
 	}

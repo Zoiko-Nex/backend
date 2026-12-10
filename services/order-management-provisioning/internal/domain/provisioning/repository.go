@@ -15,3 +15,10 @@ type ProvisioningRepository interface {
 	Update(ctx context.Context, p *ProvisioningRecord) error
 	ListByCustomer(ctx context.Context, tenantID, customerID string, limit, offset int) ([]*ProvisioningRecord, error)
 }
+
+// OrderRecordLister lists every provisioning record of an order, including
+// FAILED ones, for the order activation check (issue #70). Tenant-scoped: a
+// record of another tenant is never returned.
+type OrderRecordLister interface {
+	ListByOrder(ctx context.Context, tenantID, orderID string) ([]*ProvisioningRecord, error)
+}

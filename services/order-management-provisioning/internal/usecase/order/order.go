@@ -14,6 +14,7 @@ import (
 	"zoikonex/order-management-provisioning/internal/domain/orderitem"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
+	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
 	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 )
 
@@ -115,6 +116,21 @@ type orderUsecase struct {
 	// path, and failing or cancelling the order cancels its open tasks in the
 	// same transaction. Production always sets it (cmd/server/main.go).
 	manual *manualtaskuc.Store
+	// fulfilment is the product routing activation check (issue #70),
+	// attached with WithFulfilmentGate. When set, ActivateOrder for a brand
+	// enrolled in product routing is refused until every product is
+	// fulfilled. Brands that are not enrolled are unaffected.
+	fulfilment *fulfilmentgate.Gate
+}
+
+// WithFulfilmentGate attaches the product routing activation check to a
+// usecase built by NewOrderUsecase or NewOrderUsecaseWithManualTasks. It
+// returns the same usecase.
+func WithFulfilmentGate(u OrderUsecase, g *fulfilmentgate.Gate) OrderUsecase {
+	if ou, ok := u.(*orderUsecase); ok {
+		ou.fulfilment = g
+	}
+	return u
 }
 
 // NewOrderUsecaseWithManualTasks is NewOrderUsecase with the manual fulfilment
@@ -238,12 +254,25 @@ func (u *orderUsecase) AddOrderItem(ctx context.Context,
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		// The parent order must belong to the caller's tenant. Checked inside the
 		// transaction, before anything is written.
-		o, err := u.orderRepo.GetByID(ctx, tenantID, orderID)
+		//
+		// Locked (issue #70): the item insert serialises with ActivateOrder and
+		// manual task completion, which lock the order row first too, so the
+		// activation check never reads a product set that a concurrent insert
+		// then changes. Lock order is the same everywhere: order row first. The
+		// lock is held until this transaction commits or rolls back.
+		o, err := u.orderRepo.GetByIDForUpdate(ctx, tenantID, orderID)
 		if err != nil {
 			return err
 		}
 		if o == nil {
 			return ErrOrderNotFound
+		}
+		// An enrolled brand's order accepts no items once it has progressed
+		// beyond CONFIRMED. Brands that are not enrolled are unaffected.
+		if u.fulfilment != nil {
+			if err := u.fulfilment.CheckItemAddition(ctx, o); err != nil {
+				return err
+			}
 		}
 		i := &orderitem.OrderItem{TenantID: o.TenantID}
 		event, err := i.Create(
@@ -399,6 +428,14 @@ func (u *orderUsecase) ActivateOrder(ctx context.Context, tenantID, orderID stri
 		}
 		if len(open) > 0 {
 			return manualtask.ErrManualFulfilmentRequired
+		}
+		// Issue #70: an enrolled brand's order is activated only when every
+		// product is fulfilled on its registered route. Nothing in the request
+		// (such as a provider reference) is consulted.
+		if u.fulfilment != nil {
+			if err := u.fulfilment.CheckActivation(ctx, o); err != nil {
+				return err
+			}
 		}
 		event, err := o.Activate(o.CorrelationID, "", actorOf(ctx))
 		if err != nil {

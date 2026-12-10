@@ -23,6 +23,7 @@ import (
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	"zoikonex/order-management-provisioning/internal/evidence"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
+	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
 	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -118,9 +119,33 @@ func main() {
 	manualStore := manualtaskuc.Store{Tasks: manualTaskRepo, Outbox: outboxRepo}
 	orderUsecase := orderUC.NewOrderUsecaseWithManualTasks(manualStore, orderRepo, itemRepo, outboxRepo, txManager, ownershipClient)
 	provUsecase := provUC.NewProvisioningUsecaseWithManualFulfilment(manualStore, provRepo, simRepo, outboxRepo, txManager, orderRepo)
+	// Product-level fulfilment routing (issue #70). Brands enrolled in
+	// ordering.fulfilment_routing_enrolments get their route from
+	// ordering.product_fulfilment_routes; other brands are unchanged. No API
+	// fulfilment client exists yet (the BT canonical gateway is in-process in
+	// integration-ecosystem with no supported northbound contract), so API
+	// routed products of enrolled brands are refused at START rather than
+	// marked provisioned.
+	provUsecase = provUC.WithProductRouting(provUsecase, provUC.ProductRouting{
+		Policies: pgstore.NewFulfilmentRouteRepository(pool),
+		Items:    itemRepo,
+		API:      nil,
+	})
+	logger.Warn("product fulfilment routing: no API fulfilment client configured; API-routed products of enrolled brands cannot be started")
+	// Order activation check for brands enrolled in product routing (issue
+	// #70): the generic order ACTIVATE and manual task completion both refuse
+	// to activate an order until every product is fulfilled.
+	fulfilmentGate := &fulfilmentgate.Gate{
+		Policies: pgstore.NewFulfilmentRouteRepository(pool),
+		Items:    itemRepo,
+		Records:  pgstore.NewProvisioningOrderLister(pool),
+		Tasks:    manualTaskRepo,
+	}
+	orderUsecase = orderUC.WithFulfilmentGate(orderUsecase, fulfilmentGate)
 	manualUsecase := manualtaskuc.New(manualtaskuc.Deps{
 		Tasks: manualTaskRepo, Orders: orderRepo, Provisioning: provRepo,
 		Outbox: outboxRepo, Tx: txManager, Evidence: evClient,
+		Gate: fulfilmentGate,
 	})
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────

@@ -160,13 +160,24 @@ see §6.1.
 | 409 | `MANUAL_FULFILMENT_REQUIRED` | Generic `ACTIVATE` on a MANUAL-routed provisioning record, or on an order with an open manual task: complete the manual task instead (§6.2) |
 | 409 | `CONCURRENT_MODIFICATION` | The order, provisioning record or task changed between read and write (optimistic lock). Reload and retry |
 | 409 | `TASK_STATE_CONFLICT` | Manual task transition not allowed from its current status (e.g. claiming a CLAIMED task, completing twice) |
-| 409 | `FULFILMENT_STATE_CONFLICT` | The task's order is not `PROVISIONING` or its provisioning record is not `IN_PROGRESS` |
+| 409 | `FULFILMENT_STATE_CONFLICT` | The task's order is not `PROVISIONING` or its provisioning record is not `IN_PROGRESS`; or `START` of a policy-routed API record whose order is not `PROVISIONING` (§6.3) |
+| 409 | `API_FULFILMENT_REQUIRED` | Generic `ACTIVATE` on a provisioning record created under a product route (§6.3): it is activated only by a confirmed provider response |
+| 409 | `FULFILMENT_INCOMPLETE` | Order `ACTIVATE` for a brand enrolled in product routing: a product is missing, unclassified, inconsistent or not yet fulfilled. The message names the blocking product or record by id (§6.3) |
+| 409 | `ORDER_ITEMS_CLOSED` | `POST /v1/orders/{id}/items` for a brand enrolled in product routing: the order has progressed beyond `CONFIRMED` (or is `FAILED`/`CANCELLED`), so its products can no longer change. The message carries the order id and status (§6.3) |
+| 409 | `DUPLICATE_PROVISIONING` | The product of this order already has a policy-routed provisioning record that has not `FAILED` (§6.3) |
 | 422 | `BUSINESS_RULE_VIOLATION` | Illegal lifecycle transition / invariant violation |
 | 422 | `VALIDATION_FAILED` | Manual task input invalid (provider reference, network identity, notes, reason) |
+| 422 | `PRODUCT_NOT_CLASSIFIED` | Enrolled brand: the product has no active fulfilment route. Nothing was written (§6.3) |
+| 422 | `PRODUCT_NOT_ON_ORDER` | Enrolled brand: `product_id` is not an item of the order (§6.3) |
+| 422 | `FULFILMENT_ROUTE_CONFLICT` | Enrolled brand: the request's `fulfilment_route` or `supplier_code` differs from the product's registered route (§6.3) |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used with a different request |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) |
 | 503 | `EVIDENCE_UNAVAILABLE` | Manual completion could not be recorded in the Evidence Ledger. Nothing changed; retry (`retryable:true`) |
+| 502 | `API_FULFILMENT_FAILED` | `START` of a policy-routed API record: the provider gateway returned an error or no usable confirmation. The record is unchanged (§6.3) |
 | 503 | `MANUAL_QUEUE_UNAVAILABLE` | MANUAL routing requested but the queue is not configured |
+| 503 | `API_FULFILMENT_UNAVAILABLE` | `START` of a policy-routed API record: no provider gateway client is configured (true of every deployment today). Nothing was sent; the record stays `PENDING` (§6.3) |
+| 503 | `FULFILMENT_ROUTING_UNAVAILABLE` | Product routing could not be resolved, or the order activation check could not be evaluated (policy, item, provisioning or task lookup unavailable). Nothing was written |
+| 503 | `FULFILMENT_ROUTE_MISCONFIGURED` | The product's registered route cannot be acted on (e.g. a manual task type the queue does not support). Nothing was written |
 | 503 | `SUBSCRIBER_OWNERSHIP_UNAVAILABLE` | `POST /v1/provisioning` with a `subscriber_id`: subscriber ownership cannot be validated (see §6.1). Not a verdict on the subscriber |
 
 ## 5. Lifecycles (why you get 422)
@@ -174,10 +185,16 @@ see §6.1.
 - **Order:** `PENDING → VALIDATING → CONFIRMED → PROVISIONING → ACTIVE → COMPLETED`;
   `FAILED`/`CANCELLED` are compensation terminals. Drive via PATCH `{action}`:
   `VALIDATE`, `CONFIRM`, `START_PROVISIONING`, `ACTIVATE`, `COMPLETE`, `FAIL`, `CANCEL`.
+  For a brand enrolled in product routing, `ACTIVATE` is refused until every
+  product is fulfilled (§6.3, `409 FULFILMENT_INCOMPLETE`), and items can be
+  added only while the order is `PENDING`, `VALIDATING` or `CONFIRMED`
+  (§6.3, `409 ORDER_ITEMS_CLOSED`).
 - **Provisioning:** `PENDING → IN_PROGRESS → ACTIVATED → SUSPENDED ⇄ ACTIVATED →
   DEACTIVATED`; `FAILED` terminal. Actions: `START`, `ACTIVATE`, `SUSPEND`,
   `REACTIVATE`, `DEACTIVATE`, `FAIL`. A record on the `MANUAL` fulfilment route
   is activated only by completing its manual task; `ACTIVATE` on it is `409`.
+  A record created under a product route on the `API` route is started and
+  activated only from a provider response; `ACTIVATE` on it is `409` (§6.3).
 - **Manual task:** `OPEN → CLAIMED → COMPLETED | FAILED`; `CLAIMED → OPEN`
   (release); `OPEN | CLAIMED → CANCELLED`. See §6.2.
 - **SIM:** `INVENTORY → ASSIGNED → ACTIVATED → SUSPENDED ⇄ ACTIVATED → TERMINATED`;
@@ -202,7 +219,7 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `GET /v1/orders/{id}/items` | ✅ | – | – | 200 `{items:[…]}` |
 | `GET /v1/accounts/{id}/orders` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 | `GET /v1/customers/{id}/orders` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
-| `POST /v1/provisioning` | ✅ | ✅ | `{order_id, customer_id, account_id, subscriber_id, product_id, network_identity, service_type, jurisdiction_code, trace_id, fulfilment_route?, supplier_code?}`. `fulfilment_route` is `API` (default) or `MANUAL`; `MANUAL` requires `supplier_code` (e.g. `BT_OPS`, `^[A-Z][A-Z0-9_]{1,63}$`) | 201 provisioning record (now with `fulfilment_route`, `supplier_code`) |
+| `POST /v1/provisioning` | ✅ | ✅ | `{order_id, customer_id, account_id, subscriber_id, product_id, network_identity, service_type, jurisdiction_code, trace_id, fulfilment_route?, supplier_code?}`. `fulfilment_route` is `API` (default) or `MANUAL`; `MANUAL` requires `supplier_code` (e.g. `BT_OPS`, `^[A-Z][A-Z0-9_]{1,63}$`). For a brand enrolled in product routing (§6.3) the route and supplier come from the product's registered route: omit them, and `product_id` must be an item of the order | 201 provisioning record (now with `fulfilment_route`, `supplier_code`) / 409 / 422 / 503 |
 | `GET /v1/provisioning/{id}` | ✅ | – | – | 200 provisioning record / 404 |
 | `GET /v1/orders/{id}/provisioning` | ✅ | – | – | 200 provisioning record / 404 when none started |
 | `PATCH /v1/provisioning/{id}` | ✅ | ✅ | `{action: START\|ACTIVATE\|SUSPEND\|REACTIVATE\|DEACTIVATE\|FAIL, provider_ref?, network_identity?, reason?}` | 200 `{id, status, updated_at, network_identity, provider_ref}` / 422 |
@@ -357,6 +374,170 @@ owner. OMP then implements `SubscriberOwnershipLookup`
 (`internal/usecase/provisioning`) against that contract. No such service or
 endpoint exists today, and OMP does not assume one.
 
+### 6.3 Product fulfilment routing (issue #70)
+
+For a brand **enrolled** in product routing, the server decides how each
+product is fulfilled, from the authenticated tenant, the order's brand and the
+product. The caller does not choose. Brands that are not enrolled keep the
+behaviour in §6.2 exactly: caller-selected route, `API` when omitted.
+
+> **D03 classifications are pending.** No authoritative Zoiko Telecom product
+> matrix is present in this repository, so no product is classified and no
+> brand is enrolled by any migration, seed or code path. Every value in the
+> tests is synthetic. Nothing changes for any brand until the configuration
+> below is registered.
+
+**Registering routes.** Routes are tenant configuration held in two tables
+that OMP owns (migration `000006`). There is no HTTP API for them; they are
+changed through a reviewed, environment-specific change by platform
+operations.
+
+- `ordering.product_fulfilment_routes`: at most one `ACTIVE` row per
+  `(tenant_id, brand_id, product_id)`, holding `fulfilment_route` (`API` or
+  `MANUAL`), `supplier_code` (required for `MANUAL`, optional for `API`,
+  `^[A-Z][A-Z0-9_]{1,63}$`) and, for `MANUAL` only, `manual_task_type`. The
+  database accepts only `MOBILE_ACTIVATION`, the one task type the manual queue
+  supports. A row is never edited or deleted (trigger-enforced): to change a
+  decision, set its `status` to `RETIRED` and insert a new row.
+- `ordering.fulfilment_routing_enrolments`: one live row per
+  `(tenant_id, brand_id)` turns enforcement on for that brand. Soft-delete it
+  (`deleted_at`) to turn enforcement off.
+
+Register every product of the brand **before** enrolling it. Once a brand is
+enrolled, a product without a route is refused.
+
+```sql
+-- Placeholders only. Values come from the approved product matrix.
+INSERT INTO ordering.product_fulfilment_routes
+    (tenant_id, brand_id, product_id, fulfilment_route, supplier_code, manual_task_type, created_by, correlation_id)
+VALUES (:tenant_id, :brand_id, :product_id, 'MANUAL', :supplier_code, 'MOBILE_ACTIVATION', :change_ref, :change_ref);
+
+INSERT INTO ordering.fulfilment_routing_enrolments (tenant_id, brand_id, created_by, correlation_id)
+VALUES (:tenant_id, :brand_id, :change_ref, :change_ref);
+```
+
+**`POST /v1/provisioning` for an enrolled brand**, in the order the checks run
+(after the order-ownership checks in §6.1). Nothing is written on any refusal.
+The gRPC `CreateProvisioning` applies the same rules.
+
+| Request | Response |
+|---|---|
+| Order missing or another tenant's; or a brand-scoped caller provisioning another brand's order where either brand is enrolled | `404 NOT_FOUND` |
+| No `product_id` | `400 INVALID_INPUT` |
+| `product_id` is not an item of the order | `422 PRODUCT_NOT_ON_ORDER` |
+| The product has no `ACTIVE` route for this tenant and brand (unclassified or retired) | `422 PRODUCT_NOT_CLASSIFIED`. No route is defaulted |
+| `fulfilment_route` or `supplier_code` given and different from the registered route (exact, upper-case values) | `422 FULFILMENT_ROUTE_CONFLICT` |
+| Registered route unusable (e.g. unsupported manual task type) | `503 FULFILMENT_ROUTE_MISCONFIGURED` |
+| Policy store or order-item lookup unavailable | `503 FULFILMENT_ROUTING_UNAVAILABLE` |
+| `MANUAL` route and the manual queue is not configured | `503 MANUAL_QUEUE_UNAVAILABLE` |
+| The product already has a non-`FAILED` policy-routed record on this order | `409 DUPLICATE_PROVISIONING` |
+| Otherwise | `201`, with the registered `fulfilment_route` and `supplier_code`; `brand_id` is the order's |
+
+A request replayed with the same `Idempotency-Key` returns the stored response
+and creates nothing. A tenant-level token (no brand) is routed by the order's
+brand. The record keeps the route it was created under (`routing_policy_id`,
+fixed by the database), so retiring a route later does not change records
+already created.
+
+**MANUAL vs API.**
+
+- **MANUAL** continues exactly as §6.2 from step 2: `START` opens one
+  `MOBILE_ACTIVATION` task for the registered supplier in the same transaction,
+  and only completing the task (operator, evidence, state transitions) activates
+  the record and the order.
+- **API** is a classification, not proof that a provider was called. `START`
+  calls the provider gateway client, and the record changes only on a real
+  provider response:
+
+  | Gateway outcome | Result |
+  |---|---|
+  | No client configured (every deployment today) | `503 API_FULFILMENT_UNAVAILABLE`; nothing sent; record stays `PENDING` |
+  | Error, or no usable response (no supplier reference, unknown outcome) | `502 API_FULFILMENT_FAILED`; record unchanged; a retry sends the same idempotency key (the provisioning id) |
+  | `ACCEPTED` | `IN_PROGRESS`, with `provider_ref` set to the supplier reference |
+  | `COMPLETED` | `ACTIVATED` |
+
+  The order must be `PROVISIONING`. Generic `ACTIVATE` on such a record is
+  always `409 API_FULFILMENT_REQUIRED`, so a caller-supplied `provider_ref`
+  can never mark it provisioned.
+
+**Order activation.** For an enrolled brand (the order's brand), the order
+becomes `ACTIVE` only when every product on it is fulfilled. The same check
+guards both paths that activate an order: `PATCH /v1/orders/{id}` `ACTIVATE`
+and manual task completion. It reads only the request's tenant, the order's
+brand, the order's items, its provisioning records, its manual tasks and the
+registered routes; nothing in the request body (such as a `provider_ref`) is
+consulted. Activation is refused (`409 FULFILMENT_INCOMPLETE`) unless:
+
+- the order has at least one item, and every product on it has an `ACTIVE`
+  route;
+- each product has exactly one provisioning record that has not `FAILED`
+  (failed attempts are ignored, so a product can be retried), created under a
+  product route, on the order's tenant and brand, and on the route and supplier
+  currently registered for the product (a record left on a retired route that
+  was replaced by a different one blocks);
+- that record is `ACTIVATED` (not pending, in progress, suspended or
+  deactivated) and has a provider reference. An `API` record reaches
+  `ACTIVATED` only from an adapter response (generic `ACTIVATE` is refused);
+- for a `MANUAL` record, its manual task is `COMPLETED` by the same supplier
+  with an `evidence_id`, and no task for it is still open;
+- no live record exists for a product that is not on the order.
+
+The order's quantity per product is not considered: one record fulfils a
+product. When a manual task is completed but other products are still
+outstanding, the provisioning record is activated and the order stays
+`PROVISIONING`; it becomes `ACTIVE` when the last manual task completes, or
+through `ACTIVATE` once the remaining products are fulfilled. If the check
+cannot be evaluated, both paths return `503 FULFILMENT_ROUTING_UNAVAILABLE`.
+Brands that are not enrolled activate exactly as before.
+
+**Adding items.** For an enrolled brand, `POST /v1/orders/{id}/items` is
+accepted only while the order is `PENDING`, `VALIDATING` or `CONFIRMED`; from
+`PROVISIONING` onwards, and on a `FAILED` or `CANCELLED` order, it is
+`409 ORDER_ITEMS_CLOSED`, so the product set the activation check reads is fixed
+once provisioning starts. Item addition locks the order row, as both activation
+paths do, so it cannot interleave with an activation: whichever takes the lock
+first finishes before the other reads the order. If enrolment cannot be read the
+request is `503 FULFILMENT_ROUTING_UNAVAILABLE`. Brands that are not enrolled
+add items exactly as before.
+
+**Database-backed tests.** The `integration`-tagged tests in
+`internal/repository/postgres` (migration 000005/000006 constraints, routing
+repository, order activation check, and the order row lock between item
+addition and activation) run in CI against PostgreSQL 16 in the
+"Order Management · PostgreSQL Integration Tests" job, which applies the
+migrations with golang-migrate, round-trips the newest migration, and fails if
+any test skips. Locally:
+
+```sh
+OMP_INTEGRATION_DSN='postgres://…/omp?sslmode=disable' go test -tags integration ./internal/repository/postgres/ -run Integration -v
+```
+
+**Why no API client exists.** OMP has no supported way to reach the BT
+Wholesale adapter (issue #69). The Integration Ecosystem's canonical provider
+gateway is wired in-process only: it has no northbound API, there is no
+service-to-service authentication scheme OMP could use, and the raw
+`POST /v1/connectors/{id}/invoke` endpoint refuses broadband writes by design.
+Broadband writes and qualification also remain disabled in the Integration
+Ecosystem. OMP therefore defines the port it needs (`APIFulfilmentClient` in
+`internal/usecase/provisioning`) and wires none.
+
+**Still required before Zoiko Telecom products are activated.**
+
+1. **The D03 product matrix.** For each product: tenant, brand, catalogue
+   `product_id`, `API` or `MANUAL`, supplier code and, for `MANUAL`, the manual
+   work type. Then register the routes and enrol the brand as above.
+2. **Manual task types.** The queue supports `MOBILE_ACTIVATION` only. A
+   `MANUAL` product needing other operator work (for example a broadband
+   installation) needs a new task type in the queue first. Until then such a
+   route cannot be registered.
+3. **API fulfilment.** For `API` products: a versioned northbound contract in
+   the Integration Ecosystem for canonical fulfilment on behalf of a tenant and
+   brand; service-to-service authentication for OMP (mTLS / service identity,
+   P1-14); idempotency on the provisioning id; a completion path for `ACCEPTED`
+   requests (provider status notifications; no inbound callback route exists);
+   and broadband writes enabled in the Integration Ecosystem with its site
+   contact resolver. Until then `API` products of an enrolled brand cannot be
+   started.
 ## 7. Saga / orchestration
 
 Order fulfilment crosses domains (catalog → order → provision → activate). Each

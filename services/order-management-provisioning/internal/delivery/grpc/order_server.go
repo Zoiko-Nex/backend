@@ -10,7 +10,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
+	"zoikonex/order-management-provisioning/internal/domain/fulfilmentroute"
+	"zoikonex/order-management-provisioning/internal/domain/provisioning"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
+	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 )
@@ -175,6 +178,23 @@ func grpcErr(err error) error {
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ucprov.ErrSIMAssignmentRequiresOrder):
 		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, fulfilmentgate.ErrFulfilmentIncomplete), errors.Is(err, fulfilmentgate.ErrOrderItemsClosed):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, fulfilmentroute.ErrProductNotClassified), errors.Is(err, fulfilmentroute.ErrProductNotOnOrder),
+		errors.Is(err, fulfilmentroute.ErrRoutingConflict), errors.Is(err, ucprov.ErrAPIFulfilmentRequired):
+		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, fulfilmentroute.ErrProductRequired):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, provisioning.ErrDuplicateProvisioning):
+		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, fulfilmentroute.ErrRoutingUnavailable):
+		return status.Error(codes.Unavailable, fulfilmentroute.ErrRoutingUnavailable.Error())
+	case errors.Is(err, fulfilmentroute.ErrInvalidPolicy):
+		return status.Error(codes.Unavailable, fulfilmentroute.ErrInvalidPolicy.Error())
+	case errors.Is(err, ucprov.ErrAPIFulfilmentUnavailable):
+		return status.Error(codes.Unavailable, ucprov.ErrAPIFulfilmentUnavailable.Error())
+	case errors.Is(err, ucprov.ErrAPIFulfilmentFailed):
+		return status.Error(codes.Unavailable, ucprov.ErrAPIFulfilmentFailed.Error())
 	case errors.Is(err, ucprov.ErrNoSubscriberOwnershipLookup):
 		// Dependency outage, not a verdict on the subscriber; the joined cause is
 		// not echoed.
