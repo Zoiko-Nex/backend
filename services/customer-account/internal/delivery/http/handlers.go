@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -274,7 +275,15 @@ func (h *HTTPHandler) UpdateCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err != nil {
+	switch {
+	case errors.Is(err, customerUC.ErrKYCNotApproved):
+		h.respondError(w, http.StatusConflict, "KYC_NOT_APPROVED", "The customer has no current approved KYC case; approve KYC before activating.")
+		return
+	case errors.Is(err, customerUC.ErrKYCCheckUnavailable):
+		h.logger.ErrorContext(r.Context(), "activation KYC check failed", "error", err.Error())
+		h.respondError(w, http.StatusServiceUnavailable, "KYC_CHECK_UNAVAILABLE", "KYC status could not be checked, so the customer was not activated. Try again later.")
+		return
+	case err != nil:
 		h.respondError(w, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 		return
 	}

@@ -39,12 +39,12 @@ func TestAccountDenylist(t *testing.T) {
 
 	// 3. Audit Account Redlining (Financial Orchestration)
 	a := &account.Account{
-		AccountID:       "a_123",
-		TenantID:        "forbidden_tenant",
-		SourceSystem:    "forbidden_source",
-		EvidenceID:      "forbidden_evidence",
-		CorrelationID:   "forbidden_correlation",
-		CreatedAt:       time.Now(),
+		AccountID:     "a_123",
+		TenantID:      "forbidden_tenant",
+		SourceSystem:  "forbidden_source",
+		EvidenceID:    "forbidden_evidence",
+		CorrelationID: "forbidden_correlation",
+		CreatedAt:     time.Now(),
 	}
 
 	accountWire, _ := json.Marshal(mapper.MapToAccountResponse(a))

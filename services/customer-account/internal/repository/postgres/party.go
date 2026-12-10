@@ -26,7 +26,7 @@ func NewPartyRepository(pool *pgxpool.Pool) party.PartyRepository {
 }
 
 // partyColumns is the canonical column list shared by SELECT statements.
-// Nullable text columns are COALESCEd to '' so they scan into plain Go strings.
+// Nullable text columns are COALESCEd to ” so they scan into plain Go strings.
 const partyColumns = `
 	party_id, tenant_id, brand_id, pii_token::text, party_type, status,
 	data_residency_region, COALESCE(jurisdiction_code,''), version, COALESCE(source_system,''),

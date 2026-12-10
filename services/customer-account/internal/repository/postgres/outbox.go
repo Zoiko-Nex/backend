@@ -30,20 +30,20 @@ type eventEnvelope struct {
 
 func mapEventName(eventType string) string {
 	m := map[string]string{
-		"PartyCreated":        "customer.party.created.v1",
-		"PartyUpdated":        "customer.party.updated.v1",
-		"CustomerCreated":     "customer.customer.created.v1",
-		"CustomerUpdated":     "customer.customer.updated.v1",
-		"CustomerActivated":   "customer.customer.activated.v1",
-		"CustomerSuspended":   "customer.customer.suspended.v1",
-		"CustomerTerminated":  "customer.customer.terminated.v1",
-		"AccountCreated":      "customer.account.created.v1",
-		"AccountUpdated":      "customer.account.updated.v1",
-		"AccountClosed":       "customer.account.closed.v1",
-		"AddressAdded":        "customer.address.added.v1",
-		"AddressUpdated":      "customer.address.updated.v1",
-		"ContactAdded":        "customer.contact.added.v1",
-		"PreferenceUpdated":   "customer.preference.updated.v1",
+		"PartyCreated":       "customer.party.created.v1",
+		"PartyUpdated":       "customer.party.updated.v1",
+		"CustomerCreated":    "customer.customer.created.v1",
+		"CustomerUpdated":    "customer.customer.updated.v1",
+		"CustomerActivated":  "customer.customer.activated.v1",
+		"CustomerSuspended":  "customer.customer.suspended.v1",
+		"CustomerTerminated": "customer.customer.terminated.v1",
+		"AccountCreated":     "customer.account.created.v1",
+		"AccountUpdated":     "customer.account.updated.v1",
+		"AccountClosed":      "customer.account.closed.v1",
+		"AddressAdded":       "customer.address.added.v1",
+		"AddressUpdated":     "customer.address.updated.v1",
+		"ContactAdded":       "customer.contact.added.v1",
+		"PreferenceUpdated":  "customer.preference.updated.v1",
 	}
 	if name, ok := m[eventType]; ok {
 		return name

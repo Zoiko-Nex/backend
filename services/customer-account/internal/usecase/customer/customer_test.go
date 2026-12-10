@@ -146,7 +146,7 @@ func TestCustomerUsecase_ActivateCustomer(t *testing.T) {
 		repo := newFakeCustomerRepo()
 		repo.customers["cust_1"] = &customer.Customer{CustomerID: "cust_1", TenantID: "tn_1", LifecycleStatus: customer.StatusPendingKYC, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{}, WithKYCReader(approvedKYC()))
 
 		err := uc.ActivateCustomer(context.Background(), "tn_1", "cust_1", "ev_1", "cau_1", "user_1")
 		if err != nil {
@@ -168,7 +168,7 @@ func TestCustomerUsecase_ActivateCustomer(t *testing.T) {
 		repo := newFakeCustomerRepo()
 		repo.customers["cust_1"] = &customer.Customer{CustomerID: "cust_1", TenantID: "tn_1", LifecycleStatus: customer.StatusDraft, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{}, WithKYCReader(approvedKYC()))
 
 		err := uc.ActivateCustomer(context.Background(), "tn_1", "cust_1", "ev_1", "cau_1", "user_1")
 		if !errors.Is(err, customer.ErrInvalidLifecycleTransition) {
