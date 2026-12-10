@@ -17,34 +17,39 @@ type HTTPServer struct {
 	cfg    config.Config
 }
 
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, health http.Handler) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, health http.Handler, verifier *JWTVerifier) *HTTPServer {
 	mux := http.NewServeMux()
 
-	// ─── Request-a-Demo (public — no auth, this is a marketing lead form) ─────
+	// Submitting is public (a prospect has no account). Reading submissions is
+	// not: every GET below needs a platform admin or platform:forms:read.
+	reader := RequireFormsReader(verifier)
+	read := func(h http.HandlerFunc) http.Handler { return reader(h) }
+
+	// ─── Request-a-Demo (submit is public; reads need auth) ─────
 	mux.HandleFunc("POST /v1/demo-requests", handler.SubmitDemoRequest)
-	mux.HandleFunc("GET /v1/demo-requests", handler.ListDemoRequests)
-	mux.HandleFunc("GET /v1/demo-requests/{id}", handler.GetDemoRequest)
+	mux.Handle("GET /v1/demo-requests", read(handler.ListDemoRequests))
+	mux.Handle("GET /v1/demo-requests/{id}", read(handler.GetDemoRequest))
 
-	// ─── Press / Media Inquiry (public — no auth, marketing lead form) ────────
+	// ─── Press / Media Inquiry (submit is public; reads need auth) ────────
 	mux.HandleFunc("POST /v1/press-media", handler.SubmitPressInquiry)
-	mux.HandleFunc("GET /v1/press-media", handler.ListPressInquiries)
-	mux.HandleFunc("GET /v1/press-media/{id}", handler.GetPressInquiry)
+	mux.Handle("GET /v1/press-media", read(handler.ListPressInquiries))
+	mux.Handle("GET /v1/press-media/{id}", read(handler.GetPressInquiry))
 
-	// ─── Contact Us (public — no auth, marketing contact form) ────────────────
+	// ─── Contact Us (submit is public; reads need auth) ────────────────
 	mux.HandleFunc("POST /v1/contact-us", handler.SubmitContactInquiry)
-	mux.HandleFunc("GET /v1/contact-us", handler.ListContactInquiries)
-	mux.HandleFunc("GET /v1/contact-us/{id}", handler.GetContactInquiry)
+	mux.Handle("GET /v1/contact-us", read(handler.ListContactInquiries))
+	mux.Handle("GET /v1/contact-us/{id}", read(handler.GetContactInquiry))
 
-	// ─── Careers (public — no auth, job application form) ──────────────────────
+	// ─── Careers (submit is public; reads need auth) ──────────────────────
 	mux.HandleFunc("POST /v1/careers", handler.SubmitCareerApplication)
-	mux.HandleFunc("GET /v1/careers", handler.ListCareerApplications)
-	mux.HandleFunc("GET /v1/careers/{id}", handler.GetCareerApplication)
-	mux.HandleFunc("GET /v1/careers/{id}/resume", handler.DownloadCareerResume)
+	mux.Handle("GET /v1/careers", read(handler.ListCareerApplications))
+	mux.Handle("GET /v1/careers/{id}", read(handler.GetCareerApplication))
+	mux.Handle("GET /v1/careers/{id}/resume", read(handler.DownloadCareerResume))
 
-	// ─── Terms & Services (public — no auth, legal review request form) ───────
+	// ─── Terms & Services (submit is public; reads need auth) ───────
 	mux.HandleFunc("POST /v1/terms-and-services", handler.SubmitTermsRequest)
-	mux.HandleFunc("GET /v1/terms-and-services", handler.ListTermsRequests)
-	mux.HandleFunc("GET /v1/terms-and-services/{id}", handler.GetTermsRequest)
+	mux.Handle("GET /v1/terms-and-services", read(handler.ListTermsRequests))
+	mux.Handle("GET /v1/terms-and-services/{id}", read(handler.GetTermsRequest))
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

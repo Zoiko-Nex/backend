@@ -13,6 +13,10 @@ type Config struct {
 	AllowedOrigins []string
 	PostgresDSN    string
 
+	// IdentityJWKSURL is identity-tenancy's JWKS endpoint, used to verify the
+	// tokens that read submissions. Unset means boot fails unless ALLOW_DEV_JWT.
+	IdentityJWKSURL string
+
 	// Notification settings.
 	AdminEmail   string
 	SMTPHost     string
@@ -30,6 +34,8 @@ func Load() Config {
 		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		// No insecure default: fail closed at boot (Validate) if unset.
 		PostgresDSN: os.Getenv("POSTGRES_DSN"),
+
+		IdentityJWKSURL: os.Getenv("IDENTITY_JWKS_URL"),
 
 		AdminEmail:   envOrDefault("ADMIN_EMAIL", "info@zoikonex.com"),
 		SMTPHost:     os.Getenv("SMTP_HOST"),
