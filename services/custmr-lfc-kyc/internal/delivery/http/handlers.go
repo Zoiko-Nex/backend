@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"zoikonex/custmr-lfc-kyc/internal/delivery/http/mapper"
 	uckyc "zoikonex/custmr-lfc-kyc/internal/usecase/kyc"
@@ -115,13 +116,24 @@ func (h *HTTPHandler) UpdateCase(w http.ResponseWriter, r *http.Request) {
 		Action       string `json:"action"`
 		ProviderRef  string `json:"provider_ref"`
 		ProviderName string `json:"provider_name"`
-		ReviewedBy   string `json:"reviewed_by"`
 		RiskScore    int    `json:"risk_score"`
 		RiskLevel    string `json:"risk_level"`
 		Reason       string `json:"reason"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
+	}
+	// The reviewer of an approval or rejection is the authenticated caller, never
+	// a name from the request body: a body field let any caller record any
+	// approver on a regulated KYC decision. reviewed_by in the body is ignored.
+	var reviewer string
+	if req.Action == "APPROVE" || req.Action == "REJECT" {
+		claims := GetClaims(r.Context())
+		if claims == nil || strings.TrimSpace(claims.Sub) == "" {
+			respondError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "a KYC decision needs an authenticated reviewer")
+			return
+		}
+		reviewer = claims.Sub
 	}
 	var err error
 	switch req.Action {
@@ -130,9 +142,9 @@ func (h *HTTPHandler) UpdateCase(w http.ResponseWriter, r *http.Request) {
 	case "START_REVIEW":
 		_, err = h.uc.StartReview(r.Context(), tenantID, caseID)
 	case "APPROVE":
-		_, err = h.uc.ApproveCase(r.Context(), tenantID, caseID, req.ReviewedBy, req.RiskScore, req.RiskLevel, nil)
+		_, err = h.uc.ApproveCase(r.Context(), tenantID, caseID, reviewer, req.RiskScore, req.RiskLevel, nil)
 	case "REJECT":
-		_, err = h.uc.RejectCase(r.Context(), tenantID, caseID, req.ReviewedBy, req.Reason)
+		_, err = h.uc.RejectCase(r.Context(), tenantID, caseID, reviewer, req.Reason)
 	case "EXPIRE":
 		_, err = h.uc.ExpireCase(r.Context(), tenantID, caseID)
 	default:
