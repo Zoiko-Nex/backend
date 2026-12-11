@@ -259,7 +259,7 @@ func (h *HTTPHandler) UpdateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		if respondTransitionError(w, r, err) {
+		if respondRoutingError(w, r, err) || respondTransitionError(w, r, err) {
 			return
 		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
@@ -302,7 +302,7 @@ func (h *HTTPHandler) AddOrderItem(w http.ResponseWriter, r *http.Request) {
 		req.Quantity, req.AmountMinorUnits,
 	)
 	if err != nil {
-		if respondOrderItemAccessError(w, r, err) {
+		if respondOrderItemAccessError(w, r, err) || respondRoutingError(w, r, err) {
 			return
 		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
@@ -398,6 +398,9 @@ func (h *HTTPHandler) CreateProvisioning(w http.ResponseWriter, r *http.Request)
 		TraceID          string `json:"trace_id"`
 		// Optional. Omitted means API, the behaviour before issue #68. MANUAL
 		// requires supplier_code and sends the record to the manual queue.
+		// For a brand enrolled in product routing (issue #70) the route comes
+		// from the product's registered policy; these may be omitted, and a
+		// value that differs from the policy is refused.
 		FulfilmentRoute string `json:"fulfilment_route"`
 		SupplierCode    string `json:"supplier_code"`
 	}
@@ -411,7 +414,7 @@ func (h *HTTPHandler) CreateProvisioning(w http.ResponseWriter, r *http.Request)
 		correlationID, req.TraceID,
 	)
 	if err != nil {
-		if respondOrderOwnershipError(w, r, err) || respondTransitionError(w, r, err) {
+		if respondOrderOwnershipError(w, r, err) || respondRoutingError(w, r, err) || respondTransitionError(w, r, err) {
 			return
 		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
@@ -557,7 +560,7 @@ func (h *HTTPHandler) UpdateProvisioning(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil {
-		if respondTransitionError(w, r, err) {
+		if respondRoutingError(w, r, err) || respondTransitionError(w, r, err) {
 			return
 		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())

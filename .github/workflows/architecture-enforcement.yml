@@ -217,3 +217,83 @@ jobs:
           fi
           echo "PASSED: All Dockerfiles conform to specifications."
 
+  # ─── Job 7: Order Management PostgreSQL Integration Tests ────────────────────
+  # The order-management-provisioning repository tests tagged `integration`
+  # (migrations 000005/000006 constraints, product fulfilment routing, the order
+  # activation gate, manual queue locking) need a real PostgreSQL. They read
+  # OMP_INTEGRATION_DSN in setup() and skip without it, so this job sets it,
+  # applies the service's migrations exactly as production does (golang-migrate,
+  # same version table), and FAILS if any of them skips instead of running.
+  omp-postgres-integration:
+    name: "Order Management · PostgreSQL Integration Tests"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Same major version as deployments/docker-compose.production.yml.
+        image: postgres:16-alpine
+        env:
+          # Ephemeral CI-only container credentials; not a deployment secret.
+          POSTGRES_USER: omp_it
+          POSTGRES_PASSWORD: omp_it_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U omp_it -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PG_ADMIN_DSN: postgres://omp_it:omp_it_ci_only@localhost:5432/postgres?sslmode=disable
+      OMP_INTEGRATION_DSN: postgres://omp_it:omp_it_ci_only@localhost:5432/omp_integration?sslmode=disable
+      MIGRATIONS_DIR: services/order-management-provisioning/migrations
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.0"
+          cache: true
+          cache-dependency-path: services/order-management-provisioning/go.sum
+
+      - name: Create the test database
+        run: psql "$PG_ADMIN_DSN" -v ON_ERROR_STOP=1 -c "CREATE DATABASE omp_integration"
+
+      - name: Apply Order Management migrations in order (golang-migrate)
+        run: |
+          set -euo pipefail
+          migrate() {
+            local db="${OMP_INTEGRATION_DSN}&x-migrations-table=ordering_schema_migrations"
+            docker run --rm --network host -v "$GITHUB_WORKSPACE/$MIGRATIONS_DIR:/migrations:ro" migrate/migrate:v4.18.1 -path=/migrations -database "$db" "$@"
+          }
+          migrate up
+          # Exercise the newest migration's down script, then re-apply it.
+          migrate down 1
+          migrate up
+
+      - name: Verify the schema is at the newest migration
+        run: |
+          set -euo pipefail
+          expected=$(ls "$MIGRATIONS_DIR"/*.up.sql | xargs -n1 basename | cut -d_ -f1 | sed "s/^0*//" | sort -n | tail -1)
+          actual=$(psql "$OMP_INTEGRATION_DSN" -v ON_ERROR_STOP=1 -tAc "SELECT version FROM ordering_schema_migrations WHERE NOT dirty")
+          echo "expected schema ${expected}, database at ${actual:-<none>}"
+          [ "$actual" = "$expected" ]
+
+      - name: Run PostgreSQL integration tests (fail on skip)
+        working-directory: services/order-management-provisioning
+        run: |
+          set -euo pipefail
+          go test -tags integration -count=1 -v -timeout 300s -run 'Integration' ./internal/repository/postgres/ 2>&1 | tee integration.log
+          if grep -q -- '--- SKIP' integration.log; then
+            echo "FAILED: an integration test skipped instead of running against PostgreSQL."
+            exit 1
+          fi
+          required="TestIntegrationProductRoutePolicy TestIntegrationRoutedProvisioningIsCreatedOncePerOrderProduct TestIntegrationOrderActivationWaitsForProductFulfilment TestIntegrationActivationFirstBlocksOrderItemAddition TestIntegrationOrderItemAdditionFirstBlocksActivation TestIntegrationOrderItemAdditionStatusRule"
+          for t in $required; do
+            if ! grep -q -- "--- PASS: ${t} " integration.log; then
+              echo "FAILED: ${t} did not run and pass."
+              exit 1
+            fi
+          done
+          echo "PASSED: integration tests ran against PostgreSQL."

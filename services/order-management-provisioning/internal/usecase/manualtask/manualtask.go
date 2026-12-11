@@ -36,6 +36,7 @@ import (
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
+	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
 )
 
 // ProducerService is this service's name in the Evidence Ledger.
@@ -122,6 +123,12 @@ type Deps struct {
 	Tx           pgstore.TxManager
 	Evidence     evidenceclient.Client
 	Now          func() time.Time
+	// Gate is the product routing activation check (issue #70). When set,
+	// completing a task of an enrolled brand activates the order only if
+	// every product of the order is then fulfilled; otherwise the order stays
+	// PROVISIONING and is activated later. Nil, or a brand that is not
+	// enrolled: completion activates the order, as before.
+	Gate *fulfilmentgate.Gate
 }
 
 type usecase struct{ d Deps }
@@ -386,6 +393,17 @@ func (u *usecase) Complete(ctx context.Context, scope Scope, taskID, operator st
 			return err
 		}
 
+		if u.d.Gate != nil {
+			// Checked after the task and record are written, inside this
+			// transaction, so this product counts as fulfilled.
+			switch err := u.d.Gate.CheckActivation(ctx, o); {
+			case errors.Is(err, fulfilmentgate.ErrFulfilmentIncomplete):
+				out = t // other products are outstanding: the order waits
+				return nil
+			case err != nil:
+				return err
+			}
+		}
 		oe, err := o.Activate(t.TaskID, resp.EvidenceID, operator)
 		if err != nil {
 			return err

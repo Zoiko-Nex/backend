@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
 )
@@ -28,7 +29,7 @@ const provisioningColumns = `
 		created_at, updated_at,
 		version, data_residency_region, causation_id,
 		COALESCE(created_by,''), COALESCE(updated_by,''),
-		fulfilment_route, supplier_code`
+		fulfilment_route, supplier_code, COALESCE(routing_policy_id::text,'')`
 
 func (r *provisioningRepository) Create(ctx context.Context, p *provisioning.ProvisioningRecord) error {
 	db := GetQueryer(ctx, r.pool)
@@ -54,24 +55,29 @@ func (r *provisioningRepository) Create(ctx context.Context, p *provisioning.Pro
 			service_type, status, failure_reason, provider_ref,
 			jurisdiction_code, correlation_id, trace_id, evidence_id,
 			created_at, updated_at, version, created_by, updated_by,
-			fulfilment_route, supplier_code
+			fulfilment_route, supplier_code, routing_policy_id
 		) VALUES (
 			COALESCE(NULLIF($1,'')::uuid, gen_random_uuid()), $2::uuid, $3::uuid, $4::uuid, $5::uuid,
 			$6::uuid, NULLIF($7,'')::uuid, $8::uuid, $9,
 			$10, $11, $12, $13,
 			$14, $15, $16, $17,
 			$18, $19, $20, NULLIF($21,''), NULLIF($22,''),
-			$23, $24
+			$23, $24, NULLIF($25,'')::uuid
 		) RETURNING provisioning_id, created_at, updated_at
 	`
-	return db.QueryRow(ctx, query,
+	err := db.QueryRow(ctx, query,
 		p.ProvisioningID, p.OrderID, p.TenantID, p.BrandID, p.CustomerID,
 		p.AccountID, p.SubscriberID, p.ProductID, p.NetworkIdentity,
 		p.ServiceType, p.Status, p.FailureReason, p.ProviderRef,
 		p.JurisdictionCode, p.CorrelationID, p.TraceID, p.EvidenceID,
 		p.CreatedAt, p.UpdatedAt, p.Version, p.CreatedBy, p.UpdatedBy,
-		route, p.SupplierCode,
+		route, p.SupplierCode, p.RoutingPolicyID,
 	).Scan(&p.ProvisioningID, &p.CreatedAt, &p.UpdatedAt)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_provisioning_routed_order_product" {
+		return provisioning.ErrDuplicateProvisioning
+	}
+	return err
 }
 
 func (r *provisioningRepository) GetByID(ctx context.Context, tenantID, provisioningID string) (*provisioning.ProvisioningRecord, error) {
@@ -122,7 +128,7 @@ func scanProvisioning(row pgx.Row) (*provisioning.ProvisioningRecord, error) {
 		&p.CreatedAt, &p.UpdatedAt,
 		&p.Version, &p.DataResidencyRegion, &p.CausationID,
 		&p.CreatedBy, &p.UpdatedBy,
-		&p.FulfilmentRoute, &p.SupplierCode,
+		&p.FulfilmentRoute, &p.SupplierCode, &p.RoutingPolicyID,
 	)
 	if err != nil {
 		return nil, err
@@ -145,9 +151,10 @@ func (r *provisioningRepository) scan(row pgx.Row) (*provisioning.ProvisioningRe
 // lock as orderRepository.Update: the row is written only while its stored
 // version is p.Version-1, otherwise provisioning.ErrVersionConflict.
 //
-// fulfilment_route and supplier_code are deliberately absent: they are fixed
-// when the record is created, and the database refuses to change them once
-// provisioning has started (trg_provisioning_route_immutable, migration 000005).
+// fulfilment_route, supplier_code and routing_policy_id are deliberately
+// absent: they are fixed when the record is created, and the database refuses
+// to change them (trg_provisioning_route_immutable, migration 000005, and
+// trg_provisioning_policy_immutable, migration 000006).
 func (r *provisioningRepository) Update(ctx context.Context, p *provisioning.ProvisioningRecord) error {
 	db := GetQueryer(ctx, r.pool)
 	p.UpdatedAt = time.Now().UTC()
@@ -178,6 +185,36 @@ func (r *provisioningRepository) Update(ctx context.Context, p *provisioning.Pro
 		return provisioning.ErrVersionConflict
 	}
 	return errors.New("provisioning record not found or tenant mismatch")
+}
+
+// NewProvisioningOrderLister returns the provisioning repository as an
+// OrderRecordLister (issue #70 order activation check).
+func NewProvisioningOrderLister(pool *pgxpool.Pool) provisioning.OrderRecordLister {
+	return &provisioningRepository{pool: pool}
+}
+
+// ListByOrder returns every record of the order, oldest first.
+func (r *provisioningRepository) ListByOrder(ctx context.Context, tenantID, orderID string) ([]*provisioning.ProvisioningRecord, error) {
+	db := GetQueryer(ctx, r.pool)
+	rows, err := db.Query(ctx, `
+		SELECT `+provisioningColumns+`
+		FROM ordering.provisioning_records
+		WHERE tenant_id=$1::uuid AND order_id=$2::uuid
+		ORDER BY created_at, provisioning_id
+	`, tenantID, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("provisioning list by order: %w", err)
+	}
+	defer rows.Close()
+	var records []*provisioning.ProvisioningRecord
+	for rows.Next() {
+		p, err := scanProvisioning(rows)
+		if err != nil {
+			return nil, fmt.Errorf("provisioning list by order scan: %w", err)
+		}
+		records = append(records, p)
+	}
+	return records, rows.Err()
 }
 
 func (r *provisioningRepository) ListByCustomer(ctx context.Context, tenantID, customerID string, limit, offset int) ([]*provisioning.ProvisioningRecord, error) {

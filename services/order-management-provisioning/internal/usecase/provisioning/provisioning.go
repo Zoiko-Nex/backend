@@ -161,6 +161,9 @@ type provisioningUsecase struct {
 	// manualtask.ErrManualQueueUnavailable); API records are unaffected.
 	manual      *manualtaskuc.Store
 	orderLocker OrderLocker
+	// routing is product-level fulfilment routing (issue #70), attached with
+	// WithProductRouting. Nil: every brand keeps the caller-selected route.
+	routing *ProductRouting
 }
 
 // NewProvisioningUsecaseWithManualFulfilment is NewProvisioningUsecase with the
@@ -280,11 +283,21 @@ func (u *provisioningUsecase) CreateProvisioningRecordWithRoute(ctx context.Cont
 	}
 	var created *provisioning.ProvisioningRecord
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		var decision *routeDecision
 		// An empty order id is left to domain validation (ErrMissingOrderID).
 		if orderID != "" {
 			if err := u.validateOrderParties(ctx, tenantID, orderID, customerID, accountID, subscriberID); err != nil {
 				return err
 			}
+			// Issue #70: for an enrolled brand the route comes from the
+			// product's registered policy, not from the caller.
+			var err error
+			if decision, err = u.resolveRoute(ctx, tenantID, brandID, orderID, productID, fulfilmentRoute, supplierCode); err != nil {
+				return err
+			}
+		}
+		if decision != nil {
+			fulfilmentRoute, supplierCode, brandID = decision.route, decision.supplier, decision.brandID
 		}
 		p := &provisioning.ProvisioningRecord{}
 		// Domain Create also takes data residency and audit/causation fields:
@@ -302,6 +315,9 @@ func (u *provisioningUsecase) CreateProvisioningRecordWithRoute(ctx context.Cont
 		// inferred from provider errors or a missing connector.
 		if err := p.SetFulfilmentRoute(fulfilmentRoute, supplierCode); err != nil {
 			return err
+		}
+		if decision != nil {
+			p.RoutingPolicyID = decision.policyID
 		}
 		if err := u.provRepo.Create(ctx, p); err != nil {
 			return err
@@ -335,7 +351,14 @@ func (u *provisioningUsecase) ListProvisioningByCustomer(ctx context.Context, te
 // it also opens the manual fulfilment task in the same transaction, so a
 // MANUAL record is never IN_PROGRESS without a task. The order must be in
 // PROVISIONING: completing the task moves it to ACTIVE.
+//
+// A policy-routed API record (issue #70) is started only from a real provider
+// response (startAPIFulfilment); without a configured client it is refused
+// and left PENDING.
 func (u *provisioningUsecase) StartProvisioning(ctx context.Context, tenantID, provisioningID string) error {
+	if p, err := u.provRepo.GetByID(ctx, tenantID, provisioningID); err == nil && p != nil && p.IsPolicyRouted() && !p.IsManual() {
+		return u.startAPIFulfilment(ctx, tenantID, p)
+	}
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		p, err := u.provRepo.GetByID(ctx, tenantID, provisioningID)
 		if err != nil {
@@ -402,6 +425,11 @@ func (u *provisioningUsecase) ActivateProvisioning(ctx context.Context, tenantID
 		// records the operator and evidence. The generic path would bypass both.
 		if p.IsManual() {
 			return manualtask.ErrManualFulfilmentRequired
+		}
+		// A policy-routed API record is activated only by a confirmed adapter
+		// response (issue #70), never from a caller-supplied provider_ref.
+		if p.IsPolicyRouted() {
+			return ErrAPIFulfilmentRequired
 		}
 		event, err := p.Activate(providerRef, networkIdentity, p.CorrelationID, "", actorOf(ctx))
 		if err != nil {

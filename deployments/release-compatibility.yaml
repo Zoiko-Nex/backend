@@ -105,8 +105,14 @@ services:
     # every provisioning read and insert now selects/writes fulfilment_route and
     # supplier_code, so on schema 4 every provisioning route fails on the missing
     # columns.
-    requires_schema: 5
-    ships_schema: 5
+    #
+    # 6 adds product fulfilment routing (issue #70): routing_policy_id on
+    # provisioning_records, fulfilment_routing_enrolments and
+    # product_fulfilment_routes. requires_schema moves with it: the provisioning
+    # repository now reads routing_policy_id on every query and writes it on
+    # insert, so earlier schemas cannot serve the new code correctly.
+    requires_schema: 6
+    ships_schema: 6
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

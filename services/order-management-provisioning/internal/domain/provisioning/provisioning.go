@@ -21,6 +21,9 @@ var (
 	// left PENDING. The route decides who may complete the work, so changing it
 	// mid-flight would hand a supplier's task to a different path silently.
 	ErrRouteFixed = errors.New("fulfilment_route cannot change once provisioning has started")
+	// ErrDuplicateProvisioning is returned when a policy-routed product of an
+	// order already has a provisioning record that has not FAILED (issue #70).
+	ErrDuplicateProvisioning = errors.New("this product of the order already has a provisioning record")
 )
 
 // Fulfilment routes. API is the default and the only behaviour that existed
@@ -94,6 +97,11 @@ type ProvisioningRecord struct {
 	// SupplierCode names the supplier that fulfils the record (e.g. BT_OPS).
 	// Required for RouteManual, optional for RouteAPI.
 	SupplierCode string
+	// RoutingPolicyID is the product fulfilment route the record was created
+	// under (issue #70). Empty for brands not enrolled in product routing. Set
+	// once at creation; a record with a policy is never activated through the
+	// generic ACTIVATE path.
+	RoutingPolicyID string
 
 	// Mandatory baseline fields (Appendix A / ZN-ADR-007)
 	DataResidencyRegion string
@@ -245,6 +253,10 @@ func (p *ProvisioningRecord) SetFulfilmentRoute(route, supplierCode string) erro
 
 // IsManual reports whether the record is fulfilled through the manual queue.
 func (p *ProvisioningRecord) IsManual() bool { return p.FulfilmentRoute == RouteManual }
+
+// IsPolicyRouted reports whether the record's route came from the product
+// fulfilment routing policy rather than from the caller.
+func (p *ProvisioningRecord) IsPolicyRouted() bool { return p.RoutingPolicyID != "" }
 
 // ValidSupplierCode reports whether code is a well-formed supplier code.
 func ValidSupplierCode(code string) bool { return supplierCodePattern.MatchString(code) }
