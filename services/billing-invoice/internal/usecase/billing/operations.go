@@ -16,6 +16,7 @@ var errInvoiceNotFound = errors.New("invoice not found")
 
 func (u *billingUsecase) CancelInvoice(ctx context.Context, tenantID, invoiceID, reason, evidenceID string) (*billing.Invoice, error) {
 	var invoice *billing.Invoice
+	causationID, _, _, actor := requestTrail(ctx)
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		inv, err := u.repo.GetInvoice(ctx, tenantID, invoiceID)
 		if err != nil {
@@ -24,7 +25,7 @@ func (u *billingUsecase) CancelInvoice(ctx context.Context, tenantID, invoiceID,
 		if inv == nil {
 			return errInvoiceNotFound
 		}
-		event, err := inv.Cancel(reason, "causation-cancel", evidenceID, "system")
+		event, err := inv.Cancel(reason, causationID, evidenceID, actor)
 		if err != nil {
 			return err
 		}

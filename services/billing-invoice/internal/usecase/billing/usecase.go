@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
@@ -39,6 +40,33 @@ type billingUsecase struct {
 	taxClient tax.Client
 }
 
+// requestTrail returns the causation, correlation and trace IDs and the acting
+// identity for a state change, taken from the request. Invoices used to carry
+// the literal strings "causation-default", "correlation-default",
+// "trace-default" and actor "system" whoever made the change, so no invoice
+// event could be traced back to the request or person behind it.
+// Outside a request (no IDs in context) a fresh correlation ID is minted and
+// reused for causation and trace, and the actor is "system".
+func requestTrail(ctx context.Context) (causationID, correlationID, traceID, actor string) {
+	correlationID, ok := contextkeys.CorrelationID(ctx)
+	if !ok || correlationID == "" {
+		correlationID = uuid.NewString()
+	}
+	causationID, ok = contextkeys.CausationID(ctx)
+	if !ok || causationID == "" {
+		causationID = correlationID
+	}
+	traceID, ok = contextkeys.TraceID(ctx)
+	if !ok || traceID == "" {
+		traceID = correlationID
+	}
+	actor = "system"
+	if id, _, ok := contextkeys.Actor(ctx); ok && id != "" {
+		actor = id
+	}
+	return causationID, correlationID, traceID, actor
+}
+
 func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager, taxClient tax.Client) BillingUsecase {
 	return &billingUsecase{
 		repo:      repo,
@@ -50,12 +78,17 @@ func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxMan
 func (u *billingUsecase) CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error) {
 	var invoice *billing.Invoice
 
+	causationID, correlationID, traceID, actor := requestTrail(ctx)
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		inv := &billing.Invoice{}
+		// Jurisdiction and residency are still fixed to US / us-east-1 (audit
+		// B13): billing has no source for the customer's jurisdiction yet,
+		// because customer-account does not expose it (ZN-ADR-018). There is
+		// no workflow behind a draft invoice, so workflow_id stays empty.
 		event, err := inv.Create(
 			uuid.NewString(), tenantID, brandID, billCycleID, accountID, customerID,
 			invoiceNumber, currencyCode, roundingPolicyID, "en", "en-US",
-			"us-east-1", "US", "workflow-default", "causation-default", "correlation-default", "trace-default", "billing-invoice", "system",
+			"us-east-1", "US", "", causationID, correlationID, traceID, "billing-invoice", actor,
 			issueDate, dueDate,
 		)
 		if err != nil {
@@ -83,6 +116,7 @@ func (u *billingUsecase) CreateDraftInvoice(ctx context.Context, tenantID, brand
 }
 
 func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, productID, catalogVersionID, description, usageType, quantityUnit string, quantity float64, unitAmount, lineAmount, taxAmount, totalAmount int64) (*postgres.InvoiceLineItem, error) {
+	causationID, _, _, actor := requestTrail(ctx)
 	var createdItem *postgres.InvoiceLineItem
 
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -135,7 +169,7 @@ func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, p
 			inv.TaxDecisionID = taxDecisionID
 		}
 
-		event, err := inv.SetAmounts(newSubtotal, newTax, newTotal, inv.CurrencyCode, inv.RoundingPolicyID, inv.TaxDecisionID, "causation-add-line", "system")
+		event, err := inv.SetAmounts(newSubtotal, newTax, newTotal, inv.CurrencyCode, inv.RoundingPolicyID, inv.TaxDecisionID, causationID, actor)
 		if err != nil {
 			return err
 		}
@@ -190,6 +224,7 @@ func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, p
 }
 
 func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error) {
+	causationID, _, _, actor := requestTrail(ctx)
 	var invoice *billing.Invoice
 
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -202,13 +237,13 @@ func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, 
 		}
 
 		if inv.Status == billing.StatusDraft {
-			_, err = inv.SubmitForApproval("app-default", "causation-submit", "system")
+			_, err = inv.SubmitForApproval("app-default", causationID, actor)
 			if err != nil {
 				return err
 			}
 		}
 
-		event, err := inv.Issue("ledger-default-entry", evidenceID, "causation-issue", "system", time.Now().UTC())
+		event, err := inv.Issue("ledger-default-entry", evidenceID, causationID, actor, time.Now().UTC())
 		if err != nil {
 			return err
 		}
