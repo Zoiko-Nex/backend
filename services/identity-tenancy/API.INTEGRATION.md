@@ -145,6 +145,12 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `DELETE /v1/groups/{id}/members/{userId}` | `tenant:group:write` |
 | `GET /v1/audit-trails` | `tenant:audit:read` |
 
+**Reserved names and platform actions.** Role names and allowed action patterns are copied into the token's `roles` claim, and services read some of those strings as admin authority. So, outside the platform tenant:
+
+- `POST /v1/roles` returns **400 `RESERVED_ROLE_NAME`** for `role_platform_admin`, `Platform Owner`, `role_tenant_admin`, `Tenant Admin`, `super_admin`, `superadmin` or `*` (case-insensitive).
+- `POST /v1/policies`, `PUT /v1/roles/{id}/permissions` and `PUT /v1/groups/{id}/permissions` return **403 `PLATFORM_ACTION_NOT_ALLOWED`** for an allow rule whose action starts with `*` or `platform:`, or is one of those names. The full `*`/`*` wildcard still needs a tenant or platform admin caller on all three routes (403 `UNAUTHORIZED` otherwise).
+- At login and refresh, any such role name or action already stored for a user is left out of the token and logged as a warning.
+
 ---
 
 ## 6. Endpoint matrix
