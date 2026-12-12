@@ -18,6 +18,18 @@ func TestExtractResults(t *testing.T) {
 		want    []resultcode.Result
 		decodes bool
 	}{
+		{"swagger resultCode object", `{"resultCode":{"code":"105","message":"subscriber is not valid","description":"x","partnerTransactionId":"ZN1"},"result":null}`,
+			[]resultcode.Result{{Code: "105", Message: "subscriber is not valid"}}, true},
+		{"swagger success with a data result", `{"resultCode":{"code":"100","message":"Success"},"result":{"msisdn":"1234567890","iccid":"89"}}`,
+			[]resultcode.Result{{Code: "100", Message: "Success"}}, true},
+		{"swagger resultCode with only a description", `{"resultCode":{"code":"GENS-0013","description":"Invalid MSISDN"}}`,
+			[]resultcode.Result{{Code: "GENS-0013", Message: "Invalid MSISDN"}}, true},
+		{"swagger resultCode with no code is kept, so it cannot read as success", `{"resultCode":{"message":"?"},"result":{"msisdn":"1"}}`,
+			[]resultcode.Result{{Code: "", Message: "?"}}, true},
+		{"swagger refusal with a list result", `{"resultCode":{"code":"105","message":"subscriber is not valid"},"result":[]}`,
+			[]resultcode.Result{{Code: "105", Message: "subscriber is not valid"}}, true},
+		{"swagger refusal with a string result", `{"resultCode":{"code":"105"},"result":"x"}`,
+			[]resultcode.Result{{Code: "105"}, {Code: "x"}}, true},
 		{"observed flat 105", `{"resultCode":"105","message":"subscriber is not valid"}`,
 			[]resultcode.Result{{Code: "105", Message: "subscriber is not valid"}}, true},
 		{"numeric code stays exact", `{"code":105}`,

@@ -176,7 +176,12 @@ func (i *Interpreter) Interpret(ctx context.Context, conn *connector.Connector, 
 
 // ExtractResults pulls every result Nexus reported out of a response body.
 //
-// Seen so far (MVNOC async spec v1.6 and the observed 105):
+// Synchronous answers (Nexus API v1 swagger, 2026-12-12) carry the code in a
+// resultCode object and the data in result:
+//
+//	{"resultCode":{"code":"…","message":"…","description":"…","partnerTransactionId":"…"},"result":{…}}
+//
+// Callbacks (MVNOC async spec v1.6) and earlier notes use these shapes:
 //
 //	{"resultCode":"105","message":"subscriber is not valid"}
 //	{"result":[{"result":"100","status":"SUCCESS"}], ...}
@@ -215,6 +220,20 @@ func ExtractResults(body []byte) ([]resultcode.Result, bool) {
 
 // collect reads the result shapes from one object level.
 func collect(obj map[string]any, out *[]resultcode.Result) {
+	// The swagger's resultCode object is read first and always: whatever shape
+	// result has (data object, list, null), the answer's own code is here, and
+	// missing it would read a refusal as success.
+	rc, hasObjectCode := obj["resultCode"].(map[string]any)
+	if hasObjectCode {
+		res, ok := resultFrom(rc, "code")
+		if !ok {
+			// The answer says it carries a result but not which one. An empty code
+			// classifies as unmapped, never as success.
+			res = resultcode.Result{Message: firstString(rc, "message", "description")}
+		}
+		*out = append(*out, res)
+	}
+
 	switch r := obj["result"].(type) {
 	case []any:
 		for _, el := range r {
@@ -226,10 +245,12 @@ func collect(obj map[string]any, out *[]resultcode.Result) {
 		}
 		return
 	case map[string]any:
+		// In a synchronous answer result is the data (a subscriber, a device);
+		// its code is in resultCode, read above.
 		if res, ok := resultFrom(r, "result"); ok {
 			*out = append(*out, res)
+			return
 		}
-		return
 	case string:
 		if strings.TrimSpace(r) != "" {
 			*out = append(*out, resultcode.Result{
@@ -240,6 +261,9 @@ func collect(obj map[string]any, out *[]resultcode.Result) {
 			})
 			return
 		}
+	}
+	if hasObjectCode {
+		return
 	}
 	if res, ok := resultFrom(obj, "resultCode", "result_code", "code"); ok {
 		*out = append(*out, res)
@@ -253,7 +277,7 @@ func resultFrom(m map[string]any, codeKeys ...string) (resultcode.Result, bool) 
 	}
 	return resultcode.Result{
 		Code:               code,
-		Message:            firstString(m, "resultMsg", "message", "resultMessage"),
+		Message:            firstString(m, "resultMsg", "message", "resultMessage", "description"),
 		Pending:            isPending(firstString(m, "status")),
 		AwaitingResolution: isAwaitingResolution(firstString(m, "status")),
 	}, true
