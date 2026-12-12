@@ -18,7 +18,7 @@ type DisputeUsecase interface {
 	EscalateDispute(ctx context.Context, tenantID, disputeID, updatedBy string) error
 	GetDispute(ctx context.Context, tenantID, disputeID string) (*domain.SettlementDispute, error)
 	ListDisputes(ctx context.Context, tenantID, status string, limit int, cursor string) ([]domain.SettlementDispute, string, error)
-	ListByRun(ctx context.Context, runID string, limit int) ([]domain.SettlementDispute, error)
+	ListByRun(ctx context.Context, tenantID, runID string, limit int) ([]domain.SettlementDispute, error)
 	GetDashboard(ctx context.Context, tenantID string) (map[string]int, error)
 }
 
@@ -127,8 +127,8 @@ func (uc *disputeUsecase) ListDisputes(ctx context.Context, tenantID, status str
 	return uc.disputeRepo.ListByTenant(ctx, tenantID, status, limit, cursor)
 }
 
-func (uc *disputeUsecase) ListByRun(ctx context.Context, runID string, limit int) ([]domain.SettlementDispute, error) {
-	return uc.disputeRepo.ListByRun(ctx, runID, limit)
+func (uc *disputeUsecase) ListByRun(ctx context.Context, tenantID, runID string, limit int) ([]domain.SettlementDispute, error) {
+	return uc.disputeRepo.ListByRun(ctx, tenantID, runID, limit)
 }
 
 func (uc *disputeUsecase) GetDashboard(ctx context.Context, tenantID string) (map[string]int, error) {
