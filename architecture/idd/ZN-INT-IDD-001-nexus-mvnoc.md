@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.20.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.21.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -106,11 +106,13 @@ monitoring of login failures as a security signal.
 Zoiko Mobile and DriverX Mobile hold **separate MVNOC accounts** producing
 independently-scoped tokens. They are two auth contexts, not one shared login.
 
-They are nonetheless served by **one connector**, because the capability matrix
-is keyed `UNIQUE (connector_id, operation_name)` — two connectors would mean
-registering and certifying the same ~46 operations twice and watching them
-drift. The connector is declared `scope_type = PARTNER` (INT-ARC-015), with one
-credential per tenant (INT-TEN-002).
+~~They are nonetheless served by one connector declared `scope_type = PARTNER`.~~
+**Superseded by the 2026-10-21 answer below:** each brand is its own tenant with
+its own connector, and a connector belongs to one tenant, so each Nexus
+connector is `scope_type = TENANT` (the default, INT-ARC-015), with the brand's
+credential (INT-TEN-002). The cost is registering and certifying the operations
+once per brand connector; `/operations/seed` and `/reference-data/apply` make
+that one call each.
 
 Credentials live at
 `zoikonex/tenants/{tenant_id}/connectors/{connector_id}/{environment}` — the path
@@ -197,9 +199,16 @@ connection reset rather than a clear error if wrong.
 13 categories. The source document estimates "~46 operations"; enumerating it
 gives **50**, of which `POST /auth/login` is excluded — it is how the connection
 authenticates rather than a business operation, and it is handled by
-`TokenProvider`, which resolves the credential itself. That leaves **49
+`TokenProvider`, which resolves the credential itself. That left **49
 registrable operations**, all catalogued in
-`internal/adapter/nexus/catalog.go` (phase 4).
+`internal/adapter/nexus/catalog.go` (phase 4). MVNOC's swagger of 2026-12-12
+(58 operations) adds **8** and removes none: batch deactivate, reactivate and
+plan change with their status reads, `POST /device/query_imei` and
+`PUT /device/imei_blacklist`. **57 registrable operations** in all.
+
+The two IMEI operations are keyed by a device, not a subscriber, so UAT refuses
+them like device lookups (§15, Q7): naming a test SIM in an IMEI-blacklist
+request does not make the IMEI a test device.
 
 Every one becomes a row in `integration.connector_operations`, individually
 certified — an uncertified operation is refused at invocation (see
@@ -218,13 +227,13 @@ operations that look harmless:
 
 | Effect class | Count | Retryable | Why not |
 |---|---|---|---|
-| `READ` | 17 | **yes** | no side effect |
+| `READ` | 21 | **yes** | no side effect |
 | `CONFIG` | 6 | no | changes subscriber configuration |
-| `MUTATE_REVERSIBLE` | 3 | no | changes service state |
+| `MUTATE_REVERSIBLE` | 4 | no | changes service state (incl. IMEI blacklist ADD/REMOVE) |
 | `NOTIFY` | 1 | no | a duplicate SMS is visible to the customer |
 | `COMMERCIAL` | 6 | no | a duplicate charges twice |
 | `MUTATE_IRREVERSIBLE` | 12 | no | no second call undoes it |
-| `BATCH_SUBMIT` | 4 | no | blast radius is the batch, not one subscriber |
+| `BATCH_SUBMIT` | 7 | no | blast radius is the batch, not one subscriber |
 
 INT-API-015 permits an automatic retry of a state-changing call only where
 idempotency is proven. ✅ MVNOC confirmed (2026-10-21) that Nexus does **not**
@@ -585,7 +594,7 @@ leg that reads Nexus state, and the port-SLA check needs the agreed SLA.
 
 | Gate | Status | Blocker |
 |---|---|---|
-| G1 Contract | ◐ | All 49 operations catalogued; doubled path confirmed; result codes are a per-connector registry with the GENS table as reference data (§8). Still blocked on captured fixtures and Nexus's own codes beyond 100/105 |
+| G1 Contract | ◐ | All 57 operations catalogued (2026-12-12 swagger); doubled path confirmed; result codes are a per-connector registry with the GENS table as reference data (§8). Still blocked on captured fixtures and Nexus's own codes beyond 100/105 |
 | G2 Security | ◐ | Credentials reported rotated 31 Aug (unverified from here — the readiness report reads recorded credential state rather than asserting either way). Egress IP still unconfirmed (§5) |
 | G3 Tenancy | ◐ | Outbound resolution ready; callback receiver built (0.11.0) and sub-brand reseller approval recorded and enforced (0.10.0). Blocked on MVNOC's callback source IPs — until allowlisted every callback is refused, now recorded and alerted P1 (0.20.0) — and on a port-out validator (item 15). *(This row read "receiver not built, approval not enforced" until 0.20.0, though both shipped in 0.10–0.11.)* |
 | G4 Canonical | ◐ | Contract, ACL and mapping registry all implemented. Needs the actual T-Mobile plan codes and SOCs entered and attested by a second identity — the registry refuses to resolve through an unregistered mapping, so an activation still cannot resolve a plan until they are |
@@ -746,6 +755,7 @@ not in code — and every UAT call recorded as such.
 | 0.11.1 | 2026-10-21 | Phase 3 review: callback secret redacted from logs; a callback arriving before its invocation is applied when the invocation is written (or on redelivery); a port held for resolution is non-final and replaced by the next notification, a late one recorded `SUPERSEDED`; redelivery is "forever" only for notifications answering our requests and windowed (per endpoint) otherwise; every port-out validation recorded, and an approval that cannot be recorded not given; stored and evented payloads are a per-type allowlist (no SMS text, no port-out account details); explicit rotation; baseline columns and `ON DELETE RESTRICT`. Open items 19–21. |
 | 0.10.0 | 2026-10-21 | Phase 2 (migration 000024): UAT on production confined to registered test subscribers and flagged on the ledger; MVNOC's rate limits enforced as data across replicas; sub-brand carrier authorizations recorded and enforced; a SANDBOX activation opens UAT instead of going live; approvals made independent and final; qualification needs evidence and a recorder other than the maker; one open activation request per environment. |
 | 0.12.0 | 2026-11-30 | Canonical provisioning READS exposed through the provider gateway: `POST /v1/providers/provisioning/subscribers/lookup` and `…/devices/lookup` (no migration). Nexus adapter registered with a per-connector mapping factory (bound per call, tenant-filtered). The §8 warning is closed: the hard-coded one-code classifier is deleted and the adapter reads the invocation gateway's registry classification. Subscriber state comes only from registered STATUS mappings — UNKNOWN until they are recorded and attested (G4 data item). SANDBOX resolved for reads only in `PRODUCTION_TEST_SUBSCRIBERS` UAT; device lookups refused in UAT (IMEI/TAC not allowlist-verifiable). Identifiers masked to last four in responses. No provisioning write exposed. Device lookups also refused in UAT on the raw `/invoke` path (invocation layer, before dispatch). A bare HTTP 4xx with no result code on a canonical read is `UNMAPPED_PROVIDER_ERROR`, not `DECLINED` (open item 22). |
+| 0.21.0 | 2026-12-12 | Scope corrected: one TENANT-scoped connector per brand tenant (the PARTNER paragraph predated the 2026-10-21 answer). MVNOC's Nexus API v1 swagger (2026-12-12) folded in, no migration. Answers are read in its envelope (`resultCode` object, data under `result`); before, a refusal on HTTP 200 read as success (#121, #122). 8 new operations catalogued (57); IMEI query and IMEI blacklist refused in UAT. |
 | 0.20.0 | 2026-12-06 | G3/G7 (#79), migration 000030. A callback with the endpoint's correct secret from an address not on its allowlist was only logged — until MVNOC's IPs are known that is every callback, so every result was dropped with no alert. Now counted per endpoint and source in `provider_callback_refusals` (no body stored; a wrong secret is still only logged, so outsiders cannot fill the table), raised as a P1 connector alert naming the addresses, listed at `GET /v1/connectors/{id}/callback-refusals`, and reported as a G3 blocker. The addresses are evidence for MVNOC (item 13), never copied into the allowlist. |
 | 0.19.0 | 2026-12-06 | G6 (#79), migration 000029. Reconciliation reported `TIMEOUT` and `OUTCOME_UNKNOWN` writes but never a `PENDING` one, so a write Nexus accepted ("100 INPROGRESS") whose callback never arrived — or was refused at the allowlist — stayed `PENDING` with nobody told. Each operation now carries an optional `completion_deadline_seconds` (`PUT /v1/operations/{id}/completion-deadline`, evented); a `PENDING` invocation not finally completed by then is a P1 `UNRESOLVED_OUTCOME`, holds included. No default: an operation without MVNOC's stated time is not reported, and readiness G6 lists every registered write without one. Open item 23. Partial index on open `PENDING` invocations. |
 | 0.18.0 | 2026-12-05 | G8 restart / disconnect (#79), behaviour fix, no migration. Each attempt ran on the caller's request context, so a client disconnecting — or a deploy's drain ending — while Nexus processed an activation cancelled it (a likely success recorded OUTCOME_UNKNOWN), and the ledger row and callback matching then ran on the cancelled context, which Postgres refuses: the activation existed at T-Mobile with no ledger row while the idempotency claim pointed at it. A write is now detached from the caller once dispatched (still bounded by the connector timeout); a caller gone before dispatch still sends nothing; ledger rows and callback matching never use the caller's cancellation. Found: production compose sets no `stop_grace_period`, so Docker kills after 10 s against a 15 s application drain (ops). |

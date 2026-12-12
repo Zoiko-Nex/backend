@@ -166,6 +166,10 @@ func TestUATUnverifiableIsDeviceLookupsOnly(t *testing.T) {
 		{capability.Operation{OperationName: "custom", PathTemplate: "/nexus/v1/device/device_info"}, true},
 		{capability.Operation{OperationName: "nexus_subscriber_information", PathTemplate: "/subscriber/information"}, false},
 		{capability.Operation{OperationName: "nexus_device_sim", PathTemplate: "/device/sim"}, false},
+		{capability.Operation{OperationName: "nexus_device_query_imei"}, true},
+		{capability.Operation{OperationName: "nexus_device_imei_blacklist"}, true},
+		{capability.Operation{OperationName: "custom", PathTemplate: "/device/imei_blacklist"}, true},
+		{capability.Operation{OperationName: "nexus_subscriber_deactivate_batch"}, false},
 		{capability.Operation{OperationName: "custom", PathTemplate: ""}, false},
 	}
 	for _, tc := range cases {

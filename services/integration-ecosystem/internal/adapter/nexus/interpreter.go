@@ -357,9 +357,10 @@ func (i *Interpreter) Effect(op *capability.Operation) string {
 	return ""
 }
 
-// UATUnverifiable reports whether an operation is a device lookup, which UAT on
-// production refuses (approved decision Q7): it is keyed by IMEI or TAC, which
-// the test-subscriber allowlist (MSISDN/ICCID) cannot validate.
+// UATUnverifiable reports whether an operation is keyed by a device (a device
+// lookup, an IMEI query, the IMEI blacklist), which UAT on production refuses
+// (approved decision Q7): an IMEI or TAC is not something the test-subscriber
+// allowlist (MSISDN/ICCID) can validate.
 //
 // Matched by catalogue name and by path, so an operator who registered the same
 // endpoint under another operation name — or behind the doubled path prefix —
@@ -369,7 +370,7 @@ func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
 	if op == nil {
 		return true
 	}
-	if entry, ok := Lookup(op.OperationName); ok && entry.CanonicalOp == pc.OpDeviceGet {
+	if entry, ok := Lookup(op.OperationName); ok && deviceKeyed(entry) {
 		return true
 	}
 	path := strings.ToLower(strings.TrimRight(strings.TrimSpace(op.PathTemplate), "/"))
@@ -377,7 +378,7 @@ func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
 		return false
 	}
 	for _, entry := range catalog {
-		if entry.CanonicalOp != pc.OpDeviceGet {
+		if !deviceKeyed(entry) {
 			continue
 		}
 		if device := strings.ToLower(entry.Path); path == device || strings.HasSuffix(path, device) {
@@ -385,6 +386,11 @@ func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
 		}
 	}
 	return false
+}
+
+// deviceKeyed: a device lookup, or any operation whose subject is an IMEI.
+func deviceKeyed(entry CatalogEntry) bool {
+	return entry.CanonicalOp == pc.OpDeviceGet || entry.IMEIKeyed
 }
 
 // Subscribers lists every subscriber identifier a request names, anywhere in

@@ -23,7 +23,9 @@ import (
 //
 // On the count: the source document says "~46 endpoints". Enumerating it gives
 // 50, of which POST /auth/login is excluded below, leaving 49 business
-// operations. The discrepancy is not important in itself, but it is the kind of
+// operations. MVNOC's swagger of 2026-12-12 adds 8 (batch deactivate,
+// reactivate and plan change with their status reads; query IMEI; IMEI
+// blacklist) and removes none: 58 operations, 57 without login. The discrepancy is not important in itself, but it is the kind of
 // thing worth stating rather than restating someone's estimate as a fact.
 
 // Effect is what invoking an operation does. It drives two decisions:
@@ -80,6 +82,10 @@ type CatalogEntry struct {
 	// PathUnverified marks a path taken from the source document that has not
 	// been confirmed against the live spec. See subscriberSIMBatchStatus.
 	PathUnverified bool
+	// IMEIKeyed marks an operation whose subject is a device (an IMEI), not a
+	// subscriber. The UAT test-subscriber allowlist holds MSISDNs and ICCIDs and
+	// cannot confine it, so UAT refuses it (decision Q7, Interpreter.UATUnverifiable).
+	IMEIKeyed bool
 }
 
 // Mutates reports whether the operation changes provider state.
@@ -159,7 +165,25 @@ var catalog = []CatalogEntry{
 			"out of order: its response is what closes the §8 classification gap that blocks G1.",
 	},
 
+	{
+		Name: "nexus_device_query_imei", Method: "POST", Path: "/device/query_imei",
+		Effect: EffectRead, IMEIKeyed: true,
+		Description: "Query an IMEI (msisdn, imei). Added in the 2026-12-12 swagger. Keyed by device, so refused in UAT.",
+	},
+
 	// ── Batch status reads ───────────────────────────────────────────────────
+	{
+		Name: "nexus_subscriber_deactivate_batch_status", Method: "GET", Path: "/subscriber/deactivate/batch/id/{id}",
+		Effect: EffectRead, Description: "Deactivate batch status. Added in the 2026-12-12 swagger.",
+	},
+	{
+		Name: "nexus_subscriber_reactivate_batch_status", Method: "GET", Path: "/subscriber/reactivate/batch/id/{id}",
+		Effect: EffectRead, Description: "Reactivate batch status. Added in the 2026-12-12 swagger.",
+	},
+	{
+		Name: "nexus_subscriber_plan_change_batch_status", Method: "GET", Path: "/subscriber/plan_change/batch/id/{id}",
+		Effect: EffectRead, Description: "Plan-change batch status. Added in the 2026-12-12 swagger.",
+	},
 	{
 		Name: "nexus_billing_code_batch_status", Method: "GET", Path: "/billing/billing_code/batch/id/{batch_id}",
 		Effect: EffectRead, Description: "Billing-code batch status.",
@@ -180,6 +204,13 @@ var catalog = []CatalogEntry{
 	},
 
 	// ── Reversible service state ─────────────────────────────────────────────
+	{
+		Name: "nexus_device_imei_blacklist", Method: "PUT", Path: "/device/imei_blacklist",
+		Effect: EffectReversible, IMEIKeyed: true,
+		Description: "Add an IMEI to, or remove it from, the T-Mobile blacklist (action ADD/REMOVE; reason 3 lost, " +
+			"4 stolen, 5 fraud, 99 remove all). Added in the 2026-12-12 swagger. Refused in UAT: naming a test SIM " +
+			"does not make the IMEI a test device.",
+	},
 	{
 		Name: opSubscriberSuspend, Method: "PUT", Path: "/subscriber/suspend",
 		Effect: EffectReversible, CanonicalOp: pc.OpSubscriberSuspend,
@@ -335,6 +366,21 @@ var catalog = []CatalogEntry{
 	},
 
 	// ── Batch submissions ────────────────────────────────────────────────────
+	{
+		Name: "nexus_subscriber_deactivate_batch", Method: "POST", Path: "/subscriber/deactivate/batch",
+		Effect:      EffectBatchSubmit,
+		Description: "Batch deactivate (requestModel). Added in the 2026-12-12 swagger. Irreversible for every line in it.",
+	},
+	{
+		Name: "nexus_subscriber_reactivate_batch", Method: "POST", Path: "/subscriber/reactivate/batch",
+		Effect:      EffectBatchSubmit,
+		Description: "Batch reactivate (requestModel). Added in the 2026-12-12 swagger.",
+	},
+	{
+		Name: "nexus_subscriber_plan_change_batch", Method: "POST", Path: "/subscriber/plan_change/batch",
+		Effect:      EffectBatchSubmit,
+		Description: "Batch plan change (requestModel). Added in the 2026-12-12 swagger. Commercial effect on every line in it.",
+	},
 	{
 		Name: "nexus_subscriber_suspend_batch", Method: "POST", Path: "/subscriber/suspend/batch",
 		Effect:      EffectBatchSubmit,
