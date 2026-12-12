@@ -281,6 +281,74 @@ func TestBusinessFailureOnHTTP200IsNotSuccess(t *testing.T) {
 	}
 }
 
+// TestSwaggerRefusalOnHTTP200IsNotSuccess: the v1 swagger puts the code in a
+// resultCode object. Read as a string it was missed, and a refusal with no code
+// read is classified as success.
+func TestSwaggerRefusalOnHTTP200IsNotSuccess(t *testing.T) {
+	a := New(plans())
+	for _, op := range []pc.Operation{pc.OpSubscriberGet, pc.OpSubscriberSuspend} {
+		_, err := parse(t, a, op, 200,
+			`{"resultCode":{"code":"105","message":"subscriber is not valid","partnerTransactionId":"ZNABC"},"result":null}`)
+		var canonical *pc.Error
+		if !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeDeclined || canonical.ProviderCode != "105" {
+			t.Fatalf("%s: a 200 carrying resultCode.code 105 must be DECLINED with code 105, got %v", op, err)
+		}
+	}
+}
+
+// TestSwaggerAnswerWithoutACodeIsNotSuccess: resultCode.code is nullable in the
+// swagger; an answer that does not say how it went is not a success.
+func TestSwaggerAnswerWithoutACodeIsNotSuccess(t *testing.T) {
+	a := New(plans())
+	_, err := parse(t, a, pc.OpSubscriberGet, 200, `{"resultCode":{"code":null,"message":""},"result":{"msisdn":"12065550100"}}`)
+	var canonical *pc.Error
+	if !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeUnmapped {
+		t.Fatalf("want UNMAPPED_PROVIDER_ERROR, got %v", err)
+	}
+}
+
+// TestSwaggerSubscriberAnswerIsRead: the fields are under result
+// (SubscriberInformationResult), and Nexus's own status comes first.
+func TestSwaggerSubscriberAnswerIsRead(t *testing.T) {
+	a := New(withStatuses(map[string]string{"ACTIVE": "ACTIVE"}))
+	parsed, err := parse(t, a, pc.OpSubscriberGet, 200, `{
+		"resultCode":{"code":"100","message":"Success"},
+		"result":{"msisdn":"12065550100","iccid":"8901260123456789012","nexusSubscriberStatus":"ACTIVE",
+			"carrierStatus":"SUSPENDED","planId":"TMO_UNL_50","customerId":42,"embeddedSim":false}
+	}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	resp := parsed.(*pc.SubscriberGetResponse)
+	if resp.Subscriber.MSISDN != "12065550100" || resp.Subscriber.ICCID != "8901260123456789012" {
+		t.Errorf("subscriber not read from result: %+v", resp.Subscriber)
+	}
+	if resp.State != pc.ServiceActive {
+		t.Errorf("want ACTIVE from nexusSubscriberStatus, got %s", resp.State)
+	}
+	if resp.PlanReference != "prod_unlimited" {
+		t.Errorf("planId not mapped: %q", resp.PlanReference)
+	}
+}
+
+// TestSwaggerWriteAnswerCarriesTheTransactionID: a write's result holds the
+// line, and resultCode echoes the partnerTransactionId.
+func TestSwaggerWriteAnswerCarriesTheTransactionID(t *testing.T) {
+	a := New(plans())
+	parsed, err := parse(t, a, pc.OpSubscriberSuspend, 200,
+		`{"resultCode":{"code":"100","message":"Success","partnerTransactionId":"ZNABCDEFGHIJKLMNOPQRST"},"result":{"msisdn":"12065550100","iccid":"8901260123456789012"}}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	result := parsed.(*pc.ProvisioningResult)
+	if result.Subscriber.MSISDN != "12065550100" || result.ProviderReference != "ZNABCDEFGHIJKLMNOPQRST" {
+		t.Errorf("want msisdn and partnerTransactionId from the swagger shape, got %+v", result)
+	}
+	if result.Confirmed {
+		t.Error("the swagger answer reports no state, so the effect must not be confirmed")
+	}
+}
+
 // TestUnknownResultCodeOnAReadIsUnmapped: a code the registry does not hold is a
 // visible adapter gap, not a default.
 func TestUnknownResultCodeOnAReadIsUnmapped(t *testing.T) {
@@ -560,29 +628,32 @@ func TestForConnectorBindsAFreshMapperPerConnector(t *testing.T) {
 
 // ─── device capability ───────────────────────────────────────────────────────
 
-// TestDeviceCapabilitiesAreTriState: "the provider did not say" and "the
-// provider said no" lead to different product decisions.
-func TestDeviceCapabilitiesAreTriState(t *testing.T) {
+// TestDeviceAnswerIsReadFromTheSwaggerShape: result.deviceInfo is a list
+// (Nexus API v1 swagger, QueryDeviceResponseDto). Capabilities stay UNKNOWN
+// because the swagger only carries them as undocumented name/value pairs: "the
+// provider did not say" and "the provider said no" lead to different product
+// decisions.
+func TestDeviceAnswerIsReadFromTheSwaggerShape(t *testing.T) {
 	a := New(plans())
 	parsed, err := parse(t, a, pc.OpDeviceGet, 200, `{
-		"imei":"356938035643809","volteCapable":true,"wfcCapable":false
+		"resultCode":{"code":"100","message":"Success"},
+		"result":{"deviceInfo":[{"tac":"35693803","imei":"356938035643809","model":"SM-S921U","manufacturer":"Samsung",
+			"deviceGroup":[{"deviceGroupName":"Capabilities","specification":[{"specificationName":"VoLTE","specificationValue":"Y"}]}]}]}
 	}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	info := parsed.(*pc.DeviceInfo)
-
-	if info.VoLTECapable != pc.CapableYes {
-		t.Errorf("volte: want YES, got %s", info.VoLTECapable)
+	if info.IMEI != "356938035643809" || info.TAC != "35693803" || info.Model != "SM-S921U" || info.Manufacturer != "Samsung" {
+		t.Errorf("device not read from result.deviceInfo[0]: %+v", info)
 	}
-	if info.WiFiCallingCapable != pc.CapableNo {
-		t.Errorf("wfc: want NO, got %s", info.WiFiCallingCapable)
-	}
-	if info.ESIMCapable != pc.CapableUnknown {
-		t.Errorf("esim: want UNKNOWN for an absent field, got %s", info.ESIMCapable)
-	}
-	if info.FiveGCapable != pc.CapableUnknown {
-		t.Errorf("5g: want UNKNOWN, got %s", info.FiveGCapable)
+	for name, c := range map[string]pc.Capable{
+		"network": info.NetworkCompatible, "volte": info.VoLTECapable, "wfc": info.WiFiCallingCapable,
+		"esim": info.ESIMCapable, "5g": info.FiveGCapable,
+	} {
+		if c != pc.CapableUnknown {
+			t.Errorf("%s: want UNKNOWN until the specification names are documented, got %s", name, c)
+		}
 	}
 }
 

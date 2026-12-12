@@ -629,6 +629,16 @@ names, no envelope shape. Writing fixtures from that would mean testing the
 adapter against my own invention: the suite would pass, the corpus would look
 complete, and the first real call would fail on a field nobody had seen.
 
+**Envelope, from MVNOC's swagger (Nexus API v1, received 2026-12-12).** Every
+synchronous answer is `{"resultCode": {"code", "message", "description",
+"partnerTransactionId"}, "result": {…}}`: the code is an object and the data is
+under `result`. The adapter and the interpreter read this shape; earlier
+readings (`resultCode` as a string, a `data` wrapper) are still accepted. Device
+capabilities appear only as undocumented name/value pairs under
+`result.deviceInfo[].deviceGroup[].specification`, so they stay `UNKNOWN`. The
+swagger has no example bodies, so this is a schema, not a fixture: the corpus
+stays empty until real answers are captured.
+
 That directory's README lists exactly what must be captured, in priority order,
 and the corpus manifest in the test file enforces that a captured fixture is
 actually exercised and that each operation has both a success and a failure case.

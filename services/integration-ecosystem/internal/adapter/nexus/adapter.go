@@ -258,17 +258,19 @@ func jsonCall(operationName, idempotencyKey string, body map[string]string) (*pc
 
 // nexusResponse is the envelope Nexus wraps answers in.
 //
-// Field names are read defensively for the same reason the login response is
-// (ZN-INT-IDD-001 §3): the observed response was recorded as "105 — subscriber
-// is not valid" without the exact JSON keys being captured. Every alternative
-// here is a variant seen in the catalogue or its examples, and the set narrows
-// once the golden corpus for gate G1 exists.
+// The Nexus API v1 swagger (MVNOC, 2026-12-12) defines every synchronous answer
+// as {"resultCode": {...}, "result": {...}}: the data is under result. The
+// data and top-level alternatives are older readings kept for answers that
+// predate it; the set narrows once the golden corpus for gate G1 exists.
 //
 // Result codes are deliberately absent: where Nexus puts them is the
 // interpreter's concern (interpreter.go ExtractResults), and what they mean is
 // the registry's.
 type nexusResponse struct {
-	Data json.RawMessage `json:"data"`
+	// Result is the answer's data in the v1 swagger. Callbacks use the same key
+	// for an array of results, which absorb ignores.
+	Result json.RawMessage `json:"result"`
+	Data   json.RawMessage `json:"data"`
 
 	// Subscriber fields appear either at the top level or under data, depending
 	// on the endpoint. The top-level ones are declared; anything else is picked
@@ -332,7 +334,10 @@ func (a *Adapter) parseSubscriber(ctx context.Context, body []byte, raw nexusRes
 			MSISDN: firstNonEmptyString(raw.MSISDN, fields["msisdn"]),
 			ICCID:  firstNonEmptyString(raw.ICCID, fields["iccid"]),
 		},
-		State:             a.canonicalState(ctx, firstNonEmptyString(raw.Status, fields["status"], fields["subscriberStatus"], fields["serviceStatus"])),
+		// nexusSubscriberStatus is Nexus's own status for the line (swagger
+		// SubscriberInformationResult); the carrier's views come after it.
+		State: a.canonicalState(ctx, firstNonEmptyString(raw.Status, fields["status"], fields["nexusSubscriberStatus"],
+			fields["subscriberStatus"], fields["serviceStatus"], fields["carrierSubscriberStatus"], fields["carrierStatus"])),
 		ProviderReference: fields["subscriberId"],
 	}
 
@@ -341,7 +346,7 @@ func (a *Adapter) parseSubscriber(ctx context.Context, body []byte, raw nexusRes
 	// and one revenue assurance needs to be able to tell apart — hence the
 	// distinction being documented on the field rather than inferred.
 	if a.plans != nil {
-		if providerPlan := firstNonEmptyString(fields["planCode"], fields["plan"]); providerPlan != "" {
+		if providerPlan := firstNonEmptyString(fields["planId"], fields["planCode"], fields["plan"]); providerPlan != "" {
 			if canonical, err := a.plans.ToCanonicalPlan(ctx, providerPlan); err == nil {
 				resp.PlanReference = canonical
 			}
@@ -356,37 +361,41 @@ func (a *Adapter) parseSubscriber(ctx context.Context, body []byte, raw nexusRes
 }
 
 func (a *Adapter) parseDevice(body []byte, raw nexusResponse) (any, error) {
-	// Device capability flags are read from the raw body rather than the merged
-	// string map, because they are booleans and flattening them to strings would
-	// lose the difference between false and absent — which is the whole reason
-	// Capable is tri-state.
-	var flags struct {
-		IMEI              string `json:"imei"`
-		TAC               string `json:"tac"`
-		Manufacturer      string `json:"manufacturer"`
-		Model             string `json:"model"`
-		NetworkCompatible *bool  `json:"networkCompatible"`
-		VoLTE             *bool  `json:"volteCapable"`
-		WiFiCalling       *bool  `json:"wfcCapable"`
-		ESIM              *bool  `json:"esimCapable"`
-		FiveG             *bool  `json:"fiveGCapable"`
+	// Swagger QueryDeviceResponseDto: result.deviceInfo is a list of devices
+	// (one per IMEI, several for a TAC). The first is the one asked about.
+	var device struct {
+		IMEI         string `json:"imei"`
+		TAC          string `json:"tac"`
+		Manufacturer string `json:"manufacturer"`
+		Model        string `json:"model"`
 	}
-	source := body
-	if len(raw.Data) > 0 {
-		source = raw.Data
+	var result struct {
+		DeviceInfo []json.RawMessage `json:"deviceInfo"`
 	}
-	_ = json.Unmarshal(source, &flags)
+	if len(raw.Result) > 0 && json.Unmarshal(raw.Result, &result) == nil && len(result.DeviceInfo) > 0 {
+		_ = json.Unmarshal(result.DeviceInfo[0], &device)
+	} else {
+		source := body
+		if len(raw.Data) > 0 {
+			source = raw.Data
+		}
+		_ = json.Unmarshal(source, &device)
+	}
 
+	// Capabilities stay UNKNOWN. The swagger carries them only as name/value
+	// pairs under deviceInfo[].deviceGroup[].specification, and which names mean
+	// VoLTE, Wi-Fi calling, eSIM or 5G is not documented. Guessing a name would
+	// turn "not told" into a yes or no that product decisions rely on.
 	return &pc.DeviceInfo{
-		IMEI:               flags.IMEI,
-		TAC:                flags.TAC,
-		Manufacturer:       flags.Manufacturer,
-		Model:              flags.Model,
-		NetworkCompatible:  capableFrom(flags.NetworkCompatible),
-		VoLTECapable:       capableFrom(flags.VoLTE),
-		WiFiCallingCapable: capableFrom(flags.WiFiCalling),
-		ESIMCapable:        capableFrom(flags.ESIM),
-		FiveGCapable:       capableFrom(flags.FiveG),
+		IMEI:               device.IMEI,
+		TAC:                device.TAC,
+		Manufacturer:       device.Manufacturer,
+		Model:              device.Model,
+		NetworkCompatible:  pc.CapableUnknown,
+		VoLTECapable:       pc.CapableUnknown,
+		WiFiCallingCapable: pc.CapableUnknown,
+		ESIMCapable:        pc.CapableUnknown,
+		FiveGCapable:       pc.CapableUnknown,
 	}, nil
 }
 
@@ -419,24 +428,41 @@ func (a *Adapter) parseProvisioningResult(ctx context.Context, body []byte, raw 
 	}, nil
 }
 
-// mergedFields flattens the nested data object and the top level into one string
-// map.
+// mergedFields flattens the nested data and result objects and the top level
+// into one string map.
 //
-// Nexus places subscriber fields at either level depending on the endpoint, and
-// a caller of this adapter should not have to know which. data is absorbed first
-// so that top-level values win where both carry the same key: the outer one is
-// the endpoint's own answer about the thing that was asked for.
+// The v1 swagger puts an answer's fields under result; older readings put them
+// under data or at the top level. A caller of this adapter should not have to
+// know which. The nested objects are absorbed first so that top-level values win
+// where both carry the same key: the outer one is the endpoint's own answer
+// about the thing that was asked for.
 func (r nexusResponse) mergedFields(body []byte) map[string]string {
 	out := map[string]string{}
 	if len(r.Data) > 0 {
 		absorb(out, r.Data)
 	}
+	if len(r.Result) > 0 {
+		absorb(out, r.Result)
+	}
 	if len(body) > 0 {
 		absorb(out, body)
+		// The swagger's resultCode object echoes the partnerTransactionId the
+		// request carried.
+		var envelope struct {
+			ResultCode struct {
+				PartnerTransactionID string `json:"partnerTransactionId"`
+			} `json:"resultCode"`
+		}
+		if json.Unmarshal(body, &envelope) == nil && out["partnerTransactionId"] == "" {
+			if id := strings.TrimSpace(envelope.ResultCode.PartnerTransactionID); id != "" {
+				out["partnerTransactionId"] = id
+			}
+		}
 	}
-	// data is the one key never worth flattening: it is the nested object itself,
-	// already absorbed, and as a string it would be a JSON blob.
+	// data and result are never worth flattening: they are the nested objects
+	// themselves, already absorbed, and as strings they would be JSON blobs.
 	delete(out, "data")
+	delete(out, "result")
 	return out
 }
 
@@ -476,17 +502,6 @@ func (a *Adapter) canonicalState(ctx context.Context, providerStatus string) pc.
 		return pc.ServiceUnknown
 	}
 	return CanonicalServiceState(string(statuses.ToCanonicalStatus(ctx, providerStatus)))
-}
-
-func capableFrom(v *bool) pc.Capable {
-	switch {
-	case v == nil:
-		return pc.CapableUnknown
-	case *v:
-		return pc.CapableYes
-	default:
-		return pc.CapableNo
-	}
 }
 
 func splitCodes(joined string) []string {

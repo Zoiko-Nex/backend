@@ -278,14 +278,14 @@ func TestDeviceLookupIsRefusedInUATBeforeDispatch(t *testing.T) {
 func TestDeviceLookupOnAnActiveConnector(t *testing.T) {
 	h := newProvHarness(t,
 		[]connector.Connector{nexusConnector("conn-a", tenantA, connector.StatusActive, "")},
-		nil, interpreted(`{"imei":"356938035643809","volteCapable":true}`, "SUCCESS", "", ""), nil)
+		nil, interpreted(`{"resultCode":{"code":"100"},"result":{"deviceInfo":[{"imei":"356938035643809","model":"SM-S921U"}]}}`, "SUCCESS", "", ""), nil)
 	result, err := h.gw.GetDevice(ctxFor(tenantA), &pc.DeviceGetRequest{IMEI: "356938035643809"})
 	if err != nil {
 		t.Fatalf("GetDevice: %v", err)
 	}
 	info := result.Response.(*pc.DeviceInfo)
-	if info.VoLTECapable != pc.CapableYes || info.ESIMCapable != pc.CapableUnknown {
-		t.Errorf("capabilities not tri-state: %+v", info)
+	if info.IMEI != "356938035643809" || info.Model != "SM-S921U" || info.VoLTECapable != pc.CapableUnknown {
+		t.Errorf("device not read from the swagger shape, or a capability was guessed: %+v", info)
 	}
 	if h.invoker.gotRequests[0].Operation != "nexus_device_info" {
 		t.Errorf("operation = %s", h.invoker.gotRequests[0].Operation)
