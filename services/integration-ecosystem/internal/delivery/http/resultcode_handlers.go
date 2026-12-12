@@ -55,11 +55,7 @@ func (h *HTTPHandler) ImportResultCodes(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var req struct {
-		SourceDocument string             `json:"source_document"`
-		SourceVersion  string             `json:"source_version"`
-		ResultCodes    []resultcode.Entry `json:"result_codes"`
-	}
+	var req resultCodeDocument
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "invalid request body")
@@ -71,28 +67,18 @@ func (h *HTTPHandler) ImportResultCodes(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Provenance given once for the document applies to every row that does not
-	// name its own.
-	for i := range req.ResultCodes {
-		if req.ResultCodes[i].SourceDocument == "" {
-			req.ResultCodes[i].SourceDocument = req.SourceDocument
-		}
-		if req.ResultCodes[i].SourceVersion == "" {
-			req.ResultCodes[i].SourceVersion = req.SourceVersion
-		}
+	result, err := h.resultCodes.Import(r.Context(), req.importRequest(r.PathValue("id"), ActorFromContext(r.Context())))
+	if err != nil {
+		h.writeResultCodeImportError(w, r, err)
+		return
 	}
+	respond(w, http.StatusOK, result)
+}
 
-	result, err := h.resultCodes.Import(r.Context(), resultcodeUC.ImportRequest{
-		ConnectorID:    r.PathValue("id"),
-		Actor:          ActorFromContext(r.Context()),
-		SourceDocument: req.SourceDocument,
-		SourceVersion:  req.SourceVersion,
-		Entries:        req.ResultCodes,
-	})
+// writeResultCodeImportError answers a failed result-code import.
+func (h *HTTPHandler) writeResultCodeImportError(w http.ResponseWriter, r *http.Request, err error) {
 	var rowErr *resultcode.RowError
 	switch {
-	case err == nil:
-		respond(w, http.StatusOK, result)
 	case errors.Is(err, resultcode.ErrConnectorUnknown):
 		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "connector not found")
 	case errors.As(err, &rowErr), errors.Is(err, resultcode.ErrEmptyImport):
@@ -100,5 +86,36 @@ func (h *HTTPHandler) ImportResultCodes(w http.ResponseWriter, r *http.Request) 
 	default:
 		h.logger.ErrorContext(r.Context(), "import result codes", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not import result codes")
+	}
+}
+
+// resultCodeDocument is a provider's result-code document as the import accepts
+// it: the uploaded body of POST …/result-codes/import, and the embedded
+// reference file applied by POST …/reference-data/apply.
+type resultCodeDocument struct {
+	SourceDocument string             `json:"source_document"`
+	SourceVersion  string             `json:"source_version"`
+	ResultCodes    []resultcode.Entry `json:"result_codes"`
+}
+
+// importRequest builds the import for a connector. Provenance given once for
+// the document applies to every row that does not name its own.
+func (d resultCodeDocument) importRequest(connectorID, actor string) resultcodeUC.ImportRequest {
+	entries := make([]resultcode.Entry, len(d.ResultCodes))
+	copy(entries, d.ResultCodes)
+	for i := range entries {
+		if entries[i].SourceDocument == "" {
+			entries[i].SourceDocument = d.SourceDocument
+		}
+		if entries[i].SourceVersion == "" {
+			entries[i].SourceVersion = d.SourceVersion
+		}
+	}
+	return resultcodeUC.ImportRequest{
+		ConnectorID:    connectorID,
+		Actor:          actor,
+		SourceDocument: d.SourceDocument,
+		SourceVersion:  d.SourceVersion,
+		Entries:        entries,
 	}
 }
