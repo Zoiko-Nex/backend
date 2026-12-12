@@ -66,8 +66,8 @@ func TestBatchSubmissionsAreNotRetryable(t *testing.T) {
 			t.Errorf("%s: want POST for a batch submission, got %s", entry.Name, entry.Method)
 		}
 	}
-	if batches != 4 {
-		t.Errorf("want 4 batch submissions, found %d", batches)
+	if batches != 7 {
+		t.Errorf("want 7 batch submissions, found %d", batches)
 	}
 }
 
@@ -256,13 +256,13 @@ func TestConfirmedDoubledPathIsKeptAsDocumented(t *testing.T) {
 }
 
 // TestCoverageIsReportedHonestly. The source document estimates "~46"; the
-// enumeration gives 49 business operations. Five have a canonical contract so
+// enumeration gave 49 business operations, and the 2026-12-12 swagger adds 8. Five have a canonical contract so
 // far, and a report that implied otherwise would overstate readiness.
 func TestCoverageIsReportedHonestly(t *testing.T) {
 	summary := Summarise()
 
-	if summary.Total != 49 {
-		t.Errorf("want 49 catalogued operations, got %d", summary.Total)
+	if summary.Total != 57 {
+		t.Errorf("want 57 catalogued operations (58 in the 2026-12-12 swagger, less login), got %d", summary.Total)
 	}
 	if summary.Reads+summary.Mutating != summary.Total {
 		t.Errorf("reads (%d) + mutating (%d) != total (%d)",
@@ -325,17 +325,17 @@ func TestSharedPathsWithDifferentMethodsAreSeparateOperations(t *testing.T) {
 //
 // It exists because two of those figures were wrong when first written — CONFIG
 // and MUTATE_IRREVERSIBLE were counted by hand and the totals happened to still
-// sum to 49, which is exactly how a wrong number survives review. Reclassifying
+// sum to the total, which is exactly how a wrong number survives review. Reclassifying
 // an operation now fails here, and the document gets corrected with it.
 func TestEffectClassCountsMatchTheIDD(t *testing.T) {
 	published := map[Effect]int{
-		EffectRead:         17,
+		EffectRead:         21,
 		EffectConfig:       6,
-		EffectReversible:   3,
+		EffectReversible:   4,
 		EffectNotify:       1,
 		EffectCommercial:   6,
 		EffectIrreversible: 12,
-		EffectBatchSubmit:  4,
+		EffectBatchSubmit:  7,
 	}
 
 	actual := map[Effect]int{}
