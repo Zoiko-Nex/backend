@@ -41,7 +41,7 @@ var validPartyTypes = map[string]bool{
 // The raw PII fields (FirstName, LastName, etc.) that existed in the original struct
 // are removed — any code that was reading them must call the PII vault API instead.
 type Party struct {
-	PartyID string
+	PartyID  string
 	TenantID string
 	BrandID  string
 
@@ -56,7 +56,7 @@ type Party struct {
 	// Mandatory baseline fields (ZN-ADR-007, Appendix A)
 	DataResidencyRegion string
 	JurisdictionCode    string
-	Version             int    // Optimistic locking — increment on every save
+	Version             int // Optimistic locking — increment on every save
 	SourceSystem        string
 	CausationID         string
 	CreatedBy           string
@@ -76,16 +76,16 @@ type Party struct {
 // PartyEvent is the domain event emitted after every state-changing operation.
 // It carries all fields required by the canonical event envelope (ZN-ADR-010).
 type PartyEvent struct {
-	PartyID              string    `json:"party_id"`
-	TenantID             string    `json:"tenant_id"`
-	BrandID              string    `json:"brand_id"`
-	PIIToken             string    `json:"pii_token"`
-	EventType            string    `json:"event_type"`
-	DataResidencyRegion  string    `json:"data_residency_region"`
-	JurisdictionCode     string    `json:"jurisdiction_code,omitempty"`
-	CausationID          string    `json:"causation_id,omitempty"`
-	CorrelationID        string    `json:"correlation_id,omitempty"`
-	Timestamp            time.Time `json:"timestamp"`
+	PartyID             string    `json:"party_id"`
+	TenantID            string    `json:"tenant_id"`
+	BrandID             string    `json:"brand_id"`
+	PIIToken            string    `json:"pii_token"`
+	EventType           string    `json:"event_type"`
+	DataResidencyRegion string    `json:"data_residency_region"`
+	JurisdictionCode    string    `json:"jurisdiction_code,omitempty"`
+	CausationID         string    `json:"causation_id,omitempty"`
+	CorrelationID       string    `json:"correlation_id,omitempty"`
+	Timestamp           time.Time `json:"timestamp"`
 }
 
 // Validate enforces the invariants of the Party aggregate.

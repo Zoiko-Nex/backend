@@ -20,7 +20,7 @@ func NewCustomerRepository(pool *pgxpool.Pool) customer.CustomerRepository {
 }
 
 // customerColumns is the canonical SELECT column list. Nullable text columns are
-// COALESCEd to '' so they scan into plain Go strings.
+// COALESCEd to ” so they scan into plain Go strings.
 const customerColumns = `
 	customer_id, party_id, tenant_id, brand_id, customer_type, COALESCE(segment,''),
 	risk_level, lifecycle_status, kyc_status,

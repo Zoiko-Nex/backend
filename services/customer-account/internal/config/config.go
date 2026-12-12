@@ -9,11 +9,14 @@ import (
 )
 
 type Config struct {
-	GRPCAddr                string
-	HTTPAddr                string
-	AllowedOrigins          []string
-	PostgresDSN             string
-	IdentityJWKSURL         string
+	GRPCAddr        string
+	HTTPAddr        string
+	AllowedOrigins  []string
+	PostgresDSN     string
+	IdentityJWKSURL string
+	// KYCURL is custmr-lfc-kyc's HTTP base URL. Activation asks it for the
+	// customer's KYC case; unset means every activation is refused (503).
+	KYCURL                  string
 	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
@@ -37,6 +40,7 @@ func Load() Config {
 		// service can verify the RS256 JWTs that identity-tenancy issues. Empty =
 		// dev fallback (self-generated key; identity tokens will not verify).
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
+		KYCURL:                  os.Getenv("KYC_URL"),
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,

@@ -70,7 +70,7 @@ type Customer struct {
 	// Mandatory baseline fields (Appendix A / ZN-ADR-007)
 	DataResidencyRegion string
 	JurisdictionCode    string
-	Version             int    // Optimistic lock — checked by repository on UPDATE
+	Version             int // Optimistic lock — checked by repository on UPDATE
 	SourceSystem        string
 	CausationID         string
 	CreatedBy           string

@@ -8,8 +8,32 @@ import (
 
 	"zoikonex/customer-account/internal/domain/customer"
 	"zoikonex/customer-account/internal/domain/outbox"
+	"zoikonex/customer-account/internal/repository/kyc"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
+
+// KYCCaseReader returns the customer's most recent KYC case
+// (kyc.ErrNoCase when there is none). Implemented by kyc.Client.
+type KYCCaseReader interface {
+	LatestCase(ctx context.Context, customerID string) (*kyc.Case, error)
+}
+
+var (
+	// ErrKYCCheckUnavailable: no KYC reader is configured or the KYC service
+	// could not be asked. Activation fails closed rather than assume approval.
+	ErrKYCCheckUnavailable = errors.New("KYC status could not be checked; activation refused")
+	// ErrKYCNotApproved: the customer's latest KYC case is missing, not
+	// APPROVED, or its approval has expired.
+	ErrKYCNotApproved = errors.New("customer has no current approved KYC case")
+)
+
+// Option configures optional collaborators of the customer usecase.
+type Option func(*customerUsecase)
+
+// WithKYCReader enables activation. Without it every activation is refused.
+func WithKYCReader(r KYCCaseReader) Option {
+	return func(u *customerUsecase) { u.kyc = r }
+}
 
 // CreateCustomerInput carries everything needed to create a Customer in DRAFT.
 type CreateCustomerInput struct {
@@ -45,10 +69,16 @@ type customerUsecase struct {
 	repo       customer.CustomerRepository
 	outboxRepo outbox.OutboxRepository
 	txManager  postgres.TxManager
+	kyc        KYCCaseReader
+	now        func() time.Time
 }
 
-func NewCustomerUsecase(repo customer.CustomerRepository, outboxRepo outbox.OutboxRepository, txManager postgres.TxManager) CustomerUsecase {
-	return &customerUsecase{repo: repo, outboxRepo: outboxRepo, txManager: txManager}
+func NewCustomerUsecase(repo customer.CustomerRepository, outboxRepo outbox.OutboxRepository, txManager postgres.TxManager, opts ...Option) CustomerUsecase {
+	u := &customerUsecase{repo: repo, outboxRepo: outboxRepo, txManager: txManager, now: time.Now}
+	for _, o := range opts {
+		o(u)
+	}
+	return u
 }
 
 func (u *customerUsecase) CreateCustomer(ctx context.Context, in CreateCustomerInput) (*customer.Customer, error) {
@@ -96,10 +126,43 @@ func (u *customerUsecase) SubmitForKYC(ctx context.Context, tenantID, customerID
 	})
 }
 
+// ActivateCustomer moves a customer to ACTIVE only when the KYC service holds a
+// current APPROVED case for them. The approved case ID becomes the activation's
+// evidence. Previously activation simply declared KYC approved, with an empty
+// evidence ID, whatever the KYC service said (audit B9). The evidenceID
+// argument is kept for interface compatibility; the KYC case ID takes its place
+// unless a caller supplied one explicitly.
 func (u *customerUsecase) ActivateCustomer(ctx context.Context, tenantID, customerID, evidenceID, causationID, updatedBy string) error {
+	caseID, err := u.approvedKYCCase(ctx, customerID)
+	if err != nil {
+		return err
+	}
+	if evidenceID == "" {
+		evidenceID = caseID
+	}
 	return u.mutate(ctx, tenantID, customerID, func(c *customer.Customer) (*customer.CustomerEvent, error) {
 		return c.Activate(causationID, evidenceID, updatedBy)
 	})
+}
+
+func (u *customerUsecase) approvedKYCCase(ctx context.Context, customerID string) (string, error) {
+	if u.kyc == nil {
+		return "", ErrKYCCheckUnavailable
+	}
+	kc, err := u.kyc.LatestCase(ctx, customerID)
+	if errors.Is(err, kyc.ErrNoCase) {
+		return "", ErrKYCNotApproved
+	}
+	if err != nil {
+		return "", errors.Join(ErrKYCCheckUnavailable, err)
+	}
+	if kc.Status != "APPROVED" || kc.CaseID == "" {
+		return "", ErrKYCNotApproved
+	}
+	if kc.ExpiresAt != nil && !kc.ExpiresAt.After(u.now()) {
+		return "", ErrKYCNotApproved
+	}
+	return kc.CaseID, nil
 }
 
 func (u *customerUsecase) SuspendCustomer(ctx context.Context, tenantID, customerID, reason, causationID, updatedBy string) error {

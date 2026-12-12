@@ -57,9 +57,9 @@ type Account struct {
 
 	// ADR-011: Credit limit in integer minor units — NEVER float.
 	// e.g. CreditLimitMinorUnits=100000, CreditLimitCurrencyCode="USD" → $1,000.00 limit
-	CreditLimitMinorUnits   int64  // nullable semantics: 0 = no limit unless HasCreditLimit = true
+	CreditLimitMinorUnits   int64 // nullable semantics: 0 = no limit unless HasCreditLimit = true
 	CreditLimitCurrencyCode string
-	HasCreditLimit          bool   // true when a non-zero credit limit is set
+	HasCreditLimit          bool // true when a non-zero credit limit is set
 
 	// Mandatory baseline fields (Appendix A / ZN-ADR-007)
 	DataResidencyRegion string
