@@ -885,6 +885,41 @@ paths:
                   result_codes: { type: array, items: { $ref: "#/components/schemas/ResultCode" } }
                   count: { type: integer }
 
+  /v1/connectors/{id}/reference-data/apply:
+    post:
+      summary: Apply the reference data shipped for the connector's provider
+      description: |
+        Applies reference-data/<provider>/result-codes.json and rate-policies.json
+        (today: nexus) through the same code as the result-code import and the
+        rate-policy PUT. Both steps are idempotent; they are not one transaction,
+        so a 207 means the codes landed and the policies did not, and a retry is
+        safe. Requires `integration:mapping:write` and `integration:connector:write`.
+      operationId: applyReferenceData
+      tags: [Invocation]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: Both documents applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [APPLIED] }
+                  source_document: { type: string }
+                  source_version: { type: string }
+                  result_codes:
+                    type: object
+                    properties:
+                      created: { type: integer }
+                      updated: { type: integer }
+                      unchanged: { type: integer }
+                  rate_policies: { type: integer, description: Number of policies set }
+        "207": { description: "Result codes applied, rate policies not (PARTIAL); retry is safe" }
+        "404": { description: No such connector in this tenant }
+        "422": { description: "NO_REFERENCE_DATA — none shipped for this provider" }
+
   /v1/connectors/{id}/result-codes/import:
     post:
       summary: Import a provider document's result codes

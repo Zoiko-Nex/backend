@@ -235,6 +235,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// activation into a recorded success.
 	mux.HandleFunc("GET /v1/connectors/{id}/result-codes", handler.ListResultCodes)
 	mux.Handle("POST /v1/connectors/{id}/result-codes/import", scoped("integration:mapping:write", handler.ImportResultCodes))
+	// Applies result codes and rate policies together, so it needs both scopes
+	// that guard them separately.
+	mux.Handle("POST /v1/connectors/{id}/reference-data/apply",
+		RequireScope("integration:connector:write")(scoped("integration:mapping:write", handler.ApplyReferenceData)))
 
 	// ZN-INT-IDD-001 §15 / §9 / §3 pre-dispatch guardrails. Test subscribers and
 	// rate policies decide which real subscribers a connector may touch and how
