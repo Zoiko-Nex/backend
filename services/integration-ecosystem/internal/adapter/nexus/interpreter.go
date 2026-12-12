@@ -220,6 +220,20 @@ func ExtractResults(body []byte) ([]resultcode.Result, bool) {
 
 // collect reads the result shapes from one object level.
 func collect(obj map[string]any, out *[]resultcode.Result) {
+	// The swagger's resultCode object is read first and always: whatever shape
+	// result has (data object, list, null), the answer's own code is here, and
+	// missing it would read a refusal as success.
+	rc, hasObjectCode := obj["resultCode"].(map[string]any)
+	if hasObjectCode {
+		res, ok := resultFrom(rc, "code")
+		if !ok {
+			// The answer says it carries a result but not which one. An empty code
+			// classifies as unmapped, never as success.
+			res = resultcode.Result{Message: firstString(rc, "message", "description")}
+		}
+		*out = append(*out, res)
+	}
+
 	switch r := obj["result"].(type) {
 	case []any:
 		for _, el := range r {
@@ -231,8 +245,8 @@ func collect(obj map[string]any, out *[]resultcode.Result) {
 		}
 		return
 	case map[string]any:
-		// In a synchronous answer result is the data (a subscriber, a device), not
-		// a code; the code is in resultCode, read below.
+		// In a synchronous answer result is the data (a subscriber, a device);
+		// its code is in resultCode, read above.
 		if res, ok := resultFrom(r, "result"); ok {
 			*out = append(*out, res)
 			return
@@ -248,14 +262,7 @@ func collect(obj map[string]any, out *[]resultcode.Result) {
 			return
 		}
 	}
-	if rc, ok := obj["resultCode"].(map[string]any); ok {
-		res, ok := resultFrom(rc, "code")
-		if !ok {
-			// The answer says it carries a result but not which one. An empty code
-			// classifies as unmapped, never as success.
-			res = resultcode.Result{Message: firstString(rc, "message", "description")}
-		}
-		*out = append(*out, res)
+	if hasObjectCode {
 		return
 	}
 	if res, ok := resultFrom(obj, "resultCode", "result_code", "code"); ok {

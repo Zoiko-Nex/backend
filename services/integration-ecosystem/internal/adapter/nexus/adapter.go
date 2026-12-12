@@ -335,9 +335,12 @@ func (a *Adapter) parseSubscriber(ctx context.Context, body []byte, raw nexusRes
 			ICCID:  firstNonEmptyString(raw.ICCID, fields["iccid"]),
 		},
 		// nexusSubscriberStatus is Nexus's own status for the line (swagger
-		// SubscriberInformationResult); the carrier's views come after it.
+		// SubscriberInformationResult). The carrier's carrierStatus and
+		// carrierSubscriberStatus are a different vocabulary and can disagree
+		// with it, so they never stand in for it: without a Nexus status the
+		// state is UNKNOWN.
 		State: a.canonicalState(ctx, firstNonEmptyString(raw.Status, fields["status"], fields["nexusSubscriberStatus"],
-			fields["subscriberStatus"], fields["serviceStatus"], fields["carrierSubscriberStatus"], fields["carrierStatus"])),
+			fields["subscriberStatus"], fields["serviceStatus"])),
 		ProviderReference: fields["subscriberId"],
 	}
 
@@ -360,21 +363,31 @@ func (a *Adapter) parseSubscriber(ctx context.Context, body []byte, raw nexusRes
 	return resp, nil
 }
 
+// nexusDevice is one swagger DeviceInfo entry, as far as the canonical
+// response needs it.
+type nexusDevice struct {
+	IMEI         string `json:"imei"`
+	TAC          string `json:"tac"`
+	Manufacturer string `json:"manufacturer"`
+	Model        string `json:"model"`
+}
+
 func (a *Adapter) parseDevice(body []byte, raw nexusResponse) (any, error) {
-	// Swagger QueryDeviceResponseDto: result.deviceInfo is a list of devices
-	// (one per IMEI, several for a TAC). The first is the one asked about.
-	var device struct {
-		IMEI         string `json:"imei"`
-		TAC          string `json:"tac"`
-		Manufacturer string `json:"manufacturer"`
-		Model        string `json:"model"`
-	}
+	// Swagger QueryDeviceResponseDto: result.deviceInfo is a list (one device
+	// for an IMEI, possibly several for a TAC). The answer does not say which
+	// entry was asked about, so a field is reported only when every entry
+	// agrees on it: a model belonging to another handset is worse than none.
+	var device nexusDevice
 	var result struct {
-		DeviceInfo []json.RawMessage `json:"deviceInfo"`
+		DeviceInfo []nexusDevice `json:"deviceInfo"`
 	}
-	if len(raw.Result) > 0 && json.Unmarshal(raw.Result, &result) == nil && len(result.DeviceInfo) > 0 {
-		_ = json.Unmarshal(result.DeviceInfo[0], &device)
-	} else {
+	switch {
+	case len(raw.Result) > 0 && json.Unmarshal(raw.Result, &result) == nil && len(result.DeviceInfo) > 0:
+		device = agreedDevice(result.DeviceInfo)
+	case len(raw.Result) > 0 && json.Unmarshal(raw.Result, &device) == nil && (device.IMEI != "" || device.TAC != ""):
+		// A device object directly under result.
+	default:
+		device = nexusDevice{}
 		source := body
 		if len(raw.Data) > 0 {
 			source = raw.Data
@@ -397,6 +410,26 @@ func (a *Adapter) parseDevice(body []byte, raw nexusResponse) (any, error) {
 		ESIMCapable:        pc.CapableUnknown,
 		FiveGCapable:       pc.CapableUnknown,
 	}, nil
+}
+
+// agreedDevice keeps each field only if every entry carries the same value.
+func agreedDevice(entries []nexusDevice) nexusDevice {
+	out := entries[0]
+	for _, e := range entries[1:] {
+		if e.IMEI != out.IMEI {
+			out.IMEI = ""
+		}
+		if e.TAC != out.TAC {
+			out.TAC = ""
+		}
+		if e.Manufacturer != out.Manufacturer {
+			out.Manufacturer = ""
+		}
+		if e.Model != out.Model {
+			out.Model = ""
+		}
+	}
+	return out
 }
 
 func (a *Adapter) parseProvisioningResult(ctx context.Context, body []byte, raw nexusResponse, pending bool) (any, error) {
@@ -424,7 +457,9 @@ func (a *Adapter) parseProvisioningResult(ctx context.Context, body []byte, raw 
 		State:             state,
 		Confirmed:         confirmed,
 		AllocatedMSISDN:   firstNonEmptyString(fields["allocatedMsisdn"], fields["assignedMsisdn"]),
-		ProviderReference: firstNonEmptyString(fields["partnerTransactionId"], fields["transactionId"]),
+		// The provider's own transaction id first. partnerTransactionId is the id
+		// we sent, echoed back; it is a reference only when Nexus gives no other.
+		ProviderReference: firstNonEmptyString(fields["transactionId"], fields["partnerTransactionId"]),
 	}, nil
 }
 
@@ -446,18 +481,6 @@ func (r nexusResponse) mergedFields(body []byte) map[string]string {
 	}
 	if len(body) > 0 {
 		absorb(out, body)
-		// The swagger's resultCode object echoes the partnerTransactionId the
-		// request carried.
-		var envelope struct {
-			ResultCode struct {
-				PartnerTransactionID string `json:"partnerTransactionId"`
-			} `json:"resultCode"`
-		}
-		if json.Unmarshal(body, &envelope) == nil && out["partnerTransactionId"] == "" {
-			if id := strings.TrimSpace(envelope.ResultCode.PartnerTransactionID); id != "" {
-				out["partnerTransactionId"] = id
-			}
-		}
 	}
 	// data and result are never worth flattening: they are the nested objects
 	// themselves, already absorbed, and as strings they would be JSON blobs.
