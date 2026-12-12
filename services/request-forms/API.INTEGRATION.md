@@ -4,8 +4,8 @@ Everything the frontend needs to integrate with the Request-a-Demo service.
 For seeded test data, see [`seed/SEED.md`](seed/SEED.md).
 
 This service owns the **marketing lead capture** for the public `request-a-demo`
-page. It is intentionally **public and unauthenticated** — there is no JWT and no
-tenant context. On every submission it:
+page. **Submitting** a form is public and unauthenticated: there is no JWT and no
+tenant context. **Reading** submissions (every `GET`) needs a token; see §2. On every submission it:
 
 1. Persists the submission to `request_forms.demo_requests` (data is saved first).
 2. Sends an admin notification e-mail to `ADMIN_EMAIL` (default `admin@zoikonex.com`).
@@ -28,14 +28,23 @@ A mail failure never fails the submission — the lead is always kept.
 
 ## 2. Headers / Auth
 
-This is a **public** endpoint — no authentication is required.
+**Submit (`POST`) routes are public**: no authentication.
+
+**Read (`GET`) routes need `Authorization: Bearer <identity-tenancy access token>`.**
+Submissions hold names, work emails, phone numbers, messages and résumés, and
+belong to the platform rather than a tenant. The caller must hold a platform
+admin role (`role_platform_admin`, `Platform Owner`, `super_admin`) or the
+`platform:forms:read` scope. A tenant admin is not enough. No token or an
+invalid one gets `401 UNAUTHORIZED`; a valid token without the role or scope
+gets `403 INSUFFICIENT_SCOPE`. (Until 2026-12-10 these routes were open to anyone.)
 
 | Header | Required | Notes |
 |---|---|---|
 | `Content-Type: application/json` | Yes (POST) | Request body is JSON. |
+| `Authorization: Bearer …` | Yes (GET) | Verified against `IDENTITY_JWKS_URL`. |
 | `X-Correlation-ID` | No | Echoed back; auto-generated if omitted. |
 
-No `Authorization`, `X-Tenant-ID`, or `Idempotency-Key` headers are used.
+No `X-Tenant-ID` or `Idempotency-Key` headers are used.
 
 ---
 
