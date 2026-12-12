@@ -2,6 +2,8 @@ package grpc
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
@@ -9,6 +11,8 @@ import (
 	authorizationUsecase "zoikonex/identity-tenancy/internal/usecase/authorization"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -40,6 +44,9 @@ func (s *authorizationServer) CreateRole(ctx context.Context, req *pb.CreateRole
 
 	roleID := uuid.NewString()
 	err = s.usecase.CreateRole(ctx, roleID, info.TenantID, req.Name, req.Description)
+	if errors.Is(err, authorization.ErrReservedRoleName) {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +62,16 @@ func (s *authorizationServer) MapAccessPolicy(ctx context.Context, req *pb.MapPo
 	info, err := ExtractContextInfo(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// This RPC authenticates nothing beyond the x-tenant-id header, so it may
+	// not grant anything that reads as admin or platform authority once copied
+	// into a token's roles claim. Wildcard and platform grants go through the
+	// HTTP API (which checks the caller) or bootstrap, which calls the usecase.
+	for _, r := range req.Rules {
+		if strings.EqualFold(r.Effect, "allow") && authorization.IsPlatformLevelAction(r.ActionPattern) {
+			return nil, status.Errorf(codes.PermissionDenied, "action %q cannot be granted over this API", r.ActionPattern)
+		}
 	}
 
 	policyID := uuid.NewString()
