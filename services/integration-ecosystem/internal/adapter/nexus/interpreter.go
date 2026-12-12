@@ -358,7 +358,8 @@ func (i *Interpreter) Effect(op *capability.Operation) string {
 }
 
 // UATUnverifiable reports whether an operation is keyed by a device (a device
-// lookup, an IMEI query, the IMEI blacklist), which UAT on production refuses
+// lookup, an IMEI query, the IMEI blacklist) or by a batch id (a batch-status
+// read), which UAT on production refuses
 // (approved decision Q7): an IMEI or TAC is not something the test-subscriber
 // allowlist (MSISDN/ICCID) can validate.
 //
@@ -377,6 +378,9 @@ func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
 	if path == "" {
 		return false
 	}
+	if isBatchStatusPath(path) && !strings.EqualFold(op.HTTPMethod, "POST") {
+		return true
+	}
 	for _, entry := range catalog {
 		if !deviceKeyed(entry) {
 			continue
@@ -388,9 +392,19 @@ func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
 	return false
 }
 
-// deviceKeyed: a device lookup, or any operation whose subject is an IMEI.
+// deviceKeyed: a device lookup, any operation whose subject is an IMEI, or a
+// batch-status read. A batch status is fetched by batch id alone, names no
+// subscriber, and answers per line for whoever was in the batch, so the
+// allowlist cannot confine it either. A UAT batch's results still arrive by
+// its BatchCompleteNotification callback.
 func deviceKeyed(entry CatalogEntry) bool {
-	return entry.CanonicalOp == pc.OpDeviceGet || entry.IMEIKeyed
+	return entry.CanonicalOp == pc.OpDeviceGet || entry.IMEIKeyed ||
+		(entry.Effect == EffectRead && isBatchStatusPath(entry.Path))
+}
+
+// isBatchStatusPath: …/batch/id/{id}, whatever the parameter is called.
+func isBatchStatusPath(path string) bool {
+	return strings.Contains(strings.ToLower(path), "/batch/id/")
 }
 
 // Subscribers lists every subscriber identifier a request names, anywhere in

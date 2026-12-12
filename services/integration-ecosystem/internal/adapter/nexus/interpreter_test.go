@@ -152,8 +152,9 @@ func TestInterpretUsesTheConnectorRegistry(t *testing.T) {
 	}
 }
 
-// Q7: which operations UAT refuses. Device lookups only — by catalogue name, by
-// path under any name, and behind a doubled path prefix. Subscriber reads and
+// Q7: which operations UAT refuses. Device- and IMEI-keyed operations and
+// batch-status reads (fetched by batch id, naming no subscriber) — by catalogue
+// name, by path under any name, and behind a doubled path prefix. Subscriber reads and
 // other reads are not refused here; the allowlist confines them.
 func TestUATUnverifiableIsDeviceLookupsOnly(t *testing.T) {
 	i := NewInterpreter(nil, nil)
@@ -170,6 +171,11 @@ func TestUATUnverifiableIsDeviceLookupsOnly(t *testing.T) {
 		{capability.Operation{OperationName: "nexus_device_imei_blacklist"}, true},
 		{capability.Operation{OperationName: "custom", PathTemplate: "/device/imei_blacklist"}, true},
 		{capability.Operation{OperationName: "nexus_subscriber_deactivate_batch"}, false},
+		{capability.Operation{OperationName: "nexus_subscriber_deactivate_batch_status"}, true},
+		{capability.Operation{OperationName: "nexus_subscriber_suspend_batch_status"}, true},
+		{capability.Operation{OperationName: "nexus_subscriber_sim_batch_status"}, true},
+		{capability.Operation{OperationName: "custom", HTTPMethod: "GET", PathTemplate: "/subscriber/plan_change/batch/id/{batch}"}, true},
+		{capability.Operation{OperationName: "custom", HTTPMethod: "POST", PathTemplate: "/subscriber/suspend/batch"}, false},
 		{capability.Operation{OperationName: "custom", PathTemplate: ""}, false},
 	}
 	for _, tc := range cases {
