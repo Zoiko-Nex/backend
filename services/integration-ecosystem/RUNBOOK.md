@@ -654,7 +654,9 @@ migration):
 2. Load the result-code registry and rate policies:
    `POST /v1/connectors/{id}/reference-data/apply` (console: Carrier rules →
    **Load Nexus defaults**). It applies the shipped
-   `reference-data/nexus/result-codes.json` and `rate-policies.json`. Without the
+   `reference-data/nexus/result-codes.json` and `rate-policies.json`. It resets
+   those rows to the shipped values, so re-apply after a hand correction only if
+   you mean to undo it (and fix the JSON instead). Without the
    codes every answer is `UNMAPPED_PROVIDER_ERROR` — the hard-coded Nexus table
    has been removed.
 3. Register STATUS mappings: create a mapping version with `STATUS` entries

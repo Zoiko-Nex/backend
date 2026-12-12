@@ -891,11 +891,13 @@ paths:
       description: |
         Applies reference-data/<provider>/result-codes.json and rate-policies.json
         (today: nexus) through the same code as the result-code import and the
-        rate-policy PUT. Both steps are idempotent; they are not one transaction,
-        so a 207 means the codes landed and the policies did not, and a retry is
-        safe. Requires `integration:mapping:write` and `integration:connector:write`.
+        rate-policy PUT. Resets those rows to the shipped values; unchanged rows
+        and policies are not rewritten. The two steps are not one transaction:
+        if the rate policies fail after the codes landed, the answer has the
+        failure's own status with status PARTIAL and retry_safe. Requires
+        `integration:mapping:write` and `integration:connector:write`.
       operationId: applyReferenceData
-      tags: [Invocation]
+      tags: [Connectors]
       parameters:
         - { $ref: "#/components/parameters/PathID" }
       responses:
@@ -909,16 +911,26 @@ paths:
                   status: { type: string, enum: [APPLIED] }
                   source_document: { type: string }
                   source_version: { type: string }
-                  result_codes:
+                  result_codes: { $ref: "#/components/schemas/ReferenceDataImportCounts" }
+                  rate_policies:
                     type: object
                     properties:
-                      created: { type: integer }
-                      updated: { type: integer }
+                      set: { type: integer }
                       unchanged: { type: integer }
-                  rate_policies: { type: integer, description: Number of policies set }
-        "207": { description: "Result codes applied, rate policies not (PARTIAL); retry is safe" }
-        "404": { description: No such connector in this tenant }
-        "422": { description: "NO_REFERENCE_DATA — none shipped for this provider" }
+        "400": { description: The connector id is not a UUID }
+        "403": { description: Missing one of the two required scopes }
+        "404": { description: "No such connector in this tenant, or (PARTIAL) it was removed before the rate policies were set" }
+        "422":
+          description: "NO_REFERENCE_DATA, a shipped result code refused, or (PARTIAL) a shipped rate policy refused"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReferenceDataPartial" }
+        "500":
+          description: "Internal error; with status PARTIAL the result codes landed and retry_safe is true"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReferenceDataPartial" }
+        "503": { description: MISCONFIGURED — the registry or guardrails are not wired }
 
   /v1/connectors/{id}/result-codes/import:
     post:
@@ -1790,6 +1802,23 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   schemas:
+    ReferenceDataImportCounts:
+      type: object
+      properties:
+        created: { type: integer }
+        updated: { type: integer }
+        unchanged: { type: integer }
+    ReferenceDataPartial:
+      type: object
+      description: Result codes applied, rate policies not
+      properties:
+        status: { type: string, enum: [PARTIAL] }
+        code: { type: string }
+        message: { type: string }
+        retry_safe: { type: boolean }
+        source_document: { type: string }
+        source_version: { type: string }
+        result_codes: { $ref: "#/components/schemas/ReferenceDataImportCounts" }
     StringList:
       type: array
       items: { type: string }

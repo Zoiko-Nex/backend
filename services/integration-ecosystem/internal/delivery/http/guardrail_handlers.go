@@ -33,22 +33,31 @@ func (h *HTTPHandler) guardrailsReady(w http.ResponseWriter, r *http.Request) bo
 }
 
 func (h *HTTPHandler) writeGuardrailError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	status, code, msg := classifyGuardrailError(err)
+	if status == http.StatusInternalServerError {
+		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
+	}
+	respondHTTPError(w, r, status, code, msg)
+}
+
+// classifyGuardrailError maps a guardrail error to the answer the API gives for
+// it. Only an INTERNAL_ERROR is worth retrying unchanged.
+func classifyGuardrailError(err error) (status int, code, message string) {
 	switch {
 	case errors.Is(err, domgr.ErrConnectorAbsent):
-		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "connector not found")
+		return http.StatusNotFound, "NOT_FOUND", "connector not found"
 	case errors.Is(err, domgr.ErrNotATestSubscriber), errors.Is(err, domgr.ErrPolicyNotFound),
 		errors.Is(err, domgr.ErrBrandNotAuthorized):
-		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "no such active entry on this connector")
+		return http.StatusNotFound, "NOT_FOUND", "no such active entry on this connector"
 	case errors.Is(err, pgstore.ErrTestSubscriberExists), errors.Is(err, pgstore.ErrBrandAlreadyAuthorized):
-		respondHTTPError(w, r, http.StatusConflict, "ALREADY_EXISTS", err.Error())
+		return http.StatusConflict, "ALREADY_EXISTS", err.Error()
 	case errors.Is(err, domgr.ErrNoHasher):
-		respondHTTPError(w, r, http.StatusServiceUnavailable, "MISCONFIGURED", err.Error())
+		return http.StatusServiceUnavailable, "MISCONFIGURED", err.Error()
 	case errors.Is(err, domgr.ErrInvalidPolicy), errors.Is(err, domgr.ErrInvalidAuthorization),
 		errors.Is(err, domgr.ErrInvalidReference), errors.Is(err, domgr.ErrLabelRequired):
-		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+		return http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error()
 	default:
-		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
-		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not update guardrails")
+		return http.StatusInternalServerError, "INTERNAL_ERROR", "could not update guardrails"
 	}
 }
 

@@ -909,12 +909,16 @@ GENS table and the port reason codes — is
 |---|---|---|---|
 | `GET /v1/connectors/{id}/result-codes` | tenant | — | `200 {result_codes, count}` |
 | `POST /v1/connectors/{id}/result-codes/import` | `integration:mapping:write` | `{source_document, source_version?, result_codes:[{code, message_match?, code_family, severity, outcome_class, provider_resubmittable?, requires_escalation?, message, reason?, action_to_fix?}]}` | `200 {created, updated, unchanged}` · `422` names the failing row · `404` |
-| `POST /v1/connectors/{id}/reference-data/apply` | `integration:mapping:write` **and** `integration:connector:write` | — | `200 {status: APPLIED, source_document, source_version, result_codes: {created, updated, unchanged}, rate_policies}` · `207 {status: PARTIAL}` codes applied, policies not (retry is safe) · `422 NO_REFERENCE_DATA` · `404` |
+| `POST /v1/connectors/{id}/reference-data/apply` | `integration:mapping:write` **and** `integration:connector:write` | — | `200 {status: APPLIED, source_document, source_version, result_codes: {created, updated, unchanged}, rate_policies: {set, unchanged}}` · `4xx/5xx {status: PARTIAL, code, message, retry_safe, source_document, source_version, result_codes}` codes applied, policies not · `422 NO_REFERENCE_DATA` · `404` |
 
 **`reference-data/apply`** applies the documents this service ships for the
 connector's provider (today: `nexus`) — its result codes and its rate policies —
 through the same code as the two upload endpoints. Use it instead of uploading
-the files; both steps are idempotent.
+the files. It **resets** to the shipped values: a code or policy corrected by
+hand since is overwritten. Unchanged rows and policies are not rewritten, so
+re-applying creates no new versions or events. A `PARTIAL` answer carries the
+rate-policy failure's own status and code; `retry_safe` is true only for an
+internal error.
 
 An import upserts by `(code, message_match)` and is all-or-nothing. Unchanged
 rows are not rewritten, so a row's `version` and `updated_at` mean "when this

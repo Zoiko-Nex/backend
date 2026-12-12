@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 
 	"zoikonex/integration-ecosystem/internal/adapter/nexus"
 	domgr "zoikonex/integration-ecosystem/internal/domain/guardrail"
@@ -16,17 +18,21 @@ import (
 //
 // Applies the reference documents this service ships for the connector's
 // provider (reference-data/<provider>/): its result-code registry and its rate
-// policies. It does exactly what uploading those two files to
+// policies. It does what uploading those two files to
 // POST …/result-codes/import and PUT …/rate-policies does, through the same
 // code, so the rules cannot drift between the two paths.
 //
 // It exists so setting up a connector does not depend on an operator having the
 // backend repository at the right revision and picking the right two files.
 //
-// Both steps are idempotent (codes upsert by code and message match; policies
-// replace by name and keep budgets already spent), so a retry after a partial
-// failure is safe. They are not one transaction: if the second step fails the
-// first has landed, and the 207 answer says which.
+// It RESETS to the shipped values: a result code or rate policy an operator
+// corrected by hand since is overwritten (rows absent from the documents are
+// left alone). Unchanged rows and policies are not rewritten, so applying twice
+// creates no new versions or events.
+//
+// The two steps are not one transaction. If the rate policies fail after the
+// result codes landed, the answer carries the failure's own status and code
+// with status PARTIAL and retry_safe saying whether repeating it can help.
 //
 // Requires integration:mapping:write (result codes) and
 // integration:connector:write (rate policies): one action must not let either
@@ -80,14 +86,20 @@ func (h *HTTPHandler) ApplyReferenceData(w http.ResponseWriter, r *http.Request)
 		h.writeResultCodeImportError(w, r, err)
 		return
 	}
-	saved, err := h.guardrails.SetRatePolicies(r.Context(), connectorID, actor, policies.RatePolicies)
+
+	set, unchanged, err := h.applyRatePolicies(r, connectorID, actor, policies.RatePolicies)
 	if err != nil {
+		status, code, msg := classifyGuardrailError(err)
 		h.logger.ErrorContext(r.Context(), "ApplyReferenceData: rate policies failed after result codes landed",
 			slog.String("connector_id", connectorID), slog.String("error", err.Error()))
-		respond(w, http.StatusMultiStatus, map[string]any{
-			"status":       "PARTIAL",
-			"result_codes": imported,
-			"error":        "result codes were applied; the rate policies were not. Retrying is safe.",
+		respond(w, status, map[string]any{
+			"status":          "PARTIAL",
+			"code":            code,
+			"message":         "result codes were applied; the rate policies were not: " + msg,
+			"retry_safe":      status == http.StatusInternalServerError,
+			"source_document": codes.SourceDocument,
+			"source_version":  codes.SourceVersion,
+			"result_codes":    imported,
 		})
 		return
 	}
@@ -97,8 +109,57 @@ func (h *HTTPHandler) ApplyReferenceData(w http.ResponseWriter, r *http.Request)
 		"source_document": codes.SourceDocument,
 		"source_version":  codes.SourceVersion,
 		"result_codes":    imported,
-		"rate_policies":   len(saved),
+		"rate_policies":   map[string]int{"set": set, "unchanged": unchanged},
 	})
+}
+
+// applyRatePolicies sets the shipped policies that differ from the connector's
+// active ones. Setting a policy always supersedes it with a new version and an
+// event, so an unchanged one is skipped rather than re-versioned.
+func (h *HTTPHandler) applyRatePolicies(r *http.Request, connectorID, actor string, shipped []domgr.RatePolicy) (set, unchanged int, err error) {
+	active, err := h.guardrails.ListRatePolicies(r.Context(), connectorID)
+	if err != nil {
+		return 0, 0, err
+	}
+	byName := make(map[string]domgr.RatePolicy, len(active))
+	for _, p := range active {
+		byName[p.PolicyName] = p
+	}
+	changed := make([]domgr.RatePolicy, 0, len(shipped))
+	for _, p := range shipped {
+		// Compare in the form the store keeps (Validate normalizes case and
+		// whitespace). An invalid policy is passed on so SetRatePolicies refuses
+		// it with its usual answer.
+		norm := p
+		norm.AppliesTo = slices.Clone(p.AppliesTo)
+		if cur, ok := byName[strings.TrimSpace(p.PolicyName)]; ok && norm.Validate() == nil && sameRatePolicy(cur, norm) {
+			unchanged++
+			continue
+		}
+		changed = append(changed, p)
+	}
+	if len(changed) == 0 {
+		return 0, unchanged, nil
+	}
+	saved, err := h.guardrails.SetRatePolicies(r.Context(), connectorID, actor, changed)
+	if err != nil {
+		return 0, 0, err
+	}
+	return len(saved), unchanged, nil
+}
+
+// sameRatePolicy compares what a policy enforces and where it came from, not
+// its identity or audit columns.
+func sameRatePolicy(a, b domgr.RatePolicy) bool {
+	if a.Scope != b.Scope || a.MaxRequests != b.MaxRequests || a.WindowSeconds != b.WindowSeconds ||
+		a.MinIntervalSeconds != b.MinIntervalSeconds || a.SourceReference != b.SourceReference ||
+		len(a.AppliesTo) != len(b.AppliesTo) {
+		return false
+	}
+	x, y := slices.Clone(a.AppliesTo), slices.Clone(b.AppliesTo)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(x, y)
 }
 
 // decodeStrict decodes a shipped document, ignoring only the "$comment" key the
