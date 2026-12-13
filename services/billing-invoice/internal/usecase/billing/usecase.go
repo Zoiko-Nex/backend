@@ -276,10 +276,11 @@ func (u *billingUsecase) SubmitInvoice(ctx context.Context, tenantID, invoiceID 
 	return invoice, err
 }
 
-// IssueInvoice is the approval step. It does not post to the general ledger:
-// finance-fabric-ledger owns the ledger and posts from the
-// billing.invoice.issued.v1 event written to the outbox here, so the invoice's
-// ledger_entry_id stays empty until that posting exists.
+// IssueInvoice is the approval step. It does not post to the general ledger
+// yet: that needs the GL account codes from Finance (backend #109). Until
+// then the invoice's ledger_entry_id stays empty rather than holding an
+// invented ID; the billing.invoice.issued.v1 event carries the amounts a
+// future posting needs.
 func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error) {
 	causationID, _, _, _ := requestTrail(ctx)
 	actor := authenticatedActor(ctx)

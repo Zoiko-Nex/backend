@@ -91,7 +91,7 @@ func TestInvoiceApprovalRecordRoundTrips(t *testing.T) {
 		t.Fatalf("after issue: %+v", issued)
 	}
 	if issued.LedgerEntryID != "" {
-		t.Fatalf("ledger_entry_id = %q, want empty until finance-ledger posts it", issued.LedgerEntryID)
+		t.Fatalf("ledger_entry_id = %q, want empty: nothing posts to the ledger yet", issued.LedgerEntryID)
 	}
 
 	list, err := repo.ListInvoices(ctx, tenant, "", 10, 0)

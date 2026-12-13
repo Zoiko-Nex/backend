@@ -270,7 +270,7 @@ func TestIssueInvoice(t *testing.T) {
 			t.Errorf("approval = (%q, %q), want a real approval by user-checker", issued.ApprovalID, issued.ApprovedBy)
 		}
 		if issued.LedgerEntryID != "" {
-			t.Errorf("LedgerEntryID = %q, want empty until finance-ledger posts it", issued.LedgerEntryID)
+			t.Errorf("LedgerEntryID = %q, want empty: nothing posts to the ledger yet", issued.LedgerEntryID)
 		}
 	})
 

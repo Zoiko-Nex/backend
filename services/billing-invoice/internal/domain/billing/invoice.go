@@ -111,9 +111,9 @@ type Invoice struct {
 	WorkflowID           string
 	ApprovalID           string
 	// LedgerEntryID is the finance-fabric-ledger journal entry for this
-	// invoice. Billing never writes the ledger itself: the ledger posts from
-	// the billing.invoice.issued.v1 event, so this stays empty until that
-	// posting is linked back. Empty means "not posted yet", never a made-up ID.
+	// invoice. Nothing posts invoices to the ledger yet (it needs the GL
+	// account codes from Finance, backend #109), so this stays empty. Empty
+	// means "not posted", never a made-up ID.
 	LedgerEntryID string
 
 	// Maker-checker approval record. SubmittedBy is the identity that sent
@@ -342,8 +342,8 @@ func (inv *Invoice) SubmitForApproval(causationID, submittedBy string) (*Invoice
 // (maker-checker). approvalID identifies this approval decision.
 // Requires EvidenceID to be set (ZN-ADR-012: evidence must be recorded first).
 //
-// LedgerEntryID is deliberately not set here: the ledger posting belongs to
-// finance-fabric-ledger and is driven by the issued event.
+// LedgerEntryID is deliberately not set here: no ledger posting exists yet,
+// and billing must not record one it did not make.
 func (inv *Invoice) Issue(approvalID, approvedBy, evidenceID, causationID string, issueDate time.Time) (*InvoiceEvent, error) {
 	if evidenceID == "" {
 		return nil, ErrMissingEvidenceID
