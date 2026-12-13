@@ -194,3 +194,7 @@ curl -X POST http://localhost:8085/v1/postpaid/rate \
 ## 6. Events (Kafka)
 - `rating.balance.updated.v1`: Triggered on any balance adjustment.
 - `rating.usage.rated.v1`: Triggered when usage is successfully rated for billing.
+
+## Permissions
+
+A route that needs a permission answers `403 FORBIDDEN` when the token's `roles` claim lacks it. `GET` routes need `rating:read`; creating balance accounts, reserve, debit and postpaid rating need `rating:write`. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `rating:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -153,6 +154,7 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			brandID := normalizeID(claims.BrandID)
 			ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenantID)
 			ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
+			ctx = context.WithValue(ctx, rolesCtxKey, claims.Roles)
 			ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -209,4 +211,23 @@ func getTenantIDFromCtx(ctx context.Context) string {
 func getBrandIDFromCtx(ctx context.Context) string {
 	v, _ := ctx.Value(brandIDCtxKey).(string)
 	return v
+}
+
+// rolesCtxKey carries the verified token's roles claim.
+type rolesKey struct{}
+
+var rolesCtxKey = rolesKey{}
+
+func requestRoles(r *http.Request) []string {
+	roles, _ := r.Context().Value(rolesCtxKey).([]string)
+	return roles
+}
+
+func denyAction(w http.ResponseWriter, _ *http.Request, action string) {
+	writeError(w, http.StatusForbidden, "FORBIDDEN", "access denied – missing permission: "+action, false)
+}
+
+// requireAction guards a route with a fraud-risk action (fraud:read / fraud:write).
+func requireAction(action string, h http.HandlerFunc) http.Handler {
+	return authz.RequireAction(action, requestRoles, denyAction)(h)
 }

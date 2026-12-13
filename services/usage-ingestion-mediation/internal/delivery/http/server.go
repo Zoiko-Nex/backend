@@ -32,7 +32,7 @@ func NewServer(
 	sUC suspenseUC.Usecase,
 	verifier *JWTVerifier, // This remains as verifier implementation
 	idempotency IdempotencyStore,
-	health http.Handler,) *Server {
+	health http.Handler) *Server {
 	h := NewHandler(logger, iUC, rUC, sUC)
 
 	mux := http.NewServeMux()
@@ -42,24 +42,24 @@ func NewServer(
 	mux.Handle("GET /healthz", health)
 
 	// ── Ingestion ──────────────────────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/usage/ingest", h.Ingest)
+	mux.Handle("POST /v1/usage/ingest", requireAction("usage:write", h.Ingest))
 
 	// ── Normalised Records ─────────────────────────────────────────────────────
-	mux.HandleFunc("GET /v1/usage/normalised", h.ListNormalised) // Added for PR requirement
-	mux.HandleFunc("POST /v1/usage/normalised/{id}/rate", h.RateRecord)
+	mux.Handle("GET /v1/usage/normalised", requireAction("usage:read", h.ListNormalised)) // Added for PR requirement
+	mux.Handle("POST /v1/usage/normalised/{id}/rate", requireAction("usage:write", h.RateRecord))
 
 	// ── Rated Records ──────────────────────────────────────────────────────────
-	mux.HandleFunc("GET /v1/usage/rated", h.ListRated)
-	mux.HandleFunc("GET /v1/usage/rated/{id}", h.GetRated)
+	mux.Handle("GET /v1/usage/rated", requireAction("usage:read", h.ListRated))
+	mux.Handle("GET /v1/usage/rated/{id}", requireAction("usage:read", h.GetRated))
 
 	// ── Suspense Queue ─────────────────────────────────────────────────────────
-	mux.HandleFunc("GET /v1/usage/suspense", h.ListSuspense)
-	mux.HandleFunc("GET /v1/usage/suspense/{id}", h.GetSuspense)
+	mux.Handle("GET /v1/usage/suspense", requireAction("usage:read", h.ListSuspense))
+	mux.Handle("GET /v1/usage/suspense/{id}", requireAction("usage:read", h.GetSuspense))
 	// Remediation. These two were exercised by the service's own tests but had
 	// never been registered, so every call fell through to a 404.
-	mux.HandleFunc("POST /v1/usage/suspense/{id}/review", h.ReviewSuspense)
-	mux.HandleFunc("POST /v1/usage/suspense/{id}/write-off", h.WriteOffSuspense)
-	mux.HandleFunc("POST /v1/usage/suspense/{id}/recycle", h.RecycleSuspense)
+	mux.Handle("POST /v1/usage/suspense/{id}/review", requireAction("usage:write", h.ReviewSuspense))
+	mux.Handle("POST /v1/usage/suspense/{id}/write-off", requireAction("usage:write", h.WriteOffSuspense))
+	mux.Handle("POST /v1/usage/suspense/{id}/recycle", requireAction("usage:write", h.RecycleSuspense))
 
 	// ── Middleware Chain ────────────────────────────────────────────────────────
 	// Sequence: Security -> CorrelationID -> Gzip -> Auth -> TenantGuard -> Handler
@@ -71,7 +71,7 @@ func NewServer(
 	// is wrapped first (inner) and AuthMiddleware last (outer/runs first).
 	root = RequireTenantID(root)
 	root = AuthMiddleware(verifier)(root) // Local verifier bound to domain-specific context
-	root = CorrelationIDMiddleware(root) // binds the id into the context for logs, error envelopes and repositories
+	root = CorrelationIDMiddleware(root)  // binds the id into the context for logs, error envelopes and repositories
 	root = middleware.SecurityHeadersMiddleware(root)
 	root = LoggingMiddleware(logger)(root)
 	root = RecoveryMiddleware(logger)(root)

@@ -301,3 +301,7 @@ IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server   # :8
 # 4. smoke test
 IDENTITY_URL=http://localhost:8080 ./scripts/smoke_test.sh
 ```
+
+## Permissions
+
+A route that needs a permission answers `403 FORBIDDEN` when the token's `roles` claim lacks it. `GET /v1/usage/*` routes need `usage:read`; ingest, rate, review, write-off and recycle need `usage:write`. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `usage:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -37,8 +38,8 @@ func (crw *customResponseWriter) WriteHeader(code int) {
 	crw.ResponseWriter.WriteHeader(code)
 }
 
-func GetTenantID(ctx context.Context) string { return pgstore.GetTenantID(ctx) }
-func GetBrandID(ctx context.Context) string  { return pgstore.GetBrandID(ctx) }
+func GetTenantID(ctx context.Context) string      { return pgstore.GetTenantID(ctx) }
+func GetBrandID(ctx context.Context) string       { return pgstore.GetBrandID(ctx) }
 func GetCorrelationID(ctx context.Context) string { return pgstore.GetCorrelationID(ctx) }
 
 func newUUID() string {
@@ -220,4 +221,20 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func requestRoles(r *http.Request) []string {
+	if c, ok := r.Context().Value(claimsCtxKey).(*JWTClaims); ok && c != nil {
+		return c.Roles
+	}
+	return nil
+}
+
+func denyAction(w http.ResponseWriter, r *http.Request, action string) {
+	writeError(w, r, http.StatusForbidden, "FORBIDDEN", "access denied – missing permission: "+action, false)
+}
+
+// requireAction guards a route with a reporting action (reporting:read / reporting:write).
+func requireAction(action string, h http.HandlerFunc) http.Handler {
+	return authz.RequireAction(action, requestRoles, denyAction)(h)
 }

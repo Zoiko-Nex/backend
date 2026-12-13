@@ -1,0 +1,55 @@
+package authz
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestAllows(t *testing.T) {
+	cases := []struct {
+		name   string
+		roles  []string
+		action string
+		want   bool
+	}{
+		{"tenant admin", []string{"role_tenant_admin"}, "fraud:write", true},
+		{"platform admin", []string{"role_platform_admin"}, "evidence:write", true},
+		{"exact action", []string{"fraud:write"}, "fraud:write", true},
+		{"domain wildcard", []string{"fraud:*"}, "fraud:write", true},
+		{"case-insensitive", []string{"FRAUD:Write"}, "fraud:write", true},
+		{"read does not grant write", []string{"fraud:read"}, "fraud:write", false},
+		{"role name mentioning the domain", []string{"fraud-viewer", "Fraud Analyst"}, "fraud:read", false},
+		{"other domain wildcard", []string{"billing:*"}, "fraud:read", false},
+		{"prefix is segment-anchored", []string{"fraud:*"}, "fraudx:read", false},
+		{"no roles", nil, "fraud:read", false},
+		{"empty action never passes", []string{"fraud:*"}, "", false},
+		{"tenant admin cannot pass a platform action", []string{"role_tenant_admin"}, "platform:admin:write", false},
+		{"platform admin passes a platform action", []string{"Platform Owner"}, "platform:admin:write", true},
+	}
+	for _, c := range cases {
+		if got := Allows(c.roles, c.action); got != c.want {
+			t.Errorf("%s: Allows(%v, %q) = %v, want %v", c.name, c.roles, c.action, got, c.want)
+		}
+	}
+}
+
+func TestRequireAction(t *testing.T) {
+	var roles []string
+	h := RequireAction("fraud:write",
+		func(*http.Request) []string { return roles },
+		func(w http.ResponseWriter, _ *http.Request, _ string) { w.WriteHeader(http.StatusForbidden) },
+	)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+
+	for _, c := range []struct {
+		roles []string
+		want  int
+	}{{nil, 403}, {[]string{"fraud:read"}, 403}, {[]string{"fraud:write"}, 204}, {[]string{"role_tenant_admin"}, 204}} {
+		roles = c.roles
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("POST", "/", nil))
+		if rec.Code != c.want {
+			t.Errorf("roles %v: status %d, want %d", c.roles, rec.Code, c.want)
+		}
+	}
+}

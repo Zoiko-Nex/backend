@@ -20,13 +20,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux := http.NewServeMux()
 
 	// ── Regulatory Export routes ───────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/exports", handler.CreateExport)
-	mux.HandleFunc("GET /v1/exports", handler.ListExports)
-	mux.HandleFunc("GET /v1/exports/{id}", handler.GetExport)
-	mux.HandleFunc("POST /v1/exports/{id}/ready", handler.MarkReady)
-	mux.HandleFunc("POST /v1/exports/{id}/submit", handler.Submit)
-	mux.HandleFunc("POST /v1/exports/{id}/acknowledge", handler.Acknowledge)
-	mux.HandleFunc("POST /v1/exports/{id}/fail", handler.Fail)
+	mux.Handle("POST /v1/exports", requireAction("reporting:write", handler.CreateExport))
+	mux.Handle("GET /v1/exports", requireAction("reporting:read", handler.ListExports))
+	mux.Handle("GET /v1/exports/{id}", requireAction("reporting:read", handler.GetExport))
+	mux.Handle("POST /v1/exports/{id}/ready", requireAction("reporting:write", handler.MarkReady))
+	mux.Handle("POST /v1/exports/{id}/submit", requireAction("reporting:write", handler.Submit))
+	mux.Handle("POST /v1/exports/{id}/acknowledge", requireAction("reporting:write", handler.Acknowledge))
+	mux.Handle("POST /v1/exports/{id}/fail", requireAction("reporting:write", handler.Fail))
 
 	// ── Auth chain — tenant/brand from JWT only (never a header) ──────────────
 	authed := RequireTenantID(mux)

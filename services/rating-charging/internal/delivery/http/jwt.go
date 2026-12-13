@@ -295,6 +295,7 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			}
 			tenantID := normalizeID(claims.TenantID)
 			ctx := context.WithValue(r.Context(), tenantIDKey, tenantID)
+			ctx = context.WithValue(ctx, rolesKey{}, claims.Roles)
 			// Legacy plain-string key kept for any code reading it directly.
 			ctx = context.WithValue(ctx, "tenant_id", tenantID)
 			next.ServeHTTP(w, r.WithContext(ctx))
