@@ -1709,7 +1709,10 @@ func (h *HTTPHandler) AssignRoleMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.authzUC.AssignRoleToUser(r.Context(), roleID, req.UserID); err != nil {
+	if err := h.authzUC.AssignRoleToUser(r.Context(), GetTenantID(r.Context()), roleID, req.UserID); err != nil {
+		if h.respondMembershipError(w, err) {
+			return
+		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to assign role: %s", err.Error()))
 		return
 	}
@@ -1724,7 +1727,10 @@ func (h *HTTPHandler) RemoveRoleMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.authzUC.RemoveRoleFromUser(r.Context(), roleID, userID); err != nil {
+	if err := h.authzUC.RemoveRoleFromUser(r.Context(), GetTenantID(r.Context()), roleID, userID); err != nil {
+		if h.respondMembershipError(w, err) {
+			return
+		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to remove role assignment: %s", err.Error()))
 		return
 	}
@@ -1738,9 +1744,16 @@ func (h *HTTPHandler) ListRoleMembers(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID path parameter is required.")
 		return
 	}
+	if !isUUID(roleID) {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Role ID must be a UUID.")
+		return
+	}
 
-	userIDs, err := h.authzUC.GetRoleMembers(r.Context(), roleID)
+	userIDs, err := h.authzUC.GetRoleMembers(r.Context(), GetTenantID(r.Context()), roleID)
 	if err != nil {
+		if h.respondMembershipError(w, err) {
+			return
+		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list role members: %s", err.Error()))
 		return
 	}
@@ -1854,6 +1867,26 @@ func hasAdminRole(roles []string) bool {
 	return false
 }
 
+// respondMembershipError maps the tenant-scoped not-found errors of the
+// role/group membership usecases to client responses. A role, group or user in
+// another tenant gets the same 404 as one that does not exist. Returns false
+// (and writes nothing) for any other error.
+func (h *HTTPHandler) respondMembershipError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, authorization.ErrRoleNotFound):
+		h.respondError(w, http.StatusNotFound, "ROLE_NOT_FOUND", "No such role in this tenant.")
+	case errors.Is(err, authorization.ErrGroupNotFound):
+		h.respondError(w, http.StatusNotFound, "NOT_FOUND", "No such group in this tenant.")
+	case errors.Is(err, authorization.ErrMemberNotFound):
+		h.respondError(w, http.StatusNotFound, "USER_NOT_FOUND", "No such user in this tenant.")
+	case errors.Is(err, authorization.ErrGroupHumanOnly):
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Groups can only contain human users.")
+	default:
+		return false
+	}
+	return true
+}
+
 type addGroupMemberRequest struct {
 	UserID string `json:"user_id"`
 }
@@ -1876,12 +1909,14 @@ func (h *HTTPHandler) ManageGroupMembership(w http.ResponseWriter, r *http.Reque
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "user_id is a required JSON body parameter.")
 		return
 	}
+	if !isUUID(groupID) || !isUUID(req.UserID) {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID and user_id must be UUIDs.")
+		return
+	}
 
-	err := h.authzUC.AddGroupMember(r.Context(), groupID, req.UserID)
+	err := h.authzUC.AddGroupMember(r.Context(), GetTenantID(r.Context()), groupID, req.UserID)
 	if err != nil {
-		// A missing group is a client-addressable condition, not a server fault.
-		if strings.Contains(err.Error(), "group not found") {
-			h.respondError(w, http.StatusNotFound, "NOT_FOUND", "The specified group does not exist.")
+		if h.respondMembershipError(w, err) {
 			return
 		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to map user to group: %s", err.Error()))
@@ -1992,9 +2027,16 @@ func (h *HTTPHandler) ListGroupMembers(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID path parameter is required.")
 		return
 	}
+	if !isUUID(groupID) {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID must be a UUID.")
+		return
+	}
 
-	userIDs, err := h.authzUC.GetGroupMembers(r.Context(), groupID)
+	userIDs, err := h.authzUC.GetGroupMembers(r.Context(), GetTenantID(r.Context()), groupID)
 	if err != nil {
+		if h.respondMembershipError(w, err) {
+			return
+		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to list group members: %s", err.Error()))
 		return
 	}
@@ -2009,8 +2051,15 @@ func (h *HTTPHandler) RemoveGroupMemberHandler(w http.ResponseWriter, r *http.Re
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID and user ID path parameters are required.")
 		return
 	}
+	if !isUUID(groupID) || !isUUID(userID) {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Group ID and user ID must be UUIDs.")
+		return
+	}
 
-	if err := h.authzUC.RemoveGroupMember(r.Context(), groupID, userID); err != nil {
+	if err := h.authzUC.RemoveGroupMember(r.Context(), GetTenantID(r.Context()), groupID, userID); err != nil {
+		if h.respondMembershipError(w, err) {
+			return
+		}
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to remove group member: %s", err.Error()))
 		return
 	}

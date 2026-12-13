@@ -15,7 +15,12 @@ func newUsecase(roleRepo *fakeRoleRepo, permRepo *fakePermissionRepo, policyRepo
 	// test behavior for every test that doesn't care about the human-only
 	// group-membership check. Tests exercising that check construct the
 	// usecase directly with a populated fakeUserRepo/fakeServiceAccountRepo.
-	return NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, newFakeUserRepo(), newFakeServiceAccountRepo(), outbox, &fakeTxManager{})
+	// usr_1 and usr_2 are active users of tn_1: membership calls check that
+	// the user belongs to the caller's tenant.
+	users := newFakeUserRepo()
+	users.users["usr_1"] = &user.User{ID: "usr_1", TenantID: "tn_1", Status: user.UserStateActive}
+	users.users["usr_2"] = &user.User{ID: "usr_2", TenantID: "tn_1", Status: user.UserStateActive}
+	return NewAuthorizationUsecase(roleRepo, permRepo, policyRepo, groupRepo, users, newFakeServiceAccountRepo(), outbox, &fakeTxManager{})
 }
 
 var hmacKey = []byte("test-signing-key")
@@ -276,7 +281,7 @@ func TestAuthorizationUsecase_AssignAndRemoveRoleFromUser(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), outbox)
 
-		err := uc.AssignRoleToUser(context.Background(), "role_1", "usr_1")
+		err := uc.AssignRoleToUser(context.Background(), "tn_1", "role_1", "usr_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -293,7 +298,7 @@ func TestAuthorizationUsecase_AssignAndRemoveRoleFromUser(t *testing.T) {
 		roleRepo := newFakeRoleRepo()
 		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), &fakeOutboxRepo{})
 
-		err := uc.AssignRoleToUser(context.Background(), "does_not_exist", "usr_1")
+		err := uc.AssignRoleToUser(context.Background(), "tn_1", "does_not_exist", "usr_1")
 		if err == nil {
 			t.Fatalf("expected error for missing role")
 		}
@@ -306,7 +311,7 @@ func TestAuthorizationUsecase_AssignAndRemoveRoleFromUser(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := newUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), newFakeGroupRepo(), outbox)
 
-		err := uc.RemoveRoleFromUser(context.Background(), "role_1", "usr_1")
+		err := uc.RemoveRoleFromUser(context.Background(), "tn_1", "role_1", "usr_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -374,7 +379,7 @@ func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, outbox)
 
-		err := uc.AddGroupMember(context.Background(), "grp_1", "usr_1")
+		err := uc.AddGroupMember(context.Background(), "tn_1", "grp_1", "usr_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -387,7 +392,7 @@ func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 		groupRepo := newFakeGroupRepo()
 		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, &fakeOutboxRepo{})
 
-		err := uc.AddGroupMember(context.Background(), "does_not_exist", "usr_1")
+		err := uc.AddGroupMember(context.Background(), "tn_1", "does_not_exist", "usr_1")
 		if err == nil {
 			t.Fatalf("expected error for missing group")
 		}
@@ -400,7 +405,7 @@ func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, outbox)
 
-		err := uc.RemoveGroupMember(context.Background(), "grp_1", "usr_1")
+		err := uc.RemoveGroupMember(context.Background(), "tn_1", "grp_1", "usr_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -422,7 +427,7 @@ func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := NewAuthorizationUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, userRepo, saRepo, outbox, &fakeTxManager{})
 
-		err := uc.AddGroupMember(context.Background(), "grp_1", "sa_1")
+		err := uc.AddGroupMember(context.Background(), "tn_1", "grp_1", "sa_1")
 		if !errors.Is(err, authorization.ErrGroupHumanOnly) {
 			t.Fatalf("expected ErrGroupHumanOnly, got %v", err)
 		}
@@ -442,7 +447,7 @@ func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := NewAuthorizationUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, userRepo, newFakeServiceAccountRepo(), outbox, &fakeTxManager{})
 
-		err := uc.AddGroupMember(context.Background(), "grp_1", "usr_1")
+		err := uc.AddGroupMember(context.Background(), "tn_1", "grp_1", "usr_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -459,7 +464,7 @@ func TestAuthorizationUsecase_AddAndRemoveGroupMember(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := NewAuthorizationUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, userRepo, newFakeServiceAccountRepo(), outbox, &fakeTxManager{})
 
-		err := uc.AddGroupMember(context.Background(), "grp_1", "usr_1")
+		err := uc.AddGroupMember(context.Background(), "tn_1", "grp_1", "usr_1")
 		if err == nil {
 			t.Fatalf("expected error for a terminated user")
 		}
@@ -523,10 +528,11 @@ func TestAuthorizationUsecase_ListGroups(t *testing.T) {
 
 func TestAuthorizationUsecase_GetGroupMembers(t *testing.T) {
 	groupRepo := newFakeGroupRepo()
+	groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "admins"}
 	groupRepo.members["grp_1"] = []string{"usr_1", "usr_2"}
 	uc := newUsecase(newFakeRoleRepo(), newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, &fakeOutboxRepo{})
 
-	members, err := uc.GetGroupMembers(context.Background(), "grp_1")
+	members, err := uc.GetGroupMembers(context.Background(), "tn_1", "grp_1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -573,6 +579,89 @@ func TestAuthorizationUsecase_SetAndGetGroupPermissions(t *testing.T) {
 		}
 		if len(policyRepo.policies) != 1 {
 			t.Fatalf("expected still only 1 policy (updated not duplicated), got %d", len(policyRepo.policies))
+		}
+	})
+}
+
+// A3: membership calls must not reach a role, group or user of another
+// tenant, and must answer exactly as if it did not exist.
+func TestMembershipIsTenantScoped(t *testing.T) {
+	setup := func() (AuthorizationUsecase, *fakeRoleRepo, *fakeGroupRepo, *fakeOutboxRepo) {
+		roleRepo := newFakeRoleRepo()
+		roleRepo.roles["role_other"] = &authorization.Role{ID: "role_other", TenantID: "tn_2", Name: "admin"}
+		roleRepo.roles["role_1"] = &authorization.Role{ID: "role_1", TenantID: "tn_1", Name: "ops"}
+		roleRepo.members["role_other"] = []string{"usr_9"}
+		groupRepo := newFakeGroupRepo()
+		groupRepo.groups["grp_other"] = &authorization.Group{ID: "grp_other", TenantID: "tn_2", Name: "admins"}
+		groupRepo.groups["grp_1"] = &authorization.Group{ID: "grp_1", TenantID: "tn_1", Name: "ops"}
+		groupRepo.members["grp_other"] = []string{"usr_9"}
+		users := newFakeUserRepo()
+		users.users["usr_1"] = &user.User{ID: "usr_1", TenantID: "tn_1", Status: user.UserStateActive}
+		users.users["usr_9"] = &user.User{ID: "usr_9", TenantID: "tn_2", Status: user.UserStateActive}
+		outbox := &fakeOutboxRepo{}
+		uc := NewAuthorizationUsecase(roleRepo, newFakePermissionRepo(), newFakeAccessPolicyRepo(), groupRepo, users, newFakeServiceAccountRepo(), outbox, &fakeTxManager{})
+		return uc, roleRepo, groupRepo, outbox
+	}
+	ctx := context.Background()
+
+	t.Run("roles of another tenant look missing", func(t *testing.T) {
+		uc, roleRepo, _, outbox := setup()
+		if err := uc.AssignRoleToUser(ctx, "tn_1", "role_other", "usr_1"); !errors.Is(err, authorization.ErrRoleNotFound) {
+			t.Errorf("assign: got %v, want ErrRoleNotFound", err)
+		}
+		if _, err := uc.GetRoleMembers(ctx, "tn_1", "role_other"); !errors.Is(err, authorization.ErrRoleNotFound) {
+			t.Errorf("list: got %v, want ErrRoleNotFound", err)
+		}
+		if err := uc.RemoveRoleFromUser(ctx, "tn_1", "role_other", "usr_9"); !errors.Is(err, authorization.ErrRoleNotFound) {
+			t.Errorf("remove: got %v, want ErrRoleNotFound", err)
+		}
+		if got := roleRepo.members["role_other"]; len(got) != 1 || got[0] != "usr_9" {
+			t.Errorf("other tenant's role members changed: %v", got)
+		}
+		if len(outbox.messages) != 0 {
+			t.Errorf("events written for refused calls: %d", len(outbox.messages))
+		}
+	})
+
+	t.Run("groups of another tenant look missing", func(t *testing.T) {
+		uc, _, groupRepo, outbox := setup()
+		if err := uc.AddGroupMember(ctx, "tn_1", "grp_other", "usr_1"); !errors.Is(err, authorization.ErrGroupNotFound) {
+			t.Errorf("add: got %v, want ErrGroupNotFound", err)
+		}
+		if _, err := uc.GetGroupMembers(ctx, "tn_1", "grp_other"); !errors.Is(err, authorization.ErrGroupNotFound) {
+			t.Errorf("list: got %v, want ErrGroupNotFound", err)
+		}
+		if err := uc.RemoveGroupMember(ctx, "tn_1", "grp_other", "usr_9"); !errors.Is(err, authorization.ErrGroupNotFound) {
+			t.Errorf("remove: got %v, want ErrGroupNotFound", err)
+		}
+		if got := groupRepo.members["grp_other"]; len(got) != 1 {
+			t.Errorf("other tenant's group members changed: %v", got)
+		}
+		if len(outbox.messages) != 0 {
+			t.Errorf("events written for refused calls: %d", len(outbox.messages))
+		}
+	})
+
+	t.Run("a user of another tenant cannot be added to my role or group", func(t *testing.T) {
+		uc, roleRepo, groupRepo, _ := setup()
+		if err := uc.AssignRoleToUser(ctx, "tn_1", "role_1", "usr_9"); !errors.Is(err, authorization.ErrMemberNotFound) {
+			t.Errorf("assign: got %v, want ErrMemberNotFound", err)
+		}
+		if err := uc.AddGroupMember(ctx, "tn_1", "grp_1", "usr_9"); !errors.Is(err, authorization.ErrMemberNotFound) {
+			t.Errorf("add: got %v, want ErrMemberNotFound", err)
+		}
+		if err := uc.AddGroupMember(ctx, "tn_1", "grp_1", "nobody"); !errors.Is(err, authorization.ErrMemberNotFound) {
+			t.Errorf("add unknown id: got %v, want ErrMemberNotFound", err)
+		}
+		if len(roleRepo.members["role_1"]) != 0 || len(groupRepo.members["grp_1"]) != 0 {
+			t.Errorf("cross-tenant member persisted")
+		}
+	})
+
+	t.Run("an empty tenant is refused", func(t *testing.T) {
+		uc, _, _, _ := setup()
+		if _, err := uc.GetRoleMembers(ctx, "", "role_1"); !errors.Is(err, authorization.ErrRoleNotFound) {
+			t.Errorf("got %v, want ErrRoleNotFound", err)
 		}
 	})
 }
