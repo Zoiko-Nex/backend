@@ -104,32 +104,32 @@ seeded example bodies see [`seed/SEED.md`](seed/SEED.md) §4.
 | Method & Path | Bearer? | Body | Success |
 |---|:---:|---|---|
 | `GET /health` | – | – | 200 |
-| `POST /v1/partner-cost-lines` | ✅ | `{partner_id, partner_name, rated_charge_id, settlement_type, cost_amount_minor_units, revenue_amount_minor_units?, share_percentage?, currency_code, rounding_policy_id?, settlement_period, fx_rate_id?, fx_rate_source?, fx_rate_timestamp?, policy_version_id?}` | 201 cost line |
-| `GET /v1/partner-cost-lines` | ✅ | query `partner_id?,settlement_type?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
-| `GET /v1/partner-cost-lines/sum-by-partner` | ✅ | query `partner_id` (**required**), `currency_code?` | 200 `{partner_id, total_cost_minor_units, currency_code}` |
-| `GET /v1/partner-cost-lines/sum-by-type` | ✅ | query `currency_code?` | 200 `{sums_by_type, currency_code}` |
-| `GET /v1/partner-cost-lines/{id}` | ✅ | – | 200 cost line |
-| `POST /v1/partner-cost-lines/{id}/reverse` | ✅ | `{reason}` | 201 reversal cost line |
-| `POST /v1/settlement-runs` | ✅ | `{partner_id, partner_name, currency_code, period_start, period_end}` | 201 settlement run |
-| `GET /v1/settlement-runs` | ✅ | query `partner_id?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
-| `GET /v1/settlement-runs/dashboard` | ✅ | – | 200 `{status_counts}` |
-| `GET /v1/settlement-runs/{id}` | ✅ | – | 200 settlement run |
-| `POST /v1/settlement-runs/{id}/close` | ✅ | `{total_cost_minor_units, total_revenue_minor_units, net_settlement_minor_units, cost_line_count, fx_rate_id?, fx_rate_source?, fx_rate_snapshot?}` | 200 `{status:"CLOSED"}` |
-| `POST /v1/settlement-runs/{id}/generate-statement` | ✅ | `{statement_ref}` | 200 `{status:"STATEMENT_GENERATED"}` |
-| `POST /v1/settlement-runs/{id}/approve` | ✅ | — (approver is the caller; must be a person) | 200 `{status:"APPROVED"}` |
-| `POST /v1/settlement-runs/{id}/initiate-payment` | ✅ | — | 200 `{status:"PAYMENT_INITIATED"}` |
-| `POST /v1/settlement-runs/{id}/settle` | ✅ | — | 200 `{status:"SETTLED"}` |
-| `POST /v1/settlement-runs/{id}/dispute` | ✅ | `{reason}` | 200 `{status:"DISPUTED"}` |
-| `POST /v1/settlement-runs/{id}/adjustment-pending` | ✅ | — | 200 `{status:"ADJUSTMENT_PENDING"}` |
-| `GET /v1/settlement-runs/{id}/disputes` | ✅ | query `page_size?` | 200 `{data:[…]}` |
-| `POST /v1/settlement-disputes` | ✅ | `{run_id, partner_id, reason}` | 201 dispute |
-| `GET /v1/settlement-disputes` | ✅ | query `status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
-| `GET /v1/settlement-disputes/dashboard` | ✅ | – | 200 `{status_counts}` |
-| `GET /v1/settlement-disputes/{id}` | ✅ | – | 200 dispute |
-| `POST /v1/settlement-disputes/{id}/investigate` | ✅ | `{assigned_to}` | 200 `{status:"UNDER_INVESTIGATION"}` |
-| `POST /v1/settlement-disputes/{id}/resolve` | ✅ | `{resolution_notes, adjustment_amount_minor_units?, currency_code?}` | 200 `{status:"RESOLVED"}` |
-| `POST /v1/settlement-disputes/{id}/reject` | ✅ | `{resolution_notes}` | 200 `{status:"REJECTED"}` |
-| `POST /v1/settlement-disputes/{id}/escalate` | ✅ | — | 200 `{status:"ESCALATED"}` |
+| `POST /v1/partner-cost-lines` | Yes | `{partner_id, partner_name, rated_charge_id, settlement_type, cost_amount_minor_units, revenue_amount_minor_units?, share_percentage?, currency_code, rounding_policy_id?, settlement_period, fx_rate_id?, fx_rate_source?, fx_rate_timestamp?, policy_version_id?}` | 201 cost line |
+| `GET /v1/partner-cost-lines` | Yes | query `partner_id?,settlement_type?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
+| `GET /v1/partner-cost-lines/sum-by-partner` | Yes | query `partner_id` (**required**), `currency_code?` | 200 `{partner_id, total_cost_minor_units, currency_code}` |
+| `GET /v1/partner-cost-lines/sum-by-type` | Yes | query `currency_code?` | 200 `{sums_by_type, currency_code}` |
+| `GET /v1/partner-cost-lines/{id}` | Yes | – | 200 cost line |
+| `POST /v1/partner-cost-lines/{id}/reverse` | Yes | `{reason}` | 201 reversal cost line |
+| `POST /v1/settlement-runs` | Yes | `{partner_id, partner_name, currency_code, period_start, period_end}` | 201 settlement run |
+| `GET /v1/settlement-runs` | Yes | query `partner_id?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
+| `GET /v1/settlement-runs/dashboard` | Yes | – | 200 `{status_counts}` |
+| `GET /v1/settlement-runs/{id}` | Yes | – | 200 settlement run |
+| `POST /v1/settlement-runs/{id}/close` | Yes | `{total_cost_minor_units, total_revenue_minor_units, net_settlement_minor_units, cost_line_count, fx_rate_id?, fx_rate_source?, fx_rate_snapshot?}` | 200 `{status:"CLOSED"}` |
+| `POST /v1/settlement-runs/{id}/generate-statement` | Yes | `{statement_ref}` | 200 `{status:"STATEMENT_GENERATED"}` |
+| `POST /v1/settlement-runs/{id}/approve` | Yes | — (approver is the caller; must be a person) | 200 `{status:"APPROVED"}` |
+| `POST /v1/settlement-runs/{id}/initiate-payment` | Yes | — | 200 `{status:"PAYMENT_INITIATED"}` |
+| `POST /v1/settlement-runs/{id}/settle` | Yes | — | 200 `{status:"SETTLED"}` |
+| `POST /v1/settlement-runs/{id}/dispute` | Yes | `{reason}` | 200 `{status:"DISPUTED"}` |
+| `POST /v1/settlement-runs/{id}/adjustment-pending` | Yes | — | 200 `{status:"ADJUSTMENT_PENDING"}` |
+| `GET /v1/settlement-runs/{id}/disputes` | Yes | query `page_size?` | 200 `{data:[…]}` |
+| `POST /v1/settlement-disputes` | Yes | `{run_id, partner_id, reason}` | 201 dispute |
+| `GET /v1/settlement-disputes` | Yes | query `status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
+| `GET /v1/settlement-disputes/dashboard` | Yes | – | 200 `{status_counts}` |
+| `GET /v1/settlement-disputes/{id}` | Yes | – | 200 dispute |
+| `POST /v1/settlement-disputes/{id}/investigate` | Yes | `{assigned_to}` | 200 `{status:"UNDER_INVESTIGATION"}` |
+| `POST /v1/settlement-disputes/{id}/resolve` | Yes | `{resolution_notes, adjustment_amount_minor_units?, currency_code?}` | 200 `{status:"RESOLVED"}` |
+| `POST /v1/settlement-disputes/{id}/reject` | Yes | `{resolution_notes}` | 200 `{status:"REJECTED"}` |
+| `POST /v1/settlement-disputes/{id}/escalate` | Yes | — | 200 `{status:"ESCALATED"}` |
 
 **27 routes total**: 1 health + 6 cost-line + 12 settlement-run (including
 **7 lifecycle actions**: `close`, `generate-statement`, `approve`,
