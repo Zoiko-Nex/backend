@@ -92,7 +92,7 @@ func main() {
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	partyUsecase := partyUC.NewPartyUsecase(partyRepo, outboxRepo, txManager)
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager)
-	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager)
+	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)

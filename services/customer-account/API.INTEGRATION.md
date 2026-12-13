@@ -169,7 +169,7 @@ in bodies must be **UUIDs**.
 | `PATCH /v1/customers/{id}` | `{action, reason?}` | 200 / 422 |
 | `GET /v1/customers/{id}/accounts` | – | 200 `{accounts:[…]}` |
 | `POST /v1/customers/{id}/erase` | `{erasure_key_id, evidence_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` — see §3a |
-| `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?}` | 201 |
+| `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 422 |
 
@@ -230,3 +230,7 @@ bash ./scripts/smoke_test.sh        # expect: ✔ All N endpoint checks passed.
 
 Seeded data to read immediately: customer `cc000001-0000-4000-8000-000000000001`
 (retail, ACTIVE). Full list in [`seed/SEED.md`](seed/SEED.md).
+
+## Account jurisdiction
+
+Every account has a `jurisdiction_code`, and billing taxes invoices by it. When `POST /v1/accounts` omits `jurisdiction_code` or `data_residency_region`, the account inherits them from the customer's party (where they are captured at onboarding), then from the customer record. If no jurisdiction is found the request is refused with `422 JURISDICTION_REQUIRED`; it is never assumed. Account responses include `jurisdiction_code` and `data_residency_region`.

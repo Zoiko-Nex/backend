@@ -78,7 +78,7 @@ services:
     table: customer_schema_migrations
     dsn_var: CUSTOMER_MIGRATE_DSN
     requires_schema: 4
-    ships_schema: 4
+    ships_schema: 5
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:
