@@ -84,6 +84,10 @@ func MapToPriceRuleResponse(pr *pricerule.PriceRule) dto.PriceRuleResponse {
 		ChargeStructure:  pr.ChargeStructure,
 		BillingPeriod:    pr.BillingPeriod,
 		EffectiveFrom:    &pr.EffectiveFrom,
+		EffectiveTo:      pr.EffectiveTo,
+		JurisdictionCode: pr.JurisdictionCode,
+		UsageUnit:        pr.UsageUnit,
+		UsageUnitSize:    pr.UsageUnitSize,
 	}
 }
 

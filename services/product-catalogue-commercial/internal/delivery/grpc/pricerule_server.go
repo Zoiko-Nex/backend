@@ -26,6 +26,9 @@ func (s *priceRuleServer) CreatePriceRule(ctx context.Context, req *pb.CreatePri
 		req.CatalogVersionId, "", "", "",
 		req.AmountMinorUnits,
 		time.Now().UTC(),
+		// The gRPC contract has no usage unit yet, so a USAGE_BASED rule
+		// created here is refused; create those over HTTP.
+		"", 1,
 	)
 	if err != nil {
 		return nil, err

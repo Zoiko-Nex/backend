@@ -3,11 +3,13 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
+	"zoikonex/product-catalogue-commercial/internal/domain/pricerule"
 
 	"zoikonex/product-catalogue-commercial/internal/delivery/http/dto"
 	"zoikonex/product-catalogue-commercial/internal/delivery/http/mapper"
@@ -371,6 +373,10 @@ type createPriceRuleRequest struct {
 	BillingPeriod    string `json:"billing_period"`
 	CatalogVersionID string `json:"catalog_version_id"`
 	PolicyVersionID  string `json:"policy_version_id"`
+	// UsageUnit and UsageUnitSize: required for USAGE_BASED. The price covers
+	// usage_unit_size of usage_unit (default size 1).
+	UsageUnit     string `json:"usage_unit"`
+	UsageUnitSize int64  `json:"usage_unit_size"`
 }
 
 func (h *HTTPHandler) CreatePriceRule(w http.ResponseWriter, r *http.Request) {
@@ -394,7 +400,12 @@ func (h *HTTPHandler) CreatePriceRule(w http.ResponseWriter, r *http.Request) {
 		req.CurrencyCode, req.RoundingPolicyID, req.ChargeStructure, req.BillingPeriod,
 		req.CatalogVersionID, req.PolicyVersionID, "", correlationID,
 		req.AmountMinorUnits, time.Now().UTC(),
+		req.UsageUnit, req.UsageUnitSize,
 	)
+	if errors.Is(err, pricerule.ErrMissingUsageUnit) || errors.Is(err, pricerule.ErrInvalidUsageUnit) || errors.Is(err, pricerule.ErrInvalidAmount) {
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	}
 	if err != nil {
 		h.logger.Error("CreatePriceRule failed", slog.String("error", err.Error()))
 		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Price rule creation failed: %s", err.Error()))

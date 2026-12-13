@@ -99,7 +99,7 @@ example payloads see [`seed/SEED.md`](seed/SEED.md) §4.
 | `GET /v1/offers/{id}` | ✅ | `catalog` | – | 200 OfferResponse / 404 |
 | `PATCH /v1/offers/{id}` | ✅ | `catalog` | `{action: ACTIVATE\|EXPIRE\|RETIRE, reason?}` | 200 `{offer_id, action, updated_at}` / 422 on illegal transition |
 | `GET /v1/products/{id}/offers` | ✅ | `catalog` | query `limit?, offset?` | 200 `{offers:[…OfferResponse], count}` |
-| `POST /v1/price-rules` | ✅ | `catalog` | `{product_id, offer_id?, country_code?, jurisdiction_code?, amount_minor_units, currency_code, rounding_policy_id?, charge_structure?, billing_period?, catalog_version_id?, policy_version_id?}` | 201 `{id, status:"ACTIVE", created_at, updated_at, product_id, offer_id, amount_minor_units, currency_code, charge_structure, billing_period, effective_from}` |
+| `POST /v1/price-rules` | Yes | `catalog` | `{product_id, offer_id?, country_code?, jurisdiction_code?, amount_minor_units, currency_code, rounding_policy_id?, charge_structure?, billing_period?, catalog_version_id?, policy_version_id?, usage_unit?, usage_unit_size?}` | 201 `{id, status:"ACTIVE", created_at, updated_at, product_id, offer_id, amount_minor_units, currency_code, charge_structure, billing_period, effective_from, effective_to?, jurisdiction_code?, usage_unit?, usage_unit_size?}` / 400 if a USAGE_BASED rule has no valid unit |
 | `GET /v1/price-rules/{id}` | ✅ | `catalog` | – | 200 PriceRuleResponse / 404 |
 | `PATCH /v1/price-rules/{id}` | ✅ | `catalog` | `{amount_minor_units, currency_code, rounding_policy_id?}` | 200 `{price_rule_id, updated_at}` / 422 if immutable / on illegal edit |
 | `GET /v1/products/{id}/price-rules` | ✅ | `catalog` | – | 200 `{price_rules:[…PriceRuleResponse], count}` |
@@ -137,3 +137,7 @@ IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &
 go run ./seed
 bash ./scripts/smoke_test.sh        # expect: ✔ All N endpoint checks passed.
 ```
+
+## Usage-based prices
+
+A `USAGE_BASED` price rule must say what it is a price for. `usage_unit` is the base unit usage is measured in (`BYTES`, `SECONDS`, `UNITS`, `MESSAGES` or `CALLS`), and `usage_unit_size` is how many of them `amount_minor_units` covers (default 1). Examples: 250 GBP minor units per MiB is `usage_unit: BYTES, usage_unit_size: 1048576`; 5 per minute is `usage_unit: SECONDS, usage_unit_size: 60`. Rating-charging computes a postpaid charge as quantity / usage_unit_size x amount, rounded half up. Rules created before this change have no unit and are refused by rating until one is set. The gRPC `CreatePriceRule` has no unit field yet, so create usage-based rules over HTTP.
