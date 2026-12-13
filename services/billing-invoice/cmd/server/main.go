@@ -12,6 +12,7 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
 	delivery "github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http"
 	pgrepo "github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 
@@ -89,7 +90,9 @@ func main() {
 	}
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	usecase := billing.NewBillingUsecase(repo, txManager, taxClient)
+	accountClient := customeraccount.NewHTTPClient(cfg.CustomerAccountURL)
+	logger.Info("customer-account HTTP client initialized", slog.String("url", cfg.CustomerAccountURL))
+	usecase := billing.NewBillingUsecase(repo, txManager, taxClient, accountClient)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	verifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)

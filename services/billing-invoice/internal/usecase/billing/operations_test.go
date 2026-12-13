@@ -8,11 +8,20 @@ import (
 	"time"
 
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 )
 
 func newTestUsecase(repo *fakeInvoiceRepository, taxClient tax.Client) BillingUsecase {
-	return NewBillingUsecase(repo, &fakeTxManager{}, taxClient)
+	return NewBillingUsecase(repo, &fakeTxManager{}, taxClient, gbAccounts())
+}
+
+// gbAccounts is the account client used by most tests: acct-1 belongs to
+// cust-1 and is a GB account stored in eu-west-2.
+func gbAccounts() *fakeAccounts {
+	return &fakeAccounts{accounts: map[string]*customeraccount.Account{
+		"acct-1": {ID: "acct-1", CustomerID: "cust-1", JurisdictionCode: "gb", DataResidencyRegion: "eu-west-2"},
+	}}
 }
 
 func mustCreateDraftInvoice(t *testing.T, u BillingUsecase, tenantID, currency string) *billing.Invoice {

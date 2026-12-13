@@ -88,6 +88,9 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Invoice" }
         "400": { $ref: "#/components/responses/InvalidInput" }
+        "404": { description: ACCOUNT_NOT_FOUND (the account does not exist in customer-account for this tenant) }
+        "422": { description: "ACCOUNT_CUSTOMER_MISMATCH or ACCOUNT_JURISDICTION_MISSING: the invoice takes its jurisdiction and region from the account" }
+        "503": { description: ACCOUNT_LOOKUP_UNAVAILABLE (customer-account could not be read) }
     get:
       summary: List invoices for the tenant
       operationId: listInvoices
