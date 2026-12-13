@@ -19,13 +19,15 @@ type Config struct {
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
 	IdentityJWKSURL         string
+	CatalogueURL            string
+	CustomerAccountURL      string
 }
 
 func Load() Config {
 	return Config{
-		GRPCAddr:                envOrDefault("GRPC_ADDR", ":50057"),
-		HTTPAddr:                envOrDefault("HTTP_ADDR", ":8085"),
-		AllowedOrigins:          strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
+		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50057"),
+		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8085"),
+		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		// No insecure default: fail closed at boot (Validate) if unset. CLAUDE.md §15.
 		PostgresDSN:             os.Getenv("POSTGRES_DSN"),
 		GracefulShutdownTimeout: 15 * time.Second,
@@ -33,6 +35,9 @@ func Load() Config {
 		OutboxPollInterval:      durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
 		OutboxBatchSize:         intOrDefault("OUTBOX_BATCH_SIZE", 100),
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
+		// In-network defaults, as order-management and billing use.
+		CatalogueURL:       envOrDefault("CATALOGUE_URL", "http://product-catalogue-commercial:8082"),
+		CustomerAccountURL: envOrDefault("CUSTOMER_ACCOUNT_URL", "http://customer-account:8081"),
 	}
 }
 

@@ -27,6 +27,10 @@ func main() {
 		"initial_balance": 10000,
 	}, 201, "balance account")
 
+	// The charge is computed from the catalogue, so this needs product
+	// 70000000-...0001 to have a USAGE_BASED price rule in USD for BYTES and
+	// account 40000000-...0001 to have a jurisdiction in customer-account.
+	// Without them it logs a WARN (404 / 422) and nothing is rated.
 	post("/v1/postpaid/rate", map[string]any{
 		"brand_id":            "20000000-0000-0000-0000-000000000001",
 		"normalised_usage_id": "60000000-0000-0000-0000-000000000001",
@@ -37,7 +41,6 @@ func main() {
 		"product_id":          "70000000-0000-0000-0000-000000000001",
 		"catalog_version_id":  "v1.0",
 		"bill_cycle_id":       "90000000-0000-0000-0000-000000000001",
-		"amount_minor_units":  2500,
 		"currency_code":       "USD",
 		"usage_type":          "DATA",
 		"quantity":            "10485760",

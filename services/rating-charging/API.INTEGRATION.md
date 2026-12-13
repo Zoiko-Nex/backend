@@ -170,10 +170,25 @@ curl -X POST http://localhost:8085/v1/postpaid/rate \
     "subscriber_id": "sub-1",
     "usage_type": "DATA",
     "quantity": "1048576",
-    "quantity_unit": "BYTES",
-    "amount_minor_units": 100
+    "quantity_unit": "BYTES"
   }'
 ```
+
+### How a postpaid charge is priced
+
+The caller sends the usage, never the amount (`amount_minor_units` in the body is ignored). Rating reads, with the caller's own token:
+
+- the account from customer-account (`CUSTOMER_ACCOUNT_URL`, default `http://customer-account:8081`): its `jurisdiction_code` and `data_residency_region` are recorded on the charge and the bill-cycle accumulation;
+- the product and its price rules from the catalogue (`CATALOGUE_URL`, default `http://product-catalogue-commercial:8082`).
+
+It picks the product's `USAGE_BASED` rule in force at `usage_occurred_at` for the usage currency, preferring a rule for the account's jurisdiction over one with no jurisdiction. The charge is `quantity / usage_unit_size x amount_minor_units`, rounded half up. The rule's id is recorded as the rating rule and the product's `tax_category` as the tax category. The caller therefore needs read access to the catalogue and to customer-account as well as `rating:write`.
+
+| Outcome | Status |
+|---|---|
+| Product or account not found, or the account belongs to another customer | `404 NOT_FOUND` |
+| No applicable rule, unit mismatch, rule without a unit, product without a tax category, account without a jurisdiction or region | `422 UNPRICEABLE_USAGE` |
+| Quantity not a non-negative decimal | `400 INVALID_INPUT` |
+| Catalogue or customer-account unreachable | `503 LOOKUP_UNAVAILABLE` |
 
 ## 6. Events (Kafka)
 - `rating.balance.updated.v1`: Triggered on any balance adjustment.

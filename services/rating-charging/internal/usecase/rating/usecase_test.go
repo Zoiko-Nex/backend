@@ -3,6 +3,7 @@ package rating
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,8 @@ func newTestUsecase(repo *fakeRatingRepository) *ratingUsecase {
 	return &ratingUsecase{
 		repo:      repo,
 		txManager: &fakeTxManager{repo: repo},
+		catalogue: unitCatalogue(),
+		accounts:  usAccounts{},
 	}
 }
 
@@ -594,9 +597,10 @@ func TestRatePostpaidUsage(t *testing.T) {
 			CatalogVersionID:  "cat_v1",
 			CurrencyCode:      "USD",
 			UsageType:         "DATA",
-			Quantity:          "1024.0000",
-			QuantityUnit:      "MB",
-			AmountMinorUnits:  amount,
+			// The test catalogue prices UNITS at 1 minor unit each, so the
+			// rated amount equals the quantity.
+			Quantity:          strconv.FormatInt(amount, 10),
+			QuantityUnit:      "UNITS",
 			UsageOccurredAt:   time.Now().UTC(),
 			BillCycleID:       billCycleID,
 			EvidenceID:        "ev-1",
@@ -700,13 +704,13 @@ func TestRatePostpaidUsage(t *testing.T) {
 		}
 	})
 
-	t.Run("negative amount rejected", func(t *testing.T) {
+	t.Run("negative quantity rejected", func(t *testing.T) {
 		repo := newFakeRatingRepository()
 		u := newTestUsecase(repo)
 		input := baseInput(-1)
 		_, err := u.RatePostpaidUsage(context.Background(), input)
-		if !errors.Is(err, rating.ErrNegativeAmount) {
-			t.Fatalf("expected ErrNegativeAmount, got %v", err)
+		if !errors.Is(err, ErrInvalidQuantity) {
+			t.Fatalf("expected ErrInvalidQuantity, got %v", err)
 		}
 	})
 
