@@ -67,7 +67,6 @@ func (h *Handler) OpenDunningCase(w http.ResponseWriter, r *http.Request) {
 		OverdueAmountMinorUnits int64  `json:"overdue_amount_minor_units"`
 		CurrencyCode            string `json:"currency_code"`
 		CausationID             string `json:"causation_id"`
-		CreatedBy               string `json:"created_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
@@ -76,7 +75,7 @@ func (h *Handler) OpenDunningCase(w http.ResponseWriter, r *http.Request) {
 	dc, err := h.dunningUC.Open(r.Context(),
 		GetTenantID(r.Context()), GetBrandID(r.Context()), req.JurisdictionCode,
 		req.InvoiceID, req.CustomerID, req.AccountID,
-		req.CurrencyCode, GetCorrelationID(r.Context()), req.CausationID, req.CreatedBy,
+		req.CurrencyCode, GetCorrelationID(r.Context()), req.CausationID, actorOf(r),
 		req.OverdueAmountMinorUnits,
 	)
 	if err != nil {
@@ -115,9 +114,7 @@ func (h *Handler) ListDunningCases(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) dunningTransition(w http.ResponseWriter, r *http.Request, newStatus string, fn func(updatedBy string) error) {
-	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	if err := fn(req.UpdatedBy); err != nil {
+	if err := fn(actorOf(r)); err != nil {
 		h.handleDunningError(w, r, err)
 		return
 	}
@@ -157,10 +154,9 @@ func (h *Handler) SuspendService(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandToCollections(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CollectionsRef string `json:"collections_ref"`
-		UpdatedBy      string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	if err := h.dunningUC.HandToCollections(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.CollectionsRef, req.UpdatedBy); err != nil {
+	if err := h.dunningUC.HandToCollections(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.CollectionsRef, actorOf(r)); err != nil {
 		h.handleDunningError(w, r, err)
 		return
 	}
@@ -170,10 +166,9 @@ func (h *Handler) HandToCollections(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) ResolveDunningCase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Reason    string `json:"reason"`
-		UpdatedBy string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	if err := h.dunningUC.Resolve(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.Reason, req.UpdatedBy); err != nil {
+	if err := h.dunningUC.Resolve(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.Reason, actorOf(r)); err != nil {
 		h.handleDunningError(w, r, err)
 		return
 	}
@@ -183,10 +178,9 @@ func (h *Handler) ResolveDunningCase(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) WriteOffDunningCase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		WriteOffJournalID string `json:"write_off_journal_id"`
-		UpdatedBy         string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	if err := h.dunningUC.WriteOff(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.WriteOffJournalID, req.UpdatedBy); err != nil {
+	if err := h.dunningUC.WriteOff(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.WriteOffJournalID, actorOf(r)); err != nil {
 		h.handleDunningError(w, r, err)
 		return
 	}
@@ -194,9 +188,7 @@ func (h *Handler) WriteOffDunningCase(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) RetryPayment(w http.ResponseWriter, r *http.Request) {
-	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	if err := h.dunningUC.RetryPayment(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.UpdatedBy); err != nil {
+	if err := h.dunningUC.RetryPayment(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), actorOf(r)); err != nil {
 		h.handleDunningError(w, r, err)
 		return
 	}
@@ -234,7 +226,6 @@ func (h *Handler) OpenDispute(w http.ResponseWriter, r *http.Request) {
 		DisputedAmountMinorUnits int64  `json:"disputed_amount_minor_units"`
 		CurrencyCode             string `json:"currency_code"`
 		CausationID              string `json:"causation_id"`
-		CreatedBy                string `json:"created_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
@@ -244,7 +235,7 @@ func (h *Handler) OpenDispute(w http.ResponseWriter, r *http.Request) {
 		GetTenantID(r.Context()), GetBrandID(r.Context()),
 		req.InvoiceID, req.CustomerID, req.DunningCaseID,
 		req.DisputeReason, req.Description, req.CurrencyCode,
-		GetCorrelationID(r.Context()), req.CausationID, req.CreatedBy,
+		GetCorrelationID(r.Context()), req.CausationID, actorOf(r),
 		req.DisputedAmountMinorUnits,
 	)
 	if err != nil {
@@ -293,11 +284,10 @@ func (h *Handler) disputeTransition(w http.ResponseWriter, r *http.Request, newS
 func (h *Handler) InvestigateDispute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AssignedTo string `json:"assigned_to"`
-		UpdatedBy  string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	h.disputeTransition(w, r, dispute.StatusInvestigating, func() error {
-		return h.disputeUC.Investigate(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.AssignedTo, req.UpdatedBy)
+		return h.disputeUC.Investigate(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.AssignedTo, actorOf(r))
 	})
 }
 
@@ -305,22 +295,20 @@ func (h *Handler) ResolveDisputeInFavour(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Notes      string `json:"resolution_notes"`
 		EvidenceID string `json:"evidence_id"`
-		UpdatedBy  string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	h.disputeTransition(w, r, dispute.StatusResolvedInFavour, func() error {
-		return h.disputeUC.ResolveInFavour(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.Notes, req.EvidenceID, req.UpdatedBy)
+		return h.disputeUC.ResolveInFavour(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.Notes, req.EvidenceID, actorOf(r))
 	})
 }
 
 func (h *Handler) ResolveDisputeAgainst(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Notes     string `json:"resolution_notes"`
-		UpdatedBy string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	h.disputeTransition(w, r, dispute.StatusResolvedAgainst, func() error {
-		return h.disputeUC.ResolveAgainst(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.Notes, req.UpdatedBy)
+		return h.disputeUC.ResolveAgainst(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.Notes, actorOf(r))
 	})
 }
 
@@ -328,33 +316,29 @@ func (h *Handler) PartiallyAdjustDispute(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		AdjustedAmountMinorUnits int64  `json:"adjusted_amount_minor_units"`
 		Notes                    string `json:"resolution_notes"`
-		UpdatedBy                string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
 		return
 	}
 	h.disputeTransition(w, r, dispute.StatusPartiallyAdjusted, func() error {
-		return h.disputeUC.PartiallyAdjust(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.AdjustedAmountMinorUnits, req.Notes, req.UpdatedBy)
+		return h.disputeUC.PartiallyAdjust(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.AdjustedAmountMinorUnits, req.Notes, actorOf(r))
 	})
 }
 
 func (h *Handler) WriteOffDispute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Notes     string `json:"resolution_notes"`
-		UpdatedBy string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	h.disputeTransition(w, r, dispute.StatusWrittenOff, func() error {
-		return h.disputeUC.WriteOff(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.Notes, req.UpdatedBy)
+		return h.disputeUC.WriteOff(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.Notes, actorOf(r))
 	})
 }
 
 func (h *Handler) CloseDispute(w http.ResponseWriter, r *http.Request) {
-	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
 	h.disputeTransition(w, r, dispute.StatusClosed, func() error {
-		return h.disputeUC.Close(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), req.UpdatedBy)
+		return h.disputeUC.Close(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), actorOf(r))
 	})
 }
 

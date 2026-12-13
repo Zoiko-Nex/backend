@@ -131,14 +131,13 @@ func (h *HTTPHandler) InvestigateCase(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		AssignedTo string `json:"assigned_to"`
-		UpdatedBy  string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.caseUsecase.InvestigateCase(r.Context(), tenantID, caseID, req.AssignedTo, req.UpdatedBy); err != nil {
+	if err := h.caseUsecase.InvestigateCase(r.Context(), tenantID, caseID, req.AssignedTo, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -153,14 +152,13 @@ func (h *HTTPHandler) EscalateCase(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Reason    string `json:"reason"`
-		UpdatedBy string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.caseUsecase.EscalateCase(r.Context(), tenantID, caseID, req.Reason, req.UpdatedBy); err != nil {
+	if err := h.caseUsecase.EscalateCase(r.Context(), tenantID, caseID, req.Reason, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -176,14 +174,13 @@ func (h *HTTPHandler) ResolveCase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ResolutionNotes   string `json:"resolution_notes"`
 		RecommendedAction string `json:"recommended_action"` // AI recommendation only
-		UpdatedBy         string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.caseUsecase.ResolveCase(r.Context(), tenantID, caseID, req.ResolutionNotes, req.RecommendedAction, req.UpdatedBy); err != nil {
+	if err := h.caseUsecase.ResolveCase(r.Context(), tenantID, caseID, req.ResolutionNotes, req.RecommendedAction, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -198,14 +195,13 @@ func (h *HTTPHandler) MarkFalsePositive(w http.ResponseWriter, r *http.Request) 
 
 	var req struct {
 		Reason    string `json:"reason"`
-		UpdatedBy string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.caseUsecase.MarkFalsePositive(r.Context(), tenantID, caseID, req.Reason, req.UpdatedBy); err != nil {
+	if err := h.caseUsecase.MarkFalsePositive(r.Context(), tenantID, caseID, req.Reason, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -219,14 +215,13 @@ func (h *HTTPHandler) CloseCase(w http.ResponseWriter, r *http.Request) {
 	caseID := r.PathValue("id")
 
 	var req struct {
-		UpdatedBy string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.caseUsecase.CloseCase(r.Context(), tenantID, caseID, req.UpdatedBy); err != nil {
+	if err := h.caseUsecase.CloseCase(r.Context(), tenantID, caseID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -241,14 +236,13 @@ func (h *HTTPHandler) UpdateRiskScore(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		RiskScore int    `json:"risk_score"`
-		UpdatedBy string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.caseUsecase.UpdateRiskScore(r.Context(), tenantID, caseID, req.RiskScore, req.UpdatedBy); err != nil {
+	if err := h.caseUsecase.UpdateRiskScore(r.Context(), tenantID, caseID, req.RiskScore, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -343,7 +337,6 @@ func (h *HTTPHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 		ConfigJSON  string `json:"config_json"`
 		OutputType  string `json:"output_type"`
 		OutputScore int    `json:"output_score"`
-		CreatedBy   string `json:"created_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -353,7 +346,7 @@ func (h *HTTPHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 	rule, err := h.ruleUsecase.CreateRule(
 		r.Context(), tenantID, brandID,
 		req.Name, req.Description, req.RuleType, req.ConfigJSON,
-		req.OutputType, req.OutputScore, req.CreatedBy,
+		req.OutputType, req.OutputScore, actorOf(r),
 	)
 	if err != nil {
 		h.handleDomainError(w, err)
@@ -421,14 +414,13 @@ func (h *HTTPHandler) UpdateRuleConfig(w http.ResponseWriter, r *http.Request) {
 		ConfigJSON  string `json:"config_json"`
 		OutputType  string `json:"output_type"`
 		OutputScore int    `json:"output_score"`
-		UpdatedBy   string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.ruleUsecase.UpdateRuleConfig(r.Context(), tenantID, ruleID, req.Name, req.Description, req.ConfigJSON, req.OutputType, req.OutputScore, req.UpdatedBy); err != nil {
+	if err := h.ruleUsecase.UpdateRuleConfig(r.Context(), tenantID, ruleID, req.Name, req.Description, req.ConfigJSON, req.OutputType, req.OutputScore, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -442,11 +434,10 @@ func (h *HTTPHandler) ActivateRule(w http.ResponseWriter, r *http.Request) {
 	ruleID := r.PathValue("id")
 
 	var req struct {
-		UpdatedBy string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	if err := h.ruleUsecase.ActivateRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+	if err := h.ruleUsecase.ActivateRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -460,11 +451,10 @@ func (h *HTTPHandler) DisableRule(w http.ResponseWriter, r *http.Request) {
 	ruleID := r.PathValue("id")
 
 	var req struct {
-		UpdatedBy string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	if err := h.ruleUsecase.DisableRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+	if err := h.ruleUsecase.DisableRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -478,11 +468,10 @@ func (h *HTTPHandler) ArchiveRule(w http.ResponseWriter, r *http.Request) {
 	ruleID := r.PathValue("id")
 
 	var req struct {
-		UpdatedBy string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	if err := h.ruleUsecase.ArchiveRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+	if err := h.ruleUsecase.ArchiveRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}

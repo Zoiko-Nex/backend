@@ -126,13 +126,13 @@ Returns `{ data: [...] }` — all risk signals linked to this case.
 #### `POST /v1/fraud-cases/{id}/investigate`
 Transition `OPEN → INVESTIGATING`.
 ```json
-{ "assigned_to": "analyst@acme.com", "updated_by": "user-uuid" }
+{ "assigned_to": "analyst@acme.com" }
 ```
 
 #### `POST /v1/fraud-cases/{id}/escalate`
 Transition `INVESTIGATING → ESCALATED`.
 ```json
-{ "reason": "Requires senior review.", "updated_by": "user-uuid" }
+{ "reason": "Requires senior review." }
 ```
 
 #### `POST /v1/fraud-cases/{id}/resolve`
@@ -140,8 +140,7 @@ Transition `INVESTIGATING` or `ESCALATED → RESOLVED`.
 ```json
 {
   "resolution_notes": "Confirmed SIM swap. Account suspended.",
-  "recommended_action": "Blacklist IMEI",
-  "updated_by": "user-uuid"
+  "recommended_action": "Blacklist IMEI"
 }
 ```
 > `recommended_action` is advisory only — it records the AI/analyst suggestion.
@@ -150,19 +149,19 @@ Transition `INVESTIGATING` or `ESCALATED → RESOLVED`.
 #### `POST /v1/fraud-cases/{id}/false-positive`
 Transition `INVESTIGATING` or `ESCALATED → FALSE_POSITIVE`.
 ```json
-{ "reason": "Subscriber confirmed the port-out.", "updated_by": "user-uuid" }
+{ "reason": "Subscriber confirmed the port-out." }
 ```
 
 #### `POST /v1/fraud-cases/{id}/close`
 Transition `RESOLVED` or `FALSE_POSITIVE → CLOSED`.
 ```json
-{ "updated_by": "user-uuid" }
+{}
 ```
 
 #### `PATCH /v1/fraud-cases/{id}/risk-score`
 Update the risk score (0–100) at any active stage.
 ```json
-{ "risk_score": 95, "updated_by": "user-uuid" }
+{ "risk_score": 95 }
 ```
 
 ---
@@ -212,8 +211,7 @@ Create a new rule (starts in `DRAFT`).
   "rule_type": "VELOCITY",
   "config_json": "{\"max_count\": 3, \"window_seconds\": 300}",
   "output_type": "RISK_SCORE",
-  "output_score": 75,
-  "created_by": "user-uuid"
+  "output_score": 75
 }
 ```
 `rule_type`: `VELOCITY` · `THRESHOLD` · `PATTERN` · `GEOFENCE` · `BLACKLIST`
@@ -237,27 +235,26 @@ Update rule config (only allowed in `DRAFT` or `DISABLED`).
   "description": "...",
   "config_json": "{\"max_count\": 5}",
   "output_type": "RISK_SCORE",
-  "output_score": 80,
-  "updated_by": "user-uuid"
+  "output_score": 80
 }
 ```
 
 #### `POST /v1/fraud-rules/{id}/activate`
 Transition `DRAFT → ACTIVE`.
 ```json
-{ "updated_by": "user-uuid" }
+{}
 ```
 
 #### `POST /v1/fraud-rules/{id}/disable`
 Transition `ACTIVE → DISABLED`.
 ```json
-{ "updated_by": "user-uuid" }
+{}
 ```
 
 #### `POST /v1/fraud-rules/{id}/archive`
 Transition `DISABLED → ARCHIVED`.
 ```json
-{ "updated_by": "user-uuid" }
+{}
 ```
 
 ---
@@ -287,3 +284,7 @@ bash ./scripts/smoke_test.sh
 ## Permissions
 
 A route that needs a permission answers `403 FORBIDDEN` when the token's `roles` claim lacks it. `GET` routes need `fraud:read`; every `POST`/`PUT`/`PATCH` route needs `fraud:write`. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `fraud:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.
+
+## Actor fields
+
+`created_by` / `updated_by` are recorded from the authenticated caller (the token's `sub`). The same fields in a request body are ignored, and a token without a subject is refused with `401`.

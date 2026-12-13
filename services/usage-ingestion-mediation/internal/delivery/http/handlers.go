@@ -50,6 +50,7 @@ func (h *Handler) Ingest(w http.ResponseWriter, r *http.Request) {
 	ucReq := ingestionUC.IngestRequest{
 		CorrelationID: GetCorrelationID(r.Context()),
 		SourceSystem:  req.NetworkElement,
+		CreatedBy:     actorOf(r),
 	}
 
 	if len(req.Events) > 0 {
@@ -118,9 +119,8 @@ func (h *Handler) RateRecord(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "currency_code is required (ISO 4217).")
 		return
 	}
-	if req.RatedBy == "" {
-		req.RatedBy = "API"
-	}
+	// rated_by is the authenticated caller, never a body value or a placeholder.
+	req.RatedBy = actorOf(r)
 
 	rated, err := h.ratingUC.Rate(r.Context(), tenantID, normalisedID, req)
 	if err != nil {

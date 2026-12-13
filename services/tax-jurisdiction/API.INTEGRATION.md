@@ -237,3 +237,7 @@ IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &
 go run ./seed
 bash ./scripts/smoke_test.sh
 ```
+
+## Actor fields
+
+`created_by`, `updated_by` are recorded from the authenticated caller (the token's `sub`). The same fields in a request body are ignored, and a token without a subject is refused with `401`.

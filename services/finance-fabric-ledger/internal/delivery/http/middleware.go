@@ -48,6 +48,12 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				respondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("Token validation failed: %s", err.Error()))
 				return
 			}
+			// created_by comes from the subject; a token without one cannot be
+			// recorded as anyone.
+			if strings.TrimSpace(claims.Sub) == "" {
+				respondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Token has no subject.")
+				return
+			}
 			ctx := context.WithValue(r.Context(), pgstore.TenantIDKey, normalizeID(claims.TenantID))
 			ctx = context.WithValue(ctx, pgstore.BrandIDKey, normalizeID(claims.BrandID))
 			ctx = context.WithValue(ctx, claimsContextKey, claims)
@@ -217,4 +223,14 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// actorOf returns the authenticated caller (the token's sub) recorded as
+// created_by / updated_by. It is never taken from the request body, which let
+// any caller name anyone. AuthMiddleware refuses a token without a subject.
+func actorOf(r *http.Request) string {
+	if c := GetClaims(r.Context()); c != nil {
+		return c.Sub
+	}
+	return ""
 }
