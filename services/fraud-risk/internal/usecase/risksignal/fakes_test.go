@@ -163,3 +163,39 @@ func (f *fakeScorer) Score(ctx context.Context, req domainrisksignal.AIScoreRequ
 	}
 	return f.resp, nil
 }
+
+func (f *fakeCaseRepo) FindOpenCaseForSubject(ctx context.Context, tenantID string, subject domainfraudcase.CaseSubject) (string, error) {
+	var best *domainfraudcase.FraudCase
+	rank := func(fc *domainfraudcase.FraudCase) int {
+		switch {
+		case subject.SubscriberID != "" && fc.SubscriberID == subject.SubscriberID:
+			return 0
+		case subject.AccountID != "" && fc.AccountID == subject.AccountID:
+			return 1
+		case subject.CustomerID != "" && fc.CustomerID == subject.CustomerID:
+			return 2
+		}
+		return -1
+	}
+	for _, fc := range f.cases {
+		if fc.TenantID != tenantID || fc.DeletedAt != nil {
+			continue
+		}
+		switch fc.Status {
+		case domainfraudcase.StatusOpen, domainfraudcase.StatusInvestigating, domainfraudcase.StatusEscalated:
+		default:
+			continue
+		}
+		r := rank(fc)
+		if r < 0 {
+			continue
+		}
+		if best == nil || r < rank(best) || (r == rank(best) && fc.DetectedAt.After(best.DetectedAt)) {
+			best = fc
+		}
+	}
+	if best == nil {
+		return "", nil
+	}
+	return best.ID, nil
+}

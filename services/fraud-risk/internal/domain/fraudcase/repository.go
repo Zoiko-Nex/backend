@@ -104,6 +104,23 @@ type FraudCaseRepository interface {
 	ListByTenant(ctx context.Context, tenantID, status, caseType, riskLevel string, limit int, cursor string) ([]FraudCase, string, error)
 	ListByCustomer(ctx context.Context, tenantID, customerID string, limit int) ([]FraudCase, error)
 	CountByStatus(ctx context.Context, tenantID string) (map[string]int, error)
+	// FindOpenCaseForSubject returns the id of the newest case that is still
+	// being worked (OPEN, INVESTIGATING or ESCALATED) about the same
+	// subscriber, account or customer, in that order of preference. It returns
+	// "" when there is none. Empty subject fields are ignored.
+	FindOpenCaseForSubject(ctx context.Context, tenantID string, subject CaseSubject) (string, error)
+}
+
+// CaseSubject identifies who a risk signal is about. Values are UUIDs.
+type CaseSubject struct {
+	SubscriberID string
+	AccountID    string
+	CustomerID   string
+}
+
+// Empty reports whether the subject names no one.
+func (s CaseSubject) Empty() bool {
+	return s.SubscriberID == "" && s.AccountID == "" && s.CustomerID == ""
 }
 
 // RiskSignalRepository defines persistence operations for RiskSignal records.
