@@ -255,9 +255,9 @@ func TestInvoice_SetAmounts_ImmutabilityPreservesOriginalValues(t *testing.T) {
 
 func TestInvoice_SubmitForApproval(t *testing.T) {
 	tests := []struct {
-		name        string
-		fromStatus  string
-		wantErr     bool
+		name       string
+		fromStatus string
+		wantErr    bool
 	}{
 		{name: "DRAFT -> PENDING_APPROVAL legal", fromStatus: StatusDraft, wantErr: false},
 		{name: "PENDING_APPROVAL -> PENDING_APPROVAL illegal", fromStatus: StatusPendingApproval, wantErr: true},
@@ -269,7 +269,7 @@ func TestInvoice_SubmitForApproval(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			inv := newDraftInvoice(t)
 			inv.Status = tt.fromStatus
-			evt, err := inv.SubmitForApproval("app-1", "caus-1", "system")
+			evt, err := inv.SubmitForApproval("caus-1", "maker-1")
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -285,8 +285,11 @@ func TestInvoice_SubmitForApproval(t *testing.T) {
 			if inv.Status != StatusPendingApproval {
 				t.Errorf("Status = %q, want PENDING_APPROVAL", inv.Status)
 			}
-			if inv.ApprovalID != "app-1" {
-				t.Errorf("ApprovalID = %q, want app-1", inv.ApprovalID)
+			if inv.SubmittedBy != "maker-1" || inv.SubmittedAt == nil {
+				t.Errorf("SubmittedBy = %q, SubmittedAt = %v; want maker-1 and a time", inv.SubmittedBy, inv.SubmittedAt)
+			}
+			if inv.ApprovalID != "" {
+				t.Errorf("ApprovalID = %q, want empty until approved", inv.ApprovalID)
 			}
 			if evt.EventType != "billing.invoice.submitted_for_approval.v1" {
 				t.Errorf("EventType = %q", evt.EventType)
@@ -300,12 +303,35 @@ func TestInvoice_Issue(t *testing.T) {
 		name       string
 		fromStatus string
 		evidenceID string
+		approver   string
+		submitter  string
 		wantErr    error
 	}{
 		{
 			name:       "happy path from PENDING_APPROVAL",
 			fromStatus: StatusPendingApproval,
 			evidenceID: "evidence-1",
+		},
+		{
+			name:       "submitter cannot approve their own invoice",
+			fromStatus: StatusPendingApproval,
+			evidenceID: "evidence-1",
+			approver:   "Maker-1",
+			wantErr:    ErrSelfApproval,
+		},
+		{
+			name:       "approval without an identity is refused",
+			fromStatus: StatusPendingApproval,
+			evidenceID: "evidence-1",
+			approver:   " ",
+			wantErr:    ErrIdentityRequired,
+		},
+		{
+			name:       "no recorded submitter means no maker-checker",
+			fromStatus: StatusPendingApproval,
+			evidenceID: "evidence-1",
+			submitter:  "-",
+			wantErr:    ErrInvalidTransition,
 		},
 		{
 			name:       "missing evidence_id blocks issuance (ZN-ADR-012)",
@@ -337,9 +363,17 @@ func TestInvoice_Issue(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			inv := newDraftInvoice(t)
 			inv.Status = tt.fromStatus
+			inv.SubmittedBy = "maker-1"
+			if tt.submitter == "-" {
+				inv.SubmittedBy = ""
+			}
+			approver := "checker-1"
+			if tt.approver != "" {
+				approver = tt.approver
+			}
 			issueDate := time.Now().UTC()
 
-			evt, err := inv.Issue("ledger-1", tt.evidenceID, "caus-1", "system", issueDate)
+			evt, err := inv.Issue("approval-1", approver, tt.evidenceID, "caus-1", issueDate)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("error = %v, want %v", err, tt.wantErr)
@@ -364,6 +398,15 @@ func TestInvoice_Issue(t *testing.T) {
 			if inv.IssuedAt == nil {
 				t.Error("expected IssuedAt to be set")
 			}
+			if inv.ApprovalID != "approval-1" || inv.ApprovedBy != "checker-1" || inv.ApprovedAt == nil {
+				t.Errorf("approval = (%q, %q, %v), want approval-1 by checker-1 with a time", inv.ApprovalID, inv.ApprovedBy, inv.ApprovedAt)
+			}
+			if inv.LedgerEntryID != "" {
+				t.Errorf("LedgerEntryID = %q, want empty: billing never invents a ledger entry", inv.LedgerEntryID)
+			}
+			if evt.ApprovedBy != "checker-1" || evt.TotalMinorUnits != inv.TotalMinorUnits {
+				t.Errorf("issued event missing approval or amounts: %+v", evt)
+			}
 			if evt.EventType != "billing.invoice.issued.v1" {
 				t.Errorf("EventType = %q", evt.EventType)
 			}
@@ -378,10 +421,10 @@ func TestInvoice_ImmutabilityAfterIssuance(t *testing.T) {
 	if _, err := inv.SetAmounts(1000, 100, 1100, "USD", "ROUND_HALF_UP", "tax-1", "c1", "system"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if _, err := inv.SubmitForApproval("app-1", "c2", "system"); err != nil {
+	if _, err := inv.SubmitForApproval("c2", "maker-1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if _, err := inv.Issue("ledger-1", "evidence-1", "c3", "system", time.Now().UTC()); err != nil {
+	if _, err := inv.Issue("approval-1", "checker-1", "evidence-1", "c3", time.Now().UTC()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -390,7 +433,7 @@ func TestInvoice_ImmutabilityAfterIssuance(t *testing.T) {
 	}
 
 	// Cancel is the only legal post-issuance transition.
-	if _, err := inv.SubmitForApproval("app-2", "c4", "system"); !errors.Is(err, ErrInvalidTransition) {
+	if _, err := inv.SubmitForApproval("c4", "maker-1"); !errors.Is(err, ErrInvalidTransition) {
 		t.Errorf("expected ErrInvalidTransition re-submitting an ISSUED invoice, got %v", err)
 	}
 }
@@ -443,10 +486,10 @@ func TestInvoice_Cancel_DoesNotTouchMonetaryFields(t *testing.T) {
 	if _, err := inv.SetAmounts(2000, 200, 2200, "USD", "ROUND_HALF_UP", "tax-1", "c1", "system"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if _, err := inv.SubmitForApproval("app-1", "c2", "system"); err != nil {
+	if _, err := inv.SubmitForApproval("c2", "maker-1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if _, err := inv.Issue("ledger-1", "evidence-1", "c3", "system", time.Now().UTC()); err != nil {
+	if _, err := inv.Issue("approval-1", "checker-1", "evidence-1", "c3", time.Now().UTC()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -541,7 +584,7 @@ func TestInvoice_GuardImmutableFields(t *testing.T) {
 // transition() for a status value not present in legalInvoiceTransitions.
 func TestInvoice_TransitionFromUnknownState(t *testing.T) {
 	inv := &Invoice{Status: "NOT_A_REAL_STATE"}
-	_, err := inv.SubmitForApproval("app-1", "c1", "system")
+	_, err := inv.SubmitForApproval("c1", "maker-1")
 	if !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("expected ErrInvalidTransition, got %v", err)
 	}

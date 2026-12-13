@@ -12,20 +12,28 @@ package billing
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
 var (
-	ErrMissingTenantID        = errors.New("tenant_id is required")
-	ErrMissingAccountID       = errors.New("account_id is required")
-	ErrMissingCurrencyCode    = errors.New("currency_code is required")
-	ErrMissingInvoiceNumber   = errors.New("invoice_number is required")
-	ErrVersionConflict        = errors.New("optimistic lock conflict: version mismatch (ZN-ADR-004)")
-	ErrInvalidTransition      = errors.New("invalid invoice state transition")
+	ErrMissingTenantID      = errors.New("tenant_id is required")
+	ErrMissingAccountID     = errors.New("account_id is required")
+	ErrMissingCurrencyCode  = errors.New("currency_code is required")
+	ErrMissingInvoiceNumber = errors.New("invoice_number is required")
+	ErrVersionConflict      = errors.New("optimistic lock conflict: version mismatch (ZN-ADR-004)")
+	ErrInvalidTransition    = errors.New("invalid invoice state transition")
 	// ErrImmutableAfterIssuance is returned if any code attempts to modify a monetary
 	// field on an ISSUED invoice. This enforces the Class A immutability invariant.
 	ErrImmutableAfterIssuance = errors.New("invoice is ISSUED — monetary fields are immutable (ZN-ADR-012). Use credit/debit notes for corrections")
 	ErrMissingEvidenceID      = errors.New("evidence_id is required before issuing an invoice (ZN-ADR-012)")
+	// ErrIdentityRequired is returned when submit or approve is attempted
+	// without an authenticated identity. An approval nobody can be named for
+	// is not an approval.
+	ErrIdentityRequired = errors.New("an authenticated identity is required to submit or approve an invoice")
+	// ErrSelfApproval is returned when the identity approving an invoice is the
+	// one that submitted it (maker-checker).
+	ErrSelfApproval = errors.New("an invoice cannot be approved by the identity that submitted it")
 	// ErrTaxDeterminationFailed is returned when the tax-jurisdiction service
 	// cannot give a decision for a line. Billing must never invent tax or accept
 	// a caller-supplied figure in its place (CLAUDE.md P1-7).
@@ -34,10 +42,10 @@ var (
 
 // Invoice lifecycle states.
 const (
-	StatusDraft          = "DRAFT"
+	StatusDraft           = "DRAFT"
 	StatusPendingApproval = "PENDING_APPROVAL"
-	StatusIssued         = "ISSUED"
-	StatusCancelled      = "CANCELLED"
+	StatusIssued          = "ISSUED"
+	StatusCancelled       = "CANCELLED"
 )
 
 // legalInvoiceTransitions defines the canonical invoice state machine.
@@ -59,29 +67,29 @@ var legalInvoiceTransitions = map[string][]string{
 //
 // MONEY (ZN-ADR-011): All amounts in integer minor units. NO float.
 type Invoice struct {
-	InvoiceID    string
-	TenantID     string
-	BrandID      string
-	BillCycleID  string
-	AccountID    string
-	CustomerID   string
+	InvoiceID     string
+	TenantID      string
+	BrandID       string
+	BillCycleID   string
+	AccountID     string
+	CustomerID    string
 	InvoiceNumber string
-	Status       string
+	Status        string
 
 	// ADR-011: all amounts in integer minor units
-	SubtotalMinorUnits int64
+	SubtotalMinorUnits  int64
 	TaxAmountMinorUnits int64
-	TotalMinorUnits    int64
-	CurrencyCode       string
-	RoundingPolicyID   string
+	TotalMinorUnits     int64
+	CurrencyCode        string
+	RoundingPolicyID    string
 
 	// FX snapshot (populated if cross-currency billing occurred)
-	FXRateID          string
-	FXRateSource      string
-	FXRateTimestamp   *time.Time
-	FXBaseCurrency    string
-	FXTargetCurrency  string
-	FXRateValue       string // stored as string to avoid float (decimal string "1.2345678901")
+	FXRateID         string
+	FXRateSource     string
+	FXRateTimestamp  *time.Time
+	FXBaseCurrency   string
+	FXTargetCurrency string
+	FXRateValue      string // stored as string to avoid float (decimal string "1.2345678901")
 
 	// Localisation
 	InvoiceLanguageCode string
@@ -99,10 +107,22 @@ type Invoice struct {
 
 	// Class A fields
 	ImmutableAfterStatus string
-	PolicyVersionID string
-	WorkflowID      string
-	ApprovalID      string
-	LedgerEntryID   string
+	PolicyVersionID      string
+	WorkflowID           string
+	ApprovalID           string
+	// LedgerEntryID is the finance-fabric-ledger journal entry for this
+	// invoice. Billing never writes the ledger itself: the ledger posts from
+	// the billing.invoice.issued.v1 event, so this stays empty until that
+	// posting is linked back. Empty means "not posted yet", never a made-up ID.
+	LedgerEntryID string
+
+	// Maker-checker approval record. SubmittedBy is the identity that sent
+	// the invoice for approval; ApprovedBy is the different identity that
+	// approved and issued it.
+	SubmittedBy string
+	SubmittedAt *time.Time
+	ApprovedBy  string
+	ApprovedAt  *time.Time
 	// EvidenceID MUST be populated before Issue() is called.
 	EvidenceID string
 
@@ -117,9 +137,9 @@ type Invoice struct {
 	// conflict on every update (ZN-ADR-004).
 	LoadedVersion int
 	SourceSystem  string
-	CausationID         string
-	CreatedBy           string
-	UpdatedBy           string
+	CausationID   string
+	CreatedBy     string
+	UpdatedBy     string
 
 	// Tracing
 	TraceID       string
@@ -138,7 +158,11 @@ type InvoiceEvent struct {
 	AccountID           string     `json:"account_id"`
 	Status              string     `json:"status"`
 	TotalMinorUnits     int64      `json:"total_minor_units"`
+	SubtotalMinorUnits  int64      `json:"subtotal_minor_units"`
+	TaxAmountMinorUnits int64      `json:"tax_amount_minor_units"`
 	CurrencyCode        string     `json:"currency_code"`
+	ApprovalID          string     `json:"approval_id,omitempty"`
+	ApprovedBy          string     `json:"approved_by,omitempty"`
 	EventType           string     `json:"event_type"`
 	DataResidencyRegion string     `json:"data_residency_region"`
 	JurisdictionCode    string     `json:"jurisdiction_code,omitempty"`
@@ -204,7 +228,11 @@ func (inv *Invoice) event(eventType, reason string) *InvoiceEvent {
 		AccountID:           inv.AccountID,
 		Status:              inv.Status,
 		TotalMinorUnits:     inv.TotalMinorUnits,
+		SubtotalMinorUnits:  inv.SubtotalMinorUnits,
+		TaxAmountMinorUnits: inv.TaxAmountMinorUnits,
 		CurrencyCode:        inv.CurrencyCode,
+		ApprovalID:          inv.ApprovalID,
+		ApprovedBy:          inv.ApprovedBy,
 		EventType:           eventType,
 		DataResidencyRegion: inv.DataResidencyRegion,
 		JurisdictionCode:    inv.JurisdictionCode,
@@ -291,33 +319,60 @@ func (inv *Invoice) SetAmounts(
 	return inv.event("billing.invoice.amounts_set.v1", ""), nil
 }
 
-// SubmitForApproval transitions DRAFT → PENDING_APPROVAL.
-func (inv *Invoice) SubmitForApproval(approvalID, causationID, updatedBy string) (*InvoiceEvent, error) {
-	inv.ApprovalID = approvalID
-	inv.CausationID = causationID
-	inv.UpdatedBy = updatedBy
+// SubmitForApproval transitions DRAFT → PENDING_APPROVAL and records who
+// submitted it. submittedBy must be a real authenticated identity.
+func (inv *Invoice) SubmitForApproval(causationID, submittedBy string) (*InvoiceEvent, error) {
+	if strings.TrimSpace(submittedBy) == "" {
+		return nil, ErrIdentityRequired
+	}
 	if err := inv.transition(StatusPendingApproval); err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
+	inv.SubmittedBy = submittedBy
+	inv.SubmittedAt = &now
+	inv.CausationID = causationID
+	inv.UpdatedBy = submittedBy
 	return inv.event("billing.invoice.submitted_for_approval.v1", ""), nil
 }
 
-// Issue transitions PENDING_APPROVAL → ISSUED.
+// Issue approves a PENDING_APPROVAL invoice and transitions it to ISSUED.
+//
+// The approver must be an authenticated identity other than the submitter
+// (maker-checker). approvalID identifies this approval decision.
 // Requires EvidenceID to be set (ZN-ADR-012: evidence must be recorded first).
-func (inv *Invoice) Issue(ledgerEntryID, evidenceID, causationID, updatedBy string, issueDate time.Time) (*InvoiceEvent, error) {
+//
+// LedgerEntryID is deliberately not set here: the ledger posting belongs to
+// finance-fabric-ledger and is driven by the issued event.
+func (inv *Invoice) Issue(approvalID, approvedBy, evidenceID, causationID string, issueDate time.Time) (*InvoiceEvent, error) {
 	if evidenceID == "" {
 		return nil, ErrMissingEvidenceID
 	}
-	inv.EvidenceID = evidenceID
-	inv.LedgerEntryID = ledgerEntryID
-	inv.CausationID = causationID
-	inv.UpdatedBy = updatedBy
-	now := time.Now().UTC()
-	inv.IssuedAt = &now
-	inv.IssueDate = &issueDate
+	if strings.TrimSpace(approvedBy) == "" || approvalID == "" {
+		return nil, ErrIdentityRequired
+	}
+	if inv.Status != StatusPendingApproval {
+		return nil, fmt.Errorf("%w: %q → %q not permitted (submit for approval first)", ErrInvalidTransition, inv.Status, StatusIssued)
+	}
+	if strings.TrimSpace(inv.SubmittedBy) == "" {
+		// No recorded submitter means no maker to check against.
+		return nil, fmt.Errorf("%w: invoice has no recorded submitter (submit for approval first)", ErrInvalidTransition)
+	}
+	if strings.EqualFold(strings.TrimSpace(approvedBy), strings.TrimSpace(inv.SubmittedBy)) {
+		return nil, ErrSelfApproval
+	}
 	if err := inv.transition(StatusIssued); err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
+	inv.ApprovalID = approvalID
+	inv.ApprovedBy = approvedBy
+	inv.ApprovedAt = &now
+	inv.EvidenceID = evidenceID
+	inv.CausationID = causationID
+	inv.UpdatedBy = approvedBy
+	inv.IssuedAt = &now
+	inv.IssueDate = &issueDate
 	return inv.event("billing.invoice.issued.v1", ""), nil
 }
 

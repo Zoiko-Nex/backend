@@ -13,26 +13,26 @@ import (
 )
 
 type InvoiceLineItem struct {
-	LineItemID             string
-	InvoiceID              string
-	TenantID               string
-	DataResidencyRegion    string
-	RatedChargeID          string
-	ProductID              string
-	CatalogVersionID       string
-	LineDescription        string
-	UsageType              string
-	Quantity               float64
-	QuantityUnit           string
-	UnitAmountMinorUnits   int64
-	LineAmountMinorUnits   int64
-	TaxAmountMinorUnits    int64
-	TotalAmountMinorUnits  int64
-	CurrencyCode           string
-	TaxCategory            string
-	TaxDecisionID          string
-	SortOrder              int
-	CreatedAt              time.Time
+	LineItemID            string
+	InvoiceID             string
+	TenantID              string
+	DataResidencyRegion   string
+	RatedChargeID         string
+	ProductID             string
+	CatalogVersionID      string
+	LineDescription       string
+	UsageType             string
+	Quantity              float64
+	QuantityUnit          string
+	UnitAmountMinorUnits  int64
+	LineAmountMinorUnits  int64
+	TaxAmountMinorUnits   int64
+	TotalAmountMinorUnits int64
+	CurrencyCode          string
+	TaxCategory           string
+	TaxDecisionID         string
+	SortOrder             int
+	CreatedAt             time.Time
 }
 
 type InvoiceRepository interface {
@@ -127,6 +127,10 @@ func (r *invoiceRepository) UpdateInvoice(ctx context.Context, inv *billing.Invo
 			evidence_id = $10,
 			causation_id = $11,
 			issued_at = $12,
+			submitted_by = $14,
+			submitted_at = $15,
+			approved_by = $16,
+			approved_at = $17,
 			version = version + 1,
 			updated_at = NOW()
 		WHERE tenant_id = $1 AND invoice_id = $2 AND version = $13
@@ -135,6 +139,7 @@ func (r *invoiceRepository) UpdateInvoice(ctx context.Context, inv *billing.Invo
 		inv.SubtotalMinorUnits, inv.TaxAmountMinorUnits, inv.TotalMinorUnits,
 		nullString(inv.TaxDecisionID), inv.ApprovalID, inv.LedgerEntryID, inv.EvidenceID,
 		inv.CausationID, inv.IssuedAt, inv.LoadedVersion,
+		nullString(inv.SubmittedBy), inv.SubmittedAt, nullString(inv.ApprovedBy), inv.ApprovedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("postgres.UpdateInvoice: %w", err)
@@ -190,7 +195,8 @@ const invoiceSelectColumns = `
 	invoice_language_code, invoice_locale_code, template_version_id, legal_text_version_id,
 	tax_decision_id, issue_date, due_date, issued_at,
 	immutable_after_status, policy_version_id, workflow_id, approval_id, ledger_entry_id, evidence_id,
-	correlation_id, causation_id, trace_id, version, created_by, updated_by, created_at, updated_at`
+	correlation_id, causation_id, trace_id, version, created_by, updated_by, created_at, updated_at,
+	submitted_by, submitted_at, approved_by, approved_at`
 
 // rowScanner is satisfied by both pgx.Row and pgx.Rows, letting GetInvoice and
 // ListInvoices share one column-mapping routine.
@@ -203,6 +209,7 @@ func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 	var bCycleID, fxRateID, fxRateSource, fxBase, fxTarget, fxValue sql.NullString
 	var tVersion, lVersion, taxDecID sql.NullString
 	var fxRateTimestamp *time.Time
+	var submittedBy, approvedBy sql.NullString
 
 	err := row.Scan(
 		&inv.InvoiceID, &inv.TenantID, &inv.BrandID, &inv.DataResidencyRegion, &inv.JurisdictionCode,
@@ -213,6 +220,7 @@ func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 		&taxDecID, &inv.IssueDate, &inv.DueDate, &inv.IssuedAt,
 		&inv.ImmutableAfterStatus, &inv.PolicyVersionID, &inv.WorkflowID, &inv.ApprovalID, &inv.LedgerEntryID, &inv.EvidenceID,
 		&inv.CorrelationID, &inv.CausationID, &inv.TraceID, &inv.Version, &inv.CreatedBy, &inv.UpdatedBy, &inv.CreatedAt, &inv.UpdatedAt,
+		&submittedBy, &inv.SubmittedAt, &approvedBy, &inv.ApprovedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -228,6 +236,8 @@ func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 	inv.TemplateVersionID = tVersion.String
 	inv.LegalTextVersionID = lVersion.String
 	inv.TaxDecisionID = taxDecID.String
+	inv.SubmittedBy = submittedBy.String
+	inv.ApprovedBy = approvedBy.String
 	// Capture the optimistic-lock baseline before any in-memory mutation.
 	inv.LoadedVersion = inv.Version
 	return &inv, nil

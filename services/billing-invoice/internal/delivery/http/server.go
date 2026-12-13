@@ -75,6 +75,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/invoices", authed(http.HandlerFunc(handler.ListInvoices)))
 	mux.Handle("GET /v1/invoices/{id}", authed(http.HandlerFunc(handler.GetInvoice)))
 	mux.Handle("POST /v1/invoices/{id}/line-items", idempotent(handler.AddLineItem))
+	// Maker-checker: one identity submits, a different identity issues.
+	mux.Handle("POST /v1/invoices/{id}/submit", idempotent(handler.SubmitInvoice))
 	mux.Handle("POST /v1/invoices/{id}/issue", idempotent(handler.IssueInvoice))
 	mux.Handle("POST /v1/invoices/{id}/cancel", idempotent(handler.CancelInvoice))
 
