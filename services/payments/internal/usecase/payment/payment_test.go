@@ -1,6 +1,7 @@
 package payment
 
 import (
+	"strings"
 	"context"
 	"errors"
 	"testing"
@@ -580,5 +581,35 @@ func TestCreateIntent_OutboxWriteFailureRollsBack(t *testing.T) {
 	}
 	if existing != nil {
 		t.Errorf("expected no intent to persist after rolled-back create, found %+v", existing)
+	}
+}
+
+// A result from the simulated gateway is stored and published as simulated,
+// never as a real authorisation; a real provider result is not.
+func TestAuthorise_RecordsSimulatedFlag(t *testing.T) {
+	for _, sim := range []bool{true, false} {
+		repo := newFakeRepo()
+		pi := createIntent(t, repo, &fakeOutbox{})
+		gw := &fakeGateway{authorizeResult: provider.AuthorizeResult{Approved: true, ProviderPaymentID: "prov_1", Simulated: sim}}
+		ob := &fakeOutbox{}
+		uc := newUsecase(repo, ob, gw, &fakeEvidence{})
+
+		got, err := uc.Authorise(context.Background(), tTenant, pi.ID)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Simulated != sim {
+			t.Errorf("intent simulated = %v, want %v", got.Simulated, sim)
+		}
+		if ob.count() != 1 {
+			t.Fatalf("expected 1 outbox event, got %d", ob.count())
+		}
+		want := `"simulated":false`
+		if sim {
+			want = `"simulated":true`
+		}
+		if payload := string(ob.messages[0].PayloadJSON); !strings.Contains(payload, want) {
+			t.Errorf("event payload missing %s: %s", want, payload)
+		}
 	}
 }

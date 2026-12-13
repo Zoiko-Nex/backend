@@ -1,6 +1,7 @@
 package refund
 
 import (
+	"strings"
 	"context"
 	"errors"
 	"testing"
@@ -425,5 +426,28 @@ func TestListByIntent_Empty(t *testing.T) {
 	}
 	if len(list) != 0 {
 		t.Errorf("expected empty list, got %d", len(list))
+	}
+}
+
+// A refund the simulated gateway accepted is stored and published as simulated.
+func TestCreateRefund_RecordsSimulatedFlag(t *testing.T) {
+	paymentRepo := newFakePaymentRepo()
+	paymentRepo.put(capturedIntent(1000))
+	gw := &fakeGateway{refundResult: provider.RefundResult{Accepted: true, ProviderRefundID: "simref_1", Simulated: true}}
+	ob := &fakeOutbox{}
+	uc := newUsecase(newFakeRefundRepo(), paymentRepo, ob, gw, &fakeEvidence{})
+
+	rf, err := uc.CreateRefund(context.Background(), tTenant, validRefundInput())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !rf.Simulated {
+		t.Error("refund from the simulated gateway must be marked simulated")
+	}
+	if ob.count() != 1 {
+		t.Fatalf("expected 1 outbox event, got %d", ob.count())
+	}
+	if payload := string(ob.messages[0].PayloadJSON); !strings.Contains(payload, `"simulated":true`) {
+		t.Errorf("refund event payload missing simulated=true: %s", payload)
 	}
 }

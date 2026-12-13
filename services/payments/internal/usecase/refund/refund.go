@@ -125,6 +125,7 @@ func (uc *refundUsecase) CreateRefund(ctx context.Context, tenantID string, in C
 
 	now := time.Now().UTC()
 	fullyRefunded := false
+	rf.Simulated = res.Simulated
 	switch {
 	case res.Pending:
 		_ = rf.MarkProcessing(res.ProviderRefundID)
@@ -207,6 +208,7 @@ type refundEvent struct {
 	ReasonCode        string    `json:"reason_code"`
 	Status            string    `json:"status"`
 	ProviderRefundID  string    `json:"provider_refund_id,omitempty"`
+	Simulated         bool      `json:"simulated"`
 	Timestamp         time.Time `json:"timestamp"`
 }
 
@@ -222,6 +224,7 @@ func (uc *refundUsecase) emit(ctx context.Context, rf *domain.Refund, accountID,
 		ReasonCode:        rf.ReasonCode,
 		Status:            rf.Status,
 		ProviderRefundID:  rf.ProviderRefundID,
+		Simulated:         rf.Simulated,
 		Timestamp:         time.Now().UTC(),
 	}
 	envelopeJSON, err := pgstore.WrapEvent(paymentDomain.EventRefundCompleted, rf.TenantID, rf.CorrelationID, payload)

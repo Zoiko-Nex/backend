@@ -75,7 +75,23 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.PostgresDSN) == "" {
 		return errors.New("POSTGRES_DSN is required (no insecure default; set a DSN with sslmode=require/verify-full)")
 	}
+	// The simulated gateway approves payments without moving money. It may run
+	// in dev, CI and QA, but never in a deployment that declares itself
+	// production: there it would record fake payments for real customers.
+	if c.AllowSimulatedGateway && isProductionEnv(os.Getenv("APP_ENV")) {
+		return errors.New("PAYMENTS_ALLOW_SIMULATED_GATEWAY must not be enabled when APP_ENV is production")
+	}
 	return nil
+}
+
+// isProductionEnv reports whether APP_ENV names a production deployment.
+func isProductionEnv(env string) bool {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "production", "prod":
+		return true
+	default:
+		return false
+	}
 }
 
 // splitAndTrim comma-splits a value, trimming whitespace and dropping empties.

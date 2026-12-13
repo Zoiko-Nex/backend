@@ -19,6 +19,11 @@ Invariants:
   the `Idempotency-Key`. Webhooks dedup on `provider_event_id`.
 - **Provider boundary.** This service never calls Stripe/Adyen/MoMo directly; it
   crosses the Integration & Ecosystem adapter (dev uses a simulated gateway).
+- **Simulated results are labelled.** Payments and refunds carry `simulated`
+  (boolean). It is `true` when the dev simulated gateway produced the result, so
+  no real money moved. The same field is on the `payment.*` and
+  `payment.refund.completed.v1` events. Treat a simulated payment as test data,
+  never as collected revenue.
 
 ---
 
@@ -52,7 +57,7 @@ DSN).
 | `WEBHOOK_SIGNING_SECRET` | Effectively yes | *(empty)* | HMAC-SHA256 secret verifying `X-ZoikoNex-Signature` on provider webhooks |
 | `PAYMENTS_LEGACY_WEBHOOK` | No | `false` | Re-enables the superseded `POST /v1/webhooks/{provider}` route, which answers `410 ROUTE_SUPERSEDED` by default. Use only while migrating a sender to the integration-ecosystem inbound gateway (`POST /v1/webhooks/inbound/{connection_id}`). Not a supported production configuration. |
 | `PROVIDER_GATEWAY_GRPC_ADDR` | Effectively yes in prod | *(empty)* | gRPC address of the integration-ecosystem adapter fronting Stripe/Adyen/MoMo (PCI boundary — this service never talks to a rail directly) |
-| `PAYMENTS_ALLOW_SIMULATED_GATEWAY` | No | `false` | **Dev/CI only.** Boots with the no-op simulated gateway. Never `true` in production — a live money path must not report fake capture/refund success. |
+| `PAYMENTS_ALLOW_SIMULATED_GATEWAY` | No | `false` | **Dev/CI only.** Boots with the no-op simulated gateway. Never `true` in production: a live money path must not report fake capture/refund success. The service refuses to start when this is `true` and `APP_ENV` is `production` or `prod`. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | No | `localhost:50056` | gRPC address of evidence-ledger for evidence anchoring |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated broker list the outbox poller publishes to |
 | `OUTBOX_POLL_INTERVAL` | No | `5s` | Outbox poller sweep interval |
