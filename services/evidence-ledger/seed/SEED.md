@@ -18,11 +18,11 @@ migrate -path migrations \
 POSTGRES_DSN="postgresql://postgres:zoikonex_dev_secret@localhost:5432/zoikonex?sslmode=disable" \
   go run ./cmd/server &
 
-# 3. Run the seeder
-go run ./seed
+# 3. Run the seeder with a JWT from identity-tenancy (POST /oauth/v1/token)
+TOKEN=<jwt> go run ./seed
 ```
 
-The seeder calls `GET /v1/dev/token` to mint a JWT, then `POST /v1/evidence` five
+The seeder reads the JWT from `TOKEN` (it needs `evidence:write` or tenant admin), then calls `POST /v1/evidence` five
 times. It prints the `evidence_id` returned for each record.
 
 ---
@@ -36,12 +36,8 @@ times. It prints the `evidence_id` returned for each record.
 | **Auth header** | `Authorization: Bearer <token>` |
 | **Correlation (optional)** | `X-Correlation-ID: <uuid>` |
 
-**Tenant is NOT a header.** It is extracted from JWT claims. In dev mode, mint
-a token from the service itself:
-
-```bash
-TOKEN=$(curl -s http://localhost:8093/v1/dev/token | jq -r .token)
-```
+**Tenant is NOT a header.** It is extracted from JWT claims. Get the token
+from identity-tenancy (`POST /oauth/v1/token`); this service does not mint tokens.
 
 ---
 

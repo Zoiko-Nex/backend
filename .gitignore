@@ -84,3 +84,6 @@ secrets/
 .env.production
 deployments/.env.production
 .deployed_sha
+
+# Locally built request-forms binary (was committed by mistake, backend #120)
+/services/request-forms/request-forms-server

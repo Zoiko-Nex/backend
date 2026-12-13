@@ -60,23 +60,8 @@ type HTTPServer struct {
 func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler) *HTTPServer {
 	mux := http.NewServeMux()
 
-	// ── Health & dev/token (no auth required) ──────────────────────────────────
+	// ── Health (no auth required) ──────────────────────────────────────────────
 	mux.Handle("GET /health", health)
-	mux.HandleFunc("GET /v1/dev/token", func(w http.ResponseWriter, r *http.Request) {
-		t, err := verifier.SignToken(JWTClaims{
-			TenantID: "10000000-0000-0000-0000-000000000001",
-			BrandID:  "20000000-0000-0000-0000-000000000001",
-			Sub:      "dev-smoke-test",
-			Email:    "dev@zoikonex.local",
-			Roles:    []string{"role_tenant_admin"},
-			Exp:      time.Now().Add(time.Hour).Unix(),
-		})
-		if err != nil {
-			writeErrorFull(w, r, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error(), false)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"token": t, "expires_in": 3600})
-	})
 
 	// ── Authenticated routes ────────────────────────────────────────────────────
 	authed := authMiddleware(verifier)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -48,25 +49,16 @@ func main() {
 	fmt.Println("Seed complete.")
 }
 
+// getDevToken reads the bearer token from TOKEN: a JWT from an
+// identity-tenancy login with rating:write (or tenant admin). The service no
+// longer mints its own tokens.
 func getDevToken() string {
-	resp, err := http.Get(baseURL + "/v1/dev/token")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR dev token: %v\n", err)
+	t := strings.TrimSpace(os.Getenv("TOKEN"))
+	if t == "" {
+		fmt.Fprintln(os.Stderr, "ERROR: set TOKEN to a JWT from identity-tenancy (POST /oauth/v1/token)")
 		os.Exit(1)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "ERROR dev token: got %d\n", resp.StatusCode)
-		os.Exit(1)
-	}
-	var out struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR dev token decode: %v\n", err)
-		os.Exit(1)
-	}
-	return out.Token
+	return t
 }
 
 func post(path string, body any, expectStatus int, label string) {

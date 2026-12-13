@@ -27,8 +27,8 @@ func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, verifie
 	}
 
 	// authed = standard + JWT auth + scope gate + tenant assertion. Tenant context
-	// is populated by AuthMiddleware from the verified JWT claims; the header-based
-	// TenantContextMiddleware is intentionally NOT in this chain.
+	// is populated by AuthMiddleware from the verified JWT claims, never from a
+	// header.
 	authed := func(handler http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
 		scope := RequireScope("kyc")
@@ -47,9 +47,6 @@ func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, verifie
 
 	// ─── Health (public) ──────────────────────────────────────────────────────
 	mux.Handle("GET /health", health)
-
-	// Development
-	mux.Handle("POST /dev/token", LoggingMiddleware(logger)(http.HandlerFunc(h.GenerateDevToken)))
 
 	// ─── KYC Cases ────────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/kyc/cases", authed(http.HandlerFunc(h.CreateCase)))
