@@ -70,7 +70,7 @@ services:
     # role-permission picker, grants live in access policies, and no identity
     # code reads the new row. Expand-only, so it lags by design.
     requires_schema: 16
-    ships_schema: 17
+    ships_schema: 18
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
