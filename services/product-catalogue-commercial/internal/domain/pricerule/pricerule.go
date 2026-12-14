@@ -1,6 +1,7 @@
 package pricerule
 
 import (
+	"strings"
 	"errors"
 	"time"
 )
@@ -10,6 +11,8 @@ var (
 	ErrMissingProductID = errors.New("product ID is required")
 	ErrInvalidAmount    = errors.New("amount must be non-negative")
 	ErrMissingCurrency  = errors.New("currency code is required")
+	ErrMissingUsageUnit = errors.New("usage_unit is required for a USAGE_BASED price rule")
+	ErrInvalidUsageUnit = errors.New("usage_unit must be BYTES, SECONDS, UNITS, MESSAGES or CALLS and usage_unit_size at least 1")
 )
 
 // PriceRule stores money as integer minor units (e.g. cents for USD)
@@ -29,6 +32,12 @@ type PriceRule struct {
 	RoundingPolicyID string
 	ChargeStructure  string
 	BillingPeriod    string // e.g. MONTHLY, ANNUAL, ONE_TIME
+	// UsageUnit and UsageUnitSize say what a USAGE_BASED price is for: the
+	// price covers UsageUnitSize of UsageUnit, e.g. BYTES x 1048576 (a MiB) or
+	// SECONDS x 60 (a minute). The unit is one of the base units usage
+	// records are normalised to, so rating never converts between units.
+	UsageUnit     string
+	UsageUnitSize int64
 	CatalogVersionID string
 	PolicyVersionID  string
 	EffectiveFrom    time.Time
@@ -48,6 +57,13 @@ type PriceRuleEvent struct {
 	Timestamp   time.Time `json:"timestamp"`
 }
 
+// Usage units, matching the units usage-ingestion normalises records to.
+var usageUnits = map[string]bool{"BYTES": true, "SECONDS": true, "UNITS": true, "MESSAGES": true, "CALLS": true}
+
+// ChargeStructureUsageBased is the only structure rating computes from a
+// per-unit price. TIERED and VOLUME have no tier table yet.
+const ChargeStructureUsageBased = "USAGE_BASED"
+
 func (pr *PriceRule) Validate() error {
 	if pr.TenantID == "" {
 		return ErrMissingTenantID
@@ -61,6 +77,15 @@ func (pr *PriceRule) Validate() error {
 	if pr.CurrencyCode == "" {
 		return ErrMissingCurrency
 	}
+	if pr.UsageUnit != "" && !usageUnits[pr.UsageUnit] {
+		return ErrInvalidUsageUnit
+	}
+	if pr.UsageUnitSize < 1 {
+		return ErrInvalidUsageUnit
+	}
+	if pr.ChargeStructure == ChargeStructureUsageBased && pr.UsageUnit == "" {
+		return ErrMissingUsageUnit
+	}
 	return nil
 }
 
@@ -70,7 +95,13 @@ func (pr *PriceRule) Create(
 	catalogVersionID, policyVersionID, traceID, correlationID string,
 	amountMinorUnits int64,
 	effectiveFrom time.Time,
+	usageUnit string, usageUnitSize int64,
 ) (*PriceRuleEvent, error) {
+	pr.UsageUnit = strings.ToUpper(strings.TrimSpace(usageUnit))
+	pr.UsageUnitSize = usageUnitSize
+	if pr.UsageUnitSize == 0 {
+		pr.UsageUnitSize = 1
+	}
 	pr.PriceRuleID = id
 	pr.ProductID = productID
 	pr.OfferID = offerID

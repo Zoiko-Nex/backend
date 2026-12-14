@@ -85,8 +85,8 @@ services:
     dir: product-catalogue-commercial
     table: catalogue_schema_migrations
     dsn_var: CATALOGUE_MIGRATE_DSN
-    requires_schema: 2
-    ships_schema: 2
+    requires_schema: 3
+    ships_schema: 3
 
   # ── Domain 4 ──────────────────────────────────────────────────────────────
   ordering:

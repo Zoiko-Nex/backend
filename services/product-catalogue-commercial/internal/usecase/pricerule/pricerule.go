@@ -18,6 +18,7 @@ type PriceRuleUsecase interface {
 		catalogVersionID, policyVersionID, traceID, correlationID string,
 		amountMinorUnits int64,
 		effectiveFrom time.Time,
+		usageUnit string, usageUnitSize int64,
 	) (*pricerule.PriceRule, error)
 
 	GetPriceRule(ctx context.Context, tenantID, priceRuleID string) (*pricerule.PriceRule, error)
@@ -43,6 +44,7 @@ func (u *priceRuleUsecase) CreatePriceRule(ctx context.Context,
 	catalogVersionID, policyVersionID, traceID, correlationID string,
 	amountMinorUnits int64,
 	effectiveFrom time.Time,
+	usageUnit string, usageUnitSize int64,
 ) (*pricerule.PriceRule, error) {
 	var created *pricerule.PriceRule
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -52,6 +54,7 @@ func (u *priceRuleUsecase) CreatePriceRule(ctx context.Context,
 			currencyCode, roundingPolicyID, chargeStructure, billingPeriod,
 			catalogVersionID, policyVersionID, traceID, correlationID,
 			amountMinorUnits, effectiveFrom,
+			usageUnit, usageUnitSize,
 		)
 		if err != nil {
 			return err

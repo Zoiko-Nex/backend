@@ -42,6 +42,11 @@ type PriceRuleResponse struct {
 	ChargeStructure  string     `json:"charge_structure,omitempty"`
 	BillingPeriod    string     `json:"billing_period,omitempty"`
 	EffectiveFrom    *time.Time `json:"effective_from,omitempty"`
+	EffectiveTo      *time.Time `json:"effective_to,omitempty"`
+	JurisdictionCode string     `json:"jurisdiction_code,omitempty"`
+	// The price covers usage_unit_size of usage_unit (USAGE_BASED rules).
+	UsageUnit     string `json:"usage_unit,omitempty"`
+	UsageUnitSize int64  `json:"usage_unit_size,omitempty"`
 }
 
 // CommercialVersionResponse is the pinning provenance an order needs to quote a
