@@ -99,3 +99,55 @@ func TestInvoiceApprovalRecordRoundTrips(t *testing.T) {
 		t.Fatalf("ListInvoices = %v, %v", list, err)
 	}
 }
+
+// Migration 000004 sets the old placeholder approval_id / ledger_entry_id to
+// NULL on invoices issued by earlier code. Those invoices must still read and
+// list; a plain string scan of a NULL column made both fail.
+func TestInvoiceWithClearedPlaceholderIDsStillReads(t *testing.T) {
+	pool := testPool(t)
+	repo := NewInvoiceRepository(pool)
+	ctx := context.Background()
+
+	tenant, invoiceID := uuid.NewString(), uuid.NewString()
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM billing.invoices WHERE tenant_id = $1::uuid`, tenant)
+	})
+
+	inv := &billing.Invoice{}
+	due := time.Now().UTC().AddDate(0, 0, 30)
+	if _, err := inv.Create(invoiceID, tenant, uuid.NewString(), "", uuid.NewString(), uuid.NewString(),
+		"INV-DBTEST-NULL", "USD", "HALF_UP", "en", "en-US", "us-east-1", "US",
+		"", "", "", "", "billing-invoice", "user-maker", nil, &due); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := repo.CreateInvoice(ctx, inv); err != nil {
+		t.Fatalf("CreateInvoice: %v", err)
+	}
+	// What 000004 leaves behind on an invoice issued before it.
+	if _, err := pool.Exec(ctx, `UPDATE billing.invoices
+		SET approval_id = NULL, ledger_entry_id = NULL, policy_version_id = NULL, workflow_id = NULL, evidence_id = NULL
+		WHERE invoice_id = $1::uuid`, invoiceID); err != nil {
+		t.Fatalf("simulate cleared placeholders: %v", err)
+	}
+
+	got, err := repo.GetInvoice(ctx, tenant, invoiceID)
+	if err != nil || got == nil {
+		t.Fatalf("GetInvoice on an invoice with NULL ids: %v, %v", got, err)
+	}
+	if got.ApprovalID != "" || got.LedgerEntryID != "" {
+		t.Fatalf("NULL ids should read as empty, got approval %q ledger %q", got.ApprovalID, got.LedgerEntryID)
+	}
+
+	// Writing it back keeps an empty approval/ledger reference as NULL.
+	if err := repo.UpdateInvoice(ctx, got); err != nil {
+		t.Fatalf("UpdateInvoice: %v", err)
+	}
+	var approvalNull, ledgerNull bool
+	if err := pool.QueryRow(ctx, `SELECT approval_id IS NULL, ledger_entry_id IS NULL FROM billing.invoices WHERE invoice_id = $1::uuid`, invoiceID).
+		Scan(&approvalNull, &ledgerNull); err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if !approvalNull || !ledgerNull {
+		t.Fatalf("empty references written as non-NULL: approval NULL=%v ledger NULL=%v", approvalNull, ledgerNull)
+	}
+}

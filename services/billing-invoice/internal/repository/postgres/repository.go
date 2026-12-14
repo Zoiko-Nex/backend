@@ -102,7 +102,7 @@ func (r *invoiceRepository) CreateInvoice(ctx context.Context, inv *billing.Invo
 		nullString(inv.FXRateID), nullString(inv.FXRateSource), inv.FXRateTimestamp, nullString(inv.FXBaseCurrency), nullString(inv.FXTargetCurrency), nullString(inv.FXRateValue),
 		inv.InvoiceLanguageCode, inv.InvoiceLocaleCode, nullString(inv.TemplateVersionID), nullString(inv.LegalTextVersionID),
 		nullString(inv.TaxDecisionID), inv.IssueDate, inv.DueDate, inv.IssuedAt,
-		inv.ImmutableAfterStatus, inv.PolicyVersionID, inv.WorkflowID, inv.ApprovalID, inv.LedgerEntryID, inv.EvidenceID,
+		inv.ImmutableAfterStatus, inv.PolicyVersionID, inv.WorkflowID, nullString(inv.ApprovalID), nullString(inv.LedgerEntryID), inv.EvidenceID,
 		inv.CorrelationID, inv.CausationID, inv.TraceID, inv.Version, inv.CreatedBy, inv.UpdatedBy,
 	)
 	if err != nil {
@@ -137,7 +137,7 @@ func (r *invoiceRepository) UpdateInvoice(ctx context.Context, inv *billing.Invo
 	`,
 		inv.TenantID, inv.InvoiceID, inv.Status,
 		inv.SubtotalMinorUnits, inv.TaxAmountMinorUnits, inv.TotalMinorUnits,
-		nullString(inv.TaxDecisionID), inv.ApprovalID, inv.LedgerEntryID, inv.EvidenceID,
+		nullString(inv.TaxDecisionID), nullString(inv.ApprovalID), nullString(inv.LedgerEntryID), inv.EvidenceID,
 		inv.CausationID, inv.IssuedAt, inv.LoadedVersion,
 		nullString(inv.SubmittedBy), inv.SubmittedAt, nullString(inv.ApprovedBy), inv.ApprovedAt,
 	)
@@ -210,6 +210,9 @@ func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 	var tVersion, lVersion, taxDecID sql.NullString
 	var fxRateTimestamp *time.Time
 	var submittedBy, approvedBy sql.NullString
+	// Nullable VARCHARs. 000004 sets placeholder approval/ledger ids to NULL, and
+	// pgx refuses to scan NULL into a plain string.
+	var policyVersionID, workflowID, approvalID, ledgerEntryID, evidenceID sql.NullString
 
 	err := row.Scan(
 		&inv.InvoiceID, &inv.TenantID, &inv.BrandID, &inv.DataResidencyRegion, &inv.JurisdictionCode,
@@ -218,7 +221,7 @@ func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 		&fxRateID, &fxRateSource, &fxRateTimestamp, &fxBase, &fxTarget, &fxValue,
 		&inv.InvoiceLanguageCode, &inv.InvoiceLocaleCode, &tVersion, &lVersion,
 		&taxDecID, &inv.IssueDate, &inv.DueDate, &inv.IssuedAt,
-		&inv.ImmutableAfterStatus, &inv.PolicyVersionID, &inv.WorkflowID, &inv.ApprovalID, &inv.LedgerEntryID, &inv.EvidenceID,
+		&inv.ImmutableAfterStatus, &policyVersionID, &workflowID, &approvalID, &ledgerEntryID, &evidenceID,
 		&inv.CorrelationID, &inv.CausationID, &inv.TraceID, &inv.Version, &inv.CreatedBy, &inv.UpdatedBy, &inv.CreatedAt, &inv.UpdatedAt,
 		&submittedBy, &inv.SubmittedAt, &approvedBy, &inv.ApprovedAt,
 	)
@@ -237,6 +240,11 @@ func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 	inv.LegalTextVersionID = lVersion.String
 	inv.TaxDecisionID = taxDecID.String
 	inv.SubmittedBy = submittedBy.String
+	inv.PolicyVersionID = policyVersionID.String
+	inv.WorkflowID = workflowID.String
+	inv.ApprovalID = approvalID.String
+	inv.LedgerEntryID = ledgerEntryID.String
+	inv.EvidenceID = evidenceID.String
 	inv.ApprovedBy = approvedBy.String
 	// Capture the optimistic-lock baseline before any in-memory mutation.
 	inv.LoadedVersion = inv.Version
