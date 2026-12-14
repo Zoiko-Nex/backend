@@ -74,6 +74,10 @@ func NewRatingUsecase(repo postgres.RatingRepository, txManager postgres.TxManag
 var (
 	// ErrLookupUnavailable: the catalogue or customer-account could not be read.
 	ErrLookupUnavailable = errors.New("could not read the catalogue or the account")
+	// ErrLookupForbidden: the catalogue or customer-account refused the caller.
+	// Pricing reads both with the caller's own token, so rating:write is not enough:
+	// the caller also needs customer and catalogue read access.
+	ErrLookupForbidden = errors.New("your role cannot read the account or the catalogue; postpaid rating also needs customer and catalogue read access")
 	// ErrNotFound: the product or account does not exist for this tenant, or
 	// the account belongs to another customer.
 	ErrNotFound = errors.New("product or account not found")
@@ -102,6 +106,8 @@ func (u *ratingUsecase) pricePostpaid(ctx context.Context, req *RatePostpaidInpu
 	switch {
 	case errors.Is(err, customeraccount.ErrAccountNotFound):
 		return nil, fmt.Errorf("%w: account %s", ErrNotFound, req.AccountID)
+	case errors.Is(err, customeraccount.ErrLookupForbidden):
+		return nil, fmt.Errorf("%w: %v", ErrLookupForbidden, err)
 	case err != nil:
 		return nil, fmt.Errorf("%w: %v", ErrLookupUnavailable, err)
 	}
@@ -118,6 +124,8 @@ func (u *ratingUsecase) pricePostpaid(ctx context.Context, req *RatePostpaidInpu
 	switch {
 	case errors.Is(err, catalogue.ErrProductNotFound):
 		return nil, fmt.Errorf("%w: product %s", ErrNotFound, req.ProductID)
+	case errors.Is(err, catalogue.ErrLookupForbidden):
+		return nil, fmt.Errorf("%w: %v", ErrLookupForbidden, err)
 	case err != nil:
 		return nil, fmt.Errorf("%w: %v", ErrLookupUnavailable, err)
 	}
@@ -125,6 +133,9 @@ func (u *ratingUsecase) pricePostpaid(ctx context.Context, req *RatePostpaidInpu
 		return nil, fmt.Errorf("%w: product %s has no tax category", ErrUnpriceable, req.ProductID)
 	}
 	rules, err := u.catalogue.ListPriceRules(ctx, req.ProductID)
+	if errors.Is(err, catalogue.ErrLookupForbidden) {
+		return nil, fmt.Errorf("%w: %v", ErrLookupForbidden, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrLookupUnavailable, err)
 	}
@@ -439,6 +450,9 @@ func (u *ratingUsecase) ExpireStaleReservations(ctx context.Context, limit int) 
 func (u *ratingUsecase) RatePostpaidUsage(ctx context.Context, req *RatePostpaidInput) (*rating.RatedCharge, error) {
 	var ratedCharge *rating.RatedCharge
 
+	if req.UsageOccurredAt.IsZero() {
+		return nil, ErrMissingUsageTime
+	}
 	price, err := u.pricePostpaid(ctx, req)
 	if err != nil {
 		return nil, err

@@ -188,6 +188,8 @@ It picks the product's `USAGE_BASED` rule in force at `usage_occurred_at` for th
 | Product or account not found, or the account belongs to another customer | `404 NOT_FOUND` |
 | No applicable rule, unit mismatch, rule without a unit, product without a tax category, account without a jurisdiction or region | `422 UNPRICEABLE_USAGE` |
 | Quantity not a non-negative decimal | `400 INVALID_INPUT` |
+| `usage_occurred_at` missing | `400 INVALID_INPUT` |
+| Catalogue or customer-account refused the caller (no customer or catalogue read access) | `403 LOOKUP_FORBIDDEN` |
 | Catalogue or customer-account unreachable | `503 LOOKUP_UNAVAILABLE` |
 
 ## 6. Events (Kafka)

@@ -40,6 +40,9 @@ var (
 	ErrAccountCustomerMismatch    = errors.New("account does not belong to this customer")
 	ErrAccountJurisdictionMissing = errors.New("account has no jurisdiction or residency region; set one in customer-account before invoicing")
 	ErrAccountLookupUnavailable   = errors.New("could not read the account from customer-account")
+	// ErrAccountLookupForbidden: customer-account refused the caller. Invoicing reads
+	// the account with the caller's own token, so the caller needs customer read access too.
+	ErrAccountLookupForbidden = errors.New("your role cannot read this customer account; creating an invoice also needs customer read access")
 	// ErrTaxDeterminationFailed is returned when the tax-jurisdiction service
 	// cannot give a decision for a line. Billing must never invent tax or accept
 	// a caller-supplied figure in its place (CLAUDE.md P1-7).

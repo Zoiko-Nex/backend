@@ -99,7 +99,7 @@ integer minor units.
 ### Invoices
 | Method & Path | Body | Success |
 |---|---|---|
-| `POST /v1/invoices` | `{account_id, customer_id, currency_code, bill_cycle_id?, invoice_number?}` | `201` Invoice (DRAFT) · `404 ACCOUNT_NOT_FOUND` · `422 ACCOUNT_CUSTOMER_MISMATCH` / `ACCOUNT_JURISDICTION_MISSING` · `503 ACCOUNT_LOOKUP_UNAVAILABLE` |
+| `POST /v1/invoices` | `{account_id, customer_id, currency_code, bill_cycle_id?, invoice_number?}` | `201` Invoice (DRAFT) · `404 ACCOUNT_NOT_FOUND` · `422 ACCOUNT_CUSTOMER_MISMATCH` / `ACCOUNT_JURISDICTION_MISSING` · `403 ACCOUNT_LOOKUP_FORBIDDEN` (the account is read with the caller's own token, so the caller also needs customer read access) · `503 ACCOUNT_LOOKUP_UNAVAILABLE` |
 | `GET /v1/invoices` | `?account_id&limit&offset` | `200 {items}` |
 | `GET /v1/invoices/{id}` | — | `200 {invoice, line_items}` · `404` |
 | `POST /v1/invoices/{id}/line-items` | `{line_description, unit_amount_minor_units, tax_amount_minor_units?, quantity?}` | `201` · `422` if not DRAFT |

@@ -164,8 +164,11 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ratingUC.ErrNoPriceRule), errors.Is(err, ratingUC.ErrUnitMismatch), errors.Is(err, ratingUC.ErrUnpriceable):
 		h.respondError(w, r, http.StatusUnprocessableEntity, "UNPRICEABLE_USAGE", err.Error())
 		return
-	case errors.Is(err, ratingUC.ErrInvalidQuantity), errors.Is(err, ratingUC.ErrAmountOverflow):
+	case errors.Is(err, ratingUC.ErrInvalidQuantity), errors.Is(err, ratingUC.ErrAmountOverflow), errors.Is(err, ratingUC.ErrMissingUsageTime):
 		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	case errors.Is(err, ratingUC.ErrLookupForbidden):
+		h.respondError(w, r, http.StatusForbidden, "LOOKUP_FORBIDDEN", err.Error())
 		return
 	case errors.Is(err, ratingUC.ErrLookupUnavailable):
 		h.respondError(w, r, http.StatusServiceUnavailable, "LOOKUP_UNAVAILABLE", err.Error())

@@ -21,6 +21,10 @@ var (
 	ErrAccountNotFound = errors.New("account not found")
 	// ErrLookupUnavailable: customer-account could not be asked or did not answer usably.
 	ErrLookupUnavailable = errors.New("customer-account lookup unavailable")
+	// ErrLookupForbidden: customer-account refused the caller's token (401/403).
+	// The lookup runs with the caller's own token, so the caller also needs read
+	// access to customer accounts. A permission problem, not an outage.
+	ErrLookupForbidden = errors.New("the caller may not read this customer account")
 )
 
 // Account is the part of a customer-account account that billing uses.
@@ -76,6 +80,8 @@ func (c *httpClient) GetAccount(ctx context.Context, accountID string) (*Account
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return nil, ErrAccountNotFound
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, fmt.Errorf("%w: customer-account returned HTTP %d", ErrLookupForbidden, resp.StatusCode)
 	default:
 		return nil, fmt.Errorf("%w: customer-account returned HTTP %d", ErrLookupUnavailable, resp.StatusCode)
 	}
@@ -83,7 +89,9 @@ func (c *httpClient) GetAccount(ctx context.Context, accountID string) (*Account
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a); err != nil {
 		return nil, fmt.Errorf("%w: invalid response", ErrLookupUnavailable)
 	}
-	if a.ID != accountID {
+	// UUIDs: customer-account matches the path case-insensitively and answers
+	// in lower case, so compare the same way.
+	if !strings.EqualFold(a.ID, accountID) {
 		return nil, ErrAccountNotFound
 	}
 	return &a, nil

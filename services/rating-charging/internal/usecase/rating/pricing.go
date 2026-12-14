@@ -19,6 +19,9 @@ var (
 	ErrUnitMismatch = errors.New("usage quantity_unit does not match the price rule's usage_unit")
 	// ErrInvalidQuantity: quantity is not a non-negative decimal.
 	ErrInvalidQuantity = errors.New("quantity must be a non-negative decimal number")
+	// ErrMissingUsageTime: usage_occurred_at is missing. Prices are chosen by the
+	// usage time, so without it every rule would look not yet in force.
+	ErrMissingUsageTime = errors.New("usage_occurred_at is required")
 	// ErrAmountOverflow: the computed charge does not fit in int64 minor units.
 	ErrAmountOverflow = errors.New("computed charge is too large")
 )

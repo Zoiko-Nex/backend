@@ -97,6 +97,8 @@ func (u *billingUsecase) accountLocation(ctx context.Context, accountID, custome
 	switch {
 	case errors.Is(err, customeraccount.ErrAccountNotFound):
 		return "", "", billing.ErrAccountNotFound
+	case errors.Is(err, customeraccount.ErrLookupForbidden):
+		return "", "", fmt.Errorf("%w: %v", billing.ErrAccountLookupForbidden, err)
 	case err != nil:
 		return "", "", fmt.Errorf("%w: %v", billing.ErrAccountLookupUnavailable, err)
 	}

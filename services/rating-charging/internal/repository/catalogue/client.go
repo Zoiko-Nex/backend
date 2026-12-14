@@ -21,6 +21,10 @@ var (
 	ErrProductNotFound = errors.New("product not found")
 	// ErrLookupUnavailable: the catalogue could not be asked or did not answer usably.
 	ErrLookupUnavailable = errors.New("catalogue lookup unavailable")
+	// ErrLookupForbidden: the catalogue refused the caller's token (401/403).
+	// The lookup runs with the caller's own token, so the caller also needs read
+	// access to the catalogue. A permission problem, not an outage.
+	ErrLookupForbidden = errors.New("the caller may not read the catalogue")
 )
 
 // Product is the part of a catalogue product that rating uses.
@@ -70,7 +74,8 @@ func (c *httpClient) GetProduct(ctx context.Context, productID string) (*Product
 	if err := c.get(ctx, "/v1/products/"+url.PathEscape(productID), &p); err != nil {
 		return nil, err
 	}
-	if p.ID != productID {
+	// UUIDs: compare the way the catalogue matches the path, ignoring case.
+	if !strings.EqualFold(p.ID, productID) {
 		return nil, ErrProductNotFound
 	}
 	return &p, nil
@@ -110,6 +115,8 @@ func (c *httpClient) get(ctx context.Context, path string, dst any) error {
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return ErrProductNotFound
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fmt.Errorf("%w: catalogue returned HTTP %d", ErrLookupForbidden, resp.StatusCode)
 	default:
 		return fmt.Errorf("%w: catalogue returned HTTP %d", ErrLookupUnavailable, resp.StatusCode)
 	}

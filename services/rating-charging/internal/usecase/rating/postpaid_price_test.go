@@ -115,6 +115,9 @@ func TestRatePostpaidUsageRefusals(t *testing.T) {
 		"account without region": {&fakeCatalogue{rules: []catalogue.PriceRule{gbRule}}, stubAccounts{account: &customeraccount.Account{ID: "acct-1", JurisdictionCode: "GB"}}, nil, ErrUnpriceable},
 		"other customer account": {&fakeCatalogue{rules: []catalogue.PriceRule{gbRule}}, stubAccounts{account: &customeraccount.Account{ID: "acct-1", CustomerID: "cust-9", JurisdictionCode: "GB", DataResidencyRegion: "eu-west-2"}}, nil, ErrNotFound},
 		"unknown account":        {&fakeCatalogue{rules: []catalogue.PriceRule{gbRule}}, stubAccounts{err: customeraccount.ErrAccountNotFound}, nil, ErrNotFound},
+		"no usage time":          {&fakeCatalogue{rules: []catalogue.PriceRule{gbRule}}, okAccount, func(in *RatePostpaidInput) { in.UsageOccurredAt = time.Time{} }, ErrMissingUsageTime},
+		"account not readable":   {&fakeCatalogue{rules: []catalogue.PriceRule{gbRule}}, stubAccounts{err: customeraccount.ErrLookupForbidden}, nil, ErrLookupForbidden},
+		"catalogue not readable": {&fakeCatalogue{err: catalogue.ErrLookupForbidden}, okAccount, nil, ErrLookupForbidden},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := newFakeRatingRepository()

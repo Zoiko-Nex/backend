@@ -440,6 +440,8 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "ACCOUNT_CUSTOMER_MISMATCH", err.Error())
 	case errors.Is(err, billing.ErrAccountJurisdictionMissing):
 		writeError(w, http.StatusUnprocessableEntity, "ACCOUNT_JURISDICTION_MISSING", err.Error())
+	case errors.Is(err, billing.ErrAccountLookupForbidden):
+		writeError(w, http.StatusForbidden, "ACCOUNT_LOOKUP_FORBIDDEN", err.Error())
 	case errors.Is(err, billing.ErrAccountLookupUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "ACCOUNT_LOOKUP_UNAVAILABLE", err.Error())
 	case errors.Is(err, billing.ErrTaxDeterminationFailed):
