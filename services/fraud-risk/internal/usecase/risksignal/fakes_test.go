@@ -150,11 +150,32 @@ func (f *fakeOutboxRepo) MarkFailed(ctx context.Context, id, lastError string, m
 	return nil
 }
 
-// fakeTxManager runs the given function inline, with no real transaction semantics.
-type fakeTxManager struct{}
+// fakeTxManager runs the given function inline. When signals or outbox is
+// set, a failed function rolls back what it appended to them, as a real
+// transaction would.
+type fakeTxManager struct {
+	signals *fakeSignalRepo
+	outbox  *fakeOutboxRepo
+}
 
 func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
-	return fn(ctx)
+	ns, no := 0, 0
+	if f.signals != nil {
+		ns = len(f.signals.signals)
+	}
+	if f.outbox != nil {
+		no = len(f.outbox.messages)
+	}
+	err := fn(ctx)
+	if err != nil {
+		if f.signals != nil {
+			f.signals.signals = f.signals.signals[:ns]
+		}
+		if f.outbox != nil {
+			f.outbox.messages = f.outbox.messages[:no]
+		}
+	}
+	return err
 }
 
 // fakeScorer is a configurable stand-in for risksignal.AIScorer.

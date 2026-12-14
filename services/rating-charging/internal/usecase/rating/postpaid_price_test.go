@@ -95,6 +95,14 @@ func TestRatePostpaidUsagePricesFromCatalogue(t *testing.T) {
 	if rc.TaxCategory != "TELECOM_DATA" || rc.RatingRuleVersionID != "rule-gb" {
 		t.Errorf("tax category %q, rule %q", rc.TaxCategory, rc.RatingRuleVersionID)
 	}
+
+	// Ids are UUIDs; a caller sending the customer id in upper case owns the
+	// same account.
+	in := postpaidInput()
+	in.CustomerID = "CUST-1"
+	if _, err := u.RatePostpaidUsage(context.Background(), in); err != nil {
+		t.Fatalf("upper-case customer id refused: %v", err)
+	}
 }
 
 func TestRatePostpaidUsageRefusals(t *testing.T) {

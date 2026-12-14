@@ -56,6 +56,7 @@ func TestCreateDraftInvoiceUsesAccountLocation(t *testing.T) {
 		accountID, customer string
 		want                error
 	}{
+		"customer id in upper case":    {gbAccounts(), "acct-1", "CUST-1", nil},
 		"unknown account":              {gbAccounts(), "acct-404", "cust-1", billing.ErrAccountNotFound},
 		"other customer's account":     {gbAccounts(), "acct-1", "cust-2", billing.ErrAccountCustomerMismatch},
 		"account without jurisdiction": {noJurisdiction, "acct-1", "cust-1", billing.ErrAccountJurisdictionMissing},

@@ -102,7 +102,7 @@ func (u *billingUsecase) accountLocation(ctx context.Context, accountID, custome
 	case err != nil:
 		return "", "", fmt.Errorf("%w: %v", billing.ErrAccountLookupUnavailable, err)
 	}
-	if customerID != "" && a.CustomerID != "" && a.CustomerID != customerID {
+	if customerID != "" && a.CustomerID != "" && !strings.EqualFold(a.CustomerID, customerID) {
 		return "", "", billing.ErrAccountCustomerMismatch
 	}
 	jurisdiction := strings.ToUpper(strings.TrimSpace(a.JurisdictionCode))
