@@ -1,6 +1,11 @@
 package http
 
-import "context"
+import (
+	"context"
+	"net/http"
+
+	"github.com/zoiko/zoikonex/packages/platform/authz"
+)
 
 type contextKey string
 
@@ -28,4 +33,21 @@ func getCorrelationID(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+// rolesKey carries the verified token's roles claim.
+type rolesKey struct{}
+
+func requestRoles(r *http.Request) []string {
+	roles, _ := r.Context().Value(rolesKey{}).([]string)
+	return roles
+}
+
+func denyAction(w http.ResponseWriter, r *http.Request, action string) {
+	writeErrorCtx(w, r, http.StatusForbidden, "FORBIDDEN", "access denied – missing permission: "+action)
+}
+
+// requireAction guards a route with a rating action (rating:read / rating:write).
+func requireAction(action string, h http.HandlerFunc) http.Handler {
+	return authz.RequireAction(action, requestRoles, denyAction)(h)
 }

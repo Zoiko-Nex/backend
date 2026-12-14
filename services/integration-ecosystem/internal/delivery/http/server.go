@@ -75,7 +75,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// Connectors
 	// A retried registration must not leave a second DRAFT connector.
-	mux.Handle("POST /v1/connectors", idem(http.HandlerFunc(handler.RegisterConnector)))
+	// Registering a connector is the same authority as changing one.
+	mux.Handle("POST /v1/connectors", idem(scoped("integration:connector:write", handler.RegisterConnector)))
 	mux.HandleFunc("GET /v1/connectors", handler.ListConnectors)
 	mux.HandleFunc("GET /v1/connectors/{id}", handler.GetConnector)
 	// The values the connector and activation APIs accept, for the console's
@@ -159,14 +160,16 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/connectors/{id}/invoke", idem(scoped("integration:connector:invoke", handler.InvokeConnector)))
 	mux.HandleFunc("GET /v1/invocations", handler.ListInvocations)
 
-	// Outbound webhooks (TMF688-style hub). A tenant manages its own listeners, so
-	// these stay on ordinary tenant access.
-	mux.HandleFunc("POST /v1/hub", handler.RegisterHub)
+	// Outbound webhooks (TMF688-style hub). A tenant manages its own listeners,
+	// so reading them is ordinary tenant access. Adding, changing or removing a
+	// listener decides where the tenant's events are sent, so it needs
+	// integration:hub:write (tenant admins have it).
+	mux.Handle("POST /v1/hub", scoped("integration:hub:write", handler.RegisterHub))
 	mux.HandleFunc("GET /v1/hub", handler.ListHub)
 	mux.HandleFunc("GET /v1/hub/{id}", handler.GetHub)
-	mux.HandleFunc("PATCH /v1/hub/{id}", handler.SetHubStatus)
-	mux.HandleFunc("DELETE /v1/hub/{id}", handler.DeleteHub)
-	mux.HandleFunc("POST /v1/hub/{id}/rotate-secret", handler.RotateHubSecret)
+	mux.Handle("PATCH /v1/hub/{id}", scoped("integration:hub:write", handler.SetHubStatus))
+	mux.Handle("DELETE /v1/hub/{id}", scoped("integration:hub:write", handler.DeleteHub))
+	mux.Handle("POST /v1/hub/{id}/rotate-secret", scoped("integration:hub:write", handler.RotateHubSecret))
 	mux.HandleFunc("GET /v1/webhooks/deliveries", handler.ListDeliveries)
 	// ED-2026-08 §7.2 attempt history: outcome class, breaker state, latency and a
 	// bounded response fingerprint per attempt.
@@ -177,7 +180,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/events/publish", idem(scoped("integration:events:publish", handler.PublishEvent)))
 
 	// Dead Letter Queue & Quarantine
-	mux.HandleFunc("POST /v1/dlq", handler.EnqueueDLQ)
+	// Putting a record on the DLQ is a write like replaying one.
+	mux.Handle("POST /v1/dlq", scoped("integration:dlq:write", handler.EnqueueDLQ))
 	mux.HandleFunc("GET /v1/dlq", handler.ListDLQ)
 	mux.HandleFunc("GET /v1/dlq/{id}", handler.GetDLQRecord)
 	// INT-REL-005/006. Both were bare HandleFuncs — no scope, no reason, no

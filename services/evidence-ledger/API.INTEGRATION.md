@@ -256,3 +256,7 @@ bash ./scripts/smoke_test.sh
 ```
 
 See [`seed/SEED.md`](seed/SEED.md) for seeded test IDs and additional curl examples.
+
+## Permissions
+
+A route that needs a permission answers `403 FORBIDDEN` when the token's `roles` claim lacks it. `POST /v1/evidence` needs `evidence:write`. Reads need only a valid token for the tenant. Services append evidence over gRPC, not this route. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `evidence:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.

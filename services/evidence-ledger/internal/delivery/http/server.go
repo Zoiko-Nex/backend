@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -79,7 +80,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// ── Authenticated routes ────────────────────────────────────────────────────
 	authed := authMiddleware(verifier)
-	mux.Handle("POST /v1/evidence", authed(http.HandlerFunc(handler.Append)))
+	// Appending evidence needs evidence:write. Services append over gRPC
+	// (packages/platform/evidenceclient); this route serves the console.
+	// Reads stay open to any user of the tenant: many screens verify evidence.
+	mux.Handle("POST /v1/evidence", authed(authz.RequireAction("evidence:write", requestRoles, denyAction)(http.HandlerFunc(handler.Append))))
 	mux.Handle("GET /v1/evidence/{id}", authed(http.HandlerFunc(handler.GetByID)))
 	mux.Handle("GET /v1/evidence/{id}/verify", authed(http.HandlerFunc(handler.VerifySingle)))
 	mux.Handle("GET /v1/evidence/verify-range", authed(http.HandlerFunc(handler.VerifyChainRange)))
@@ -147,6 +151,7 @@ func authMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			}
 			ctx := context.WithValue(r.Context(), tenantIDKey, claims.TenantID)
 			ctx = context.WithValue(ctx, brandIDKey, claims.BrandID)
+			ctx = context.WithValue(ctx, rolesKey{}, claims.Roles)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -228,4 +233,16 @@ func writeErrorFull(w http.ResponseWriter, r *http.Request, status int, code, me
 		"correlation_id": corrID,
 		"retryable":      retryable,
 	})
+}
+
+// rolesKey carries the verified token's roles claim.
+type rolesKey struct{}
+
+func requestRoles(r *http.Request) []string {
+	roles, _ := r.Context().Value(rolesKey{}).([]string)
+	return roles
+}
+
+func denyAction(w http.ResponseWriter, r *http.Request, action string) {
+	writeErrorFull(w, r, http.StatusForbidden, "FORBIDDEN", "access denied – missing permission: "+action, false)
 }

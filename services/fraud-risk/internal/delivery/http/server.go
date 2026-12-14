@@ -26,31 +26,31 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /health", health)
 
 	// ─── Fraud Case Routes ────────────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/fraud-cases", handler.OpenCase)
-	mux.HandleFunc("GET /v1/fraud-cases", handler.ListCases)
-	mux.HandleFunc("GET /v1/fraud-cases/dashboard", handler.GetDashboard)
-	mux.HandleFunc("GET /v1/fraud-cases/{id}", handler.GetCase)
-	mux.HandleFunc("POST /v1/fraud-cases/{id}/investigate", handler.InvestigateCase)
-	mux.HandleFunc("POST /v1/fraud-cases/{id}/escalate", handler.EscalateCase)
-	mux.HandleFunc("POST /v1/fraud-cases/{id}/resolve", handler.ResolveCase)
-	mux.HandleFunc("POST /v1/fraud-cases/{id}/false-positive", handler.MarkFalsePositive)
-	mux.HandleFunc("POST /v1/fraud-cases/{id}/close", handler.CloseCase)
-	mux.HandleFunc("PATCH /v1/fraud-cases/{id}/risk-score", handler.UpdateRiskScore)
-	mux.HandleFunc("GET /v1/fraud-cases/{id}/signals", handler.ListSignalsByCase)
+	mux.Handle("POST /v1/fraud-cases", requireAction("fraud:write", handler.OpenCase))
+	mux.Handle("GET /v1/fraud-cases", requireAction("fraud:read", handler.ListCases))
+	mux.Handle("GET /v1/fraud-cases/dashboard", requireAction("fraud:read", handler.GetDashboard))
+	mux.Handle("GET /v1/fraud-cases/{id}", requireAction("fraud:read", handler.GetCase))
+	mux.Handle("POST /v1/fraud-cases/{id}/investigate", requireAction("fraud:write", handler.InvestigateCase))
+	mux.Handle("POST /v1/fraud-cases/{id}/escalate", requireAction("fraud:write", handler.EscalateCase))
+	mux.Handle("POST /v1/fraud-cases/{id}/resolve", requireAction("fraud:write", handler.ResolveCase))
+	mux.Handle("POST /v1/fraud-cases/{id}/false-positive", requireAction("fraud:write", handler.MarkFalsePositive))
+	mux.Handle("POST /v1/fraud-cases/{id}/close", requireAction("fraud:write", handler.CloseCase))
+	mux.Handle("PATCH /v1/fraud-cases/{id}/risk-score", requireAction("fraud:write", handler.UpdateRiskScore))
+	mux.Handle("GET /v1/fraud-cases/{id}/signals", requireAction("fraud:read", handler.ListSignalsByCase))
 
 	// ─── Risk Signal Routes ───────────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/risk-signals", handler.IngestSignal)
-	mux.HandleFunc("GET /v1/risk-signals", handler.ListSignals)
+	mux.Handle("POST /v1/risk-signals", requireAction("fraud:write", handler.IngestSignal))
+	mux.Handle("GET /v1/risk-signals", requireAction("fraud:read", handler.ListSignals))
 
 	// ─── Fraud Rule Routes ────────────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/fraud-rules", handler.CreateRule)
-	mux.HandleFunc("GET /v1/fraud-rules", handler.ListRules)
-	mux.HandleFunc("GET /v1/fraud-rules/active", handler.ListActiveRules)
-	mux.HandleFunc("GET /v1/fraud-rules/{id}", handler.GetRule)
-	mux.HandleFunc("PUT /v1/fraud-rules/{id}", handler.UpdateRuleConfig)
-	mux.HandleFunc("POST /v1/fraud-rules/{id}/activate", handler.ActivateRule)
-	mux.HandleFunc("POST /v1/fraud-rules/{id}/disable", handler.DisableRule)
-	mux.HandleFunc("POST /v1/fraud-rules/{id}/archive", handler.ArchiveRule)
+	mux.Handle("POST /v1/fraud-rules", requireAction("fraud:write", handler.CreateRule))
+	mux.Handle("GET /v1/fraud-rules", requireAction("fraud:read", handler.ListRules))
+	mux.Handle("GET /v1/fraud-rules/active", requireAction("fraud:read", handler.ListActiveRules))
+	mux.Handle("GET /v1/fraud-rules/{id}", requireAction("fraud:read", handler.GetRule))
+	mux.Handle("PUT /v1/fraud-rules/{id}", requireAction("fraud:write", handler.UpdateRuleConfig))
+	mux.Handle("POST /v1/fraud-rules/{id}/activate", requireAction("fraud:write", handler.ActivateRule))
+	mux.Handle("POST /v1/fraud-rules/{id}/disable", requireAction("fraud:write", handler.DisableRule))
+	mux.Handle("POST /v1/fraud-rules/{id}/archive", requireAction("fraud:write", handler.ArchiveRule))
 
 	// ─── Middleware Chain ─────────────────────────────────────────────────────
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).
