@@ -34,6 +34,12 @@ var (
 	// ErrSelfApproval is returned when the identity approving an invoice is the
 	// one that submitted it (maker-checker).
 	ErrSelfApproval = errors.New("an invoice cannot be approved by the identity that submitted it")
+
+	// The account's jurisdiction and region come from customer-account.
+	ErrAccountNotFound            = errors.New("account not found")
+	ErrAccountCustomerMismatch    = errors.New("account does not belong to this customer")
+	ErrAccountJurisdictionMissing = errors.New("account has no jurisdiction or residency region; set one in customer-account before invoicing")
+	ErrAccountLookupUnavailable   = errors.New("could not read the account from customer-account")
 	// ErrTaxDeterminationFailed is returned when the tax-jurisdiction service
 	// cannot give a decision for a line. Billing must never invent tax or accept
 	// a caller-supplied figure in its place (CLAUDE.md P1-7).

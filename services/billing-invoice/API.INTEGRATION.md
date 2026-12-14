@@ -50,6 +50,7 @@ integrate against.
 | `ALLOW_DEV_JWT` | No | `false` | Opt-in to a self-minted, self-trusted dev JWT key when `IDENTITY_JWKS_URL` is empty. Never `true` outside local dev. |
 | `TAX_JURISDICTION_GRPC_ADDR` | No | `localhost:50065` | gRPC address of the Tax & Jurisdiction service. |
 | `TAX_JURISDICTION_URL` | No | `http://localhost:8089` | REST URL of the Tax & Jurisdiction service. |
+| `CUSTOMER_ACCOUNT_URL` | No | `http://customer-account:8081` | REST URL of customer-account. Billing reads the invoiced account's jurisdiction and region from it, with the caller's token. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 
 ---
@@ -98,7 +99,7 @@ integer minor units.
 ### Invoices
 | Method & Path | Body | Success |
 |---|---|---|
-| `POST /v1/invoices` | `{account_id, customer_id, currency_code, bill_cycle_id?, invoice_number?}` | `201` Invoice (DRAFT) |
+| `POST /v1/invoices` | `{account_id, customer_id, currency_code, bill_cycle_id?, invoice_number?}` | `201` Invoice (DRAFT) · `404 ACCOUNT_NOT_FOUND` · `422 ACCOUNT_CUSTOMER_MISMATCH` / `ACCOUNT_JURISDICTION_MISSING` · `503 ACCOUNT_LOOKUP_UNAVAILABLE` |
 | `GET /v1/invoices` | `?account_id&limit&offset` | `200 {items}` |
 | `GET /v1/invoices/{id}` | — | `200 {invoice, line_items}` · `404` |
 | `POST /v1/invoices/{id}/line-items` | `{line_description, unit_amount_minor_units, tax_amount_minor_units?, quantity?}` | `201` · `422` if not DRAFT |
@@ -152,3 +153,7 @@ bash ./scripts/smoke_test.sh    # expect: ✔ All N endpoint checks passed.
 ```
 
 See [`seed/SEED.md`](seed/SEED.md) for fixed IDs and copy-paste curl examples.
+
+## Invoice jurisdiction
+
+A new invoice takes its `jurisdiction_code` and `data_residency_region` from the account in customer-account, which owns them. Line items use the invoice's region. Billing reads the account with the caller's own token, so the caller also needs read access to customer-account. If the account is unknown, belongs to another customer, or has no jurisdiction, the invoice is refused; billing never assumes a jurisdiction.

@@ -434,6 +434,14 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "IDENTITY_REQUIRED", err.Error())
 	case errors.Is(err, billing.ErrSelfApproval):
 		writeError(w, http.StatusForbidden, "SELF_APPROVAL", err.Error())
+	case errors.Is(err, billing.ErrAccountNotFound):
+		writeError(w, http.StatusNotFound, "ACCOUNT_NOT_FOUND", err.Error())
+	case errors.Is(err, billing.ErrAccountCustomerMismatch):
+		writeError(w, http.StatusUnprocessableEntity, "ACCOUNT_CUSTOMER_MISMATCH", err.Error())
+	case errors.Is(err, billing.ErrAccountJurisdictionMissing):
+		writeError(w, http.StatusUnprocessableEntity, "ACCOUNT_JURISDICTION_MISSING", err.Error())
+	case errors.Is(err, billing.ErrAccountLookupUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "ACCOUNT_LOOKUP_UNAVAILABLE", err.Error())
 	case errors.Is(err, billing.ErrTaxDeterminationFailed):
 		writeError(w, http.StatusServiceUnavailable, "TAX_DETERMINATION_FAILED", err.Error())
 	case err.Error() == "invoice not found" || err.Error() == "bill cycle not found":

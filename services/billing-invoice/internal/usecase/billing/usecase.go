@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 )
@@ -43,6 +44,7 @@ type billingUsecase struct {
 	repo      postgres.InvoiceRepository
 	txManager postgres.TxManager
 	taxClient tax.Client
+	accounts  customeraccount.Client
 }
 
 // requestTrail returns the causation, correlation and trace IDs and the acting
@@ -72,28 +74,65 @@ func requestTrail(ctx context.Context) (causationID, correlationID, traceID, act
 	return causationID, correlationID, traceID, actor
 }
 
-func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager, taxClient tax.Client) BillingUsecase {
+func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager, taxClient tax.Client, accounts customeraccount.Client) BillingUsecase {
 	return &billingUsecase{
 		repo:      repo,
 		txManager: txManager,
 		taxClient: taxClient,
+		accounts:  accounts,
 	}
+}
+
+// accountLocation returns the jurisdiction and residency region of the
+// account being invoiced. Billing never assumes one: an unknown account, an
+// account of another customer, or an account with no jurisdiction is refused.
+func (u *billingUsecase) accountLocation(ctx context.Context, accountID, customerID string) (string, string, error) {
+	if accountID == "" {
+		return "", "", billing.ErrMissingAccountID
+	}
+	if u.accounts == nil {
+		return "", "", fmt.Errorf("%w: no customer-account client configured", billing.ErrAccountLookupUnavailable)
+	}
+	a, err := u.accounts.GetAccount(ctx, accountID)
+	switch {
+	case errors.Is(err, customeraccount.ErrAccountNotFound):
+		return "", "", billing.ErrAccountNotFound
+	case err != nil:
+		return "", "", fmt.Errorf("%w: %v", billing.ErrAccountLookupUnavailable, err)
+	}
+	if customerID != "" && a.CustomerID != "" && a.CustomerID != customerID {
+		return "", "", billing.ErrAccountCustomerMismatch
+	}
+	jurisdiction := strings.ToUpper(strings.TrimSpace(a.JurisdictionCode))
+	if jurisdiction == "" {
+		return "", "", billing.ErrAccountJurisdictionMissing
+	}
+	region := strings.TrimSpace(a.DataResidencyRegion)
+	if region == "" {
+		return "", "", billing.ErrAccountJurisdictionMissing
+	}
+	return jurisdiction, region, nil
 }
 
 func (u *billingUsecase) CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error) {
 	var invoice *billing.Invoice
 
+	jurisdiction, region, err := u.accountLocation(ctx, accountID, customerID)
+	if err != nil {
+		return nil, err
+	}
+
 	causationID, correlationID, traceID, actor := requestTrail(ctx)
-	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+	err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		inv := &billing.Invoice{}
-		// Jurisdiction and residency are still fixed to US / us-east-1 (audit
-		// B13): billing has no source for the customer's jurisdiction yet,
-		// because customer-account does not expose it (ZN-ADR-018). There is
-		// no workflow behind a draft invoice, so workflow_id stays empty.
+		// The invoice is taxed and stored where the account is: its
+		// jurisdiction and residency region come from customer-account, which
+		// owns them. There is no workflow behind a draft invoice, so
+		// workflow_id stays empty.
 		event, err := inv.Create(
 			uuid.NewString(), tenantID, brandID, billCycleID, accountID, customerID,
 			invoiceNumber, currencyCode, roundingPolicyID, "en", "en-US",
-			"us-east-1", "US", "", causationID, correlationID, traceID, "billing-invoice", actor,
+			region, jurisdiction, "", causationID, correlationID, traceID, "billing-invoice", actor,
 			issueDate, dueDate,
 		)
 		if err != nil {
@@ -189,7 +228,7 @@ func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, p
 			LineItemID:            uuid.NewString(),
 			InvoiceID:             invoiceID,
 			TenantID:              tenantID,
-			DataResidencyRegion:   "us-east-1",
+			DataResidencyRegion:   inv.DataResidencyRegion,
 			ProductID:             productID,
 			CatalogVersionID:      catalogVersionID,
 			LineDescription:       description,
