@@ -245,7 +245,7 @@ jobs:
             COMPOSE="docker compose -f deployments/docker-compose.production.yml --env-file deployments/.env.production --profile migrate"
             for svc in identity customer-account catalogue ordering kyc usage rating billing payments tax partner-settlement finance evidence assurance dunning fraud reporting integration; do
               echo "Applying migrations for ${svc}..."
-              if ! $COMPOSE run --rm --no-build "${svc}-migrate"; then
+              if ! $COMPOSE run --rm "${svc}-migrate"; then
                 echo "::error::Migrations for ${svc} failed. Stopping before the rollout; check whether its version is now dirty."
                 exit 1
               fi
