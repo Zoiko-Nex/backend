@@ -430,3 +430,26 @@ jobs:
             echo "${IMAGE_TAG}" > .deployed_sha
             $COMPOSE ps
             echo "Deploy of ${IMAGE_TAG} complete."
+
+            # ── Image cleanup ────────────────────────────────────────────────
+            # Every deploy pulls 18 images tagged with a new SHA and nothing ever
+            # removed the old ones, so the VM disk kept filling. Keep this release
+            # and the previous one (the auto-rollback target above); remove every
+            # other tag of our service images, then dangling layers. Runs only
+            # after a healthy rollout, never on the rollback path, and a cleanup
+            # failure never fails the deploy. Infrastructure images (postgres,
+            # kafka, migrate...) are not touched.
+            set +e
+            echo "Disk before cleanup:"; df -h / | tail -1
+            KEEP_TAGS=" ${IMAGE_TAG} ${PREV_SHA} "
+            docker images --filter "reference=${REGISTRY}/*" --format '{{.Repository}}:{{.Tag}}' \
+              | while read -r ref; do
+                  tag="${ref##*:}"
+                  case "$KEEP_TAGS" in
+                    *" ${tag} "*) ;;
+                    *) echo "Removing old image ${ref}"; docker rmi "$ref" >/dev/null ;;
+                  esac
+                done
+            docker image prune -f >/dev/null
+            echo "Disk after cleanup:"; df -h / | tail -1
+            set -e
