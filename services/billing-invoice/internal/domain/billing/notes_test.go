@@ -12,10 +12,10 @@ func issuedInvoiceForNotes(t *testing.T) *Invoice {
 	if _, err := inv.SetAmounts(10000, 800, 10800, "USD", "ROUND_HALF_UP", "tax-1", "c1", "system"); err != nil {
 		t.Fatalf("unexpected error setting amounts: %v", err)
 	}
-	if _, err := inv.SubmitForApproval("app-1", "c2", "system"); err != nil {
+	if _, err := inv.SubmitForApproval("c2", "maker-1"); err != nil {
 		t.Fatalf("unexpected error submitting for approval: %v", err)
 	}
-	if _, err := inv.Issue("ledger-1", "evidence-1", "c3", "system", time.Now().UTC()); err != nil {
+	if _, err := inv.Issue("approval-1", "checker-1", "evidence-1", "c3", time.Now().UTC()); err != nil {
 		t.Fatalf("unexpected error issuing: %v", err)
 	}
 	return inv

@@ -147,9 +147,28 @@ paths:
               schema: { $ref: "#/components/schemas/LineItem" }
         "422": { $ref: "#/components/responses/BusinessError" }
 
+  /v1/invoices/{id}/submit:
+    post:
+      summary: Submit a DRAFT invoice for approval (maker step)
+      operationId: submitInvoice
+      tags: [Invoices]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200":
+          description: Invoice is PENDING_APPROVAL; the caller is recorded as submitter
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "401": { description: No authenticated caller identity }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
   /v1/invoices/{id}/issue:
     post:
-      summary: Issue an invoice (becomes immutable)
+      summary: Approve and issue a PENDING_APPROVAL invoice (checker step; becomes immutable)
+      description: >
+        The caller must be a different identity from the one that submitted the
+        invoice. No ledger entry is posted or recorded yet (pending the GL
+        account codes from Finance).
       operationId: issueInvoice
       tags: [Invoices]
       parameters: [{ $ref: "#/components/parameters/PathID" }]
@@ -169,6 +188,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Invoice" }
+        "401": { description: No authenticated caller identity }
+        "403": { description: "SELF_APPROVAL: the caller submitted this invoice" }
         "422": { $ref: "#/components/responses/BusinessError" }
 
   /v1/invoices/{id}/cancel:

@@ -149,6 +149,16 @@ func (h *HTTPHandler) AddLineItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, mapper.ToInvoiceLineItemsResponse([]*postgres.InvoiceLineItem{item})[0])
 }
 
+// POST /v1/invoices/{id}/submit
+func (h *HTTPHandler) SubmitInvoice(w http.ResponseWriter, r *http.Request) {
+	inv, err := h.usecase.SubmitInvoice(r.Context(), tenantID(r), r.PathValue("id"))
+	if err != nil {
+		writeMappedError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mapper.ToInvoiceResponse(inv))
+}
+
 // POST /v1/invoices/{id}/issue
 func (h *HTTPHandler) IssueInvoice(w http.ResponseWriter, r *http.Request) {
 	invoiceID := r.PathValue("id")
@@ -167,7 +177,7 @@ func (h *HTTPHandler) IssueInvoice(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, inv)
+	writeJSON(w, http.StatusOK, mapper.ToInvoiceResponse(inv))
 }
 
 // POST /v1/invoices/{id}/cancel
@@ -184,7 +194,7 @@ func (h *HTTPHandler) CancelInvoice(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, inv)
+	writeJSON(w, http.StatusOK, mapper.ToInvoiceResponse(inv))
 }
 
 // GET /v1/invoices/{id}
@@ -206,7 +216,7 @@ func (h *HTTPHandler) ListInvoices(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	
+
 	items := make([]dto.InvoiceResponse, 0, len(invoices))
 	for _, inv := range invoices {
 		items = append(items, mapper.ToInvoiceResponse(inv))
@@ -420,6 +430,10 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		errors.Is(err, billing.ErrMissingNoteNumber),
 		errors.Is(err, billing.ErrMissingEvidenceID):
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, billing.ErrIdentityRequired):
+		writeError(w, http.StatusUnauthorized, "IDENTITY_REQUIRED", err.Error())
+	case errors.Is(err, billing.ErrSelfApproval):
+		writeError(w, http.StatusForbidden, "SELF_APPROVAL", err.Error())
 	case errors.Is(err, billing.ErrTaxDeterminationFailed):
 		writeError(w, http.StatusServiceUnavailable, "TAX_DETERMINATION_FAILED", err.Error())
 	case err.Error() == "invoice not found" || err.Error() == "bill cycle not found":

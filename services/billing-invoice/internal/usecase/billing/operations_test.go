@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"errors"
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"testing"
 	"time"
 
@@ -204,7 +205,7 @@ func TestAddLineItem(t *testing.T) {
 		u := newTestUsecase(repo, nil)
 		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
 
-		if _, err := u.IssueInvoice(context.Background(), "tenant-1", inv.InvoiceID, "evidence-1"); err != nil {
+		if _, err := submitAndIssue(u, "tenant-1", inv.InvoiceID, "evidence-1"); err != nil {
 			t.Fatalf("unexpected error issuing invoice: %v", err)
 		}
 
@@ -228,13 +229,34 @@ func TestAddLineItem(t *testing.T) {
 
 // ─── IssueInvoice ──────────────────────────────────────────────────────────
 
+var (
+	makerCtx   = contextkeys.WithActor(context.Background(), "user-maker", "USER")
+	checkerCtx = contextkeys.WithActor(context.Background(), "user-checker", "USER")
+)
+
+// submitAndIssue runs the maker-checker flow: one user submits, another issues.
+func submitAndIssue(u BillingUsecase, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error) {
+	if _, err := u.SubmitInvoice(makerCtx, tenantID, invoiceID); err != nil {
+		return nil, err
+	}
+	return u.IssueInvoice(checkerCtx, tenantID, invoiceID, evidenceID)
+}
+
 func TestIssueInvoice(t *testing.T) {
-	t.Run("happy path: DRAFT auto-submits then issues", func(t *testing.T) {
+	t.Run("happy path: one user submits, another issues", func(t *testing.T) {
 		repo := newFakeInvoiceRepository()
 		u := newTestUsecase(repo, nil)
 		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
 
-		issued, err := u.IssueInvoice(context.Background(), "tenant-1", inv.InvoiceID, "evidence-1")
+		submitted, err := u.SubmitInvoice(makerCtx, "tenant-1", inv.InvoiceID)
+		if err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		if submitted.Status != billing.StatusPendingApproval || submitted.SubmittedBy != "user-maker" {
+			t.Fatalf("after submit: status %q by %q", submitted.Status, submitted.SubmittedBy)
+		}
+
+		issued, err := u.IssueInvoice(checkerCtx, "tenant-1", inv.InvoiceID, "evidence-1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -244,6 +266,53 @@ func TestIssueInvoice(t *testing.T) {
 		if issued.EvidenceID != "evidence-1" {
 			t.Errorf("EvidenceID = %q, want evidence-1", issued.EvidenceID)
 		}
+		if issued.ApprovedBy != "user-checker" || issued.ApprovalID == "" || issued.ApprovalID == "app-default" {
+			t.Errorf("approval = (%q, %q), want a real approval by user-checker", issued.ApprovalID, issued.ApprovedBy)
+		}
+		if issued.LedgerEntryID != "" {
+			t.Errorf("LedgerEntryID = %q, want empty: nothing posts to the ledger yet", issued.LedgerEntryID)
+		}
+	})
+
+	t.Run("a DRAFT invoice is not issued without being submitted", func(t *testing.T) {
+		repo := newFakeInvoiceRepository()
+		u := newTestUsecase(repo, nil)
+		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
+
+		_, err := u.IssueInvoice(checkerCtx, "tenant-1", inv.InvoiceID, "evidence-1")
+		if !errors.Is(err, billing.ErrInvalidTransition) {
+			t.Fatalf("expected ErrInvalidTransition, got %v", err)
+		}
+	})
+
+	t.Run("the submitter cannot issue their own invoice", func(t *testing.T) {
+		repo := newFakeInvoiceRepository()
+		u := newTestUsecase(repo, nil)
+		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
+
+		if _, err := u.SubmitInvoice(makerCtx, "tenant-1", inv.InvoiceID); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		_, err := u.IssueInvoice(makerCtx, "tenant-1", inv.InvoiceID, "evidence-1")
+		if !errors.Is(err, billing.ErrSelfApproval) {
+			t.Fatalf("expected ErrSelfApproval, got %v", err)
+		}
+	})
+
+	t.Run("submit and issue need an authenticated identity", func(t *testing.T) {
+		repo := newFakeInvoiceRepository()
+		u := newTestUsecase(repo, nil)
+		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
+
+		if _, err := u.SubmitInvoice(context.Background(), "tenant-1", inv.InvoiceID); !errors.Is(err, billing.ErrIdentityRequired) {
+			t.Fatalf("submit without identity: expected ErrIdentityRequired, got %v", err)
+		}
+		if _, err := u.SubmitInvoice(makerCtx, "tenant-1", inv.InvoiceID); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		if _, err := u.IssueInvoice(context.Background(), "tenant-1", inv.InvoiceID, "evidence-1"); !errors.Is(err, billing.ErrIdentityRequired) {
+			t.Fatalf("issue without identity: expected ErrIdentityRequired, got %v", err)
+		}
 	})
 
 	t.Run("re-issuing an already-ISSUED invoice fails (immutability)", func(t *testing.T) {
@@ -251,10 +320,10 @@ func TestIssueInvoice(t *testing.T) {
 		u := newTestUsecase(repo, nil)
 		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
 
-		if _, err := u.IssueInvoice(context.Background(), "tenant-1", inv.InvoiceID, "evidence-1"); err != nil {
+		if _, err := submitAndIssue(u, "tenant-1", inv.InvoiceID, "evidence-1"); err != nil {
 			t.Fatalf("unexpected error on first issue: %v", err)
 		}
-		_, err := u.IssueInvoice(context.Background(), "tenant-1", inv.InvoiceID, "evidence-2")
+		_, err := u.IssueInvoice(checkerCtx, "tenant-1", inv.InvoiceID, "evidence-2")
 		if !errors.Is(err, billing.ErrInvalidTransition) {
 			t.Fatalf("expected ErrInvalidTransition on double-issue, got %v", err)
 		}
@@ -265,7 +334,7 @@ func TestIssueInvoice(t *testing.T) {
 		u := newTestUsecase(repo, nil)
 		inv := mustCreateDraftInvoice(t, u, "tenant-1", "USD")
 
-		_, err := u.IssueInvoice(context.Background(), "tenant-1", inv.InvoiceID, "")
+		_, err := submitAndIssue(u, "tenant-1", inv.InvoiceID, "")
 		if !errors.Is(err, billing.ErrMissingEvidenceID) {
 			t.Fatalf("expected ErrMissingEvidenceID, got %v", err)
 		}
@@ -279,7 +348,7 @@ func TestIssueInvoice(t *testing.T) {
 		if _, err := u.CancelInvoice(context.Background(), "tenant-1", inv.InvoiceID, "test cancel", "evidence-1"); err != nil {
 			t.Fatalf("unexpected error cancelling: %v", err)
 		}
-		_, err := u.IssueInvoice(context.Background(), "tenant-1", inv.InvoiceID, "evidence-2")
+		_, err := u.IssueInvoice(checkerCtx, "tenant-1", inv.InvoiceID, "evidence-2")
 		if !errors.Is(err, billing.ErrInvalidTransition) {
 			t.Fatalf("expected ErrInvalidTransition, got %v", err)
 		}
@@ -288,7 +357,7 @@ func TestIssueInvoice(t *testing.T) {
 	t.Run("invoice not found", func(t *testing.T) {
 		repo := newFakeInvoiceRepository()
 		u := newTestUsecase(repo, nil)
-		_, err := u.IssueInvoice(context.Background(), "tenant-1", "missing-invoice", "evidence-1")
+		_, err := u.IssueInvoice(checkerCtx, "tenant-1", "missing-invoice", "evidence-1")
 		if err == nil {
 			t.Fatal("expected error")
 		}
@@ -320,7 +389,7 @@ func TestCancelInvoice(t *testing.T) {
 			"Plan", "DATA", "GB", 1, 1000, 1000, 100, 1100); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if _, err := u.IssueInvoice(context.Background(), "tenant-1", inv.InvoiceID, "evidence-1"); err != nil {
+		if _, err := submitAndIssue(u, "tenant-1", inv.InvoiceID, "evidence-1"); err != nil {
 			t.Fatalf("unexpected error issuing: %v", err)
 		}
 
@@ -475,7 +544,7 @@ func issuedInvoiceViaUsecase(t *testing.T, u BillingUsecase, tenantID string) *b
 		"Plan", "DATA", "GB", 1, 10000, 10000, 800, 10800); err != nil {
 		t.Fatalf("unexpected error adding line item: %v", err)
 	}
-	issued, err := u.IssueInvoice(context.Background(), tenantID, inv.InvoiceID, "evidence-1")
+	issued, err := submitAndIssue(u, tenantID, inv.InvoiceID, "evidence-1")
 	if err != nil {
 		t.Fatalf("unexpected error issuing invoice: %v", err)
 	}

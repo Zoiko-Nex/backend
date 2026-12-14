@@ -78,10 +78,11 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 ## 4. State machines
 
 ```
-Invoice:    DRAFT ──submit/issue──▶ PENDING_APPROVAL ──issue──▶ ISSUED
-                 ↘ cancel                       ↘ cancel              ↘ cancel
-                                                                       CANCELLED
-            (issue auto-submits a DRAFT; ISSUED is monetarily immutable)
+Invoice:    DRAFT ──submit──▶ PENDING_APPROVAL ──issue──▶ ISSUED
+                 ↘ cancel                  ↘ cancel              ↘ cancel
+                                                                  CANCELLED
+            (maker-checker: the user who submits cannot issue; ISSUED is
+             monetarily immutable)
 
 Bill cycle: OPEN ──close──▶ CLOSED ──(invoiced)──▶ INVOICED
                  ◀──reopen──┘
@@ -101,7 +102,8 @@ integer minor units.
 | `GET /v1/invoices` | `?account_id&limit&offset` | `200 {items}` |
 | `GET /v1/invoices/{id}` | — | `200 {invoice, line_items}` · `404` |
 | `POST /v1/invoices/{id}/line-items` | `{line_description, unit_amount_minor_units, tax_amount_minor_units?, quantity?}` | `201` · `422` if not DRAFT |
-| `POST /v1/invoices/{id}/issue` | `{evidence_id?}` | `200` ISSUED |
+| `POST /v1/invoices/{id}/submit` | — | `200` PENDING_APPROVAL · `401` no identity · `422` not DRAFT |
+| `POST /v1/invoices/{id}/issue` | `{evidence_id?}` | `200` ISSUED · `403 SELF_APPROVAL` if you submitted it · `422` not PENDING_APPROVAL |
 | `POST /v1/invoices/{id}/cancel` | `{reason?, evidence_id?}` | `200` CANCELLED · `422` |
 
 ### Credit / debit notes (invoice must be ISSUED)
@@ -134,7 +136,8 @@ integer minor units.
 | HTTP | `code` | Meaning |
 |---|---|---|
 | `400` | `INVALID_INPUT` | Malformed body or missing required field. |
-| `401` | `UNAUTHORIZED` / `MISSING_TENANT` | Missing/invalid token, or no tenant claim. |
+| `401` | `UNAUTHORIZED` / `MISSING_TENANT` / `IDENTITY_REQUIRED` | Missing/invalid token, no tenant claim, or no caller identity to record on a submit/issue. |
+| `403` | `SELF_APPROVAL` | The caller submitted this invoice, so a different user must issue it. |
 | `403` | `UNAUTHORIZED` | Token lacks a billing scope / admin role. |
 | `404` | `NOT_FOUND` | No such invoice / bill cycle for this tenant. |
 | `422` | `BUSINESS_ERROR` | Illegal transition, immutability violation, or note on a non-issued invoice. |

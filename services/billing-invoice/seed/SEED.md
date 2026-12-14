@@ -69,7 +69,7 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 | Invoice | ID | Number | Status | Total | Use for |
 |---|---|---|---|---|---|
 | Issued | `1b000001-…0001` | `INV-2026-0001` | `ISSUED` | `55000` minor = **$550.00** | Reads; credit/debit notes; immutability (line-item add → `422`). |
-| Draft | `1b000002-…0002` | `INV-2026-0002` | `DRAFT` | `0` | `add line-item` → `issue` / `cancel`. |
+| Draft | `1b000002-…0002` | `INV-2026-0002` | `DRAFT` | `0` | `add line-item` → `submit` → `issue` (by a different user) / `cancel`. |
 
 `1b000001` line items: `1e000001` (plan, $440.00) + `1e000002` (roaming, $110.00).
 
@@ -93,7 +93,8 @@ Live Swagger UI: **http://localhost:8092/swagger**. All `/v1` routes require a B
 | `GET /v1/invoices` | `?account_id&limit&offset` | `200 {items}` |
 | `GET /v1/invoices/{id}` | — | `200 {invoice, line_items}` · `404` |
 | `POST /v1/invoices/{id}/line-items` | `{line_description, unit_amount_minor_units, tax_amount_minor_units?}` | `201` · `422` if not DRAFT |
-| `POST /v1/invoices/{id}/issue` | `{evidence_id?}` | `200` ISSUED |
+| `POST /v1/invoices/{id}/submit` | — | `200` PENDING_APPROVAL |
+| `POST /v1/invoices/{id}/issue` | `{evidence_id?}` | `200` ISSUED (must be a different user from the submitter) |
 | `POST /v1/invoices/{id}/cancel` | `{reason?, evidence_id?}` | `200` CANCELLED |
 
 ### Credit / debit notes (invoice must be ISSUED)

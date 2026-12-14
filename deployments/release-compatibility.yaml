@@ -144,8 +144,8 @@ services:
     dir: billing-invoice
     table: billing_schema_migrations
     dsn_var: BILLING_MIGRATE_DSN
-    requires_schema: 3
-    ships_schema: 3
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

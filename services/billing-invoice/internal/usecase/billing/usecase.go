@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"time"
 
@@ -18,6 +19,10 @@ import (
 type BillingUsecase interface {
 	CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error)
 	AddLineItem(ctx context.Context, tenantID, invoiceID, productID, catalogVersionID, description, usageType, quantityUnit string, quantity float64, unitAmount, lineAmount, taxAmount, totalAmount int64) (*postgres.InvoiceLineItem, error)
+	// SubmitInvoice sends a DRAFT invoice for approval (maker step).
+	SubmitInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error)
+	// IssueInvoice approves a PENDING_APPROVAL invoice and issues it (checker
+	// step). The caller must be a different identity from the submitter.
 	IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error)
 	CancelInvoice(ctx context.Context, tenantID, invoiceID, reason, evidenceID string) (*billing.Invoice, error)
 	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, []*postgres.InvoiceLineItem, error)
@@ -223,8 +228,19 @@ func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, p
 	return createdItem, err
 }
 
-func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error) {
-	causationID, _, _, actor := requestTrail(ctx)
+// authenticatedActor returns the verified caller identity, or "" when the
+// request carries none. Unlike requestTrail it never falls back to "system":
+// approvals must name a real person or service identity.
+func authenticatedActor(ctx context.Context) string {
+	if id, _, ok := contextkeys.Actor(ctx); ok {
+		return strings.TrimSpace(id)
+	}
+	return ""
+}
+
+func (u *billingUsecase) SubmitInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error) {
+	causationID, _, _, _ := requestTrail(ctx)
+	actor := authenticatedActor(ctx)
 	var invoice *billing.Invoice
 
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -236,14 +252,50 @@ func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, 
 			return errors.New("invoice not found")
 		}
 
-		if inv.Status == billing.StatusDraft {
-			_, err = inv.SubmitForApproval("app-default", causationID, actor)
-			if err != nil {
-				return err
-			}
+		event, err := inv.SubmitForApproval(causationID, actor)
+		if err != nil {
+			return err
 		}
 
-		event, err := inv.Issue("ledger-default-entry", evidenceID, causationID, actor, time.Now().UTC())
+		if err := u.repo.UpdateInvoice(ctx, inv); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		if err := u.repo.CreateOutbox(ctx, "Invoice", inv.InvoiceID, event.EventType, string(payload), tenantID, inv.BrandID); err != nil {
+			return err
+		}
+
+		invoice = inv
+		return nil
+	})
+
+	return invoice, err
+}
+
+// IssueInvoice is the approval step. It does not post to the general ledger
+// yet: that needs the GL account codes from Finance (backend #109). Until
+// then the invoice's ledger_entry_id stays empty rather than holding an
+// invented ID; the billing.invoice.issued.v1 event carries the amounts a
+// future posting needs.
+func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error) {
+	causationID, _, _, _ := requestTrail(ctx)
+	actor := authenticatedActor(ctx)
+	var invoice *billing.Invoice
+
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		inv, err := u.repo.GetInvoice(ctx, tenantID, invoiceID)
+		if err != nil {
+			return err
+		}
+		if inv == nil {
+			return errors.New("invoice not found")
+		}
+
+		event, err := inv.Issue(uuid.NewString(), actor, evidenceID, causationID, time.Now().UTC())
 		if err != nil {
 			return err
 		}
