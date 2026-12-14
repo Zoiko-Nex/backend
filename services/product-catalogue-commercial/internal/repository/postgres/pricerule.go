@@ -95,10 +95,14 @@ func (r *priceRuleRepository) GetByID(ctx context.Context, tenantID, priceRuleID
 func (r *priceRuleRepository) Update(ctx context.Context, pr *pricerule.PriceRule) error {
 	db := GetQueryer(ctx, r.pool)
 	pr.UpdatedAt = time.Now().UTC()
+	// A unit is written only while the row has none: once set it is fixed
+	// (pricerule.ErrUsageUnitLocked), so a concurrent PATCH that read the row
+	// before the unit was set cannot write it back to empty or to another value.
 	query := `
 		UPDATE catalogue.price_rules
 		SET amount_minor_units=$1, currency_code=$2, rounding_policy_id=$3, updated_at=$4,
-		    usage_unit=NULLIF($7, ''), usage_unit_size=$8
+		    usage_unit=COALESCE(usage_unit, NULLIF($7, '')),
+		    usage_unit_size=CASE WHEN usage_unit IS NULL THEN $8 ELSE usage_unit_size END
 		WHERE price_rule_id=$5::uuid AND tenant_id=$6::uuid
 	`
 	cmd, err := db.Exec(ctx, query,

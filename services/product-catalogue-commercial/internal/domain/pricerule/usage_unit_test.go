@@ -54,11 +54,20 @@ func TestUpdateUsageUnit(t *testing.T) {
 	if _, err := pr.Update(400, "USD", "HALF_UP", "", 0); err != nil || pr.UsageUnit != "BYTES" || pr.UsageUnitSize != 1048576 {
 		t.Fatalf("omitted unit must be kept: %+v, %v", pr, err)
 	}
-	if _, err := pr.Update(400, "USD", "HALF_UP", "LITRES", 0); !errors.Is(err, ErrInvalidUsageUnit) {
+	if _, err := legacy().Update(400, "USD", "HALF_UP", "LITRES", 1); !errors.Is(err, ErrInvalidUsageUnit) {
 		t.Fatalf("bad unit: err = %v, want ErrInvalidUsageUnit", err)
 	}
 	if pr.AmountMinorUnits != 400 || pr.UsageUnit != "BYTES" {
 		t.Fatalf("a refused update must change nothing: %+v", pr)
+	}
+	if _, err := pr.Update(500, "USD", "HALF_UP", "", 1); !errors.Is(err, ErrUsageUnitLocked) {
+		t.Fatalf("changing the size of a set unit: err = %v, want ErrUsageUnitLocked", err)
+	}
+	if _, err := pr.Update(500, "USD", "HALF_UP", "SECONDS", 0); !errors.Is(err, ErrUsageUnitLocked) {
+		t.Fatalf("changing a set unit: err = %v, want ErrUsageUnitLocked", err)
+	}
+	if _, err := pr.Update(500, "USD", "HALF_UP", "bytes", 1048576); err != nil || pr.AmountMinorUnits != 500 {
+		t.Fatalf("restating the same unit must be allowed: %+v, %v", pr, err)
 	}
 	flat := &PriceRule{ChargeStructure: "FLAT", AmountMinorUnits: 1, CurrencyCode: "USD", UsageUnitSize: 1}
 	if _, err := flat.Update(2, "USD", "HALF_UP", "", 0); err != nil {

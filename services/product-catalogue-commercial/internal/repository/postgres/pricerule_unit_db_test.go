@@ -104,6 +104,8 @@ func TestLegacyUsageRuleRepricesWithUnit(t *testing.T) {
 	if err != nil || pr == nil {
 		t.Fatalf("get legacy rule: %v", err)
 	}
+	// A second PATCH that read the row before the unit was set.
+	stale := *pr
 	if _, err := pr.Update(300, "USD", "HALF_UP", "", 0); err == nil {
 		t.Fatal("repricing a legacy rule without a unit must be refused before the database")
 	}
@@ -116,5 +118,17 @@ func TestLegacyUsageRuleRepricesWithUnit(t *testing.T) {
 	got, err := repo.GetByID(ctx, tenant, ruleID)
 	if err != nil || got.AmountMinorUnits != 300 || got.UsageUnit != "BYTES" || got.UsageUnitSize != 1048576 {
 		t.Fatalf("after reprice: %+v, %v", got, err)
+	}
+
+	// The stale writer still holds no unit. Its write must not erase the unit
+	// the first PATCH set: a unit, once set, is never overwritten.
+	stale.AmountMinorUnits = 350
+	stale.UsageUnitSize = 1
+	if err := repo.Update(ctx, &stale); err != nil {
+		t.Fatalf("stale update: %v", err)
+	}
+	got, err = repo.GetByID(ctx, tenant, ruleID)
+	if err != nil || got.UsageUnit != "BYTES" || got.UsageUnitSize != 1048576 {
+		t.Fatalf("stale update changed the unit: %+v, %v", got, err)
 	}
 }

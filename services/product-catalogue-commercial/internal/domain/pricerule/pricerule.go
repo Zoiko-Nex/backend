@@ -13,6 +13,7 @@ var (
 	ErrMissingCurrency  = errors.New("currency code is required")
 	ErrMissingUsageUnit = errors.New("usage_unit is required for a USAGE_BASED price rule")
 	ErrInvalidUsageUnit = errors.New("usage_unit must be BYTES, SECONDS, UNITS, MESSAGES or CALLS and usage_unit_size at least 1")
+	ErrUsageUnitLocked  = errors.New("usage_unit and usage_unit_size cannot change on a rule that already has them; create a new price rule version")
 )
 
 // PriceRule stores money as integer minor units (e.g. cents for USD)
@@ -136,11 +137,22 @@ func (pr *PriceRule) Create(
 // keeps the current value. A USAGE_BASED rule created before units existed has
 // none, and the database refuses to update it until one is set, so the caller
 // must supply it then (ErrMissingUsageUnit) rather than meet a constraint error.
+// Once a rule has a unit it is fixed (ErrUsageUnitLocked): changing it would
+// silently change what the stored amount means for usage already rated or
+// re-rated under the rule. A different unit needs a new rule version.
 func (pr *PriceRule) Update(amountMinorUnits int64, currencyCode, roundingPolicyID, usageUnit string, usageUnitSize int64) (*PriceRuleEvent, error) {
 	if amountMinorUnits < 0 {
 		return nil, ErrInvalidAmount
 	}
 	unit, size := pr.UsageUnit, pr.UsageUnitSize
+	if pr.UsageUnit != "" {
+		if u := strings.ToUpper(strings.TrimSpace(usageUnit)); u != "" && u != pr.UsageUnit {
+			return nil, ErrUsageUnitLocked
+		}
+		if usageUnitSize != 0 && usageUnitSize != pr.UsageUnitSize {
+			return nil, ErrUsageUnitLocked
+		}
+	}
 	if u := strings.ToUpper(strings.TrimSpace(usageUnit)); u != "" {
 		unit = u
 	}
