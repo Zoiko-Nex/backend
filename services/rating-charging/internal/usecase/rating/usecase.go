@@ -111,7 +111,7 @@ func (u *ratingUsecase) pricePostpaid(ctx context.Context, req *RatePostpaidInpu
 	case err != nil:
 		return nil, fmt.Errorf("%w: %v", ErrLookupUnavailable, err)
 	}
-	if req.CustomerID != "" && account.CustomerID != "" && account.CustomerID != req.CustomerID {
+	if req.CustomerID != "" && account.CustomerID != "" && !strings.EqualFold(account.CustomerID, req.CustomerID) {
 		return nil, fmt.Errorf("%w: account %s belongs to another customer", ErrNotFound, req.AccountID)
 	}
 	jurisdiction := strings.ToUpper(strings.TrimSpace(account.JurisdictionCode))

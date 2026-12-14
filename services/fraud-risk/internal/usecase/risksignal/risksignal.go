@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -72,12 +71,34 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 	// A failed or missing scorer must not produce a score: score 0 reads as
 	// "low risk" and a MANUAL source would claim an analyst looked at it.
 	// The event is kept as an UNSCORED signal with the reason.
-	aiScoringFailed := scoreErr != nil
-
 	var created *risksignal.RiskSignal
 
-	// 2. Transact: Create Signal + Auto-Escalate Case
-	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+	// 2. One transaction: create the signal, write its event, and auto-triage
+	// the linked case. They commit together or not at all, so a failed triage
+	// never leaves a stored signal whose case was silently not moved: the
+	// error goes back to the caller and a Kafka consumer redelivers. A version
+	// conflict means another signal moved the case at the same time; the whole
+	// transaction is rolled back and run again against the fresh case.
+	var err error
+	for attempt := 0; attempt < ingestAttempts; attempt++ {
+		err = u.ingestOnce(ctx, tenantID, eventType, rawPayload, rawMap, scoreResp, scoreErr, &created)
+		if !errors.Is(err, postgres.ErrConcurrencyConflict) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// ingestAttempts bounds the retries when parallel signals move the same case.
+const ingestAttempts = 3
+
+func (u *riskSignalUsecase) ingestOnce(ctx context.Context, tenantID, eventType, rawPayload string, rawMap map[string]any,
+	scoreResp *risksignal.AIScoreResponse, scoreErr error, out **risksignal.RiskSignal) error {
+	aiScoringFailed := scoreErr != nil
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		// Link the signal to the case already open about the same subscriber,
 		// account or customer named in the event. With no such case the
 		// signal stays unlinked; analysts open cases, signals do not.
@@ -134,73 +155,50 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 			return err
 		}
 
-		created = signal
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// 3. Auto-triage of the linked case, after the signal is committed. A high
-	// score moves an OPEN case to INVESTIGATING, and a very high one escalates
-	// it. Each attempt updates the case and writes its events in one
-	// transaction, so they never drift apart. A failure here must not lose the
-	// signal: it is already stored and linked, and the analyst sees it on the
-	// case. A version conflict means another signal moved the case at the same
-	// time, so re-read it and decide again.
-	if created.FraudCaseID != "" && created.IsScored() && created.SignalScore >= u.scoreThreshold {
-		if terr := u.autoTriage(ctx, tenantID, created.FraudCaseID, created.SignalScore, scoreResp.Explanation); terr != nil {
-			slog.Default().Error("fraud-risk: auto-triage failed; signal kept, case not moved",
-				slog.String("tenant_id", tenantID), slog.String("fraud_case_id", created.FraudCaseID),
-				slog.String("signal_id", created.ID), slog.String("error", terr.Error()))
-		}
-	}
-
-	return created, nil
-}
-
-// autoTriageAttempts bounds the retries when parallel signals move the same case.
-const autoTriageAttempts = 3
-
-func (u *riskSignalUsecase) autoTriage(ctx context.Context, tenantID, caseID string, score int, explanation string) error {
-	var err error
-	for attempt := 0; attempt < autoTriageAttempts; attempt++ {
-		err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-			fc, err := u.caseRepo.GetByID(ctx, tenantID, caseID)
-			if err != nil || fc == nil {
+		// A high score moves an OPEN case to INVESTIGATING, and a very high
+		// one escalates it.
+		if signal.FraudCaseID != "" && signal.IsScored() && signal.SignalScore >= u.scoreThreshold {
+			if err := u.triageCase(ctx, tenantID, signal.FraudCaseID, signal.SignalScore, scoreResp.Explanation); err != nil {
 				return err
 			}
-			if fc.Status == fraudcase.StatusOpen {
-				event, err := fc.Investigate("ai-auto-triage", "system")
-				if err != nil {
-					return err
-				}
-				if err := u.caseRepo.Update(ctx, fc); err != nil {
-					return err
-				}
-				if err := u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event); err != nil {
-					return err
-				}
-			}
-			if score >= 90 && (fc.Status == fraudcase.StatusOpen || fc.Status == fraudcase.StatusInvestigating) {
-				event, err := fc.Escalate(explanation, "system")
-				if err != nil {
-					return err
-				}
-				if err := u.caseRepo.Update(ctx, fc); err != nil {
-					return err
-				}
-				if err := u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if !errors.Is(err, postgres.ErrConcurrencyConflict) {
+		}
+
+		*out = signal
+		return nil
+	})
+}
+
+// triageCase moves the linked case inside the caller's transaction.
+func (u *riskSignalUsecase) triageCase(ctx context.Context, tenantID, caseID string, score int, explanation string) error {
+	fc, err := u.caseRepo.GetByID(ctx, tenantID, caseID)
+	if err != nil || fc == nil {
+		return err
+	}
+	if fc.Status == fraudcase.StatusOpen {
+		event, err := fc.Investigate("ai-auto-triage", "system")
+		if err != nil {
+			return err
+		}
+		if err := u.caseRepo.Update(ctx, fc); err != nil {
+			return err
+		}
+		if err := u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event); err != nil {
 			return err
 		}
 	}
-	return err
+	if score >= 90 && (fc.Status == fraudcase.StatusOpen || fc.Status == fraudcase.StatusInvestigating) {
+		event, err := fc.Escalate(explanation, "system")
+		if err != nil {
+			return err
+		}
+		if err := u.caseRepo.Update(ctx, fc); err != nil {
+			return err
+		}
+		if err := u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (u *riskSignalUsecase) publishOutbox(ctx context.Context, aggType, aggID, evtType string, payload any) error {

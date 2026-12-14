@@ -100,14 +100,15 @@ func TestScoreAndIngestBelowThresholdDoesNotTriage(t *testing.T) {
 }
 
 // Two signals about the same subscriber can move the case at the same time.
-// The loser of the version check re-reads the case and decides again; the
-// signal is stored either way.
-func TestScoreAndIngestRetriesTriageAfterVersionConflict(t *testing.T) {
+// The loser of the version check rolls back and runs again against the fresh
+// case; exactly one signal is stored and the case is moved.
+func TestScoreAndIngestRetriesAfterVersionConflict(t *testing.T) {
 	cases := newFakeCaseRepo()
 	_ = cases.Create(context.Background(), openCase("case-sub", domainfraudcase.StatusOpen, subscriber, "", time.Now()))
 	cases.conflicts = 1
 	signals := &fakeSignalRepo{}
-	uc := NewRiskSignalUsecase(signals, cases, &fakeOutboxRepo{}, &fakeTxManager{}, scorer(85), 80)
+	outbox := &fakeOutboxRepo{}
+	uc := NewRiskSignalUsecase(signals, cases, outbox, &fakeTxManager{signals: signals, outbox: outbox}, scorer(85), 80)
 
 	sig, err := uc.ScoreAndIngest(context.Background(), tenant, "cor-1", "usage.record.v1", `{"subscriber_id":"`+subscriber+`"}`)
 	if err != nil || sig == nil {
@@ -122,27 +123,29 @@ func TestScoreAndIngestRetriesTriageAfterVersionConflict(t *testing.T) {
 	}
 }
 
-// When triage keeps failing, the signal is still stored and linked, and the
-// ingest succeeds, so a Kafka consumer does not redeliver it forever.
-func TestScoreAndIngestKeepsSignalWhenTriageFails(t *testing.T) {
+// When triage keeps failing, nothing is committed and the ingest fails, so the
+// caller (a Kafka consumer redelivers) tries again later. A signal is never
+// stored with its case silently left unmoved.
+func TestScoreAndIngestFailsWholeWhenTriageKeepsFailing(t *testing.T) {
 	cases := newFakeCaseRepo()
 	_ = cases.Create(context.Background(), openCase("case-sub", domainfraudcase.StatusOpen, subscriber, "", time.Now()))
 	cases.conflicts = 100
 	signals := &fakeSignalRepo{}
-	uc := NewRiskSignalUsecase(signals, cases, &fakeOutboxRepo{}, &fakeTxManager{}, scorer(95), 80)
+	outbox := &fakeOutboxRepo{}
+	uc := NewRiskSignalUsecase(signals, cases, outbox, &fakeTxManager{signals: signals, outbox: outbox}, scorer(95), 80)
 
 	sig, err := uc.ScoreAndIngest(context.Background(), tenant, "cor-1", "usage.record.v1", `{"subscriber_id":"`+subscriber+`"}`)
-	if err != nil || sig == nil || sig.FraudCaseID != "case-sub" {
-		t.Fatalf("ingest must succeed with the signal linked: %+v, %v", sig, err)
+	if err == nil || sig != nil {
+		t.Fatalf("ingest must fail when triage cannot be applied: %+v, %v", sig, err)
 	}
-	if len(signals.signals) != 1 {
-		t.Fatalf("signals stored = %d, want 1", len(signals.signals))
+	if len(signals.signals) != 0 || len(outbox.messages) != 0 {
+		t.Fatalf("nothing may be committed: signals=%d outbox=%d", len(signals.signals), len(outbox.messages))
 	}
-	if cases.updateCalls != autoTriageAttempts {
-		t.Errorf("triage attempts = %d, want %d", cases.updateCalls, autoTriageAttempts)
+	if cases.updateCalls != ingestAttempts {
+		t.Errorf("attempts = %d, want %d", cases.updateCalls, ingestAttempts)
 	}
 	fc, _ := cases.GetByID(context.Background(), tenant, "case-sub")
 	if fc.Status != domainfraudcase.StatusOpen {
-		t.Errorf("case status %s, want OPEN (triage never succeeded)", fc.Status)
+		t.Errorf("case status %s, want OPEN", fc.Status)
 	}
 }

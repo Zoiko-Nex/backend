@@ -468,6 +468,10 @@ func (h *HTTPHandler) UpdatePriceRule(w http.ResponseWriter, r *http.Request) {
 	if err := h.priceRuleUC.UpdatePriceRule(r.Context(), tenantID, priceRuleID,
 		req.AmountMinorUnits, req.CurrencyCode, req.RoundingPolicyID, req.UsageUnit, req.UsageUnitSize,
 	); err != nil {
+		if errors.Is(err, pricerule.ErrUsageUnitLocked) {
+			respondError(w, r, http.StatusConflict, "USAGE_UNIT_LOCKED", err.Error())
+			return
+		}
 		respondError(w, r, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 		return
 	}
