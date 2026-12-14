@@ -2,6 +2,7 @@ package risksignal
 
 import (
 	"context"
+	"zoikonex/fraud-risk/internal/repository/postgres"
 
 	domainfraudcase "zoikonex/fraud-risk/internal/domain/fraudcase"
 	domainrisksignal "zoikonex/fraud-risk/internal/domain/risksignal"
@@ -70,6 +71,9 @@ type fakeCaseRepo struct {
 	getErr      error
 	updateErr   error
 	updateCalls int
+	// conflicts: the next N Update calls fail with a version conflict, as when
+	// another signal moved the case at the same time.
+	conflicts int
 }
 
 func newFakeCaseRepo() *fakeCaseRepo {
@@ -96,6 +100,10 @@ func (f *fakeCaseRepo) GetByID(ctx context.Context, tenantID, id string) (*domai
 
 func (f *fakeCaseRepo) Update(ctx context.Context, fc *domainfraudcase.FraudCase) error {
 	f.updateCalls++
+	if f.conflicts > 0 {
+		f.conflicts--
+		return postgres.ErrConcurrencyConflict
+	}
 	if f.updateErr != nil {
 		return f.updateErr
 	}

@@ -98,3 +98,51 @@ func TestScoreAndIngestBelowThresholdDoesNotTriage(t *testing.T) {
 		t.Errorf("case status %s, want OPEN", fc.Status)
 	}
 }
+
+// Two signals about the same subscriber can move the case at the same time.
+// The loser of the version check re-reads the case and decides again; the
+// signal is stored either way.
+func TestScoreAndIngestRetriesTriageAfterVersionConflict(t *testing.T) {
+	cases := newFakeCaseRepo()
+	_ = cases.Create(context.Background(), openCase("case-sub", domainfraudcase.StatusOpen, subscriber, "", time.Now()))
+	cases.conflicts = 1
+	signals := &fakeSignalRepo{}
+	uc := NewRiskSignalUsecase(signals, cases, &fakeOutboxRepo{}, &fakeTxManager{}, scorer(85), 80)
+
+	sig, err := uc.ScoreAndIngest(context.Background(), tenant, "cor-1", "usage.record.v1", `{"subscriber_id":"`+subscriber+`"}`)
+	if err != nil || sig == nil {
+		t.Fatalf("ingest: %v, %v", sig, err)
+	}
+	if len(signals.signals) != 1 {
+		t.Fatalf("signals stored = %d, want 1", len(signals.signals))
+	}
+	fc, _ := cases.GetByID(context.Background(), tenant, "case-sub")
+	if fc.Status != domainfraudcase.StatusInvestigating {
+		t.Errorf("case status %s, want INVESTIGATING after the retry", fc.Status)
+	}
+}
+
+// When triage keeps failing, the signal is still stored and linked, and the
+// ingest succeeds, so a Kafka consumer does not redeliver it forever.
+func TestScoreAndIngestKeepsSignalWhenTriageFails(t *testing.T) {
+	cases := newFakeCaseRepo()
+	_ = cases.Create(context.Background(), openCase("case-sub", domainfraudcase.StatusOpen, subscriber, "", time.Now()))
+	cases.conflicts = 100
+	signals := &fakeSignalRepo{}
+	uc := NewRiskSignalUsecase(signals, cases, &fakeOutboxRepo{}, &fakeTxManager{}, scorer(95), 80)
+
+	sig, err := uc.ScoreAndIngest(context.Background(), tenant, "cor-1", "usage.record.v1", `{"subscriber_id":"`+subscriber+`"}`)
+	if err != nil || sig == nil || sig.FraudCaseID != "case-sub" {
+		t.Fatalf("ingest must succeed with the signal linked: %+v, %v", sig, err)
+	}
+	if len(signals.signals) != 1 {
+		t.Fatalf("signals stored = %d, want 1", len(signals.signals))
+	}
+	if cases.updateCalls != autoTriageAttempts {
+		t.Errorf("triage attempts = %d, want %d", cases.updateCalls, autoTriageAttempts)
+	}
+	fc, _ := cases.GetByID(context.Background(), tenant, "case-sub")
+	if fc.Status != domainfraudcase.StatusOpen {
+		t.Errorf("case status %s, want OPEN (triage never succeeded)", fc.Status)
+	}
+}
