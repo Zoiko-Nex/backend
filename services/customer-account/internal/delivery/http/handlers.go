@@ -307,6 +307,10 @@ type createAccountRequest struct {
 	CreditLimitMinorUnits   int64  `json:"credit_limit_minor_units"`
 	CreditLimitCurrencyCode string `json:"credit_limit_currency_code"`
 	ParentAccountID         string `json:"parent_account_id"`
+	// Optional. When omitted the account inherits the jurisdiction and region
+	// recorded on the customer's party.
+	JurisdictionCode    string `json:"jurisdiction_code"`
+	DataResidencyRegion string `json:"data_residency_region"`
 }
 
 func (h *HTTPHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
@@ -342,11 +346,20 @@ func (h *HTTPHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		ParentAccountID:         req.ParentAccountID,
 		CreditLimitMinorUnits:   req.CreditLimitMinorUnits,
 		CreditLimitCurrencyCode: creditCurrency,
-		DataResidencyRegion:     defaultResidencyRegion,
+		DataResidencyRegion:     req.DataResidencyRegion,
+		JurisdictionCode:        req.JurisdictionCode,
 		CorrelationID:           correlationID,
 		SourceSystem:            httpActor,
 		CreatedBy:               httpActor,
 	})
+	switch {
+	case errors.Is(err, accountUC.ErrJurisdictionRequired):
+		h.respondError(w, http.StatusUnprocessableEntity, "JURISDICTION_REQUIRED", err.Error())
+		return
+	case errors.Is(err, accountUC.ErrCustomerNotFound):
+		h.respondError(w, http.StatusNotFound, "CUSTOMER_NOT_FOUND", "customer not found")
+		return
+	}
 	if err != nil {
 		h.logger.Error("CreateAccount failed", slog.String("error", err.Error()))
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Account creation failed: %s", err.Error()))

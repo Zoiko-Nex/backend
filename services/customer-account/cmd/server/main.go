@@ -102,7 +102,7 @@ func main() {
 		logger.Warn("KYC_URL not set: customer activation will be refused until it is configured")
 	}
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
-	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager)
+	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
