@@ -4,6 +4,9 @@ import (
 	"errors"
 	"context"
 	"encoding/json"
+	"strings"
+
+	"github.com/google/uuid"
 
 	"zoikonex/fraud-risk/internal/domain/fraudcase"
 	"zoikonex/fraud-risk/internal/domain/risksignal"
@@ -74,13 +77,15 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 
 	// 2. Transact: Create Signal + Auto-Escalate Case
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		// Identify which case this signal belongs to (logic omitted for brevity, assuming existing mapping or new case)
-		// For now, we'll try to find an open case for this correlation_id or tenant
-		// (In a real system, this would be more complex event-to-case mapping)
-		caseID := "" // Placeholder
+		// Link the signal to the case already open about the same subscriber,
+		// account or customer named in the event. With no such case the
+		// signal stays unlinked; analysts open cases, signals do not.
+		caseID, err := u.caseRepo.FindOpenCaseForSubject(ctx, tenantID, subjectFromPayload(rawMap))
+		if err != nil {
+			return err
+		}
 
 		var signal *risksignal.RiskSignal
-		var err error
 		if aiScoringFailed {
 			signal, err = risksignal.NewUnscoredRiskSignal("", tenantID, caseID, eventType, rawPayload, "AI scoring failed: "+scoreErr.Error())
 		} else {
@@ -95,24 +100,38 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 			return err
 		}
 
-		// 3. Auto-Escalation Logic
+		// 3. Auto-triage of the linked case. A high score moves an OPEN case
+		// to INVESTIGATING, and a very high one escalates it. Failures roll
+		// back the whole ingest rather than leaving the case and its events
+		// out of step.
 		if caseID != "" && signal.IsScored() && signal.SignalScore >= u.scoreThreshold {
 			fc, err := u.caseRepo.GetByID(ctx, tenantID, caseID)
-			if err == nil && fc != nil {
-				// Auto-move to INVESTIGATING if OPEN
+			if err != nil {
+				return err
+			}
+			if fc != nil {
 				if fc.Status == fraudcase.StatusOpen {
 					event, err := fc.Investigate("ai-auto-triage", "system")
-					if err == nil {
-						_ = u.caseRepo.Update(ctx, fc)
-						_ = u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event)
+					if err != nil {
+						return err
+					}
+					if err := u.caseRepo.Update(ctx, fc); err != nil {
+						return err
+					}
+					if err := u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event); err != nil {
+						return err
 					}
 				}
-				// Auto-move to ESCALATED if HIGH enough
 				if signal.SignalScore >= 90 && (fc.Status == fraudcase.StatusOpen || fc.Status == fraudcase.StatusInvestigating) {
 					event, err := fc.Escalate(scoreResp.Explanation, "system")
-					if err == nil {
-						_ = u.caseRepo.Update(ctx, fc)
-						_ = u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event)
+					if err != nil {
+						return err
+					}
+					if err := u.caseRepo.Update(ctx, fc); err != nil {
+						return err
+					}
+					if err := u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event); err != nil {
+						return err
 					}
 				}
 			}
@@ -123,6 +142,7 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 			"signal_id":      signal.ID,
 			"tenant_id":      signal.TenantID,
 			"signal_source":  signal.SignalSource,
+			"fraud_case_id":  signal.FraudCaseID,
 			"scoring_status": risksignal.ScoringStatusScored,
 		}
 		if aiScoringFailed {
@@ -250,4 +270,22 @@ func (u *riskSignalUsecase) AggregateScoreForCase(ctx context.Context, caseID st
 	level := fraudcase.CalculateRiskLevel(score)
 
 	return score, level, nil
+}
+
+// subjectFromPayload reads who an event is about from its payload. Only
+// well-formed UUIDs are used, because that is what cases store.
+func subjectFromPayload(payload map[string]any) fraudcase.CaseSubject {
+	str := func(key string) string {
+		v, _ := payload[key].(string)
+		v = strings.TrimSpace(v)
+		if _, err := uuid.Parse(v); err != nil {
+			return ""
+		}
+		return v
+	}
+	return fraudcase.CaseSubject{
+		SubscriberID: str("subscriber_id"),
+		AccountID:    str("account_id"),
+		CustomerID:   str("customer_id"),
+	}
 }

@@ -382,3 +382,36 @@ func nullableJSONB(s string) any {
 	}
 	return s
 }
+
+func (r *fraudCaseRepository) FindOpenCaseForSubject(ctx context.Context, tenantID string, subject fraudcase.CaseSubject) (string, error) {
+	if subject.Empty() {
+		return "", nil
+	}
+	db := GetQueryer(ctx, r.pool)
+	query := `
+		SELECT fraud_case_id
+		FROM fraud.cases
+		WHERE tenant_id = $1::uuid
+		  AND deleted_at IS NULL
+		  AND status IN ('OPEN', 'INVESTIGATING', 'ESCALATED')
+		  AND (subscriber_id = NULLIF($2, '')::uuid
+		    OR account_id    = NULLIF($3, '')::uuid
+		    OR customer_id   = NULLIF($4, '')::uuid)
+		ORDER BY CASE
+		           WHEN subscriber_id = NULLIF($2, '')::uuid THEN 0
+		           WHEN account_id    = NULLIF($3, '')::uuid THEN 1
+		           ELSE 2
+		         END,
+		         detected_at DESC
+		LIMIT 1
+	`
+	var id string
+	err := db.QueryRow(ctx, query, tenantID, subject.SubscriberID, subject.AccountID, subject.CustomerID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to find open fraud case: %w", err)
+	}
+	return id, nil
+}

@@ -283,3 +283,7 @@ IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &
 go run ./seed
 bash ./scripts/smoke_test.sh
 ```
+
+## Risk signals and cases
+
+A risk signal scored from an event is linked to the newest case that is still open (`OPEN`, `INVESTIGATING` or `ESCALATED`) about the same subject named in the event payload: `subscriber_id` first, then `account_id`, then `customer_id` (UUIDs only). With no such case the signal stays unlinked; signals never open cases. When a linked signal scores at or above the triage threshold, an `OPEN` case moves to `INVESTIGATING`, and a score of 90 or more escalates it. The signal event carries `fraud_case_id`.
