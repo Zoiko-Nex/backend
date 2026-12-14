@@ -37,22 +37,6 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		case "/health", "/healthz":
 			health.ServeHTTP(w, r)
 			return
-		case "/v1/dev/token":
-			// Dev-only: mint a signed JWT for smoke testing (unavailable in JWKS federation mode).
-			t, err := verifier.SignToken(JWTClaims{
-				TenantID: "10000000-0000-0000-0000-000000000001",
-				BrandID:  "20000000-0000-0000-0000-000000000001",
-				Sub:      "dev-smoke-test",
-				Email:    "dev@zoikonex.local",
-				Roles:    []string{"role_tenant_admin"},
-				Exp:      time.Now().Add(time.Hour).Unix(),
-			})
-			if err != nil {
-				writeError(w, r, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error(), false)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]string{"token": t})
-			return
 		}
 		authed.ServeHTTP(w, r)
 	})

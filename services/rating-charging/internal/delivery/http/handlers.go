@@ -167,10 +167,6 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 	h.respondJSON(w, http.StatusOK, mapper.ToRatedChargeResponse(rc))
 }
 
-func (h *HTTPHandler) GenerateDevToken(w http.ResponseWriter, r *http.Request) {
-	h.respondJSON(w, http.StatusOK, map[string]string{"token": "dev-token-mock"})
-}
-
 func (h *HTTPHandler) respondJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

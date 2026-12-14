@@ -46,22 +46,9 @@ Authenticated routes require a RS256 JWT Issued by identity-tenancy.
 - `scope_rating_ocs`: Real-time reservation/debit cycle.
 - `scope_rating_internal`: CDR rating for mediation service.
 
-### Dev token (local dev only)
+### Getting a token
 
-In dev, obtain a token directly from this service instead of running identity-tenancy:
-
-```bash
-curl -s http://localhost:8085/v1/dev/token | jq .
-```
-
-Returns `200 {"token":"<jwt>","expires_in":3600}`, self-signed with `role_tenant_admin`
-for tenant `10000000-0000-0000-0000-000000000001`. It is gated by `ALLOW_DEV_JWT=true`
-on the verifier (`internal/delivery/http/jwt.go`) — if the service is booted with a real
-`IDENTITY_JWKS_URL` and `ALLOW_DEV_JWT` unset/false, the route returns `403 DEV_TOKEN_UNAVAILABLE`
-rather than minting a token. **Never set `ALLOW_DEV_JWT=true` outside local dev** — it lets
-anyone with network access to the service mint a valid admin-scoped JWT with no credential
-check.
-
+Get a token from identity-tenancy (`POST /oauth/v1/token`) and send it as `Authorization: Bearer <token>`. This service does not mint tokens.
 ## 3. Error Handling
 
 All errors follow the ZoikoNex standard envelope (ZN-ADR-004):
@@ -80,7 +67,6 @@ All errors follow the ZoikoNex standard envelope (ZN-ADR-004):
 | Method | Path | Scope | Notes |
 |---|---|---|---|
 | `GET` | `/health` | None | Liveness check |
-| `GET` | `/v1/dev/token` | None | **Dev only.** Mints a self-signed admin JWT for local testing; `403 DEV_TOKEN_UNAVAILABLE` when `ALLOW_DEV_JWT` is not `true`. See "Dev token" above. |
 | `POST` | `/v1/balance-accounts` | `rating_admin` | Create OCS account for subscriber |
 | `POST` | `/v1/prepaid/reserve` | `rating_ocs` | Ccr-Initial equivalent. Idempotent on `idempotency_key`; locks (`ReservedMinorUnits`) funds, then auto-authorises in the same call (see §5 "Why"). |
 | `POST` | `/v1/prepaid/debit` | `rating_ocs` | Ccr-Terminate equivalent. Captures funds up to the reserved amount; fails if the reservation has expired or was already debited. |
@@ -149,15 +135,13 @@ in, and it accumulates until the bill run closes the cycle.
 
 ## 7. Smoke Test
 
-`scripts/smoke_test.sh` exercises health, dev-token minting and balance-account
-creation end to end:
+`scripts/smoke_test.sh` exercises health and balance-account creation end to end.
+Set `TOKEN` to a JWT from identity-tenancy first:
 
 ```bash
-./scripts/smoke_test.sh http://localhost:8085
+TOKEN=<jwt> ./scripts/smoke_test.sh http://localhost:8085
 ```
 
-Note it currently posts to `/dev/token` (no `/v1` prefix) while the live route is
-`GET /v1/dev/token` — fix the script's path before relying on its token step.
 
 ## 5. Integration Code Examples
 

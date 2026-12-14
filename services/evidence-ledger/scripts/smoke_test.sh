@@ -51,19 +51,13 @@ echo "${YEL}▶ health check (unauthenticated)${RST}"
 HEALTH_OUT=$(req GET /health)
 check "GET /health" "200" "${HEALTH_OUT##*$'\n'}"
 
-# ── 1. Dev token ──────────────────────────────────────────────────────────────
-echo "${YEL}▶ obtain dev JWT${RST}"
-TOKEN_OUT=$(req GET /v1/dev/token)
-TOKEN_STATUS="${TOKEN_OUT##*$'\n'}"
-TOKEN_BODY="${TOKEN_OUT%$'\n'*}"
-check "GET /v1/dev/token" "200" "$TOKEN_STATUS"
-
-TOKEN=$(echo "$TOKEN_BODY" | grep -o '"token":"[^"]*"' | head -1 | sed 's/"token":"//;s/"//')
-if [ -z "$TOKEN" ]; then
-  echo "${RED}ERROR: could not extract JWT — is the service running?${RST}"
+# ── 1. Token ─────────────────────────────────────────────────────────────────
+# A real JWT from identity-tenancy (POST /oauth/v1/token) with evidence:write
+# or tenant admin. This service no longer mints tokens.
+if [ -z "${TOKEN:-}" ]; then
+  echo "${RED}ERROR: set TOKEN to a JWT from identity-tenancy${RST}"
   exit 1
 fi
-echo "${DIM}token: ${TOKEN:0:40}…${RST}"
 AUTH=(-H "Authorization: Bearer $TOKEN")
 
 # ── 2. Append evidence records ────────────────────────────────────────────────

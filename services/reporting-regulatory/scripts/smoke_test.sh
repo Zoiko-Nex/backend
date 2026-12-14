@@ -10,7 +10,7 @@
 #   BASE_URL=http://localhost:8098 ./scripts/smoke_test.sh
 #
 # Auth: the service generates an RS256 dev key at startup. We call the
-# dev-only GET /v1/dev/token endpoint to obtain a valid signed JWT, then use
+# TOKEN environment variable (a JWT from identity-tenancy), then use
 # it for all authenticated calls.
 #
 # Requirements: bash, curl.
@@ -58,20 +58,11 @@ HEALTH_OUT=$(req GET /health)
 HEALTH_STATUS="${HEALTH_OUT##*$'\n'}"
 check "GET /health" "200" "$HEALTH_STATUS"
 
-# ── 1. Obtain dev JWT ─────────────────────────────────────────────────────────
-echo "${YEL}▶ obtaining dev JWT…${RST}"
-TOKEN_OUT=$(req GET /v1/dev/token)
-TOKEN_STATUS="${TOKEN_OUT##*$'\n'}"
-TOKEN_BODY="${TOKEN_OUT%$'\n'*}"
-check "GET /v1/dev/token" "200" "$TOKEN_STATUS" "dev-only endpoint"
-
-# Extract token from {"token":"..."} — no jq required
-TOKEN=$(echo "$TOKEN_BODY" | grep -o '"token":"[^"]*"' | head -1 | sed 's/"token":"//;s/"//')
-if [ -z "$TOKEN" ]; then
-  echo "${RED}ERROR: could not extract JWT — is the server running?${RST}"
+# Token: a real JWT from identity-tenancy, passed in as TOKEN
+if [ -z "${TOKEN:-}" ]; then
+  echo "ERROR: set TOKEN to a JWT from identity-tenancy (POST /oauth/v1/token); this service no longer mints tokens." >&2
   exit 1
 fi
-echo "${DIM}token: ${TOKEN:0:40}…${RST}"
 
 AUTH=(-H "Authorization: Bearer $TOKEN")
 
