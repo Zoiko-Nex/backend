@@ -17,7 +17,9 @@ ALTER TABLE catalogue.price_rules
     ADD CONSTRAINT chk_price_usage_unit_size CHECK (usage_unit_size >= 1);
 
 -- New USAGE_BASED rules must name a unit. NOT VALID: existing rules without
--- one are kept (rating refuses them) until someone sets their unit.
+-- one are kept (rating refuses them). Postgres still checks a row when it is
+-- updated, so repricing such a rule must set its unit in the same PATCH
+-- (usage_unit / usage_unit_size); the API refuses without one.
 ALTER TABLE catalogue.price_rules DROP CONSTRAINT IF EXISTS chk_price_usage_based_unit;
 ALTER TABLE catalogue.price_rules
     ADD CONSTRAINT chk_price_usage_based_unit

@@ -97,12 +97,13 @@ func (r *priceRuleRepository) Update(ctx context.Context, pr *pricerule.PriceRul
 	pr.UpdatedAt = time.Now().UTC()
 	query := `
 		UPDATE catalogue.price_rules
-		SET amount_minor_units=$1, currency_code=$2, rounding_policy_id=$3, updated_at=$4
+		SET amount_minor_units=$1, currency_code=$2, rounding_policy_id=$3, updated_at=$4,
+		    usage_unit=NULLIF($7, ''), usage_unit_size=$8
 		WHERE price_rule_id=$5::uuid AND tenant_id=$6::uuid
 	`
 	cmd, err := db.Exec(ctx, query,
 		pr.AmountMinorUnits, pr.CurrencyCode, pr.RoundingPolicyID, pr.UpdatedAt,
-		pr.PriceRuleID, pr.TenantID,
+		pr.PriceRuleID, pr.TenantID, pr.UsageUnit, pr.UsageUnitSize,
 	)
 	if err != nil {
 		return fmt.Errorf("price_rule update: %w", err)

@@ -57,3 +57,64 @@ func TestPriceRuleUsageUnitRoundTrip(t *testing.T) {
 		t.Fatal("USAGE_BASED rule without a unit was accepted")
 	}
 }
+
+// A USAGE_BASED rule created before 000003 has no unit. The NOT VALID check
+// still applies when such a row is updated, so repricing it must set the unit
+// in the same update; doing so must succeed.
+func TestLegacyUsageRuleRepricesWithUnit(t *testing.T) {
+	dsn := os.Getenv("INTEGRATION_TEST_DSN")
+	if dsn == "" {
+		t.Skip("INTEGRATION_TEST_DSN not set")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	tenant, brand, product, ruleID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	if _, err := pool.Exec(ctx, `INSERT INTO catalogue.products (product_id, tenant_id, brand_id, product_name, product_type, currency_code)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'Data', 'POSTPAID', 'USD')`, product, tenant, brand); err != nil {
+		t.Fatalf("seed product: %v", err)
+	}
+	// Recreate a pre-000003 row: lift the check, insert, put it back NOT VALID,
+	// all in one transaction so the schema is unchanged afterwards.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`ALTER TABLE catalogue.price_rules DROP CONSTRAINT chk_price_usage_based_unit`,
+		`INSERT INTO catalogue.price_rules (price_rule_id, product_id, tenant_id, brand_id, amount_minor_units, currency_code, charge_structure)
+			VALUES ('` + ruleID + `'::uuid, '` + product + `'::uuid, '` + tenant + `'::uuid, '` + brand + `'::uuid, 100, 'USD', 'USAGE_BASED')`,
+		`ALTER TABLE catalogue.price_rules ADD CONSTRAINT chk_price_usage_based_unit
+			CHECK (charge_structure <> 'USAGE_BASED' OR usage_unit IS NOT NULL) NOT VALID`,
+	} {
+		if _, err := tx.Exec(ctx, q); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("seed legacy rule: %v", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := NewPriceRuleRepository(pool)
+	pr, err := repo.GetByID(ctx, tenant, ruleID)
+	if err != nil || pr == nil {
+		t.Fatalf("get legacy rule: %v", err)
+	}
+	if _, err := pr.Update(300, "USD", "HALF_UP", "", 0); err == nil {
+		t.Fatal("repricing a legacy rule without a unit must be refused before the database")
+	}
+	if _, err := pr.Update(300, "USD", "HALF_UP", "BYTES", 1048576); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Update(ctx, pr); err != nil {
+		t.Fatalf("update legacy rule with unit: %v", err)
+	}
+	got, err := repo.GetByID(ctx, tenant, ruleID)
+	if err != nil || got.AmountMinorUnits != 300 || got.UsageUnit != "BYTES" || got.UsageUnitSize != 1048576 {
+		t.Fatalf("after reprice: %+v, %v", got, err)
+	}
+}

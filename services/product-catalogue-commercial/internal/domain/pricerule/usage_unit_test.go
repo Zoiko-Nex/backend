@@ -33,3 +33,35 @@ func TestCreateUsageUnit(t *testing.T) {
 		}
 	}
 }
+
+// A USAGE_BASED rule created before units existed has none; the database
+// refuses to update it until one is set. Update must say so instead of letting
+// the UPDATE hit the constraint, accept a unit, and keep a unit it already has.
+func TestUpdateUsageUnit(t *testing.T) {
+	legacy := func() *PriceRule {
+		return &PriceRule{ChargeStructure: ChargeStructureUsageBased, AmountMinorUnits: 100, CurrencyCode: "USD", UsageUnitSize: 1}
+	}
+	if _, err := legacy().Update(300, "USD", "HALF_UP", "", 0); !errors.Is(err, ErrMissingUsageUnit) {
+		t.Fatalf("legacy rule without unit: err = %v, want ErrMissingUsageUnit", err)
+	}
+	pr := legacy()
+	if _, err := pr.Update(300, "USD", "HALF_UP", " bytes ", 1048576); err != nil {
+		t.Fatalf("set unit on update: %v", err)
+	}
+	if pr.UsageUnit != "BYTES" || pr.UsageUnitSize != 1048576 || pr.AmountMinorUnits != 300 {
+		t.Fatalf("after update: %+v", pr)
+	}
+	if _, err := pr.Update(400, "USD", "HALF_UP", "", 0); err != nil || pr.UsageUnit != "BYTES" || pr.UsageUnitSize != 1048576 {
+		t.Fatalf("omitted unit must be kept: %+v, %v", pr, err)
+	}
+	if _, err := pr.Update(400, "USD", "HALF_UP", "LITRES", 0); !errors.Is(err, ErrInvalidUsageUnit) {
+		t.Fatalf("bad unit: err = %v, want ErrInvalidUsageUnit", err)
+	}
+	if pr.AmountMinorUnits != 400 || pr.UsageUnit != "BYTES" {
+		t.Fatalf("a refused update must change nothing: %+v", pr)
+	}
+	flat := &PriceRule{ChargeStructure: "FLAT", AmountMinorUnits: 1, CurrencyCode: "USD", UsageUnitSize: 1}
+	if _, err := flat.Update(2, "USD", "HALF_UP", "", 0); err != nil {
+		t.Fatalf("non-usage rule needs no unit: %v", err)
+	}
+}

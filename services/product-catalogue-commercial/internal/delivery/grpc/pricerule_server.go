@@ -60,7 +60,7 @@ func (s *priceRuleServer) GetPriceRule(ctx context.Context, req *pb.GetPriceRule
 
 func (s *priceRuleServer) UpdatePriceRule(ctx context.Context, req *pb.UpdatePriceRuleRequest) (*pb.UpdatePriceRuleResponse, error) {
 	if err := s.usecase.UpdatePriceRule(ctx, req.TenantId, req.PriceRuleId,
-		req.AmountMinorUnits, req.CurrencyCode, req.RoundingPolicyId,
+		req.AmountMinorUnits, req.CurrencyCode, req.RoundingPolicyId, "", 0, // the gRPC contract carries no unit: keep it
 	); err != nil {
 		return nil, err
 	}

@@ -101,7 +101,7 @@ example payloads see [`seed/SEED.md`](seed/SEED.md) §4.
 | `GET /v1/products/{id}/offers` | ✅ | `catalog` | query `limit?, offset?` | 200 `{offers:[…OfferResponse], count}` |
 | `POST /v1/price-rules` | Yes | `catalog` | `{product_id, offer_id?, country_code?, jurisdiction_code?, amount_minor_units, currency_code, rounding_policy_id?, charge_structure?, billing_period?, catalog_version_id?, policy_version_id?, usage_unit?, usage_unit_size?}` | 201 `{id, status:"ACTIVE", created_at, updated_at, product_id, offer_id, amount_minor_units, currency_code, charge_structure, billing_period, effective_from, effective_to?, jurisdiction_code?, usage_unit?, usage_unit_size?}` / 400 if a USAGE_BASED rule has no valid unit |
 | `GET /v1/price-rules/{id}` | ✅ | `catalog` | – | 200 PriceRuleResponse / 404 |
-| `PATCH /v1/price-rules/{id}` | ✅ | `catalog` | `{amount_minor_units, currency_code, rounding_policy_id?}` | 200 `{price_rule_id, updated_at}` / 422 if immutable / on illegal edit |
+| `PATCH /v1/price-rules/{id}` | ✅ | `catalog` | `{amount_minor_units, currency_code, rounding_policy_id?, usage_unit?, usage_unit_size?}` (unit omitted = kept; a USAGE_BASED rule with no unit yet must send one) | 200 `{price_rule_id, updated_at}` / 422 if immutable / on illegal edit / `usage_unit is required` |
 | `GET /v1/products/{id}/price-rules` | ✅ | `catalog` | – | 200 `{price_rules:[…PriceRuleResponse], count}` |
 
 > `catalog_version_id` is accepted on every product/offer/price-rule create body

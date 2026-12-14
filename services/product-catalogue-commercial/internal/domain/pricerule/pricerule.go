@@ -1,8 +1,8 @@
 package pricerule
 
 import (
-	"strings"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -36,8 +36,8 @@ type PriceRule struct {
 	// price covers UsageUnitSize of UsageUnit, e.g. BYTES x 1048576 (a MiB) or
 	// SECONDS x 60 (a minute). The unit is one of the base units usage
 	// records are normalised to, so rating never converts between units.
-	UsageUnit     string
-	UsageUnitSize int64
+	UsageUnit        string
+	UsageUnitSize    int64
 	CatalogVersionID string
 	PolicyVersionID  string
 	EffectiveFrom    time.Time
@@ -132,13 +132,37 @@ func (pr *PriceRule) Create(
 	}, nil
 }
 
-func (pr *PriceRule) Update(amountMinorUnits int64, currencyCode, roundingPolicyID string) (*PriceRuleEvent, error) {
+// Update reprices a rule. usageUnit and usageUnitSize are optional: empty / 0
+// keeps the current value. A USAGE_BASED rule created before units existed has
+// none, and the database refuses to update it until one is set, so the caller
+// must supply it then (ErrMissingUsageUnit) rather than meet a constraint error.
+func (pr *PriceRule) Update(amountMinorUnits int64, currencyCode, roundingPolicyID, usageUnit string, usageUnitSize int64) (*PriceRuleEvent, error) {
 	if amountMinorUnits < 0 {
 		return nil, ErrInvalidAmount
+	}
+	unit, size := pr.UsageUnit, pr.UsageUnitSize
+	if u := strings.ToUpper(strings.TrimSpace(usageUnit)); u != "" {
+		unit = u
+	}
+	if usageUnitSize != 0 {
+		size = usageUnitSize
+	}
+	if size == 0 {
+		size = 1
+	}
+	if unit != "" && !usageUnits[unit] {
+		return nil, ErrInvalidUsageUnit
+	}
+	if size < 1 {
+		return nil, ErrInvalidUsageUnit
+	}
+	if pr.ChargeStructure == ChargeStructureUsageBased && unit == "" {
+		return nil, ErrMissingUsageUnit
 	}
 	pr.AmountMinorUnits = amountMinorUnits
 	pr.CurrencyCode = currencyCode
 	pr.RoundingPolicyID = roundingPolicyID
+	pr.UsageUnit, pr.UsageUnitSize = unit, size
 	pr.UpdatedAt = time.Now().UTC()
 	return &PriceRuleEvent{
 		PriceRuleID: pr.PriceRuleID, ProductID: pr.ProductID,

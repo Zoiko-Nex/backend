@@ -449,6 +449,10 @@ type updatePriceRuleRequest struct {
 	AmountMinorUnits int64  `json:"amount_minor_units"`
 	CurrencyCode     string `json:"currency_code"`
 	RoundingPolicyID string `json:"rounding_policy_id"`
+	// UsageUnit / UsageUnitSize: optional; omitted keeps the current unit.
+	// Required once for a USAGE_BASED rule created before units existed.
+	UsageUnit     string `json:"usage_unit"`
+	UsageUnitSize int64  `json:"usage_unit_size"`
 }
 
 func (h *HTTPHandler) UpdatePriceRule(w http.ResponseWriter, r *http.Request) {
@@ -462,7 +466,7 @@ func (h *HTTPHandler) UpdatePriceRule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.priceRuleUC.UpdatePriceRule(r.Context(), tenantID, priceRuleID,
-		req.AmountMinorUnits, req.CurrencyCode, req.RoundingPolicyID,
+		req.AmountMinorUnits, req.CurrencyCode, req.RoundingPolicyID, req.UsageUnit, req.UsageUnitSize,
 	); err != nil {
 		respondError(w, r, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 		return
