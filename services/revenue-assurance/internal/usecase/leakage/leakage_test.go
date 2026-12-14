@@ -310,3 +310,19 @@ func TestGetDashboard(t *testing.T) {
 		}
 	})
 }
+
+func TestListByRunIsTenantScoped(t *testing.T) {
+	uc, caseRepo, _ := newUsecase()
+	caseRepo.cases["c_1"] = &domain.LeakageCase{ID: "c_1", TenantID: "tn_1", RunID: "run_1"}
+	caseRepo.cases["c_2"] = &domain.LeakageCase{ID: "c_2", TenantID: "tn_1", RunID: "run_2"}
+	// Same run ID, another tenant: must never be returned to tn_1.
+	caseRepo.cases["c_3"] = &domain.LeakageCase{ID: "c_3", TenantID: "tn_2", RunID: "run_1"}
+
+	got, err := uc.ListByRun(context.Background(), "tn_1", "run_1", 10)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "c_1" {
+		t.Fatalf("expected only tn_1's case c_1, got %+v", got)
+	}
+}

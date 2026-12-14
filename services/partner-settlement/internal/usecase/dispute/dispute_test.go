@@ -274,16 +274,18 @@ func TestDisputeUsecase_ListDisputes(t *testing.T) {
 
 func TestDisputeUsecase_ListByRun(t *testing.T) {
 	repo := newFakeDisputeRepo()
-	repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", RunID: "run_1"}
-	repo.disputes["d_2"] = &domain.SettlementDispute{ID: "d_2", RunID: "run_2"}
+	repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", RunID: "run_1"}
+	repo.disputes["d_2"] = &domain.SettlementDispute{ID: "d_2", TenantID: "tn_1", RunID: "run_2"}
+	// Same run ID, another tenant: must never be returned to tn_1.
+	repo.disputes["d_3"] = &domain.SettlementDispute{ID: "d_3", TenantID: "tn_2", RunID: "run_1"}
 	uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
 
-	got, err := uc.ListByRun(context.Background(), "run_1", 10)
+	got, err := uc.ListByRun(context.Background(), "tn_1", "run_1", 10)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("expected 1 dispute, got %d", len(got))
+	if len(got) != 1 || got[0].ID != "d_1" {
+		t.Fatalf("expected only tn_1's dispute d_1, got %+v", got)
 	}
 }
 

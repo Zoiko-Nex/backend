@@ -244,7 +244,7 @@ func (r *leakageCaseRepository) ListByTenant(ctx context.Context, tenantID, stat
 	return cases, nextCursor, nil
 }
 
-func (r *leakageCaseRepository) ListByRun(ctx context.Context, runID string, limit int) ([]leakage.LeakageCase, error) {
+func (r *leakageCaseRepository) ListByRun(ctx context.Context, tenantID, runID string, limit int) ([]leakage.LeakageCase, error) {
 	db := GetQueryer(ctx, r.pool)
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -256,12 +256,12 @@ func (r *leakageCaseRepository) ListByRun(ctx context.Context, runID string, lim
 		       leakage_amount_minor_units, currency_code,
 		       detected_at, created_at, version
 		FROM assurance.leakage_cases
-		WHERE run_id = $1::uuid AND deleted_at IS NULL
+		WHERE run_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL
 		ORDER BY detected_at DESC
-		LIMIT $2
+		LIMIT $3
 	`
 
-	rows, err := db.Query(ctx, query, runID, limit)
+	rows, err := db.Query(ctx, query, runID, tenantID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list leakage cases by run: %w", err)
 	}

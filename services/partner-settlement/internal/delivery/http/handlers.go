@@ -379,10 +379,11 @@ func (h *HTTPHandler) MarkAdjustmentPending(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *HTTPHandler) ListRunDisputes(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
 	runID := r.PathValue("id")
 	limit := parseIntParam(r.URL.Query().Get("page_size"), 50)
 
-	disputes, err := h.disputeUC.ListByRun(r.Context(), runID, limit)
+	disputes, err := h.disputeUC.ListByRun(r.Context(), tenantID, runID, limit)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return

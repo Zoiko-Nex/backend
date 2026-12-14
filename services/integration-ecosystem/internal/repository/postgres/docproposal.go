@@ -12,6 +12,10 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/docproposal"
 )
 
+// docProposalRepository scopes every read and write to the request's tenant
+// (GetTenantID). Proposal IDs come from the URL; without the tenant filter one
+// tenant could read another's supplier documentation or apply its proposal,
+// registering operations on a connector it does not own.
 type docProposalRepository struct {
 	pool *pgxpool.Pool
 }
@@ -70,8 +74,8 @@ func (r *docProposalRepository) GetByID(ctx context.Context, proposalID string) 
 		       model, analysed_at, detected_auth, detected_base_url, summary,
 		       state, created_by, created_at, reviewed_by, reviewed_at, applied_count
 		FROM integration.doc_proposals
-		WHERE proposal_id = $1::uuid
-	`, proposalID).Scan(&p.ProposalID, &p.ConnectorID, &p.TenantID, &p.DocumentDigest, &p.DocumentBytes,
+		WHERE proposal_id = $1::uuid AND tenant_id = $2::uuid
+	`, proposalID, GetTenantID(ctx)).Scan(&p.ProposalID, &p.ConnectorID, &p.TenantID, &p.DocumentDigest, &p.DocumentBytes,
 		&p.Model, &p.AnalysedAt, &auth, &base, &summary,
 		&p.State, &p.CreatedBy, &p.CreatedAt, &reviewedBy, &reviewedAt, &p.AppliedCount)
 	if err != nil {
@@ -137,9 +141,9 @@ func (r *docProposalRepository) ListByConnector(ctx context.Context, connectorID
 		SELECT proposal_id, connector_id, model, analysed_at, COALESCE(summary, ''),
 		       state, created_by, created_at, applied_count
 		FROM integration.doc_proposals
-		WHERE connector_id = $1::uuid
+		WHERE connector_id = $1::uuid AND tenant_id = $2::uuid
 		ORDER BY created_at DESC
-	`, connectorID)
+	`, connectorID, GetTenantID(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("failed to list documentation proposals: %w", err)
 	}
@@ -168,15 +172,16 @@ func (r *docProposalRepository) MarkApplied(ctx context.Context, proposalID, rev
 		UPDATE integration.doc_proposal_operations
 		SET selected = TRUE, applied = TRUE
 		WHERE proposal_id = $1::uuid AND item_id = ANY($2::uuid[])
-	`, proposalID, appliedItemIDs); err != nil {
+		  AND proposal_id IN (SELECT proposal_id FROM integration.doc_proposals WHERE tenant_id = $3::uuid)
+	`, proposalID, appliedItemIDs, GetTenantID(ctx)); err != nil {
 		return fmt.Errorf("failed to record applied operations: %w", err)
 	}
 
 	if _, err := db.Exec(ctx, `
 		UPDATE integration.doc_proposals
 		SET state = 'APPLIED', reviewed_by = $2, reviewed_at = $3, applied_count = $4
-		WHERE proposal_id = $1::uuid
-	`, proposalID, reviewedBy, at, len(appliedItemIDs)); err != nil {
+		WHERE proposal_id = $1::uuid AND tenant_id = $5::uuid
+	`, proposalID, reviewedBy, at, len(appliedItemIDs), GetTenantID(ctx)); err != nil {
 		return fmt.Errorf("failed to close documentation proposal: %w", err)
 	}
 	return nil
@@ -188,8 +193,8 @@ func (r *docProposalRepository) MarkDiscarded(ctx context.Context, proposalID, r
 	if _, err := db.Exec(ctx, `
 		UPDATE integration.doc_proposals
 		SET state = 'DISCARDED', reviewed_by = $2, reviewed_at = $3
-		WHERE proposal_id = $1::uuid
-	`, proposalID, reviewedBy, at); err != nil {
+		WHERE proposal_id = $1::uuid AND tenant_id = $4::uuid
+	`, proposalID, reviewedBy, at, GetTenantID(ctx)); err != nil {
 		return fmt.Errorf("failed to discard documentation proposal: %w", err)
 	}
 	return nil

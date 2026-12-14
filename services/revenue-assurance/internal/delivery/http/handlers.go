@@ -272,10 +272,11 @@ func (h *HTTPHandler) GetLeakageDashboard(w http.ResponseWriter, r *http.Request
 
 // GET /v1/reconciliation-runs/{id}/leakage-cases
 func (h *HTTPHandler) ListLeakageCasesByRun(w http.ResponseWriter, r *http.Request) {
+	tenantID := getTenantIDFromCtx(r.Context())
 	runID := r.PathValue("id")
 	limit := parseIntParam(r.URL.Query().Get("page_size"), 50)
 
-	cases, err := h.leakageUsecase.ListByRun(r.Context(), runID, limit)
+	cases, err := h.leakageUsecase.ListByRun(r.Context(), tenantID, runID, limit)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
