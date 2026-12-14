@@ -122,6 +122,9 @@ func (u *authorizationUsecase) CreateRole(ctx context.Context, id, tenantID, nam
 		if err != nil {
 			return err
 		}
+		if authorization.IsReservedRoleName(role.Name) {
+			return authorization.ErrReservedRoleName
+		}
 
 		err = u.roleRepo.Create(ctx, role)
 		if err != nil {

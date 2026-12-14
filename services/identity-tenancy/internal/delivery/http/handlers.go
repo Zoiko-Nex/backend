@@ -191,19 +191,34 @@ func (h *HTTPHandler) deriveRoles(ctx context.Context, tenantID, userID string) 
 		h.logger.Warn("failed to resolve effective permissions", slog.String("user_id", userID), slog.String("error", err.Error()))
 	}
 
+	// Role names and action patterns come from rows a tenant can write. Outside
+	// the platform tenant, never let one carry admin or platform authority into
+	// the token: admin roles above are only ever derived from wildcard access.
+	platform := h.isPlatformTenant(ctx, tenantID)
 	seen := make(map[string]bool, len(roleNames)+len(rules))
 	var claims []string
 	for _, name := range roleNames {
-		if !seen[name] {
-			seen[name] = true
-			claims = append(claims, name)
+		if seen[name] {
+			continue
 		}
+		seen[name] = true
+		if !platform && authorization.IsReservedRoleName(name) {
+			h.logger.Warn("dropped reserved role name from token claims",
+				slog.String("user_id", userID), slog.String("tenant_id", tenantID), slog.String("role", name))
+			continue
+		}
+		claims = append(claims, name)
 	}
 	for _, rule := range rules {
 		if strings.ToLower(rule.Effect) != "allow" || seen[rule.ActionPattern] {
 			continue
 		}
 		seen[rule.ActionPattern] = true
+		if !platform && authorization.IsPlatformLevelAction(rule.ActionPattern) {
+			h.logger.Warn("dropped platform-level action from token claims",
+				slog.String("user_id", userID), slog.String("tenant_id", tenantID), slog.String("action", rule.ActionPattern))
+			continue
+		}
 		claims = append(claims, rule.ActionPattern)
 	}
 	return claims
@@ -1521,6 +1536,10 @@ func (h *HTTPHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 	// role id column is UUID — generate a real one.
 	roleID := newUUID()
 	err := h.authzUC.CreateRole(r.Context(), roleID, tenantID, req.Name, req.Description)
+	if errors.Is(err, authorization.ErrReservedRoleName) {
+		h.respondError(w, http.StatusBadRequest, "RESERVED_ROLE_NAME", "That role name is reserved for administrators. Choose another name.")
+		return
+	}
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to create role: %s", err.Error()))
 		return
@@ -1613,6 +1632,9 @@ func (h *HTTPHandler) SetRolePermissions(w http.ResponseWriter, r *http.Request)
 	}
 
 	hmacKey := []byte(h.policyHMACKey)
+	if h.rejectPrivilegedRules(w, r, tenantID, req.Rules) {
+		return
+	}
 	if err := h.authzUC.SetRolePermissions(r.Context(), tenantID, roleID, roleID, req.Rules, hmacKey); err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to set role permissions: %s", err.Error()))
 		return
@@ -1753,12 +1775,8 @@ func (h *HTTPHandler) MapPolicy(w http.ResponseWriter, r *http.Request) {
 	// escalate themselves (or anyone) to full admin. Bootstrap and the
 	// create-tenant-admin flow bind wildcard policies directly via the
 	// usecase, not through this endpoint, so they are unaffected.
-	if containsWildcardAllow(req.Rules) {
-		claims := GetClaims(r.Context())
-		if claims == nil || !hasAdminRole(claims.Roles) {
-			h.respondError(w, http.StatusForbidden, "UNAUTHORIZED", "Wildcard resource policies can only be granted by a platform or tenant admin.")
-			return
-		}
+	if h.rejectPrivilegedRules(w, r, tenantID, req.Rules) {
+		return
 	}
 
 	// policy id column is UUID — generate a real one.
@@ -1790,6 +1808,35 @@ func (h *HTTPHandler) MapPolicy(w http.ResponseWriter, r *http.Request) {
 func containsWildcardAllow(rules []authorization.PolicyRule) bool {
 	for _, rule := range rules {
 		if strings.ToLower(rule.Effect) == "allow" && rule.ActionPattern == "*" && rule.ResourcePattern == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectPrivilegedRules writes a 403 and returns true when rules would grant
+// more than a tenant user may hand out: a full wildcard (only an admin may
+// grant it), or a platform-level action outside the platform tenant.
+// MapPolicy, SetRolePermissions and SetGroupPermissions all write rules that
+// end up in the roles claim, so all three must apply the same check.
+func (h *HTTPHandler) rejectPrivilegedRules(w http.ResponseWriter, r *http.Request, tenantID string, rules []authorization.PolicyRule) bool {
+	if containsWildcardAllow(rules) {
+		claims := GetClaims(r.Context())
+		if claims == nil || !hasAdminRole(claims.Roles) {
+			h.respondError(w, http.StatusForbidden, "UNAUTHORIZED", "Wildcard resource policies can only be granted by a platform or tenant admin.")
+			return true
+		}
+	}
+	if h.isPlatformTenant(r.Context(), tenantID) {
+		return false
+	}
+	for _, rule := range rules {
+		if strings.ToLower(rule.Effect) != "allow" || (rule.ActionPattern == "*" && rule.ResourcePattern == "*") {
+			continue
+		}
+		if authorization.IsPlatformLevelAction(rule.ActionPattern) {
+			h.respondError(w, http.StatusForbidden, "PLATFORM_ACTION_NOT_ALLOWED",
+				fmt.Sprintf("Action %q is platform-level and cannot be granted inside a tenant.", rule.ActionPattern))
 			return true
 		}
 	}
@@ -1925,6 +1972,9 @@ func (h *HTTPHandler) SetGroupPermissions(w http.ResponseWriter, r *http.Request
 	}
 
 	hmacKey := []byte(h.policyHMACKey)
+	if h.rejectPrivilegedRules(w, r, tenantID, req.Rules) {
+		return
+	}
 	if err := h.authzUC.SetGroupPermissions(r.Context(), tenantID, groupID, groupID, req.Rules, hmacKey); err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to set group permissions: %s", err.Error()))
 		return
