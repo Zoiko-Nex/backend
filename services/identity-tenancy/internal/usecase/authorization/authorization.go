@@ -32,9 +32,12 @@ type AuthorizationUsecase interface {
 	// AddGroupMember.
 	CreateGroup(ctx context.Context, id, tenantID, name string) error
 	ListGroups(ctx context.Context, tenantID string) ([]authorization.Group, error)
-	AddGroupMember(ctx context.Context, groupID, userID string) error
-	RemoveGroupMember(ctx context.Context, groupID, userID string) error
-	GetGroupMembers(ctx context.Context, groupID string) ([]string, error)
+	// Group and role membership calls are tenant-scoped: the group/role (and,
+	// when adding, the user) must belong to tenantID, otherwise they fail
+	// with ErrGroupNotFound / ErrRoleNotFound / ErrMemberNotFound.
+	AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error
+	RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error
+	GetGroupMembers(ctx context.Context, tenantID, groupID string) ([]string, error)
 	// GetGroupPermissions / SetGroupPermissions mirror GetRolePermissions /
 	// SetRolePermissions — a group's access grant is an AccessPolicy bound
 	// to subject_type="Group".
@@ -62,9 +65,9 @@ type AuthorizationUsecase interface {
 	// one on first use) — the tenant-facing permission picker always sends
 	// the full checked set, not a diff.
 	SetRolePermissions(ctx context.Context, tenantID, roleID, roleName string, rules []authorization.PolicyRule, hmacKey []byte) error
-	AssignRoleToUser(ctx context.Context, roleID, userID string) error
-	RemoveRoleFromUser(ctx context.Context, roleID, userID string) error
-	GetRoleMembers(ctx context.Context, roleID string) ([]string, error)
+	AssignRoleToUser(ctx context.Context, tenantID, roleID, userID string) error
+	RemoveRoleFromUser(ctx context.Context, tenantID, roleID, userID string) error
+	GetRoleMembers(ctx context.Context, tenantID, roleID string) ([]string, error)
 	// GetUserRoleNames returns the names of the roles (scoped to tenantID)
 	// this user is a member of. Used at JWT-issuance time — see deriveRoles
 	// in delivery/http/handlers.go — so a non-wildcard user's token carries
@@ -380,14 +383,45 @@ func (u *authorizationUsecase) SetRolePermissions(ctx context.Context, tenantID,
 	})
 }
 
-func (u *authorizationUsecase) AssignRoleToUser(ctx context.Context, roleID, userID string) error {
+// tenantRole loads a role and confirms it belongs to tenantID. A role in
+// another tenant is reported as ErrRoleNotFound, same as a missing one.
+func (u *authorizationUsecase) tenantRole(ctx context.Context, tenantID, roleID string) (*authorization.Role, error) {
+	role, err := u.roleRepo.GetByID(ctx, roleID)
+	if err != nil {
+		return nil, err
+	}
+	if role == nil || tenantID == "" || role.TenantID != tenantID {
+		return nil, authorization.ErrRoleNotFound
+	}
+	return role, nil
+}
+
+// tenantGroup loads a group and confirms it belongs to tenantID. A group in
+// another tenant is reported as ErrGroupNotFound, same as a missing one.
+func (u *authorizationUsecase) tenantGroup(ctx context.Context, tenantID, groupID string) (*authorization.Group, error) {
+	g, err := u.groupRepo.GetByID(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if g == nil || tenantID == "" || g.TenantID != tenantID {
+		return nil, authorization.ErrGroupNotFound
+	}
+	return g, nil
+}
+
+func (u *authorizationUsecase) AssignRoleToUser(ctx context.Context, tenantID, roleID, userID string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		role, err := u.roleRepo.GetByID(ctx, roleID)
+		role, err := u.tenantRole(ctx, tenantID, roleID)
 		if err != nil {
 			return err
 		}
-		if role == nil {
-			return errors.New("role not found")
+
+		usr, err := u.userRepo.GetByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if usr == nil || usr.TenantID != tenantID {
+			return authorization.ErrMemberNotFound
 		}
 
 		if err := u.roleRepo.AddMember(ctx, roleID, userID); err != nil {
@@ -416,14 +450,11 @@ func (u *authorizationUsecase) AssignRoleToUser(ctx context.Context, roleID, use
 	})
 }
 
-func (u *authorizationUsecase) RemoveRoleFromUser(ctx context.Context, roleID, userID string) error {
+func (u *authorizationUsecase) RemoveRoleFromUser(ctx context.Context, tenantID, roleID, userID string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		role, err := u.roleRepo.GetByID(ctx, roleID)
+		role, err := u.tenantRole(ctx, tenantID, roleID)
 		if err != nil {
 			return err
-		}
-		if role == nil {
-			return errors.New("role not found")
 		}
 
 		if err := u.roleRepo.RemoveMember(ctx, roleID, userID); err != nil {
@@ -452,7 +483,10 @@ func (u *authorizationUsecase) RemoveRoleFromUser(ctx context.Context, roleID, u
 	})
 }
 
-func (u *authorizationUsecase) GetRoleMembers(ctx context.Context, roleID string) ([]string, error) {
+func (u *authorizationUsecase) GetRoleMembers(ctx context.Context, tenantID, roleID string) ([]string, error) {
+	if _, err := u.tenantRole(ctx, tenantID, roleID); err != nil {
+		return nil, err
+	}
 	return u.roleRepo.GetMembers(ctx, roleID)
 }
 
@@ -517,14 +551,11 @@ func (u *authorizationUsecase) ListGroups(ctx context.Context, tenantID string) 
 	return u.groupRepo.ListByTenant(ctx, tenantID)
 }
 
-func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, userID string) error {
+func (u *authorizationUsecase) AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		g, err := u.groupRepo.GetByID(ctx, groupID)
+		g, err := u.tenantGroup(ctx, tenantID, groupID)
 		if err != nil {
 			return err
-		}
-		if g == nil {
-			return errors.New("group not found")
 		}
 
 		// Groups may only contain human Users (ZN-ADR authorization rule,
@@ -542,12 +573,13 @@ func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, user
 			if saErr != nil {
 				return saErr
 			}
-			if sa != nil {
+			if sa != nil && sa.TenantID == tenantID {
 				return authorization.ErrGroupHumanOnly
 			}
-			// Neither a known user nor a known service account — fall
-			// through and let groupRepo.AddMember surface the unknown-id
-			// failure as before.
+			// Neither a user nor a service account of this tenant.
+			return authorization.ErrMemberNotFound
+		} else if usr.TenantID != tenantID {
+			return authorization.ErrMemberNotFound
 		} else if err := authorization.NewGroupDomainService().AddUserToGroup(g, usr.Status); err != nil {
 			return err
 		}
@@ -582,14 +614,11 @@ func (u *authorizationUsecase) AddGroupMember(ctx context.Context, groupID, user
 	})
 }
 
-func (u *authorizationUsecase) RemoveGroupMember(ctx context.Context, groupID, userID string) error {
+func (u *authorizationUsecase) RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		g, err := u.groupRepo.GetByID(ctx, groupID)
+		g, err := u.tenantGroup(ctx, tenantID, groupID)
 		if err != nil {
 			return err
-		}
-		if g == nil {
-			return errors.New("group not found")
 		}
 
 		err = u.groupRepo.RemoveMember(ctx, groupID, userID)
@@ -622,7 +651,10 @@ func (u *authorizationUsecase) RemoveGroupMember(ctx context.Context, groupID, u
 	})
 }
 
-func (u *authorizationUsecase) GetGroupMembers(ctx context.Context, groupID string) ([]string, error) {
+func (u *authorizationUsecase) GetGroupMembers(ctx context.Context, tenantID, groupID string) ([]string, error) {
+	if _, err := u.tenantGroup(ctx, tenantID, groupID); err != nil {
+		return nil, err
+	}
 	return u.groupRepo.GetMembers(ctx, groupID)
 }
 

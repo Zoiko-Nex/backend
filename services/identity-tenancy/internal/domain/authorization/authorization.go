@@ -19,6 +19,13 @@ var (
 	ErrPolicySignature     = errors.New("access policy signature verification failed: tampering detected")
 	ErrGroupHumanOnly      = errors.New("groups can only contain human User IDs as members")
 	ErrWildcardPrivilege   = errors.New("wildcard resource policies can only be assigned to Platform Owner or Tenant Admin contexts")
+
+	// Membership lookups are tenant-scoped: a role, group or user that exists
+	// but belongs to another tenant is reported exactly like one that does
+	// not exist, so callers cannot tell the two apart.
+	ErrRoleNotFound   = errors.New("role not found")
+	ErrGroupNotFound  = errors.New("group not found")
+	ErrMemberNotFound = errors.New("user not found in tenant")
 )
 
 // Domain Events

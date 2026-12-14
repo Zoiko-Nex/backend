@@ -101,8 +101,18 @@ func (s *authorizationServer) MapAccessPolicy(ctx context.Context, req *pb.MapPo
 }
 
 func (s *authorizationServer) AssignUserToGroup(ctx context.Context, req *pb.GroupAssignmentRequest) (*pb.GroupAssignmentResponse, error) {
-	err := s.usecase.AddGroupMember(ctx, req.GroupId, req.UserId)
+	info, err := ExtractContextInfo(ctx)
 	if err != nil {
+		return nil, err
+	}
+	// The group and user must both belong to the caller's tenant.
+	if err := s.usecase.AddGroupMember(ctx, info.TenantID, req.GroupId, req.UserId); err != nil {
+		if errors.Is(err, authorization.ErrGroupNotFound) || errors.Is(err, authorization.ErrMemberNotFound) {
+			return nil, status.Error(codes.NotFound, err.Error())
+		}
+		if errors.Is(err, authorization.ErrGroupHumanOnly) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 		return nil, err
 	}
 
