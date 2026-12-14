@@ -188,21 +188,67 @@ jobs:
           echo "$CHANGED"
           echo "pending=true" >> "$GITHUB_OUTPUT"
 
-      - name: Auto-apply pending migrations on VM
-        if: steps.diff.outputs.pending == 'true'
-        uses: appleboy/ssh-action@v1.2.1
+      # The migrate runners and the schema gate read migration files from
+      # ~/backend/services/*/migrations on the VM, and nothing ever updated that
+      # checkout: new migrations never reached the VM, every run printed
+      # "no change", and production fell behind main (found 2026-12-14:
+      # ordering 3 of 6, usage 4 of 5, evidence 2 of 3, fraud 1 of 2). Ship the
+      # migration files of the tested commit on every deploy instead.
+      - name: Package migrations from the tested commit
+        run: |
+          set -euo pipefail
+          tar -czf migrations.tgz services/*/migrations
+          tar -tzf migrations.tgz | grep -c '\.up\.sql$' | xargs echo "up migrations packaged:"
+
+      - name: Copy migrations to the VM
+        uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VM_HOST }}
           username: ${{ secrets.VM_USER }}
           key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          source: migrations.tgz
+          target: backend/.deploy-incoming
+
+      # Runs on every deploy, not only when the git diff shows new files: a
+      # migration missed by an earlier deploy (as above) is picked up here, and
+      # `migrate up` on a database that is already current prints "no change".
+      # `compose run` returns the runner's exit code, so a failed migration
+      # stops the deploy; `compose up` returned 0 even when the runner failed.
+      - name: Apply migrations on VM
+        uses: appleboy/ssh-action@v1.2.1
+        env:
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          envs: TARGET_SHA
           command_timeout: 10m
           script: |
             set -euo pipefail
             cd ~/backend
+
+            # Replace each service's migrations directory with the tested
+            # commit's copy, so files removed or renamed on main go away too.
+            STAGE="$(mktemp -d)"
+            tar -xzf .deploy-incoming/migrations.tgz -C "$STAGE"
+            for dir in "$STAGE"/services/*/migrations; do
+              svc_dir="services/$(basename "$(dirname "$dir")")"
+              mkdir -p "$svc_dir"
+              rm -rf "$svc_dir/migrations"
+              cp -r "$dir" "$svc_dir/migrations"
+            done
+            rm -rf "$STAGE" .deploy-incoming/migrations.tgz
+            echo "$TARGET_SHA" > .migrations_sha
+            echo "Migration files synced to ${TARGET_SHA}."
+
             COMPOSE="docker compose -f deployments/docker-compose.production.yml --env-file deployments/.env.production --profile migrate"
             for svc in identity customer-account catalogue ordering kyc usage rating billing payments tax partner-settlement finance evidence assurance dunning fraud reporting integration; do
               echo "Applying migrations for ${svc}..."
-              $COMPOSE up --no-build "${svc}-migrate"
+              if ! $COMPOSE run --rm --no-build "${svc}-migrate"; then
+                echo "::error::Migrations for ${svc} failed. Stopping before the rollout; check whether its version is now dirty."
+                exit 1
+              fi
             done
             echo "All migrations applied."
 
@@ -280,8 +326,16 @@ jobs:
                       -database="${DSN}&x-migrations-table=${table}" \
                       version 2>&1) || true
 
-              ACTUAL=$(printf '%s' "$OUT" | grep -oE '[0-9]+' | head -1)
-              if printf '%s' "$OUT" | grep -qi dirty; then
+              # `migrate version` prints exactly "<n>" or "<n> (dirty)" on its own
+              # line. Taking the first integer anywhere in the output read "95"
+              # for all 18 services (2026-12-14), so every deploy passed while
+              # four databases were behind. Accept only that exact line.
+              # Error text is never echoed raw: this repository's logs are
+              # public, and a connection error can quote the DSN.
+              VLINE=$(printf '%s\n' "$OUT" | grep -E '^[0-9]+( \(dirty\))?$' | tail -1)
+              ACTUAL=$(printf '%s' "$VLINE" | grep -oE '^[0-9]+')
+              OUT=$(printf '%s' "$OUT" | sed -E 's#://[^@ ]*@#://***@#g' | cut -c1-160)
+              if printf '%s' "$VLINE" | grep -q dirty; then
                 printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "${ACTUAL:-?}" "FAIL (DIRTY — migration failed part-way)"
                 FAILED=1
                 continue
