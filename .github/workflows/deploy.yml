@@ -304,6 +304,13 @@ jobs:
             FAILED=0
             CHECKED=0
 
+            # The DSNs name the database by its compose service name
+            # ("postgres"), which only resolves on the compose network, so the
+            # version reader joins that network. With --network host every
+            # lookup failed (2026-12-14), which the old first-integer parse hid.
+            PG_NET=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' zoikonex-prod-postgres 2>/dev/null | head -1)
+            PG_NET=${PG_NET:-zoikonex-prod-net}
+
             printf '%-22s %-10s %-10s %s\n' SERVICE REQUIRED ACTUAL RESULT
             while IFS='|' read -r svc dir table dsn_var required; do
               [ -z "${svc:-}" ] && continue
@@ -316,10 +323,8 @@ jobs:
                 continue
               fi
 
-              # A direct read of golang-migrate's own version table. Tolerant of
-              # output formatting: take the first integer, and look for the word
-              # "dirty" anywhere in the combined output.
-              OUT=$(docker run --rm --network host \
+              # A direct read of golang-migrate's own version table.
+              OUT=$(docker run --rm --network "$PG_NET" \
                       -v "$PWD/services/${dir}/migrations:/migrations:ro" \
                       migrate/migrate:v4.18.1 \
                       -path=/migrations \
