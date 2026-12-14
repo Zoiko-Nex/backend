@@ -106,15 +106,15 @@ func ConnectorAlertsFor(s ConnectorSignals, from, to time.Time) []ConnectorAlert
 		add("P1", "Provider refused credentials",
 			fmt.Sprintf("%d call(s) failed authentication %s (login failed, or the provider refused the "+
 				"credential). A credential problem presents as every "+
-				"call failing at once: check credential state and rotation (RUNBOOK §8.1) before anything else.",
+				"call failing at once: check the connector's credential state and whether it was recently rotated // RUNBOOK §8.1 before anything else.",
 				s.AuthFailures, window))
 	}
 	if s.BreakerOpen > 0 {
 		add("P1", "Provider failing: calls suspended by the circuit breaker",
 			fmt.Sprintf("%d call(s) refused %s because at least half of the recent calls to %s failed or "+
-				"timed out (ED-2026-08 §8.2). Nothing was sent; callers were answered 503 PROVIDER_SUSPENDED. "+
+				"timed out. Nothing was sent; callers were answered 503 PROVIDER_SUSPENDED. "+
 				"The breaker probes again after 60 s, backing off to 15 min. Check the provider's status "+
-				"and any OUTCOME_UNKNOWN writes from before it opened (RUNBOOK §8.3).",
+				"and reconcile any OUTCOME_UNKNOWN writes from before it opened.", // ED-2026-08 §8.2; RUNBOOK §8.3
 				s.BreakerOpen, window, partner))
 	}
 	if len(s.RefusedCallbackSources) > 0 {
@@ -124,14 +124,14 @@ func ConnectorAlertsFor(s ConnectorSignals, from, to time.Time) []ConnectorAlert
 				"from an address it has not given us — every result it sends is lost and async writes stay "+
 				"PENDING — or the endpoint secret has leaked. Do NOT add an address because it appears here: "+
 				"confirm it with the provider first, and rotate the endpoint secret if it is not theirs "+
-				"(RUNBOOK §8.6). The refused addresses are listed at GET /v1/connectors/%s/callback-refusals.",
+				"The refused addresses are listed at GET /v1/connectors/%s/callback-refusals.", // RUNBOOK §8.6
 				window, strings.Join(s.RefusedCallbackSources, ", "), s.ConnectorID))
 	}
 	if s.ProviderThrottled > 0 {
 		add("P1", "Provider throttled calls our rate policies allowed",
 			fmt.Sprintf("%d call(s) throttled by %s %s although the connector's rate policies let them "+
-				"through. The policies do not match the provider's real limit: correct the policy data "+
-				"(ZN-INT-IDD-001 §9) and confirm the limit with the provider.",
+				"through. The policies do not match the provider's real limit: correct the connector's "+
+				"rate policies and confirm the limit with the provider.", // ZN-INT-IDD-001 §9
 				s.ProviderThrottled, partner, window))
 	}
 	if s.LimiterRefusals > 0 {
@@ -151,8 +151,8 @@ func ConnectorAlertsFor(s ConnectorSignals, from, to time.Time) []ConnectorAlert
 	if s.Unmapped > 0 {
 		add("P3", "Provider answers not in the result-code registry",
 			fmt.Sprintf("%d answer(s) %s carried a result code the registry cannot classify. Reads report "+
-				"them as UNMAPPED_PROVIDER_ERROR and writes as OUTCOME_UNKNOWN; register the codes "+
-				"(ZN-INT-IDD-001 §8).", s.Unmapped, window))
+				"them as UNMAPPED_PROVIDER_ERROR and writes as OUTCOME_UNKNOWN; add the codes to the "+
+				"connector's result-code registry.", s.Unmapped, window)) // ZN-INT-IDD-001 §8
 	}
 	return out
 }

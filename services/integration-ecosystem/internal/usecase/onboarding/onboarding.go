@@ -29,8 +29,8 @@ import (
 
 var (
 	ErrConnectorNotFound  = errors.New("connector not found")
-	ErrTopologyIncomplete = errors.New("connection topology is incomplete: ED-2026-08 §4.1 requires tenancy_mode, funds_flow_mode, merchant_or_payee_role, regulated_role, data_processing_role, revenue_presentation and arrangement_version before production activation")
-	ErrRevenueUnderReview = errors.New("revenue_presentation is UNDER_REVIEW, which is fail-closed for a resale arrangement (ED-2026-08 §4.3)")
+	ErrTopologyIncomplete = errors.New("connection topology is incomplete: set tenancy_mode, funds_flow_mode, merchant_or_payee_role, regulated_role, data_processing_role, revenue_presentation and arrangement_version before production activation") // ED-2026-08 §4.1
+	ErrRevenueUnderReview = errors.New("revenue_presentation is UNDER_REVIEW, which blocks a resale arrangement; set it to its decided value first") // ED-2026-08 §4.3
 	ErrNoCredential       = errors.New("no ACTIVE credential is installed for this environment")
 )
 
@@ -86,7 +86,7 @@ type TestSubscriberLister interface {
 }
 
 // ErrNoTestSubscribers refuses a UAT request that could test nothing.
-var ErrNoTestSubscribers = errors.New("this connector runs UAT on production and has no registered test subscribers; register the UAT SIMs first (ZN-INT-IDD-001 §15)")
+var ErrNoTestSubscribers = errors.New("this connector runs UAT on production and has no registered test subscribers; register the UAT SIMs first") // ZN-INT-IDD-001 §15
 
 // ErrUATNotFromLive refuses a SANDBOX request for a connector already certified
 // or live: UAT cannot be reopened under a live connection, and the request
@@ -111,7 +111,7 @@ var ErrInvalidDecision = errors.New("decision must be APPROVED or REJECTED")
 var ErrQualificationEvidence = errors.New("qualification needs the suite that ran and the digest of its results")
 
 // ErrQualificationRecorder refuses a maker recording their own qualification.
-var ErrQualificationRecorder = errors.New("the identity that opened the activation request cannot record its qualification (ED-2026-08 §10)")
+var ErrQualificationRecorder = errors.New("the person who opened the activation request cannot record its qualification; another user must") // ED-2026-08 §10
 
 type ConnectorActivator interface {
 	ActivateConnector(ctx context.Context, id string) error

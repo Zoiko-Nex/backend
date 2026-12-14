@@ -96,7 +96,7 @@ func ClassifyStatus(status int, consecutive410 int) Classification {
 		// past address validation, so it is a policy violation, not a hint.
 		return Classification{
 			OutcomeClass: OutcomeConfiguration, Action: ActionRetry, Alert: true,
-			Note: "3xx not followed: endpoint policy violation (ED-2026-08 §8.3)",
+			Note: "endpoint answered with a redirect, which is never followed; register the final URL", // ED-2026-08 §8.3
 		}
 
 	case status == 401 || status == 403:
@@ -166,12 +166,12 @@ func ClassifyTransportError(isSecurity, isTLS, isTimeout, isCancelled bool) Clas
 	case isSecurity:
 		return Classification{
 			OutcomeClass: OutcomeSecurity, Action: ActionPark, Alert: true,
-			Note: "egress policy refused the destination (ED-2026-08 §9.1)",
+			Note: "egress policy refused the destination address", // ED-2026-08 §9.1
 		}
 	case isTLS:
 		return Classification{
 			OutcomeClass: OutcomeSecurity, Action: ActionRetry, Alert: true,
-			Note: "TLS validation failed; no insecure fallback (ED-2026-08 §8.3)",
+			Note: "TLS certificate validation failed; fix the endpoint's certificate (there is no insecure fallback)", // ED-2026-08 §8.3
 		}
 	case isCancelled:
 		return Classification{OutcomeClass: OutcomeTransient, Action: ActionRetry,

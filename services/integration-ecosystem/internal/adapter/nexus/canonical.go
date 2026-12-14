@@ -90,7 +90,7 @@ func canonicalError(op pc.Operation, in resultcode.Interpretation) *pc.Error {
 				code, msg)
 		}
 		return pc.NewError(pc.ErrCodeUnmapped,
-			fmt.Sprintf("nexus answered %s with result %q, which the connector's result-code registry does not classify (ZN-INT-IDD-001 §8)", op, code),
+			fmt.Sprintf("nexus answered %s with result %q, which the connector's result-code registry does not classify; add it to the registry", op, code), // ZN-INT-IDD-001 §8
 			code, msg)
 	}
 }
