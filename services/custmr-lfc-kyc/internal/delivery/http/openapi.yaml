@@ -173,7 +173,8 @@ paths:
                   description: Name of the KYC provider (e.g. Jumio, Onfido)
                 reviewed_by:
                   type: string
-                  description: Agent or system ID performing the review (required for APPROVE/REJECT)
+                  deprecated: true
+                  description: Ignored. The reviewer of APPROVE/REJECT is the authenticated caller (token `sub`); a request without one is refused with 401.
                 risk_score:
                   type: integer
                   minimum: 0
@@ -479,7 +480,7 @@ components:
           description: Populated when status is REJECTED
         reviewed_by:
           type: string
-          description: Agent or system that last reviewed this case
+          description: Subject (`sub`) of the authenticated user who approved or rejected this case
         reviewed_at:
           type: string
           format: date-time

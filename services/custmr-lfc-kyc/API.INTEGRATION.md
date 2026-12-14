@@ -136,9 +136,11 @@ for anything that needs real RS256 claims or role/scope enforcement.
 |---|---|---|---|
 | `SUBMIT` | `DRAFT` → `SUBMITTED` | `provider_ref`, `provider_name` | — |
 | `START_REVIEW` | `SUBMITTED` → `IN_REVIEW` | — | — |
-| `APPROVE` | `IN_REVIEW`/`SUBMITTED` → `APPROVED` | `reviewed_by`, `risk_score` (0–100), `risk_level` | emits `kyc.case.approved.v1`; writes `KYC_APPROVED` lifecycle event |
-| `REJECT` | `IN_REVIEW`/`SUBMITTED` → `REJECTED` | `reviewed_by`, `reason` | writes `KYC_REJECTED` lifecycle event |
+| `APPROVE` | `IN_REVIEW`/`SUBMITTED` → `APPROVED` | `risk_score` (0–100), `risk_level` | emits `kyc.case.approved.v1`; writes `KYC_APPROVED` lifecycle event |
+| `REJECT` | `IN_REVIEW`/`SUBMITTED` → `REJECTED` | `reason` | writes `KYC_REJECTED` lifecycle event |
 | `EXPIRE` | `APPROVED` → `EXPIRED` | — | re-verification required |
+
+The reviewer recorded on `APPROVE` / `REJECT` (`reviewed_by`) is the authenticated caller, taken from the token's `sub`. A `reviewed_by` field in the body is ignored; it used to be trusted, which let any caller name any approver. A decision without an authenticated subject is refused with `401 UNAUTHENTICATED`.
 
 ### Documents
 | Method & Path | Body | Success |
