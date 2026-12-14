@@ -186,11 +186,18 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("token validation failed: %s", err.Error()), false)
 				return
 			}
+			// created_by / updated_by come from the subject; a token without one
+			// cannot be recorded as anyone.
+			if strings.TrimSpace(claims.Sub) == "" {
+				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "token has no subject", false)
+				return
+			}
 			tenantID := normalizeID(claims.TenantID)
 			brandID := normalizeID(claims.BrandID)
 			ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenantID)
 			ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
 			ctx = context.WithValue(ctx, rolesCtxKey, claims.Roles)
+			ctx = context.WithValue(ctx, actorKey{}, claims.Sub)
 			ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -316,4 +323,14 @@ func denyAction(w http.ResponseWriter, r *http.Request, action string) {
 // requireAction guards a route with a usage action (usage:read / usage:write).
 func requireAction(action string, h http.HandlerFunc) http.Handler {
 	return authz.RequireAction(action, requestRoles, denyAction)(h)
+}
+
+// actorOf returns the authenticated caller (the token's sub) recorded as
+// created_by / updated_by. It is never taken from the request body, which let
+// any caller name anyone. AuthMiddleware refuses a token without a subject.
+type actorKey struct{}
+
+func actorOf(r *http.Request) string {
+	a, _ := r.Context().Value(actorKey{}).(string)
+	return a
 }

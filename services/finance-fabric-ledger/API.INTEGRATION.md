@@ -102,7 +102,7 @@ identity-tenancy's JWKS), the `ledger` scope, and a tenant bound to the token
 | `POST /v1/journal-entries` | Bearer + `ledger` scope | `{entry_type, source_aggregate_type, source_aggregate_id, currency_code, description?, data_residency_region?, jurisdiction_code?, policy_version_id?, ledger_period?, causation_id?, lines: [{account_code, account_name, debit_credit, amount_minor_units (int64), currency_code, tax_category?, description?}] }` (≥2 lines) | 201 journal entry (lines' `D` sum must equal `C` sum, else 422) |
 | `GET /v1/journal-entries` | Bearer + `ledger` scope | query: `ledger_period?, limit? (default 20), offset? (default 0)` | 200 `{journal_entries:[…], count}` |
 | `GET /v1/journal-entries/{id}` | Bearer + `ledger` scope | – | 200 journal entry / 404 |
-| `POST /v1/journal-entries/{id}/reversal` | Bearer + `ledger` scope | `{causation_id?, created_by?}` | 201 reversal journal entry (`entry_type: REVERSAL`) / 422 if already reversed |
+| `POST /v1/journal-entries/{id}/reversal` | Bearer + `ledger` scope | `{causation_id?}` (`created_by` is the token's `sub`) | 201 reversal journal entry (`entry_type: REVERSAL`) / 422 if already reversed |
 | `GET /v1/ledger-lines` | Bearer + `ledger` scope | query: `account_code` (**required**), `ledger_period?, limit? (default 50), offset? (default 0)` | 200 `{account_code, ledger_period, lines:[…]}` / 400 if `account_code` missing |
 
 Journal entry / line response fields carry `amount_minor_units` as `int64` plus

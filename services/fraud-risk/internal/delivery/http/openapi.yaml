@@ -130,7 +130,6 @@ paths:
               type: object
               properties:
                 assigned_to: { type: string }
-                updated_by: { type: string }
       responses:
         "200":
           description: Case transitioned
@@ -155,7 +154,6 @@ paths:
               type: object
               properties:
                 reason: { type: string }
-                updated_by: { type: string }
       responses:
         "200":
           description: Case escalated
@@ -179,7 +177,6 @@ paths:
               properties:
                 resolution_notes: { type: string }
                 recommended_action: { type: string, description: "AI recommendation only" }
-                updated_by: { type: string }
       responses:
         "200":
           description: Case resolved
@@ -340,7 +337,6 @@ components:
         config_json: { type: string }
         output_type: { type: string }
         output_score: { type: integer, minimum: 0, maximum: 100 }
-        created_by: { type: string }
 
   responses:
     BadRequest:

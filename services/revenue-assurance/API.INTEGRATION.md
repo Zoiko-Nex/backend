@@ -108,40 +108,40 @@ resource UUID.
 
 | Method & Path | Bearer? | Body | Success |
 |---|:---:|---|---|
-| `POST /v1/reconciliation-runs` | ✅ | `{run_type, period_start, period_end, created_by}` | 201 run object |
-| `GET /v1/reconciliation-runs` | ✅ | query: `status?, run_type?, cursor?, page_size?` | 200 `{data:[…runs], next_cursor}` |
-| `GET /v1/reconciliation-runs/dashboard` | ✅ | – | 200 `{status_counts:{…}}` |
-| `GET /v1/reconciliation-runs/{id}` | ✅ | – | 200 run object |
-| `POST /v1/reconciliation-runs/{id}/complete` | ✅ | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes, updated_by}` | 200 `{status:"COMPLETED"}` |
-| `POST /v1/reconciliation-runs/{id}/fail` | ✅ | `{error_details, updated_by}` | 200 `{status:"FAILED"}` |
-| `POST /v1/reconciliation-runs/{id}/partial` | ✅ | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes, error_details, updated_by}` | 200 `{status:"PARTIAL"}` |
-| `GET /v1/reconciliation-runs/{id}/leakage-cases` | ✅ | query: `page_size?` | 200 `{data:[…cases]}` |
+| `POST /v1/reconciliation-runs` | Yes | `{run_type, period_start, period_end}` | 201 run object |
+| `GET /v1/reconciliation-runs` | Yes | query: `status?, run_type?, cursor?, page_size?` | 200 `{data:[…runs], next_cursor}` |
+| `GET /v1/reconciliation-runs/dashboard` | Yes | – | 200 `{status_counts:{…}}` |
+| `GET /v1/reconciliation-runs/{id}` | Yes | – | 200 run object |
+| `POST /v1/reconciliation-runs/{id}/complete` | Yes | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes}` | 200 `{status:"COMPLETED"}` |
+| `POST /v1/reconciliation-runs/{id}/fail` | Yes | `{error_details}` | 200 `{status:"FAILED"}` |
+| `POST /v1/reconciliation-runs/{id}/partial` | Yes | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes, error_details}` | 200 `{status:"PARTIAL"}` |
+| `GET /v1/reconciliation-runs/{id}/leakage-cases` | Yes | query: `page_size?` | 200 `{data:[…cases]}` |
 
 ### Leakage cases
 
 | Method & Path | Bearer? | Body | Success |
 |---|:---:|---|---|
-| `POST /v1/leakage-cases` | ✅ | `{run_id, leakage_type, severity, description, leakage_amount_minor_units?, currency_code, source_aggregate_type, source_aggregate_id, created_by}` | 201 case object |
-| `GET /v1/leakage-cases` | ✅ | query: `status?, leakage_type?, severity?, cursor?, page_size?` | 200 `{data:[…cases], next_cursor}` |
-| `GET /v1/leakage-cases/dashboard` | ✅ | – | 200 dashboard object |
-| `GET /v1/leakage-cases/{id}` | ✅ | – | 200 case object |
-| `POST /v1/leakage-cases/{id}/investigate` | ✅ | `{assigned_to, updated_by}` | 200 `{status:"UNDER_INVESTIGATION"}` |
-| `POST /v1/leakage-cases/{id}/resolve` | ✅ | `{resolution_notes, updated_by}` | 200 `{status:"RESOLVED"}` |
-| `POST /v1/leakage-cases/{id}/write-off` | ✅ | `{reason, updated_by}` | 200 `{status:"WRITTEN_OFF"}` |
-| `POST /v1/leakage-cases/{id}/false-positive` | ✅ | `{reason, updated_by}` | 200 `{status:"FALSE_POSITIVE"}` |
+| `POST /v1/leakage-cases` | Yes | `{run_id, leakage_type, severity, description, leakage_amount_minor_units?, currency_code, source_aggregate_type, source_aggregate_id}` | 201 case object |
+| `GET /v1/leakage-cases` | Yes | query: `status?, leakage_type?, severity?, cursor?, page_size?` | 200 `{data:[…cases], next_cursor}` |
+| `GET /v1/leakage-cases/dashboard` | Yes | – | 200 dashboard object |
+| `GET /v1/leakage-cases/{id}` | Yes | – | 200 case object |
+| `POST /v1/leakage-cases/{id}/investigate` | Yes | `{assigned_to}` | 200 `{status:"UNDER_INVESTIGATION"}` |
+| `POST /v1/leakage-cases/{id}/resolve` | Yes | `{resolution_notes}` | 200 `{status:"RESOLVED"}` |
+| `POST /v1/leakage-cases/{id}/write-off` | Yes | `{reason}` | 200 `{status:"WRITTEN_OFF"}` |
+| `POST /v1/leakage-cases/{id}/false-positive` | Yes | `{reason}` | 200 `{status:"FALSE_POSITIVE"}` |
 
 ### Assurance rules
 
 | Method & Path | Bearer? | Body | Success |
 |---|:---:|---|---|
-| `POST /v1/assurance-rules` | ✅ | `{name, description, rule_type, config_json, applicable_run_type, created_by}` | 201 rule object |
-| `GET /v1/assurance-rules` | ✅ | query: `cursor?, page_size?` | 200 `{data:[…rules], next_cursor}` |
-| `GET /v1/assurance-rules/active` | ✅ | – | 200 `{data:[…rules]}` |
-| `GET /v1/assurance-rules/{id}` | ✅ | – | 200 rule object |
-| `PUT /v1/assurance-rules/{id}` | ✅ | `{name, description, config_json, applicable_run_type, updated_by}` | 200 `{status:"updated"}` |
-| `POST /v1/assurance-rules/{id}/activate` | ✅ | `{updated_by}` | 200 `{status:"ACTIVE"}` |
-| `POST /v1/assurance-rules/{id}/disable` | ✅ | `{updated_by}` | 200 `{status:"DISABLED"}` |
-| `POST /v1/assurance-rules/{id}/archive` | ✅ | `{updated_by}` | 200 `{status:"ARCHIVED"}` |
+| `POST /v1/assurance-rules` | Yes | `{name, description, rule_type, config_json, applicable_run_type}` | 201 rule object |
+| `GET /v1/assurance-rules` | Yes | query: `cursor?, page_size?` | 200 `{data:[…rules], next_cursor}` |
+| `GET /v1/assurance-rules/active` | Yes | – | 200 `{data:[…rules]}` |
+| `GET /v1/assurance-rules/{id}` | Yes | – | 200 rule object |
+| `PUT /v1/assurance-rules/{id}` | Yes | `{name, description, config_json, applicable_run_type}` | 200 `{status:"updated"}` |
+| `POST /v1/assurance-rules/{id}/activate` | Yes | — | 200 `{status:"ACTIVE"}` |
+| `POST /v1/assurance-rules/{id}/disable` | Yes | — | 200 `{status:"DISABLED"}` |
+| `POST /v1/assurance-rules/{id}/archive` | Yes | — | 200 `{status:"ARCHIVED"}` |
 
 ### Health
 
@@ -172,3 +172,7 @@ IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server &
 go run ./seed
 bash ./scripts/smoke_test.sh
 ```
+
+## Actor fields
+
+`created_by`, `updated_by` are recorded from the authenticated caller (the token's `sub`). The same fields in a request body are ignored, and a token without a subject is refused with `401`.

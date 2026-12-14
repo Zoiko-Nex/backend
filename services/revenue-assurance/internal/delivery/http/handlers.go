@@ -48,14 +48,13 @@ func (h *HTTPHandler) StartRun(w http.ResponseWriter, r *http.Request) {
 		RunType     string    `json:"run_type"`
 		PeriodStart time.Time `json:"period_start"`
 		PeriodEnd   time.Time `json:"period_end"`
-		CreatedBy   string    `json:"created_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	run, err := h.reconUsecase.StartRun(r.Context(), tenantID, brandID, req.RunType, req.PeriodStart, req.PeriodEnd, req.CreatedBy)
+	run, err := h.reconUsecase.StartRun(r.Context(), tenantID, brandID, req.RunType, req.PeriodStart, req.PeriodEnd, actorOf(r))
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -123,14 +122,13 @@ func (h *HTTPHandler) CompleteRun(w http.ResponseWriter, r *http.Request) {
 		RecordsMissing    int64  `json:"records_missing"`
 		LeakageCasesOpened int   `json:"leakage_cases_opened"`
 		SummaryNotes      string `json:"summary_notes"`
-		UpdatedBy         string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.reconUsecase.CompleteRun(r.Context(), tenantID, runID, req.RecordsChecked, req.RecordsMatched, req.RecordsMismatched, req.RecordsMissing, req.LeakageCasesOpened, req.SummaryNotes, req.UpdatedBy); err != nil {
+	if err := h.reconUsecase.CompleteRun(r.Context(), tenantID, runID, req.RecordsChecked, req.RecordsMatched, req.RecordsMismatched, req.RecordsMissing, req.LeakageCasesOpened, req.SummaryNotes, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -145,14 +143,13 @@ func (h *HTTPHandler) FailRun(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		ErrorDetails string `json:"error_details"`
-		UpdatedBy    string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.reconUsecase.FailRun(r.Context(), tenantID, runID, req.ErrorDetails, req.UpdatedBy); err != nil {
+	if err := h.reconUsecase.FailRun(r.Context(), tenantID, runID, req.ErrorDetails, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -173,14 +170,13 @@ func (h *HTTPHandler) PartialRun(w http.ResponseWriter, r *http.Request) {
 		LeakageCasesOpened int   `json:"leakage_cases_opened"`
 		SummaryNotes      string `json:"summary_notes"`
 		ErrorDetails      string `json:"error_details"`
-		UpdatedBy         string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.reconUsecase.PartialRun(r.Context(), tenantID, runID, req.RecordsChecked, req.RecordsMatched, req.RecordsMismatched, req.RecordsMissing, req.LeakageCasesOpened, req.SummaryNotes, req.ErrorDetails, req.UpdatedBy); err != nil {
+	if err := h.reconUsecase.PartialRun(r.Context(), tenantID, runID, req.RecordsChecked, req.RecordsMatched, req.RecordsMismatched, req.RecordsMissing, req.LeakageCasesOpened, req.SummaryNotes, req.ErrorDetails, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -206,14 +202,13 @@ func (h *HTTPHandler) OpenLeakageCase(w http.ResponseWriter, r *http.Request) {
 		CurrencyCode        string `json:"currency_code"`
 		SourceAggregateType string `json:"source_aggregate_type"`
 		SourceAggregateID   string `json:"source_aggregate_id"`
-		CreatedBy           string `json:"created_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	lc, err := h.leakageUsecase.OpenCase(r.Context(), tenantID, brandID, req.RunID, req.LeakageType, req.Severity, req.Description, req.AmountMinorUnits, req.CurrencyCode, req.SourceAggregateType, req.SourceAggregateID, req.CreatedBy)
+	lc, err := h.leakageUsecase.OpenCase(r.Context(), tenantID, brandID, req.RunID, req.LeakageType, req.Severity, req.Description, req.AmountMinorUnits, req.CurrencyCode, req.SourceAggregateType, req.SourceAggregateID, actorOf(r))
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -292,14 +287,13 @@ func (h *HTTPHandler) InvestigateCase(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		AssignedTo string `json:"assigned_to"`
-		UpdatedBy  string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.leakageUsecase.InvestigateCase(r.Context(), tenantID, caseID, req.AssignedTo, req.UpdatedBy); err != nil {
+	if err := h.leakageUsecase.InvestigateCase(r.Context(), tenantID, caseID, req.AssignedTo, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -314,14 +308,13 @@ func (h *HTTPHandler) ResolveCase(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		ResolutionNotes string `json:"resolution_notes"`
-		UpdatedBy       string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.leakageUsecase.ResolveCase(r.Context(), tenantID, caseID, req.ResolutionNotes, req.UpdatedBy); err != nil {
+	if err := h.leakageUsecase.ResolveCase(r.Context(), tenantID, caseID, req.ResolutionNotes, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -336,14 +329,13 @@ func (h *HTTPHandler) WriteOffCase(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Reason    string `json:"reason"`
-		UpdatedBy string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.leakageUsecase.WriteOffCase(r.Context(), tenantID, caseID, req.Reason, req.UpdatedBy); err != nil {
+	if err := h.leakageUsecase.WriteOffCase(r.Context(), tenantID, caseID, req.Reason, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -358,14 +350,13 @@ func (h *HTTPHandler) MarkFalsePositive(w http.ResponseWriter, r *http.Request) 
 
 	var req struct {
 		Reason    string `json:"reason"`
-		UpdatedBy string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.leakageUsecase.MarkFalsePositive(r.Context(), tenantID, caseID, req.Reason, req.UpdatedBy); err != nil {
+	if err := h.leakageUsecase.MarkFalsePositive(r.Context(), tenantID, caseID, req.Reason, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -388,14 +379,13 @@ func (h *HTTPHandler) CreateRule(w http.ResponseWriter, r *http.Request) {
 		RuleType          string `json:"rule_type"`
 		ConfigJSON        string `json:"config_json"`
 		ApplicableRunType string `json:"applicable_run_type"`
-		CreatedBy         string `json:"created_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	rule, err := h.ruleUsecase.CreateRule(r.Context(), tenantID, brandID, req.Name, req.Description, req.RuleType, req.ConfigJSON, req.ApplicableRunType, req.CreatedBy)
+	rule, err := h.ruleUsecase.CreateRule(r.Context(), tenantID, brandID, req.Name, req.Description, req.RuleType, req.ConfigJSON, req.ApplicableRunType, actorOf(r))
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -459,14 +449,13 @@ func (h *HTTPHandler) UpdateRuleConfig(w http.ResponseWriter, r *http.Request) {
 		Description       string `json:"description"`
 		ConfigJSON        string `json:"config_json"`
 		ApplicableRunType string `json:"applicable_run_type"`
-		UpdatedBy         string `json:"updated_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.ruleUsecase.UpdateRuleConfig(r.Context(), tenantID, ruleID, req.Name, req.Description, req.ConfigJSON, req.ApplicableRunType, req.UpdatedBy); err != nil {
+	if err := h.ruleUsecase.UpdateRuleConfig(r.Context(), tenantID, ruleID, req.Name, req.Description, req.ConfigJSON, req.ApplicableRunType, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -479,10 +468,8 @@ func (h *HTTPHandler) ActivateRule(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	ruleID := r.PathValue("id")
 
-	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	if err := h.ruleUsecase.ActivateRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+	if err := h.ruleUsecase.ActivateRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -495,10 +482,8 @@ func (h *HTTPHandler) DisableRule(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	ruleID := r.PathValue("id")
 
-	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	if err := h.ruleUsecase.DisableRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+	if err := h.ruleUsecase.DisableRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -511,10 +496,8 @@ func (h *HTTPHandler) ArchiveRule(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	ruleID := r.PathValue("id")
 
-	var req struct{ UpdatedBy string `json:"updated_by"` }
-	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	if err := h.ruleUsecase.ArchiveRule(r.Context(), tenantID, ruleID, req.UpdatedBy); err != nil {
+	if err := h.ruleUsecase.ArchiveRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}

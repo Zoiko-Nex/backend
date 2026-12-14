@@ -272,7 +272,6 @@ func (h *HTTPHandler) CreateExemption(w http.ResponseWriter, r *http.Request) {
 		CertificateRef   string  `json:"certificate_ref"`
 		ExemptionReason  string  `json:"exemption_reason"`
 		ValidTo          *string `json:"valid_to"`
-		CreatedBy        string  `json:"created_by"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -289,7 +288,7 @@ func (h *HTTPHandler) CreateExemption(w http.ResponseWriter, r *http.Request) {
 		validTo = &t
 	}
 
-	exemption, err := h.exemptionUC.CreateExemption(r.Context(), tenantID, brandID, req.CustomerID, req.JurisdictionCode, req.TaxCategory, req.CertificateRef, req.ExemptionReason, req.CreatedBy, validTo)
+	exemption, err := h.exemptionUC.CreateExemption(r.Context(), tenantID, brandID, req.CustomerID, req.JurisdictionCode, req.TaxCategory, req.CertificateRef, req.ExemptionReason, actorOf(r), validTo)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -329,11 +328,10 @@ func (h *HTTPHandler) RevokeExemption(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 
 	var req struct {
-		UpdatedBy string `json:"updated_by"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
-	if err := h.exemptionUC.RevokeExemption(r.Context(), tenantID, r.PathValue("id"), req.UpdatedBy); err != nil {
+	if err := h.exemptionUC.RevokeExemption(r.Context(), tenantID, r.PathValue("id"), actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}

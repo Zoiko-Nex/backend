@@ -182,7 +182,6 @@ paths:
               type: object
               properties:
                 causation_id: { type: string }
-                created_by: { type: string }
       responses:
         "201": { description: Reversal entry posted }
         "422": { description: Cannot reverse this entry }
