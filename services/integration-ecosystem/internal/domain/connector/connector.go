@@ -272,7 +272,7 @@ var (
 	ErrInvalidCredentialScope = errors.New("credential_scope must be PLATFORM, TENANT or PROVIDER_SUBACCOUNT")
 	ErrInvalidProcessingRole  = errors.New("data_processing_role must be CONTROLLER, PROCESSOR, SUBPROCESSOR or INDEPENDENT_CONTROLLER")
 	ErrInvalidPayeeRole       = errors.New("merchant_or_payee_role must be TENANT, ZOIKO, PROVIDER or N-A")
-	ErrPooledTenantReceipts   = errors.New("a payment connector may not be ZOIKO_MANAGED with Zoiko as merchant/payee: ED-2026-08 §4.2 forbids pooling tenant receipts or acquiring a payfac posture by configuration")
+	ErrPooledTenantReceipts   = errors.New("a payment connector may not be ZOIKO_MANAGED with Zoiko as merchant/payee, because tenant payments would be pooled in a Zoiko account; make the tenant or the provider the payee") // ED-2026-08 §4.2
 )
 
 // ApplyTopology sets the §4.1 commercial and regulatory attributes.

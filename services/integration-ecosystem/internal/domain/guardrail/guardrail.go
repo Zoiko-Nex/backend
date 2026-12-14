@@ -29,7 +29,7 @@ func ValidUATMode(mode string) bool { return slices.Contains(uatModes, mode) }
 // ─── Test subscribers (§15) ──────────────────────────────────────────────────
 
 var (
-	ErrNotATestSubscriber = errors.New("before ACTIVE this connector may only change registered test subscribers (ZN-INT-IDD-001 §15)")
+	ErrNotATestSubscriber = errors.New("until the connector is ACTIVE it may only change registered test subscribers; register this subscriber as a test subscriber or activate the connector") // ZN-INT-IDD-001 §15
 	ErrNoSubscriberInCall = errors.New("before ACTIVE a state-changing call must name the test subscriber it targets; this one names none")
 	ErrLabelRequired      = errors.New("a test subscriber needs a label saying what the SIM is for")
 )
@@ -155,7 +155,7 @@ type Limiter interface {
 // ─── Brand authorizations (§3) ───────────────────────────────────────────────
 
 var (
-	ErrBrandNotAuthorized   = errors.New("this brand is not authorised by the carrier to provision through this connector (ZN-INT-IDD-001 §3: T-Mobile Third-Party Reseller approval)")
+	ErrBrandNotAuthorized   = errors.New("this brand is not authorised by the carrier to provision through this connector; record the carrier's reseller approval for the brand first") // ZN-INT-IDD-001 §3 (T-Mobile Third-Party Reseller approval)
 	ErrInvalidAuthorization = errors.New("a brand authorization needs a brand id, the carrier's approval reference and the date it was granted")
 )
 

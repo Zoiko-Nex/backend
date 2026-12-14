@@ -28,7 +28,7 @@ import (
 func (h *HTTPHandler) onboardingReady(w http.ResponseWriter, r *http.Request) bool {
 	if h.onboardingUsecase == nil {
 		respondHTTPError(w, r, http.StatusServiceUnavailable, "ONBOARDING_NOT_CONFIGURED",
-			"Connector onboarding is not configured on this deployment: VAULT_ADDR is required, because ED-2026-08 §4.4 forbids storing submitted credentials outside the platform secrets architecture.")
+			"Connector onboarding is not configured on this deployment: set VAULT_ADDR so submitted credentials can be stored in Vault.") // ED-2026-08 §4.4
 		return false
 	}
 	return true

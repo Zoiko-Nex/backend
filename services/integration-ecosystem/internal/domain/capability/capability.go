@@ -157,7 +157,7 @@ func (o *Operation) Certify(status, actor string) error {
 		}
 	case CertCertified:
 		if o.CertificationStatus != CertSandboxPassed {
-			return fmt.Errorf("cannot certify from %s — sandbox signoff is required first (v2.2 §11.1)", o.CertificationStatus)
+			return fmt.Errorf("cannot certify from %s: sandbox signoff is required first", o.CertificationStatus) // v2.2 §11.1
 		}
 	case CertRevoked:
 		// Always permitted: revocation is a safety valve.
