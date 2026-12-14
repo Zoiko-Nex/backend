@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,6 +19,7 @@ import (
 	"zoikonex/customer-account/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/customer-account/internal/delivery/http"
 	"zoikonex/customer-account/internal/domain/outbox"
+	kycClient "zoikonex/customer-account/internal/repository/kyc"
 	pgstore "zoikonex/customer-account/internal/repository/postgres"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
@@ -91,7 +93,15 @@ func main() {
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	partyUsecase := partyUC.NewPartyUsecase(partyRepo, outboxRepo, txManager)
-	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager)
+	// Activation is gated on an approved KYC case (audit B9). Without KYC_URL
+	// the service still runs, but every activation is refused with 503.
+	var customerOpts []customerUC.Option
+	if strings.TrimSpace(cfg.KYCURL) != "" {
+		customerOpts = append(customerOpts, customerUC.WithKYCReader(kycClient.NewClient(cfg.KYCURL)))
+	} else {
+		logger.Warn("KYC_URL not set: customer activation will be refused until it is configured")
+	}
+	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
 	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────

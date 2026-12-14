@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -71,6 +72,14 @@ func (s *customerServer) UpdateCustomer(ctx context.Context, req *pb.UpdateCusto
 		err = s.usecase.TerminateCustomer(ctx, req.TenantId, req.CustomerId, req.Reason, "", causationID, systemActor)
 	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unknown action %q (valid: SUBMIT_KYC, ACTIVATE, SUSPEND, TERMINATE)", req.Action)
+	}
+	// Activation needs a KYC check made with the caller's token, which a gRPC
+	// call does not carry, so it is refused here rather than assumed approved.
+	if errors.Is(err, customerUC.ErrKYCNotApproved) {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	if errors.Is(err, customerUC.ErrKYCCheckUnavailable) {
+		return nil, status.Error(codes.Unavailable, err.Error())
 	}
 	if err != nil {
 		return nil, err

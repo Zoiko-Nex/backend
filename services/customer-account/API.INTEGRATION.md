@@ -146,6 +146,8 @@ when **`retryable: true`**.
 | 401 | `UNAUTHORIZED` | Token missing/expired/invalid → re-mint from identity. |
 | 404 | `INVALID_INPUT` | Resource doesn't exist (the body's `message` says which). |
 | 422 | `INVALID_INPUT` | Invalid **lifecycle transition** (e.g. ACTIVATE from a non-PENDING_KYC state). Don't retry; refetch state. |
+| 409 | `KYC_NOT_APPROVED` | `ACTIVATE` refused: the customer's latest KYC case (custmr-lfc-kyc) is missing, not `APPROVED`, or expired. Approve KYC first. |
+| 503 | `KYC_CHECK_UNAVAILABLE` | `ACTIVATE` refused because KYC status could not be checked (KYC service down, `KYC_URL` unset, or the caller's token lacks the `kyc` scope). Safe to retry. |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) — retry with backoff, then surface. |
 
 ---
@@ -181,7 +183,7 @@ in bodies must be **UUIDs**.
 - Account `action`: `ACTIVATE`, `SUSPEND`, `CLOSE`
 
 ### State machines (why you get a 422)
-- **Customer lifecycle:** `DRAFT → PENDING_KYC → ACTIVE → SUSPENDED ⇄ ACTIVE`, any → `TERMINATED`. `SUBMIT_KYC` only from `DRAFT`; `ACTIVATE` only from `PENDING_KYC`.
+- **Customer lifecycle:** `DRAFT → PENDING_KYC → ACTIVE → SUSPENDED ⇄ ACTIVE`, any → `TERMINATED`. `SUBMIT_KYC` only from `DRAFT`; `ACTIVATE` only from `PENDING_KYC`. `ACTIVATE` also requires a current **approved KYC case** for the customer in custmr-lfc-kyc; the case ID is recorded as the activation's evidence. The check runs with the caller's own token, so the caller needs the `kyc` scope (or tenant admin).
 - **Account status:** `CREATED → ACTIVE → SUSPENDED ⇄ ACTIVE`, any → `CLOSED`. A freshly created account is `CREATED` — `ACTIVATE` it before `SUSPEND`.
 
 ---

@@ -26,7 +26,7 @@ func NewAccountRepository(pool *pgxpool.Pool) account.AccountRepository {
 }
 
 // accountColumns is the canonical SELECT column list. Nullable text columns are
-// COALESCEd to '' so they scan into plain Go strings.
+// COALESCEd to ” so they scan into plain Go strings.
 const accountColumns = `
 	account_id, customer_id, tenant_id, brand_id, account_number, account_type,
 	currency_code, account_status, parent_account_id,

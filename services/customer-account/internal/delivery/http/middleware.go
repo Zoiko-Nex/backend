@@ -1,8 +1,8 @@
 package http
 
 import (
-	"context"
 	"compress/gzip"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 
@@ -196,6 +197,9 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			// identity-tenancy issues prefixed identifiers (ten_<uuid>, brnd_<uuid>);
 			// our tables store and cast bare UUIDs, so normalize before propagating.
 			ctx := context.WithValue(r.Context(), claimsKey, claims)
+			// Kept so calls made on the caller's behalf (the KYC check on
+			// activation) carry the caller's own identity, never a service one.
+			ctx = contextkeys.WithBearerToken(ctx, strings.TrimPrefix(authHeader, "Bearer "))
 			ctx = context.WithValue(ctx, postgres.TenantIDKey, normalizeID(claims.TenantID))
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, normalizeID(claims.BrandID))
 			if crw, ok := w.(*customResponseWriter); ok {
