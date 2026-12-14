@@ -50,6 +50,7 @@ integrate against.
 | `ALLOW_DEV_JWT` | No | `false` | Opt-in to a self-minted, self-trusted dev JWT key when `IDENTITY_JWKS_URL` is empty. Never `true` outside local dev. |
 | `TAX_JURISDICTION_GRPC_ADDR` | No | `localhost:50065` | gRPC address of the Tax & Jurisdiction service. |
 | `TAX_JURISDICTION_URL` | No | `http://localhost:8089` | REST URL of the Tax & Jurisdiction service. |
+| `CUSTOMER_ACCOUNT_URL` | No | `http://customer-account:8081` | REST URL of customer-account. Billing reads the invoiced account's jurisdiction and region from it, with the caller's token. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 
 ---
@@ -78,10 +79,11 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 ## 4. State machines
 
 ```
-Invoice:    DRAFT ──submit/issue──▶ PENDING_APPROVAL ──issue──▶ ISSUED
-                 ↘ cancel                       ↘ cancel              ↘ cancel
-                                                                       CANCELLED
-            (issue auto-submits a DRAFT; ISSUED is monetarily immutable)
+Invoice:    DRAFT ──submit──▶ PENDING_APPROVAL ──issue──▶ ISSUED
+                 ↘ cancel                  ↘ cancel              ↘ cancel
+                                                                  CANCELLED
+            (maker-checker: the user who submits cannot issue; ISSUED is
+             monetarily immutable)
 
 Bill cycle: OPEN ──close──▶ CLOSED ──(invoiced)──▶ INVOICED
                  ◀──reopen──┘
@@ -97,11 +99,12 @@ integer minor units.
 ### Invoices
 | Method & Path | Body | Success |
 |---|---|---|
-| `POST /v1/invoices` | `{account_id, customer_id, currency_code, bill_cycle_id?, invoice_number?}` | `201` Invoice (DRAFT) |
+| `POST /v1/invoices` | `{account_id, customer_id, currency_code, bill_cycle_id?, invoice_number?}` | `201` Invoice (DRAFT) · `404 ACCOUNT_NOT_FOUND` · `422 ACCOUNT_CUSTOMER_MISMATCH` / `ACCOUNT_JURISDICTION_MISSING` · `403 ACCOUNT_LOOKUP_FORBIDDEN` (the account is read with the caller's own token, so the caller also needs customer read access) · `503 ACCOUNT_LOOKUP_UNAVAILABLE` |
 | `GET /v1/invoices` | `?account_id&limit&offset` | `200 {items}` |
 | `GET /v1/invoices/{id}` | — | `200 {invoice, line_items}` · `404` |
 | `POST /v1/invoices/{id}/line-items` | `{line_description, unit_amount_minor_units, tax_amount_minor_units?, quantity?}` | `201` · `422` if not DRAFT |
-| `POST /v1/invoices/{id}/issue` | `{evidence_id?}` | `200` ISSUED |
+| `POST /v1/invoices/{id}/submit` | — | `200` PENDING_APPROVAL · `401` no identity · `422` not DRAFT |
+| `POST /v1/invoices/{id}/issue` | `{evidence_id?}` | `200` ISSUED · `403 SELF_APPROVAL` if you submitted it · `422` not PENDING_APPROVAL |
 | `POST /v1/invoices/{id}/cancel` | `{reason?, evidence_id?}` | `200` CANCELLED · `422` |
 
 ### Credit / debit notes (invoice must be ISSUED)
@@ -134,7 +137,8 @@ integer minor units.
 | HTTP | `code` | Meaning |
 |---|---|---|
 | `400` | `INVALID_INPUT` | Malformed body or missing required field. |
-| `401` | `UNAUTHORIZED` / `MISSING_TENANT` | Missing/invalid token, or no tenant claim. |
+| `401` | `UNAUTHORIZED` / `MISSING_TENANT` / `IDENTITY_REQUIRED` | Missing/invalid token, no tenant claim, or no caller identity to record on a submit/issue. |
+| `403` | `SELF_APPROVAL` | The caller submitted this invoice, so a different user must issue it. |
 | `403` | `UNAUTHORIZED` | Token lacks a billing scope / admin role. |
 | `404` | `NOT_FOUND` | No such invoice / bill cycle for this tenant. |
 | `422` | `BUSINESS_ERROR` | Illegal transition, immutability violation, or note on a non-issued invoice. |
@@ -149,3 +153,7 @@ bash ./scripts/smoke_test.sh    # expect: ✔ All N endpoint checks passed.
 ```
 
 See [`seed/SEED.md`](seed/SEED.md) for fixed IDs and copy-paste curl examples.
+
+## Invoice jurisdiction
+
+A new invoice takes its `jurisdiction_code` and `data_residency_region` from the account in customer-account, which owns them. Line items use the invoice's region. Billing reads the account with the caller's own token, so the caller also needs read access to customer-account. If the account is unknown, belongs to another customer, or has no jurisdiction, the invoice is refused; billing never assumes a jurisdiction.

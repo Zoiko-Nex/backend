@@ -18,13 +18,15 @@ type PriceRuleUsecase interface {
 		catalogVersionID, policyVersionID, traceID, correlationID string,
 		amountMinorUnits int64,
 		effectiveFrom time.Time,
+		usageUnit string, usageUnitSize int64,
 	) (*pricerule.PriceRule, error)
 
 	GetPriceRule(ctx context.Context, tenantID, priceRuleID string) (*pricerule.PriceRule, error)
 
 	ListPriceRulesByProduct(ctx context.Context, tenantID, productID string) ([]*pricerule.PriceRule, error)
 
-	UpdatePriceRule(ctx context.Context, tenantID, priceRuleID string, amountMinorUnits int64, currencyCode, roundingPolicyID string) error
+	// usageUnit / usageUnitSize: optional, empty / 0 keeps the current value.
+	UpdatePriceRule(ctx context.Context, tenantID, priceRuleID string, amountMinorUnits int64, currencyCode, roundingPolicyID, usageUnit string, usageUnitSize int64) error
 }
 
 type priceRuleUsecase struct {
@@ -43,6 +45,7 @@ func (u *priceRuleUsecase) CreatePriceRule(ctx context.Context,
 	catalogVersionID, policyVersionID, traceID, correlationID string,
 	amountMinorUnits int64,
 	effectiveFrom time.Time,
+	usageUnit string, usageUnitSize int64,
 ) (*pricerule.PriceRule, error) {
 	var created *pricerule.PriceRule
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -52,6 +55,7 @@ func (u *priceRuleUsecase) CreatePriceRule(ctx context.Context,
 			currencyCode, roundingPolicyID, chargeStructure, billingPeriod,
 			catalogVersionID, policyVersionID, traceID, correlationID,
 			amountMinorUnits, effectiveFrom,
+			usageUnit, usageUnitSize,
 		)
 		if err != nil {
 			return err
@@ -80,7 +84,7 @@ func (u *priceRuleUsecase) ListPriceRulesByProduct(ctx context.Context, tenantID
 	return u.repo.ListByProduct(ctx, tenantID, productID)
 }
 
-func (u *priceRuleUsecase) UpdatePriceRule(ctx context.Context, tenantID, priceRuleID string, amountMinorUnits int64, currencyCode, roundingPolicyID string) error {
+func (u *priceRuleUsecase) UpdatePriceRule(ctx context.Context, tenantID, priceRuleID string, amountMinorUnits int64, currencyCode, roundingPolicyID, usageUnit string, usageUnitSize int64) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		pr, err := u.repo.GetByID(ctx, tenantID, priceRuleID)
 		if err != nil {
@@ -89,7 +93,7 @@ func (u *priceRuleUsecase) UpdatePriceRule(ctx context.Context, tenantID, priceR
 		if pr == nil {
 			return errors.New("price_rule not found")
 		}
-		event, err := pr.Update(amountMinorUnits, currencyCode, roundingPolicyID)
+		event, err := pr.Update(amountMinorUnits, currencyCode, roundingPolicyID, usageUnit, usageUnitSize)
 		if err != nil {
 			return err
 		}

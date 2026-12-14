@@ -46,22 +46,9 @@ Authenticated routes require a RS256 JWT Issued by identity-tenancy.
 - `scope_rating_ocs`: Real-time reservation/debit cycle.
 - `scope_rating_internal`: CDR rating for mediation service.
 
-### Dev token (local dev only)
+### Getting a token
 
-In dev, obtain a token directly from this service instead of running identity-tenancy:
-
-```bash
-curl -s http://localhost:8085/v1/dev/token | jq .
-```
-
-Returns `200 {"token":"<jwt>","expires_in":3600}`, self-signed with `role_tenant_admin`
-for tenant `10000000-0000-0000-0000-000000000001`. It is gated by `ALLOW_DEV_JWT=true`
-on the verifier (`internal/delivery/http/jwt.go`) — if the service is booted with a real
-`IDENTITY_JWKS_URL` and `ALLOW_DEV_JWT` unset/false, the route returns `403 DEV_TOKEN_UNAVAILABLE`
-rather than minting a token. **Never set `ALLOW_DEV_JWT=true` outside local dev** — it lets
-anyone with network access to the service mint a valid admin-scoped JWT with no credential
-check.
-
+Get a token from identity-tenancy (`POST /oauth/v1/token`) and send it as `Authorization: Bearer <token>`. This service does not mint tokens.
 ## 3. Error Handling
 
 All errors follow the ZoikoNex standard envelope (ZN-ADR-004):
@@ -80,7 +67,6 @@ All errors follow the ZoikoNex standard envelope (ZN-ADR-004):
 | Method | Path | Scope | Notes |
 |---|---|---|---|
 | `GET` | `/health` | None | Liveness check |
-| `GET` | `/v1/dev/token` | None | **Dev only.** Mints a self-signed admin JWT for local testing; `403 DEV_TOKEN_UNAVAILABLE` when `ALLOW_DEV_JWT` is not `true`. See "Dev token" above. |
 | `POST` | `/v1/balance-accounts` | `rating_admin` | Create OCS account for subscriber |
 | `POST` | `/v1/prepaid/reserve` | `rating_ocs` | Ccr-Initial equivalent. Idempotent on `idempotency_key`; locks (`ReservedMinorUnits`) funds, then auto-authorises in the same call (see §5 "Why"). |
 | `POST` | `/v1/prepaid/debit` | `rating_ocs` | Ccr-Terminate equivalent. Captures funds up to the reserved amount; fails if the reservation has expired or was already debited. |
@@ -149,15 +135,13 @@ in, and it accumulates until the bill run closes the cycle.
 
 ## 7. Smoke Test
 
-`scripts/smoke_test.sh` exercises health, dev-token minting and balance-account
-creation end to end:
+`scripts/smoke_test.sh` exercises health and balance-account creation end to end.
+Set `TOKEN` to a JWT from identity-tenancy first:
 
 ```bash
-./scripts/smoke_test.sh http://localhost:8085
+TOKEN=<jwt> ./scripts/smoke_test.sh http://localhost:8085
 ```
 
-Note it currently posts to `/dev/token` (no `/v1` prefix) while the live route is
-`GET /v1/dev/token` — fix the script's path before relying on its token step.
 
 ## 5. Integration Code Examples
 
@@ -186,11 +170,32 @@ curl -X POST http://localhost:8085/v1/postpaid/rate \
     "subscriber_id": "sub-1",
     "usage_type": "DATA",
     "quantity": "1048576",
-    "quantity_unit": "BYTES",
-    "amount_minor_units": 100
+    "quantity_unit": "BYTES"
   }'
 ```
+
+### How a postpaid charge is priced
+
+The caller sends the usage, never the amount (`amount_minor_units` in the body is ignored). Rating reads, with the caller's own token:
+
+- the account from customer-account (`CUSTOMER_ACCOUNT_URL`, default `http://customer-account:8081`): its `jurisdiction_code` and `data_residency_region` are recorded on the charge and the bill-cycle accumulation;
+- the product and its price rules from the catalogue (`CATALOGUE_URL`, default `http://product-catalogue-commercial:8082`).
+
+It picks the product's `USAGE_BASED` rule in force at `usage_occurred_at` for the usage currency, preferring a rule for the account's jurisdiction over one with no jurisdiction. The charge is `quantity / usage_unit_size x amount_minor_units`, rounded half up. The rule's id is recorded as the rating rule and the product's `tax_category` as the tax category. The caller therefore needs read access to the catalogue and to customer-account as well as `rating:write`.
+
+| Outcome | Status |
+|---|---|
+| Product or account not found, or the account belongs to another customer | `404 NOT_FOUND` |
+| No applicable rule, unit mismatch, rule without a unit, product without a tax category, account without a jurisdiction or region | `422 UNPRICEABLE_USAGE` |
+| Quantity not a non-negative decimal | `400 INVALID_INPUT` |
+| `usage_occurred_at` missing | `400 INVALID_INPUT` |
+| Catalogue or customer-account refused the caller (no customer or catalogue read access) | `403 LOOKUP_FORBIDDEN` |
+| Catalogue or customer-account unreachable | `503 LOOKUP_UNAVAILABLE` |
 
 ## 6. Events (Kafka)
 - `rating.balance.updated.v1`: Triggered on any balance adjustment.
 - `rating.usage.rated.v1`: Triggered when usage is successfully rated for billing.
+
+## Permissions
+
+A route that needs a permission answers `403 FORBIDDEN` when the token's `roles` claim lacks it. `GET` routes need `rating:read`; creating balance accounts, reserve, debit and postpaid rating need `rating:write`. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `rating:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.

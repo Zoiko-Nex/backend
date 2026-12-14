@@ -20,13 +20,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux := http.NewServeMux()
 
 	// ── Regulatory Export routes ───────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/exports", handler.CreateExport)
-	mux.HandleFunc("GET /v1/exports", handler.ListExports)
-	mux.HandleFunc("GET /v1/exports/{id}", handler.GetExport)
-	mux.HandleFunc("POST /v1/exports/{id}/ready", handler.MarkReady)
-	mux.HandleFunc("POST /v1/exports/{id}/submit", handler.Submit)
-	mux.HandleFunc("POST /v1/exports/{id}/acknowledge", handler.Acknowledge)
-	mux.HandleFunc("POST /v1/exports/{id}/fail", handler.Fail)
+	mux.Handle("POST /v1/exports", requireAction("reporting:write", handler.CreateExport))
+	mux.Handle("GET /v1/exports", requireAction("reporting:read", handler.ListExports))
+	mux.Handle("GET /v1/exports/{id}", requireAction("reporting:read", handler.GetExport))
+	mux.Handle("POST /v1/exports/{id}/ready", requireAction("reporting:write", handler.MarkReady))
+	mux.Handle("POST /v1/exports/{id}/submit", requireAction("reporting:write", handler.Submit))
+	mux.Handle("POST /v1/exports/{id}/acknowledge", requireAction("reporting:write", handler.Acknowledge))
+	mux.Handle("POST /v1/exports/{id}/fail", requireAction("reporting:write", handler.Fail))
 
 	// ── Auth chain — tenant/brand from JWT only (never a header) ──────────────
 	authed := RequireTenantID(mux)
@@ -36,22 +36,6 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		switch r.URL.Path {
 		case "/health", "/healthz":
 			health.ServeHTTP(w, r)
-			return
-		case "/v1/dev/token":
-			// Dev-only: mint a signed JWT for smoke testing (unavailable in JWKS federation mode).
-			t, err := verifier.SignToken(JWTClaims{
-				TenantID: "10000000-0000-0000-0000-000000000001",
-				BrandID:  "20000000-0000-0000-0000-000000000001",
-				Sub:      "dev-smoke-test",
-				Email:    "dev@zoikonex.local",
-				Roles:    []string{"role_tenant_admin"},
-				Exp:      time.Now().Add(time.Hour).Unix(),
-			})
-			if err != nil {
-				writeError(w, r, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error(), false)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]string{"token": t})
 			return
 		}
 		authed.ServeHTTP(w, r)

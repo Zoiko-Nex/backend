@@ -130,7 +130,7 @@ func (h *HTTPHandler) PostJournalEntry(w http.ResponseWriter, r *http.Request) {
 		LedgerPeriod:        req.LedgerPeriod,
 		CorrelationID:       correlationID,
 		CausationID:         req.CausationID,
-		CreatedBy:           "API",
+		CreatedBy:           actorOf(r),
 		Lines:               lines,
 	})
 	if err != nil {
@@ -250,7 +250,6 @@ func (h *HTTPHandler) ListForReconciliation(w http.ResponseWriter, r *http.Reque
 
 type postReversalRequest struct {
 	CausationID string `json:"causation_id"`
-	CreatedBy   string `json:"created_by"`
 }
 
 func (h *HTTPHandler) PostReversal(w http.ResponseWriter, r *http.Request) {
@@ -264,10 +263,7 @@ func (h *HTTPHandler) PostReversal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	createdBy := req.CreatedBy
-	if createdBy == "" {
-		createdBy = "API"
-	}
+	createdBy := actorOf(r)
 
 	rev, err := h.journalUC.PostReversal(r.Context(), tenantID, entryID, correlationID, req.CausationID, createdBy)
 	if err != nil {

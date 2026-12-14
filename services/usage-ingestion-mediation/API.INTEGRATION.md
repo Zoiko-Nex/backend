@@ -128,8 +128,7 @@ Authorization: Bearer <token>
   "usage_start_at": "2026-06-17T10:00:00Z",
   "usage_end_at": "2026-06-17T10:05:00Z",
   "quantity": 104857600, "quantity_unit": "BYTES",
-  "raw_payload": { "bytes": 104857600, "apn": "internet" },
-  "created_by": "feed@brand" }
+  "raw_payload": { "bytes": 104857600, "apn": "internet" } }
 → 201 { "raw_record_id": "…", "status": "NORMALISED", "normalised_id": "…" }
 ```
 
@@ -207,7 +206,7 @@ POST /v1/usage/normalised/{id}/rate
   "tax_category": "TELECOM_DATA", "tax_rate_bps": 800,
   "is_billable": true,
   "partner_cost_minor_units": 5, "partner_currency_code": "USD",
-  "evidence_id": "ev-usage-001", "rated_by": "rater@brand" }
+  "evidence_id": "ev-usage-001" }
 → 201 {
   "id": "…", "normalised_id": "…", "is_billable": true,
   "rate_per_unit": 10, "quantity_rated": 104857600,
@@ -301,3 +300,11 @@ IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks go run ./cmd/server   # :8
 # 4. smoke test
 IDENTITY_URL=http://localhost:8080 ./scripts/smoke_test.sh
 ```
+
+## Permissions
+
+A route that needs a permission answers `403 FORBIDDEN` when the token's `roles` claim lacks it. `GET /v1/usage/*` routes need `usage:read`; ingest, rate, review, write-off and recycle need `usage:write`. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `usage:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.
+
+## Actor fields
+
+`created_by`, `updated_by` and `rated_by` are recorded from the authenticated caller (the token's `sub`). The same fields in a request body are ignored, and a token without a subject is refused with `401`.

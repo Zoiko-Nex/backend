@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -185,10 +186,18 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", fmt.Sprintf("token validation failed: %s", err.Error()), false)
 				return
 			}
+			// created_by / updated_by come from the subject; a token without one
+			// cannot be recorded as anyone.
+			if strings.TrimSpace(claims.Sub) == "" {
+				writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "token has no subject", false)
+				return
+			}
 			tenantID := normalizeID(claims.TenantID)
 			brandID := normalizeID(claims.BrandID)
 			ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenantID)
 			ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
+			ctx = context.WithValue(ctx, rolesCtxKey, claims.Roles)
+			ctx = context.WithValue(ctx, actorKey{}, claims.Sub)
 			ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -295,4 +304,33 @@ func generateUUID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// rolesCtxKey carries the verified token's roles claim.
+type rolesKey struct{}
+
+var rolesCtxKey = rolesKey{}
+
+func requestRoles(r *http.Request) []string {
+	roles, _ := r.Context().Value(rolesCtxKey).([]string)
+	return roles
+}
+
+func denyAction(w http.ResponseWriter, r *http.Request, action string) {
+	writeErrorCtx(w, r, http.StatusForbidden, "FORBIDDEN", "access denied – missing permission: "+action, false)
+}
+
+// requireAction guards a route with a usage action (usage:read / usage:write).
+func requireAction(action string, h http.HandlerFunc) http.Handler {
+	return authz.RequireAction(action, requestRoles, denyAction)(h)
+}
+
+// actorOf returns the authenticated caller (the token's sub) recorded as
+// created_by / updated_by. It is never taken from the request body, which let
+// any caller name anyone. AuthMiddleware refuses a token without a subject.
+type actorKey struct{}
+
+func actorOf(r *http.Request) string {
+	a, _ := r.Context().Value(actorKey{}).(string)
+	return a
 }

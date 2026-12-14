@@ -26,6 +26,9 @@ func (s *priceRuleServer) CreatePriceRule(ctx context.Context, req *pb.CreatePri
 		req.CatalogVersionId, "", "", "",
 		req.AmountMinorUnits,
 		time.Now().UTC(),
+		// The gRPC contract has no usage unit yet, so a USAGE_BASED rule
+		// created here is refused; create those over HTTP.
+		"", 1,
 	)
 	if err != nil {
 		return nil, err
@@ -57,7 +60,7 @@ func (s *priceRuleServer) GetPriceRule(ctx context.Context, req *pb.GetPriceRule
 
 func (s *priceRuleServer) UpdatePriceRule(ctx context.Context, req *pb.UpdatePriceRuleRequest) (*pb.UpdatePriceRuleResponse, error) {
 	if err := s.usecase.UpdatePriceRule(ctx, req.TenantId, req.PriceRuleId,
-		req.AmountMinorUnits, req.CurrencyCode, req.RoundingPolicyId,
+		req.AmountMinorUnits, req.CurrencyCode, req.RoundingPolicyId, "", 0, // the gRPC contract carries no unit: keep it
 	); err != nil {
 		return nil, err
 	}

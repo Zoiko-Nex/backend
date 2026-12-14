@@ -297,6 +297,16 @@ paths:
                   enum: [ONE_TIME, RECURRING, USAGE_BASED, TIERED, VOLUME, POOLED]
                 billing_period: { type: string, example: MONTHLY }
                 catalog_version_id: { type: string }
+                usage_unit:
+                  type: string
+                  enum: [BYTES, SECONDS, UNITS, MESSAGES, CALLS]
+                  description: Required for USAGE_BASED. The base unit usage is measured in.
+                usage_unit_size:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  default: 1
+                  description: How many usage_unit the price covers, e.g. 1048576 (a MiB of BYTES) or 60 (a minute of SECONDS).
       responses:
         "201": { description: Price rule created }
         "400": { description: Invalid input }

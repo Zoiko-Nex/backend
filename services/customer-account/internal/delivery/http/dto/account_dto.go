@@ -25,12 +25,16 @@ type CustomerResponse struct {
 }
 
 type AccountResponse struct {
-	ID                      string    `json:"id"`
-	CustomerID              string    `json:"customer_id"`
-	AccountNumber           string    `json:"account_number"`
-	AccountType             string    `json:"account_type"`
-	CurrencyCode            string    `json:"currency_code"`
-	Status                  string    `json:"status"`
+	ID            string `json:"id"`
+	CustomerID    string `json:"customer_id"`
+	AccountNumber string `json:"account_number"`
+	AccountType   string `json:"account_type"`
+	CurrencyCode  string `json:"currency_code"`
+	Status        string `json:"status"`
+	// Where the account is taxed and stored. Billing reads these to compute
+	// invoices; they are not personal data.
+	JurisdictionCode        string    `json:"jurisdiction_code,omitempty"`
+	DataResidencyRegion     string    `json:"data_residency_region,omitempty"`
 	CreditLimitMinorUnits   int64     `json:"credit_limit_minor_units,omitempty"`
 	CreditLimitCurrencyCode string    `json:"credit_limit_currency_code,omitempty"`
 	ParentAccountID         string    `json:"parent_account_id,omitempty"`

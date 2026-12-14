@@ -70,7 +70,7 @@ services:
     # role-permission picker, grants live in access policies, and no identity
     # code reads the new row. Expand-only, so it lags by design.
     requires_schema: 16
-    ships_schema: 17
+    ships_schema: 18
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
@@ -78,15 +78,15 @@ services:
     table: customer_schema_migrations
     dsn_var: CUSTOMER_MIGRATE_DSN
     requires_schema: 4
-    ships_schema: 4
+    ships_schema: 5
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:
     dir: product-catalogue-commercial
     table: catalogue_schema_migrations
     dsn_var: CATALOGUE_MIGRATE_DSN
-    requires_schema: 2
-    ships_schema: 2
+    requires_schema: 3
+    ships_schema: 3
 
   # ── Domain 4 ──────────────────────────────────────────────────────────────
   ordering:
@@ -144,16 +144,16 @@ services:
     dir: billing-invoice
     table: billing_schema_migrations
     dsn_var: BILLING_MIGRATE_DSN
-    requires_schema: 3
-    ships_schema: 3
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:
     dir: payments
     table: payments_schema_migrations
     dsn_var: PAYMENTS_MIGRATE_DSN
-    requires_schema: 3
-    ships_schema: 3
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 10 ─────────────────────────────────────────────────────────────
   tax:

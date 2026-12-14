@@ -11,6 +11,8 @@ type PaymentIntentResponse struct {
 	Status       string `json:"status"`
 	PaymentRail  string `json:"payment_rail"`
 	ProviderName string `json:"provider_name"`
+	// Simulated is true when no real provider handled this payment.
+	Simulated bool `json:"simulated"`
 
 	// Amount Minor Units (ZN-ADR-011)
 	AmountMinorUnits int64  `json:"amount_minor_units"`

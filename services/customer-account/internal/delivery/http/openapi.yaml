@@ -187,9 +187,17 @@ paths:
                 currency_code: { type: string, default: USD }
                 credit_limit: { type: number }
                 parent_account_id: { type: string, format: uuid }
+                jurisdiction_code:
+                  type: string
+                  description: Optional. When omitted the account inherits the jurisdiction recorded on the customer's party.
+                data_residency_region:
+                  type: string
+                  description: Optional. When omitted the account inherits the party's region.
       responses:
-        "201": { description: Account created }
+        "201": { description: Account created. The response includes jurisdiction_code and data_residency_region. }
         "400": { description: Invalid input }
+        "404": { description: CUSTOMER_NOT_FOUND }
+        "422": { description: JURISDICTION_REQUIRED (none given and the customer's party has none) }
 
   /v1/accounts/{id}:
     get:

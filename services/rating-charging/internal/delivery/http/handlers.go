@@ -125,7 +125,6 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 		UsageType         string    `json:"usage_type"`
 		Quantity          string    `json:"quantity"`
 		QuantityUnit      string    `json:"quantity_unit"`
-		AmountMinorUnits  int64     `json:"amount_minor_units"`
 		UsageOccurredAt   time.Time `json:"usage_occurred_at"`
 		EvidenceID        string    `json:"evidence_id"`
 	}
@@ -150,7 +149,6 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 		UsageType:           req.UsageType,
 		Quantity:            req.Quantity,
 		QuantityUnit:        req.QuantityUnit,
-		AmountMinorUnits:    req.AmountMinorUnits,
 		UsageOccurredAt:     req.UsageOccurredAt,
 		EvidenceID:          req.EvidenceID,
 		CausationID:         corrID,
@@ -159,16 +157,28 @@ func (h *HTTPHandler) RatePostpaid(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rc, err := h.usecase.RatePostpaidUsage(r.Context(), in)
-	if err != nil {
+	switch {
+	case errors.Is(err, ratingUC.ErrNotFound):
+		h.respondError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
+		return
+	case errors.Is(err, ratingUC.ErrNoPriceRule), errors.Is(err, ratingUC.ErrUnitMismatch), errors.Is(err, ratingUC.ErrUnpriceable):
+		h.respondError(w, r, http.StatusUnprocessableEntity, "UNPRICEABLE_USAGE", err.Error())
+		return
+	case errors.Is(err, ratingUC.ErrInvalidQuantity), errors.Is(err, ratingUC.ErrAmountOverflow), errors.Is(err, ratingUC.ErrMissingUsageTime):
+		h.respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+		return
+	case errors.Is(err, ratingUC.ErrLookupForbidden):
+		h.respondError(w, r, http.StatusForbidden, "LOOKUP_FORBIDDEN", err.Error())
+		return
+	case errors.Is(err, ratingUC.ErrLookupUnavailable):
+		h.respondError(w, r, http.StatusServiceUnavailable, "LOOKUP_UNAVAILABLE", err.Error())
+		return
+	case err != nil:
 		h.respondError(w, r, http.StatusInternalServerError, "RATING_FAILED", err.Error())
 		return
 	}
 
 	h.respondJSON(w, http.StatusOK, mapper.ToRatedChargeResponse(rc))
-}
-
-func (h *HTTPHandler) GenerateDevToken(w http.ResponseWriter, r *http.Request) {
-	h.respondJSON(w, http.StatusOK, map[string]string{"token": "dev-token-mock"})
 }
 
 func (h *HTTPHandler) respondJSON(w http.ResponseWriter, status int, data any) {

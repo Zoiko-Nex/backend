@@ -26,35 +26,16 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// ─── Health ───────────────────────────────────────────────────────────────
 	mux.Handle("GET /health", health)
 
-	// ─── Dev token (local dev only — 403s unless ALLOW_DEV_JWT=true; see jwt.go) ─
-	mux.HandleFunc("GET /v1/dev/token", func(w http.ResponseWriter, r *http.Request) {
-		t, err := verifier.SignToken(JWTClaims{
-			TenantID: "10000000-0000-0000-0000-000000000001",
-			BrandID:  "20000000-0000-0000-0000-000000000001",
-			Sub:      "dev-smoke-test",
-			Email:    "dev@zoikonex.local",
-			Roles:    []string{"role_tenant_admin"},
-			Iat:      time.Now().Unix(),
-			Exp:      time.Now().Add(time.Hour).Unix(),
-		})
-		if err != nil {
-			writeError(w, http.StatusForbidden, "DEV_TOKEN_UNAVAILABLE", err.Error())
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": t, "expires_in": 3600})
-	})
-
 	// ─── API Routes ───────────────────────────────────────────────────────────
-	mux.HandleFunc("POST /v1/balance-accounts", handler.CreateBalanceAccount)
-	mux.HandleFunc("POST /v1/prepaid/reserve", handler.ReservePrepaid)
-	mux.HandleFunc("POST /v1/prepaid/debit", handler.DebitPrepaid)
-	mux.HandleFunc("POST /v1/postpaid/rate", handler.RatePostpaid)
+	mux.Handle("POST /v1/balance-accounts", requireAction("rating:write", handler.CreateBalanceAccount))
+	mux.Handle("POST /v1/prepaid/reserve", requireAction("rating:write", handler.ReservePrepaid))
+	mux.Handle("POST /v1/prepaid/debit", requireAction("rating:write", handler.DebitPrepaid))
+	mux.Handle("POST /v1/postpaid/rate", requireAction("rating:write", handler.RatePostpaid))
 
 	// Reads. Until these existed the service was write-only over HTTP: a
 	// balance could be created and debited with no way to observe the result.
-	mux.HandleFunc("GET /v1/balance-accounts/{subscriberID}", handler.GetBalanceAccount)
-	mux.HandleFunc("GET /v1/prepaid/reservations/{id}", handler.GetReservation)
+	mux.Handle("GET /v1/balance-accounts/{subscriberID}", requireAction("rating:read", handler.GetBalanceAccount))
+	mux.Handle("GET /v1/prepaid/reservations/{id}", requireAction("rating:read", handler.GetReservation))
 
 	// ─── GATED PRODUCTION DELIVERY CHAIN (ZN-ADR-015) ─────────────
 	// Order: Recovery -> Logging -> Security -> CorrelationID -> Auth -> TenantGuard -> Gzip -> Handler.
@@ -100,7 +81,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 // JWT. Tenant is NEVER taken from a client header (architecture rule).
 func RequireTenantID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" || r.URL.Path == "/healthz" || r.URL.Path == "/v1/dev/token" {
+		if r.URL.Path == "/health" || r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
 			return
 		}

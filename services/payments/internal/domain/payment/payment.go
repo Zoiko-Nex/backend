@@ -116,6 +116,9 @@ type PaymentIntent struct {
 	// PCI: tokenised reference only.
 	PaymentMethodToken string `json:"payment_method_token,omitempty"`
 	ProviderPaymentID  string `json:"provider_payment_id,omitempty"`
+	// Simulated is true when the result came from the dev SimulatedGateway,
+	// not a real provider. Such a payment never moved real money.
+	Simulated bool `json:"simulated"`
 
 	IdempotencyKey string `json:"idempotency_key"`
 

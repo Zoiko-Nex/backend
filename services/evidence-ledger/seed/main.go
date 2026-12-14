@@ -8,13 +8,15 @@
 //   5. Charge rated          (billing-rating)
 //
 // Run:
-//   BASE_URL=http://localhost:8093 go run ./seed
+//   TOKEN=<jwt> BASE_URL=http://localhost:8093 go run ./seed
 //   (defaults to http://localhost:8093)
 //
-// Auth: calls GET /v1/dev/token first; requires dev mode (no IDENTITY_JWKS_URL).
+// Auth: set TOKEN to a JWT from an identity-tenancy login with evidence:write
+// (or tenant admin). The service no longer mints its own tokens.
 package main
 
 import (
+	"strings"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -178,23 +180,12 @@ func main() {
 	fmt.Println("  run:     GET /v1/evidence/verify-range?from=1&to=5 to verify integrity")
 }
 
-func getDevToken(baseURL string) (string, error) {
-	resp, err := http.Get(baseURL + "/v1/dev/token") //nolint:gosec
-	if err != nil {
-		return "", fmt.Errorf("GET /v1/dev/token: %w", err)
+func getDevToken(_ string) (string, error) {
+	t := strings.TrimSpace(os.Getenv("TOKEN"))
+	if t == "" {
+		return "", fmt.Errorf("set TOKEN to a JWT from identity-tenancy (POST /oauth/v1/token)")
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("unexpected status %d: %s", resp.StatusCode, body)
-	}
-	var tok struct {
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(body, &tok); err != nil {
-		return "", fmt.Errorf("parse token: %w", err)
-	}
-	return tok.Token, nil
+	return t, nil
 }
 
 func doRequest(method, url, token string, body []byte) ([]byte, error) {

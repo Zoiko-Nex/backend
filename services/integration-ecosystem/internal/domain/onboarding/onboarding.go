@@ -41,7 +41,7 @@ const (
 var (
 	ErrCredentialNotFound  = errors.New("credential not found")
 	ErrInvalidEnvironment  = errors.New("environment must be SANDBOX or PRODUCTION")
-	ErrCredentialsDisabled = errors.New("credential submission is not configured on this deployment: Vault is required (ED-2026-08 §4.4 forbids a competing key hierarchy)")
+	ErrCredentialsDisabled = errors.New("credential submission is not configured on this deployment: Vault is required to store credentials") // ED-2026-08 §4.4
 )
 
 // Credential is the metadata record. There is no secret field, by design — see
@@ -148,8 +148,8 @@ const (
 
 var (
 	ErrActivationNotFound  = errors.New("activation request not found")
-	ErrMakerCannotCheck    = errors.New("the identity that created or materially changed this connection cannot be its checker (ED-2026-08 §10)")
-	ErrQualificationNeeded = errors.New("automated qualification has not passed (ED-2026-08 §10 stage 2)")
+	ErrMakerCannotCheck    = errors.New("the person who created or last materially changed this connection cannot approve it; another user must") // ED-2026-08 §10
+	ErrQualificationNeeded = errors.New("automated qualification has not passed; run it and fix what it reports first") // ED-2026-08 §10 stage 2
 	ErrApprovalsIncomplete = errors.New("mandatory approvals are incomplete")
 	ErrAlreadyActivated    = errors.New("activation request has already been actioned")
 	ErrInvalidApprovalRole = errors.New("unknown approval role")
@@ -162,7 +162,7 @@ var (
 	// ErrApproverAlreadySigned: one identity signs one role. Otherwise a single
 	// platform admin could sign every role and the approval set would be one
 	// person's opinion recorded six times.
-	ErrApproverAlreadySigned = errors.New("this identity has already signed another approval role on this request (ED-2026-08 §10)")
+	ErrApproverAlreadySigned = errors.New("you have already signed another approval role on this request; each role needs a different person") // ED-2026-08 §10
 )
 
 // Activation is one maker–checker run for one connector in one environment.

@@ -52,7 +52,8 @@ func (r *paymentRepository) Create(ctx context.Context, pi *payment.PaymentInten
 			payment_method_token, provider_payment_id, idempotency_key,
 			immutable_after_status, evidence_id, ledger_entry_id,
 			authorised_at, captured_at, settled_at, failed_at, failure_reason,
-			correlation_id, causation_id, trace_id, version, created_at, updated_at
+			correlation_id, causation_id, trace_id, version, created_at, updated_at,
+			simulated
 		)
 		VALUES (
 			COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()),
@@ -64,7 +65,8 @@ func (r *paymentRepository) Create(ctx context.Context, pi *payment.PaymentInten
 			NULLIF($22, ''), NULLIF($23, ''), $24,
 			$25, NULLIF($26, ''), NULLIF($27, ''),
 			$28, $29, $30, $31, NULLIF($32, ''),
-			NULLIF($33, ''), NULLIF($34, ''), NULLIF($35, ''), $36, $37, $38
+			NULLIF($33, ''), NULLIF($34, ''), NULLIF($35, ''), $36, $37, $38,
+			$39
 		)
 		RETURNING payment_intent_id, created_at, updated_at
 	`
@@ -84,6 +86,7 @@ func (r *paymentRepository) Create(ctx context.Context, pi *payment.PaymentInten
 		pi.ImmutableAfterStatus, pi.EvidenceID, pi.LedgerEntryID,
 		nullableTime(pi.AuthorisedAt), nullableTime(pi.CapturedAt), nullableTime(pi.SettledAt), nullableTime(pi.FailedAt), pi.FailureReason,
 		pi.CorrelationID, pi.CausationID, pi.TraceID, pi.Version, pi.CreatedAt, pi.UpdatedAt,
+		pi.Simulated,
 	).Scan(&pi.ID, &pi.CreatedAt, &pi.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("failed to create payment intent: %w", err)
@@ -122,7 +125,8 @@ func (r *paymentRepository) Update(ctx context.Context, pi *payment.PaymentInten
 			evidence_id = NULLIF($11, ''), ledger_entry_id = NULLIF($12, ''),
 			authorised_at = $13, captured_at = $14, settled_at = $15, failed_at = $16,
 			failure_reason = NULLIF($17, ''),
-			version = $18, updated_at = NOW()
+			version = $18, updated_at = NOW(),
+			simulated = $22
 		WHERE payment_intent_id = $19::uuid AND tenant_id = $20::uuid AND version = $21
 	`
 
@@ -135,6 +139,7 @@ func (r *paymentRepository) Update(ctx context.Context, pi *payment.PaymentInten
 		nullableTime(pi.AuthorisedAt), nullableTime(pi.CapturedAt), nullableTime(pi.SettledAt), nullableTime(pi.FailedAt),
 		pi.FailureReason,
 		pi.Version, pi.ID, pi.TenantID, pi.Version-1,
+		pi.Simulated,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update payment intent: %w", err)
@@ -378,7 +383,8 @@ const selectIntentColumns = `
 	       payment_method_token, provider_payment_id, idempotency_key,
 	       immutable_after_status, evidence_id, ledger_entry_id,
 	       authorised_at, captured_at, settled_at, failed_at, failure_reason,
-	       correlation_id, causation_id, trace_id, version, created_at, updated_at
+	       correlation_id, causation_id, trace_id, version, created_at, updated_at,
+	       simulated
 	FROM payments.payment_intents`
 
 func paginateIntents(rows pgx.Rows, limit int) ([]payment.PaymentIntent, string, error) {
@@ -427,6 +433,7 @@ func scanIntent(row rowScanner) (*payment.PaymentIntent, error) {
 		&pi.ImmutableAfterStatus, &evidenceID, &ledgerEntryID,
 		&authorisedAt, &capturedAt, &settledAt, &failedAt, &failureReason,
 		&correlationID, &causationID, &traceID, &pi.Version, &pi.CreatedAt, &pi.UpdatedAt,
+		&pi.Simulated,
 	)
 	if err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,10 @@ func main() {
 		"initial_balance": 10000,
 	}, 201, "balance account")
 
+	// The charge is computed from the catalogue, so this needs product
+	// 70000000-...0001 to have a USAGE_BASED price rule in USD for BYTES and
+	// account 40000000-...0001 to have a jurisdiction in customer-account.
+	// Without them it logs a WARN (404 / 422) and nothing is rated.
 	post("/v1/postpaid/rate", map[string]any{
 		"brand_id":            "20000000-0000-0000-0000-000000000001",
 		"normalised_usage_id": "60000000-0000-0000-0000-000000000001",
@@ -36,7 +41,6 @@ func main() {
 		"product_id":          "70000000-0000-0000-0000-000000000001",
 		"catalog_version_id":  "v1.0",
 		"bill_cycle_id":       "90000000-0000-0000-0000-000000000001",
-		"amount_minor_units":  2500,
 		"currency_code":       "USD",
 		"usage_type":          "DATA",
 		"quantity":            "10485760",
@@ -48,25 +52,16 @@ func main() {
 	fmt.Println("Seed complete.")
 }
 
+// getDevToken reads the bearer token from TOKEN: a JWT from an
+// identity-tenancy login with rating:write (or tenant admin). The service no
+// longer mints its own tokens.
 func getDevToken() string {
-	resp, err := http.Get(baseURL + "/v1/dev/token")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR dev token: %v\n", err)
+	t := strings.TrimSpace(os.Getenv("TOKEN"))
+	if t == "" {
+		fmt.Fprintln(os.Stderr, "ERROR: set TOKEN to a JWT from identity-tenancy (POST /oauth/v1/token)")
 		os.Exit(1)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "ERROR dev token: got %d\n", resp.StatusCode)
-		os.Exit(1)
-	}
-	var out struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR dev token decode: %v\n", err)
-		os.Exit(1)
-	}
-	return out.Token
+	return t
 }
 
 func post(path string, body any, expectStatus int, label string) {

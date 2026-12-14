@@ -15,6 +15,7 @@ type Config struct {
 	PostgresDSN             string
 	IdentityJWKSURL         string
 	TaxJurisdictionGRPCAddr string
+	CustomerAccountURL      string
 	TaxJurisdictionURL      string
 	// AllowFallbackTax permits the NoOp tax client, which invents a flat 10%.
 	// Dev/CI only — there is no insecure default.
@@ -43,6 +44,8 @@ func Load() Config {
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
 		TaxJurisdictionGRPCAddr: envOrDefault("TAX_JURISDICTION_GRPC_ADDR", "localhost:50065"),
 		TaxJurisdictionURL:      envOrDefault("TAX_JURISDICTION_URL", "http://localhost:8089"),
+		// Same in-network default as order-management uses for customer-account.
+		CustomerAccountURL:      envOrDefault("CUSTOMER_ACCOUNT_URL", "http://customer-account:8081"),
 		AllowFallbackTax:        os.Getenv("BILLING_ALLOW_FALLBACK_TAX") == "true",
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,

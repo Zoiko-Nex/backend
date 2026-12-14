@@ -26,13 +26,11 @@ echo "=== Rating-Charging Smoke Test ==="
 STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/health")
 check "GET /health → 200" 200 "$STATUS"
 
-# Dev Token
-TOKEN_RESP=$(curl -s -w "\n%{http_code}" -X POST "$BASE/dev/token" \
-  -H "Content-Type: application/json" \
-  -d "{\"tenant_id\":\"$TENANT\",\"brand_id\":\"$BRAND\",\"scopes\":[\"scope_rating_ocs\"]}")
-TOKEN_STATUS=$(echo "$TOKEN_RESP" | tail -n1)
-check "POST /dev/token → 200" 200 "$TOKEN_STATUS"
-TOKEN=$(echo "$TOKEN_RESP" | sed '$d' | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+# Token: a real JWT from identity-tenancy, passed in as TOKEN
+if [ -z "${TOKEN:-}" ]; then
+  echo "ERROR: set TOKEN to a JWT from identity-tenancy (POST /oauth/v1/token); this service no longer mints tokens." >&2
+  exit 1
+fi
 
 # Create Balance Account (admin)
 if [ -n "$TOKEN" ]; then

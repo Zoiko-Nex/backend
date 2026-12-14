@@ -127,11 +127,11 @@ Authorization: Bearer <token>
 
 { "invoice_id": "in0…", "customer_id": "cc0…", "account_id": "ac0…",
   "jurisdiction_code": "US-CA", "overdue_amount_minor_units": 150000,
-  "currency_code": "USD", "created_by": "agent@brand" }
+  "currency_code": "USD" }
 → 201 { "dunning_case_id": "…", "status": "PENDING", … }
 ```
 
-Transition bodies take `{ "updated_by": "<actor>" }`.
+Transition bodies need no actor field: `updated_by` is the authenticated caller (the token's `sub`). A body `updated_by` is ignored.
 
 ---
 
@@ -158,8 +158,7 @@ POST /v1/disputes
 { "invoice_id": "in0…", "customer_id": "cc0…",
   "dispute_reason": "INCORRECT_AMOUNT",
   "description": "Overage charges contested",
-  "disputed_amount_minor_units": 120000, "currency_code": "USD",
-  "created_by": "agent@brand" }
+  "disputed_amount_minor_units": 120000, "currency_code": "USD" }
 → 201 { "dispute_id": "…", "status": "OPEN", … }
 ```
 

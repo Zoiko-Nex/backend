@@ -1438,3 +1438,7 @@ Stated plainly so nobody discovers them in production:
   same.
 
 See [`seed/SEED.md`](seed/SEED.md) for fixed IDs and copy-paste curl examples.
+
+## Permissions
+
+A route that needs a permission answers `403 INSUFFICIENT_SCOPE` when the token's `roles` claim lacks it. Also: `POST /v1/connectors` needs `integration:connector:write`; `POST`/`PATCH`/`DELETE /v1/hub*` and rotate-secret need `integration:hub:write`; `POST /v1/dlq` needs `integration:dlq:write`. Reads of `/v1/hub` stay open to the tenant. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `integration:hub:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.

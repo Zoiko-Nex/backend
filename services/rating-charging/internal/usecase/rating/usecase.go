@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/services/rating-charging/internal/domain/rating"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/repository/catalogue"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/rating-charging/internal/repository/postgres"
 )
 
@@ -44,7 +47,6 @@ type RatePostpaidInput struct {
 	UsageType         string
 	Quantity          string
 	QuantityUnit      string
-	AmountMinorUnits  int64
 	UsageOccurredAt   time.Time
 	BillCycleID       string
 	EvidenceID        string
@@ -56,13 +58,96 @@ type RatePostpaidInput struct {
 type ratingUsecase struct {
 	repo      postgres.RatingRepository
 	txManager postgres.TxManager
+	catalogue catalogue.Client
+	accounts  customeraccount.Client
 }
 
-func NewRatingUsecase(repo postgres.RatingRepository, txManager postgres.TxManager) RatingUsecase {
+func NewRatingUsecase(repo postgres.RatingRepository, txManager postgres.TxManager, catalogueClient catalogue.Client, accounts customeraccount.Client) RatingUsecase {
 	return &ratingUsecase{
 		repo:      repo,
 		txManager: txManager,
+		catalogue: catalogueClient,
+		accounts:  accounts,
 	}
+}
+
+var (
+	// ErrLookupUnavailable: the catalogue or customer-account could not be read.
+	ErrLookupUnavailable = errors.New("could not read the catalogue or the account")
+	// ErrLookupForbidden: the catalogue or customer-account refused the caller.
+	// Pricing reads both with the caller's own token, so rating:write is not enough:
+	// the caller also needs customer and catalogue read access.
+	ErrLookupForbidden = errors.New("your role cannot read the account or the catalogue; postpaid rating also needs customer and catalogue read access")
+	// ErrNotFound: the product or account does not exist for this tenant, or
+	// the account belongs to another customer.
+	ErrNotFound = errors.New("product or account not found")
+	// ErrUnpriceable: the product or account lacks what rating needs (tax
+	// category, jurisdiction or region). Nothing is assumed in its place.
+	ErrUnpriceable = errors.New("usage cannot be priced")
+)
+
+// postpaidPrice is everything a rated charge takes from other domains.
+type postpaidPrice struct {
+	amount       int64
+	ruleID       string
+	taxCategory  string
+	jurisdiction string
+	region       string
+}
+
+// pricePostpaid computes the charge from the catalogue: the product's
+// USAGE_BASED price rule in force at the usage time, in the account's
+// jurisdiction. The caller never supplies the amount.
+func (u *ratingUsecase) pricePostpaid(ctx context.Context, req *RatePostpaidInput) (*postpaidPrice, error) {
+	if u.catalogue == nil || u.accounts == nil {
+		return nil, fmt.Errorf("%w: no catalogue or customer-account client configured", ErrLookupUnavailable)
+	}
+	account, err := u.accounts.GetAccount(ctx, req.AccountID)
+	switch {
+	case errors.Is(err, customeraccount.ErrAccountNotFound):
+		return nil, fmt.Errorf("%w: account %s", ErrNotFound, req.AccountID)
+	case errors.Is(err, customeraccount.ErrLookupForbidden):
+		return nil, fmt.Errorf("%w: %v", ErrLookupForbidden, err)
+	case err != nil:
+		return nil, fmt.Errorf("%w: %v", ErrLookupUnavailable, err)
+	}
+	if req.CustomerID != "" && account.CustomerID != "" && account.CustomerID != req.CustomerID {
+		return nil, fmt.Errorf("%w: account %s belongs to another customer", ErrNotFound, req.AccountID)
+	}
+	jurisdiction := strings.ToUpper(strings.TrimSpace(account.JurisdictionCode))
+	region := strings.TrimSpace(account.DataResidencyRegion)
+	if jurisdiction == "" || region == "" {
+		return nil, fmt.Errorf("%w: account %s has no jurisdiction or region", ErrUnpriceable, req.AccountID)
+	}
+
+	product, err := u.catalogue.GetProduct(ctx, req.ProductID)
+	switch {
+	case errors.Is(err, catalogue.ErrProductNotFound):
+		return nil, fmt.Errorf("%w: product %s", ErrNotFound, req.ProductID)
+	case errors.Is(err, catalogue.ErrLookupForbidden):
+		return nil, fmt.Errorf("%w: %v", ErrLookupForbidden, err)
+	case err != nil:
+		return nil, fmt.Errorf("%w: %v", ErrLookupUnavailable, err)
+	}
+	if strings.TrimSpace(product.TaxCategory) == "" {
+		return nil, fmt.Errorf("%w: product %s has no tax category", ErrUnpriceable, req.ProductID)
+	}
+	rules, err := u.catalogue.ListPriceRules(ctx, req.ProductID)
+	if errors.Is(err, catalogue.ErrLookupForbidden) {
+		return nil, fmt.Errorf("%w: %v", ErrLookupForbidden, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrLookupUnavailable, err)
+	}
+	rule, err := selectPriceRule(rules, req.CurrencyCode, jurisdiction, req.UsageOccurredAt)
+	if err != nil {
+		return nil, err
+	}
+	amount, err := computeCharge(rule, req.Quantity, req.QuantityUnit)
+	if err != nil {
+		return nil, err
+	}
+	return &postpaidPrice{amount: amount, ruleID: rule.ID, taxCategory: product.TaxCategory, jurisdiction: jurisdiction, region: region}, nil
 }
 
 // ErrInvalidInput is returned when a required identifier is missing or not a
@@ -365,15 +450,23 @@ func (u *ratingUsecase) ExpireStaleReservations(ctx context.Context, limit int) 
 func (u *ratingUsecase) RatePostpaidUsage(ctx context.Context, req *RatePostpaidInput) (*rating.RatedCharge, error) {
 	var ratedCharge *rating.RatedCharge
 
-	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+	if req.UsageOccurredAt.IsZero() {
+		return nil, ErrMissingUsageTime
+	}
+	price, err := u.pricePostpaid(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		// 1. Append Rated Charge line (Class A, append-only)
 		rc, event, err := rating.AppendRatedCharge(
 			uuid.NewString(), req.TenantID, req.BrandID, req.NormalisedUsageID, req.RawRecordID,
 			req.SubscriberID, req.AccountID, req.CustomerID, req.ProductID,
-			req.CatalogVersionID, "v1-default-rule", req.CurrencyCode, "HALF_UP",
-			req.UsageType, req.QuantityUnit, "STANDARD_TAX", "",
-			"us-east-1", "US", req.EvidenceID, req.CausationID, req.CorrelationID, req.TraceID, "rating-charging",
-			req.AmountMinorUnits, req.Quantity, req.UsageOccurredAt,
+			req.CatalogVersionID, price.ruleID, req.CurrencyCode, "HALF_UP",
+			req.UsageType, req.QuantityUnit, price.taxCategory, "",
+			price.region, price.jurisdiction, req.EvidenceID, req.CausationID, req.CorrelationID, req.TraceID, "rating-charging",
+			price.amount, req.Quantity, req.UsageOccurredAt,
 		)
 		if err != nil {
 			return err
@@ -391,11 +484,11 @@ func (u *ratingUsecase) RatePostpaidUsage(ctx context.Context, req *RatePostpaid
 				AccumulationID:        uuid.NewString(),
 				TenantID:              req.TenantID,
 				BrandID:               req.BrandID,
-				DataResidencyRegion:   "us-east-1",
+				DataResidencyRegion:   price.region,
 				AccountID:             req.AccountID,
 				CustomerID:            req.CustomerID,
 				BillCycleID:           req.BillCycleID,
-				TotalAmountMinorUnits: req.AmountMinorUnits,
+				TotalAmountMinorUnits: price.amount,
 				CurrencyCode:          req.CurrencyCode,
 				ChargeCount:           1,
 				Status:                "OPEN",
@@ -407,7 +500,7 @@ func (u *ratingUsecase) RatePostpaidUsage(ctx context.Context, req *RatePostpaid
 			}
 		} else {
 			// Update existing accumulation
-			acc.TotalAmountMinorUnits += req.AmountMinorUnits
+			acc.TotalAmountMinorUnits += price.amount
 			acc.ChargeCount++
 			if err := u.repo.UpdateAccumulation(ctx, acc); err != nil {
 				return err

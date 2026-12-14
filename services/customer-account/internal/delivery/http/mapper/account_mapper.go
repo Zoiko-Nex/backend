@@ -58,6 +58,8 @@ func MapToAccountResponse(a *account.Account) dto.AccountResponse {
 		AccountType:             a.AccountType,
 		CurrencyCode:            a.CurrencyCode,
 		Status:                  a.AccountStatus,
+		JurisdictionCode:        a.JurisdictionCode,
+		DataResidencyRegion:     a.DataResidencyRegion,
 		CreditLimitMinorUnits:   a.CreditLimitMinorUnits,
 		CreditLimitCurrencyCode: a.CreditLimitCurrencyCode,
 		ParentAccountID:         a.ParentAccountID,

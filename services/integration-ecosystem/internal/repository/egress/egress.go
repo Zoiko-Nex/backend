@@ -31,13 +31,13 @@ import (
 )
 
 var (
-	ErrNotHTTPS         = errors.New("callback URL must use https (ED-2026-08 §9.1)")
-	ErrCredentialsInURL = errors.New("callback URL must not embed credentials (ED-2026-08 §9.1)")
+	ErrNotHTTPS         = errors.New("callback URL must use https") // ED-2026-08 §9.1
+	ErrCredentialsInURL = errors.New("callback URL must not contain a username or password") // ED-2026-08 §9.1
 	ErrNoHost           = errors.New("callback URL must be absolute with a host")
 	ErrPortNotAllowed   = errors.New("callback URL port is not permitted by egress policy")
 	ErrResolveFailed    = errors.New("callback hostname could not be resolved")
-	ErrBlockedAddress   = errors.New("callback resolves to an address blocked by egress policy (ED-2026-08 §9.1)")
-	ErrRedirect         = errors.New("redirect refused: 3xx responses are never followed (ED-2026-08 §8.3)")
+	ErrBlockedAddress   = errors.New("callback resolves to a private or reserved address, which egress policy blocks; use a public host") // ED-2026-08 §9.1
+	ErrRedirect         = errors.New("callback endpoint answered with a redirect, which is never followed; register the final URL instead") // ED-2026-08 §8.3
 )
 
 // blockedNets are the ranges §9.1 requires be refused. Grouped by the reason

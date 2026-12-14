@@ -42,13 +42,13 @@ func (f *fakeAuthzUsecase) CreateGroup(ctx context.Context, id, tenantID, name s
 func (f *fakeAuthzUsecase) ListGroups(ctx context.Context, tenantID string) ([]authorization.Group, error) {
 	return nil, nil
 }
-func (f *fakeAuthzUsecase) AddGroupMember(ctx context.Context, groupID, userID string) error {
+func (f *fakeAuthzUsecase) AddGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
 	return nil
 }
-func (f *fakeAuthzUsecase) RemoveGroupMember(ctx context.Context, groupID, userID string) error {
+func (f *fakeAuthzUsecase) RemoveGroupMember(ctx context.Context, tenantID, groupID, userID string) error {
 	return nil
 }
-func (f *fakeAuthzUsecase) GetGroupMembers(ctx context.Context, groupID string) ([]string, error) {
+func (f *fakeAuthzUsecase) GetGroupMembers(ctx context.Context, tenantID, groupID string) ([]string, error) {
 	return nil, nil
 }
 func (f *fakeAuthzUsecase) GetGroupPermissions(ctx context.Context, tenantID, groupID string) ([]authorization.PolicyRule, error) {
@@ -72,13 +72,13 @@ func (f *fakeAuthzUsecase) GetRolePermissions(ctx context.Context, tenantID, rol
 func (f *fakeAuthzUsecase) SetRolePermissions(ctx context.Context, tenantID, roleID, roleName string, rules []authorization.PolicyRule, hmacKey []byte) error {
 	return nil
 }
-func (f *fakeAuthzUsecase) AssignRoleToUser(ctx context.Context, roleID, userID string) error {
+func (f *fakeAuthzUsecase) AssignRoleToUser(ctx context.Context, tenantID, roleID, userID string) error {
 	return nil
 }
-func (f *fakeAuthzUsecase) RemoveRoleFromUser(ctx context.Context, roleID, userID string) error {
+func (f *fakeAuthzUsecase) RemoveRoleFromUser(ctx context.Context, tenantID, roleID, userID string) error {
 	return nil
 }
-func (f *fakeAuthzUsecase) GetRoleMembers(ctx context.Context, roleID string) ([]string, error) {
+func (f *fakeAuthzUsecase) GetRoleMembers(ctx context.Context, tenantID, roleID string) ([]string, error) {
 	return nil, nil
 }
 func (f *fakeAuthzUsecase) GetUserRoleNames(ctx context.Context, tenantID, userID string) ([]string, error) {

@@ -2,6 +2,7 @@ package risksignal
 
 import (
 	"context"
+	"zoikonex/fraud-risk/internal/repository/postgres"
 
 	domainfraudcase "zoikonex/fraud-risk/internal/domain/fraudcase"
 	domainrisksignal "zoikonex/fraud-risk/internal/domain/risksignal"
@@ -70,6 +71,9 @@ type fakeCaseRepo struct {
 	getErr      error
 	updateErr   error
 	updateCalls int
+	// conflicts: the next N Update calls fail with a version conflict, as when
+	// another signal moved the case at the same time.
+	conflicts int
 }
 
 func newFakeCaseRepo() *fakeCaseRepo {
@@ -96,6 +100,10 @@ func (f *fakeCaseRepo) GetByID(ctx context.Context, tenantID, id string) (*domai
 
 func (f *fakeCaseRepo) Update(ctx context.Context, fc *domainfraudcase.FraudCase) error {
 	f.updateCalls++
+	if f.conflicts > 0 {
+		f.conflicts--
+		return postgres.ErrConcurrencyConflict
+	}
 	if f.updateErr != nil {
 		return f.updateErr
 	}
@@ -162,4 +170,40 @@ func (f *fakeScorer) Score(ctx context.Context, req domainrisksignal.AIScoreRequ
 		return nil, f.err
 	}
 	return f.resp, nil
+}
+
+func (f *fakeCaseRepo) FindOpenCaseForSubject(ctx context.Context, tenantID string, subject domainfraudcase.CaseSubject) (string, error) {
+	var best *domainfraudcase.FraudCase
+	rank := func(fc *domainfraudcase.FraudCase) int {
+		switch {
+		case subject.SubscriberID != "" && fc.SubscriberID == subject.SubscriberID:
+			return 0
+		case subject.AccountID != "" && fc.AccountID == subject.AccountID:
+			return 1
+		case subject.CustomerID != "" && fc.CustomerID == subject.CustomerID:
+			return 2
+		}
+		return -1
+	}
+	for _, fc := range f.cases {
+		if fc.TenantID != tenantID || fc.DeletedAt != nil {
+			continue
+		}
+		switch fc.Status {
+		case domainfraudcase.StatusOpen, domainfraudcase.StatusInvestigating, domainfraudcase.StatusEscalated:
+		default:
+			continue
+		}
+		r := rank(fc)
+		if r < 0 {
+			continue
+		}
+		if best == nil || r < rank(best) || (r == rank(best) && fc.DetectedAt.After(best.DetectedAt)) {
+			best = fc
+		}
+	}
+	if best == nil {
+		return "", nil
+	}
+	return best.ID, nil
 }

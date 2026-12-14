@@ -1,9 +1,13 @@
 package risksignal
 
 import (
-	"errors"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+
+	"github.com/google/uuid"
 
 	"zoikonex/fraud-risk/internal/domain/fraudcase"
 	"zoikonex/fraud-risk/internal/domain/risksignal"
@@ -74,13 +78,15 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 
 	// 2. Transact: Create Signal + Auto-Escalate Case
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
-		// Identify which case this signal belongs to (logic omitted for brevity, assuming existing mapping or new case)
-		// For now, we'll try to find an open case for this correlation_id or tenant
-		// (In a real system, this would be more complex event-to-case mapping)
-		caseID := "" // Placeholder
+		// Link the signal to the case already open about the same subscriber,
+		// account or customer named in the event. With no such case the
+		// signal stays unlinked; analysts open cases, signals do not.
+		caseID, err := u.caseRepo.FindOpenCaseForSubject(ctx, tenantID, subjectFromPayload(rawMap))
+		if err != nil {
+			return err
+		}
 
 		var signal *risksignal.RiskSignal
-		var err error
 		if aiScoringFailed {
 			signal, err = risksignal.NewUnscoredRiskSignal("", tenantID, caseID, eventType, rawPayload, "AI scoring failed: "+scoreErr.Error())
 		} else {
@@ -95,34 +101,12 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 			return err
 		}
 
-		// 3. Auto-Escalation Logic
-		if caseID != "" && signal.IsScored() && signal.SignalScore >= u.scoreThreshold {
-			fc, err := u.caseRepo.GetByID(ctx, tenantID, caseID)
-			if err == nil && fc != nil {
-				// Auto-move to INVESTIGATING if OPEN
-				if fc.Status == fraudcase.StatusOpen {
-					event, err := fc.Investigate("ai-auto-triage", "system")
-					if err == nil {
-						_ = u.caseRepo.Update(ctx, fc)
-						_ = u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event)
-					}
-				}
-				// Auto-move to ESCALATED if HIGH enough
-				if signal.SignalScore >= 90 && (fc.Status == fraudcase.StatusOpen || fc.Status == fraudcase.StatusInvestigating) {
-					event, err := fc.Escalate(scoreResp.Explanation, "system")
-					if err == nil {
-						_ = u.caseRepo.Update(ctx, fc)
-						_ = u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event)
-					}
-				}
-			}
-		}
-
 		// Publish signal event
 		event := map[string]any{
 			"signal_id":      signal.ID,
 			"tenant_id":      signal.TenantID,
 			"signal_source":  signal.SignalSource,
+			"fraud_case_id":  signal.FraudCaseID,
 			"scoring_status": risksignal.ScoringStatusScored,
 		}
 		if aiScoringFailed {
@@ -153,8 +137,70 @@ func (u *riskSignalUsecase) ScoreAndIngest(ctx context.Context, tenantID, correl
 		created = signal
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 
-	return created, err
+	// 3. Auto-triage of the linked case, after the signal is committed. A high
+	// score moves an OPEN case to INVESTIGATING, and a very high one escalates
+	// it. Each attempt updates the case and writes its events in one
+	// transaction, so they never drift apart. A failure here must not lose the
+	// signal: it is already stored and linked, and the analyst sees it on the
+	// case. A version conflict means another signal moved the case at the same
+	// time, so re-read it and decide again.
+	if created.FraudCaseID != "" && created.IsScored() && created.SignalScore >= u.scoreThreshold {
+		if terr := u.autoTriage(ctx, tenantID, created.FraudCaseID, created.SignalScore, scoreResp.Explanation); terr != nil {
+			slog.Default().Error("fraud-risk: auto-triage failed; signal kept, case not moved",
+				slog.String("tenant_id", tenantID), slog.String("fraud_case_id", created.FraudCaseID),
+				slog.String("signal_id", created.ID), slog.String("error", terr.Error()))
+		}
+	}
+
+	return created, nil
+}
+
+// autoTriageAttempts bounds the retries when parallel signals move the same case.
+const autoTriageAttempts = 3
+
+func (u *riskSignalUsecase) autoTriage(ctx context.Context, tenantID, caseID string, score int, explanation string) error {
+	var err error
+	for attempt := 0; attempt < autoTriageAttempts; attempt++ {
+		err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+			fc, err := u.caseRepo.GetByID(ctx, tenantID, caseID)
+			if err != nil || fc == nil {
+				return err
+			}
+			if fc.Status == fraudcase.StatusOpen {
+				event, err := fc.Investigate("ai-auto-triage", "system")
+				if err != nil {
+					return err
+				}
+				if err := u.caseRepo.Update(ctx, fc); err != nil {
+					return err
+				}
+				if err := u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event); err != nil {
+					return err
+				}
+			}
+			if score >= 90 && (fc.Status == fraudcase.StatusOpen || fc.Status == fraudcase.StatusInvestigating) {
+				event, err := fc.Escalate(explanation, "system")
+				if err != nil {
+					return err
+				}
+				if err := u.caseRepo.Update(ctx, fc); err != nil {
+					return err
+				}
+				if err := u.publishOutbox(ctx, "FraudCase", fc.ID, event.EventType, event); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if !errors.Is(err, postgres.ErrConcurrencyConflict) {
+			return err
+		}
+	}
+	return err
 }
 
 func (u *riskSignalUsecase) publishOutbox(ctx context.Context, aggType, aggID, evtType string, payload any) error {
@@ -167,7 +213,6 @@ func (u *riskSignalUsecase) publishOutbox(ctx context.Context, aggType, aggID, e
 		Status:        "PENDING",
 	})
 }
-
 
 func (u *riskSignalUsecase) IngestSignal(ctx context.Context, tenantID, caseID, source, signalType string, score int, rawSignal string, modelID, modelVersion string, modelConfidence float64, modelExplanation string) (*risksignal.RiskSignal, error) {
 	var created *risksignal.RiskSignal
@@ -250,4 +295,22 @@ func (u *riskSignalUsecase) AggregateScoreForCase(ctx context.Context, caseID st
 	level := fraudcase.CalculateRiskLevel(score)
 
 	return score, level, nil
+}
+
+// subjectFromPayload reads who an event is about from its payload. Only
+// well-formed UUIDs are used, because that is what cases store.
+func subjectFromPayload(payload map[string]any) fraudcase.CaseSubject {
+	str := func(key string) string {
+		v, _ := payload[key].(string)
+		v = strings.TrimSpace(v)
+		if _, err := uuid.Parse(v); err != nil {
+			return ""
+		}
+		return v
+	}
+	return fraudcase.CaseSubject{
+		SubscriberID: str("subscriber_id"),
+		AccountID:    str("account_id"),
+		CustomerID:   str("customer_id"),
+	}
 }

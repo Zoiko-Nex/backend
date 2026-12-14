@@ -79,7 +79,7 @@ type Money struct {
 var (
 	ErrCurrencyRequired = errors.New("currency_code is required and must be a 3-letter ISO 4217 code")
 	ErrAmountNegative   = errors.New("amount_minor_units must not be negative")
-	ErrAmountAltered    = errors.New("adapter altered the economic amount, which ED-2026-08 §6.1 forbids")
+	ErrAmountAltered    = errors.New("adapter changed the amount it was given; adapters must pass amounts through unchanged") // ED-2026-08 §6.1
 )
 
 func (m Money) Validate() error {

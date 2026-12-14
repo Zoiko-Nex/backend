@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"zoikonex/customer-account/internal/domain/account"
+	"zoikonex/customer-account/internal/domain/customer"
 	"zoikonex/customer-account/internal/domain/outbox"
+	"zoikonex/customer-account/internal/domain/party"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 
@@ -47,17 +50,101 @@ type AccountUsecase interface {
 	SetCreditLimit(ctx context.Context, tenantID, accountID string, minorUnits int64, currencyCode, causationID, updatedBy string) error
 }
 
+var (
+	// ErrJurisdictionRequired: no jurisdiction was given and none is recorded
+	// on the customer or its party. Billing taxes an account by its
+	// jurisdiction, so an account is never opened without one.
+	ErrJurisdictionRequired = errors.New("jurisdiction_code is required: it was not given and the customer's party has none")
+	// ErrCustomerNotFound: the customer does not exist in this tenant.
+	ErrCustomerNotFound = errors.New("customer not found")
+)
+
+// CustomerReader and PartyReader are the lookups CreateAccount uses to
+// inherit the jurisdiction and residency region of the account holder.
+type CustomerReader interface {
+	GetByID(ctx context.Context, tenantID, customerID string) (*customer.Customer, error)
+}
+
+type PartyReader interface {
+	GetByID(ctx context.Context, tenantID, partyID string) (*party.Party, error)
+}
+
 type accountUsecase struct {
 	repo       account.AccountRepository
 	outboxRepo outbox.OutboxRepository
 	txManager  postgres.TxManager
+	customers  CustomerReader
+	parties    PartyReader
 }
 
-func NewAccountUsecase(repo account.AccountRepository, outboxRepo outbox.OutboxRepository, txManager postgres.TxManager) AccountUsecase {
-	return &accountUsecase{repo: repo, outboxRepo: outboxRepo, txManager: txManager}
+func NewAccountUsecase(repo account.AccountRepository, outboxRepo outbox.OutboxRepository, txManager postgres.TxManager, customers CustomerReader, parties PartyReader) AccountUsecase {
+	return &accountUsecase{repo: repo, outboxRepo: outboxRepo, txManager: txManager, customers: customers, parties: parties}
+}
+
+// DefaultResidencyRegion is used only when neither the request, the customer
+// nor its party records a region (the column's own default).
+const DefaultResidencyRegion = "us-east-1"
+
+// resolveLocation fills the account's jurisdiction and residency region. An
+// explicit value wins. Otherwise they are inherited from the account holder:
+// the customer's party first (it is where they are captured), then the
+// customer record. A missing jurisdiction is refused, never guessed.
+func (u *accountUsecase) resolveLocation(ctx context.Context, in *CreateAccountInput) error {
+	if in.JurisdictionCode == "" || in.DataResidencyRegion == "" {
+		jurisdiction, region, err := u.holderLocation(ctx, in.TenantID, in.CustomerID)
+		if err != nil {
+			return err
+		}
+		if in.JurisdictionCode == "" {
+			in.JurisdictionCode = jurisdiction
+		}
+		if in.DataResidencyRegion == "" {
+			in.DataResidencyRegion = region
+		}
+	}
+	if in.JurisdictionCode == "" {
+		return ErrJurisdictionRequired
+	}
+	if in.DataResidencyRegion == "" {
+		in.DataResidencyRegion = DefaultResidencyRegion
+	}
+	return nil
+}
+
+func (u *accountUsecase) holderLocation(ctx context.Context, tenantID, customerID string) (jurisdiction, region string, err error) {
+	if u.customers == nil {
+		return "", "", nil
+	}
+	c, err := u.customers.GetByID(ctx, tenantID, customerID)
+	if err != nil {
+		return "", "", err
+	}
+	if c == nil {
+		return "", "", ErrCustomerNotFound
+	}
+	if u.parties != nil && c.PartyID != "" {
+		p, err := u.parties.GetByID(ctx, tenantID, c.PartyID)
+		if err != nil {
+			return "", "", err
+		}
+		if p != nil {
+			jurisdiction, region = p.JurisdictionCode, p.DataResidencyRegion
+		}
+	}
+	if jurisdiction == "" {
+		jurisdiction = c.JurisdictionCode
+	}
+	if region == "" {
+		region = c.DataResidencyRegion
+	}
+	return strings.ToUpper(strings.TrimSpace(jurisdiction)), strings.TrimSpace(region), nil
 }
 
 func (u *accountUsecase) CreateAccount(ctx context.Context, in CreateAccountInput) (*account.Account, error) {
+	in.JurisdictionCode = strings.ToUpper(strings.TrimSpace(in.JurisdictionCode))
+	if err := u.resolveLocation(ctx, &in); err != nil {
+		return nil, err
+	}
 	var created *account.Account
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		a := &account.Account{}

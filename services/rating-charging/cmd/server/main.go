@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/repository/catalogue"
+	"github.com/zoiko/zoikonex/services/rating-charging/internal/repository/customeraccount"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -70,7 +72,7 @@ func main() {
 	txManager := pgrepo.NewTxManager(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	usecase := rating.NewRatingUsecase(repo, txManager)
+	usecase := rating.NewRatingUsecase(repo, txManager, catalogue.NewHTTPClient(cfg.CatalogueURL), customeraccount.NewHTTPClient(cfg.CustomerAccountURL))
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	handler := delivery.NewHTTPHandler(logger, usecase)

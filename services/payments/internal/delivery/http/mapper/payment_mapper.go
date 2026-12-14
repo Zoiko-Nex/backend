@@ -8,7 +8,7 @@ import (
 
 // PrivacyPolicy defines which sensitive fields are permitted in the target jurisdiction.
 type PrivacyPolicy struct {
-	AllowPaymentToken     bool
+	AllowPaymentToken      bool
 	AllowProviderReference bool
 }
 
@@ -18,6 +18,7 @@ func MapToPaymentResponse(pi *payment.PaymentIntent, policy PrivacyPolicy) dto.P
 	res := dto.PaymentIntentResponse{
 		ID:           pi.ID,
 		Status:       pi.Status,
+		Simulated:    pi.Simulated,
 		PaymentRail:  pi.PaymentRail,
 		ProviderName: pi.ProviderName,
 
@@ -85,7 +86,7 @@ func MapToPaymentListResponse(items []payment.PaymentIntent, policy PrivacyPolic
 	if items == nil {
 		return nil
 	}
-	
+
 	// Pre-allocate to prevent slice doubling / GC pressure (ZN-ADR-018 Rule 3)
 	res := make([]dto.PaymentIntentResponse, len(items))
 	for i := range items {

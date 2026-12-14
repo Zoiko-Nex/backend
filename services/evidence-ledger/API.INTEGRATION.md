@@ -61,15 +61,7 @@ real `.env`). Loaded by `internal/config/config.go` unless noted otherwise.
 evidence-ledger **verifies** RS256 JWTs issued by identity-tenancy against its
 JWKS endpoint (`IDENTITY_JWKS_URL=http://localhost:8080/oauth/v1/jwks`).
 
-In **dev mode** (no `IDENTITY_JWKS_URL` set), the service auto-generates an
-RSA-2048 keypair and exposes a convenience endpoint:
-
-```bash
-# Dev: mint a token locally (no identity-tenancy required)
-curl -s http://localhost:8093/v1/dev/token | jq .
-```
-
-In **prod**, obtain a token from identity-tenancy:
+Obtain a token from identity-tenancy (this service does not mint tokens):
 
 ```bash
 curl -s -X POST http://localhost:8080/oauth/v1/token \
@@ -80,7 +72,7 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 
 | Header | When | Format |
 |---|---|---|
-| `Authorization: Bearer <token>` | Every route except `GET /health` and `GET /v1/dev/token` | RS256 JWT from identity-tenancy |
+| `Authorization: Bearer <token>` | Every route except `GET /health` | RS256 JWT from identity-tenancy |
 | `X-Correlation-ID: <uuid>` | Optional — echoed back in error responses | UUID v4 |
 
 Missing / invalid token → `401`. The `tenant_id` and `brand_id` fields are read
@@ -119,7 +111,6 @@ All `/v1/evidence*` routes require `Authorization: Bearer <token>`.
 ### Dev token (dev mode only)
 | Method & Path | Auth | Body | Success |
 |---|---|---|---|
-| `GET /v1/dev/token` | None | — | `200 {"token":"<jwt>","expires_in":3600}` |
 
 ### Evidence records
 | Method & Path | Auth | Body / Query | Success |
@@ -256,3 +247,7 @@ bash ./scripts/smoke_test.sh
 ```
 
 See [`seed/SEED.md`](seed/SEED.md) for seeded test IDs and additional curl examples.
+
+## Permissions
+
+A route that needs a permission answers `403 FORBIDDEN` when the token's `roles` claim lacks it. `POST /v1/evidence` needs `evidence:write`. Reads need only a valid token for the tenant. Services append evidence over gRPC, not this route. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `evidence:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.

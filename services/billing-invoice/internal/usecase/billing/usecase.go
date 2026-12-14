@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 )
@@ -18,6 +20,10 @@ import (
 type BillingUsecase interface {
 	CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error)
 	AddLineItem(ctx context.Context, tenantID, invoiceID, productID, catalogVersionID, description, usageType, quantityUnit string, quantity float64, unitAmount, lineAmount, taxAmount, totalAmount int64) (*postgres.InvoiceLineItem, error)
+	// SubmitInvoice sends a DRAFT invoice for approval (maker step).
+	SubmitInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error)
+	// IssueInvoice approves a PENDING_APPROVAL invoice and issues it (checker
+	// step). The caller must be a different identity from the submitter.
 	IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error)
 	CancelInvoice(ctx context.Context, tenantID, invoiceID, reason, evidenceID string) (*billing.Invoice, error)
 	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, []*postgres.InvoiceLineItem, error)
@@ -38,6 +44,7 @@ type billingUsecase struct {
 	repo      postgres.InvoiceRepository
 	txManager postgres.TxManager
 	taxClient tax.Client
+	accounts  customeraccount.Client
 }
 
 // requestTrail returns the causation, correlation and trace IDs and the acting
@@ -67,28 +74,67 @@ func requestTrail(ctx context.Context) (causationID, correlationID, traceID, act
 	return causationID, correlationID, traceID, actor
 }
 
-func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager, taxClient tax.Client) BillingUsecase {
+func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager, taxClient tax.Client, accounts customeraccount.Client) BillingUsecase {
 	return &billingUsecase{
 		repo:      repo,
 		txManager: txManager,
 		taxClient: taxClient,
+		accounts:  accounts,
 	}
+}
+
+// accountLocation returns the jurisdiction and residency region of the
+// account being invoiced. Billing never assumes one: an unknown account, an
+// account of another customer, or an account with no jurisdiction is refused.
+func (u *billingUsecase) accountLocation(ctx context.Context, accountID, customerID string) (string, string, error) {
+	if accountID == "" {
+		return "", "", billing.ErrMissingAccountID
+	}
+	if u.accounts == nil {
+		return "", "", fmt.Errorf("%w: no customer-account client configured", billing.ErrAccountLookupUnavailable)
+	}
+	a, err := u.accounts.GetAccount(ctx, accountID)
+	switch {
+	case errors.Is(err, customeraccount.ErrAccountNotFound):
+		return "", "", billing.ErrAccountNotFound
+	case errors.Is(err, customeraccount.ErrLookupForbidden):
+		return "", "", fmt.Errorf("%w: %v", billing.ErrAccountLookupForbidden, err)
+	case err != nil:
+		return "", "", fmt.Errorf("%w: %v", billing.ErrAccountLookupUnavailable, err)
+	}
+	if customerID != "" && a.CustomerID != "" && a.CustomerID != customerID {
+		return "", "", billing.ErrAccountCustomerMismatch
+	}
+	jurisdiction := strings.ToUpper(strings.TrimSpace(a.JurisdictionCode))
+	if jurisdiction == "" {
+		return "", "", billing.ErrAccountJurisdictionMissing
+	}
+	region := strings.TrimSpace(a.DataResidencyRegion)
+	if region == "" {
+		return "", "", billing.ErrAccountJurisdictionMissing
+	}
+	return jurisdiction, region, nil
 }
 
 func (u *billingUsecase) CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error) {
 	var invoice *billing.Invoice
 
+	jurisdiction, region, err := u.accountLocation(ctx, accountID, customerID)
+	if err != nil {
+		return nil, err
+	}
+
 	causationID, correlationID, traceID, actor := requestTrail(ctx)
-	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+	err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		inv := &billing.Invoice{}
-		// Jurisdiction and residency are still fixed to US / us-east-1 (audit
-		// B13): billing has no source for the customer's jurisdiction yet,
-		// because customer-account does not expose it (ZN-ADR-018). There is
-		// no workflow behind a draft invoice, so workflow_id stays empty.
+		// The invoice is taxed and stored where the account is: its
+		// jurisdiction and residency region come from customer-account, which
+		// owns them. There is no workflow behind a draft invoice, so
+		// workflow_id stays empty.
 		event, err := inv.Create(
 			uuid.NewString(), tenantID, brandID, billCycleID, accountID, customerID,
 			invoiceNumber, currencyCode, roundingPolicyID, "en", "en-US",
-			"us-east-1", "US", "", causationID, correlationID, traceID, "billing-invoice", actor,
+			region, jurisdiction, "", causationID, correlationID, traceID, "billing-invoice", actor,
 			issueDate, dueDate,
 		)
 		if err != nil {
@@ -184,7 +230,7 @@ func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, p
 			LineItemID:            uuid.NewString(),
 			InvoiceID:             invoiceID,
 			TenantID:              tenantID,
-			DataResidencyRegion:   "us-east-1",
+			DataResidencyRegion:   inv.DataResidencyRegion,
 			ProductID:             productID,
 			CatalogVersionID:      catalogVersionID,
 			LineDescription:       description,
@@ -223,8 +269,19 @@ func (u *billingUsecase) AddLineItem(ctx context.Context, tenantID, invoiceID, p
 	return createdItem, err
 }
 
-func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error) {
-	causationID, _, _, actor := requestTrail(ctx)
+// authenticatedActor returns the verified caller identity, or "" when the
+// request carries none. Unlike requestTrail it never falls back to "system":
+// approvals must name a real person or service identity.
+func authenticatedActor(ctx context.Context) string {
+	if id, _, ok := contextkeys.Actor(ctx); ok {
+		return strings.TrimSpace(id)
+	}
+	return ""
+}
+
+func (u *billingUsecase) SubmitInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error) {
+	causationID, _, _, _ := requestTrail(ctx)
+	actor := authenticatedActor(ctx)
 	var invoice *billing.Invoice
 
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -236,14 +293,50 @@ func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, 
 			return errors.New("invoice not found")
 		}
 
-		if inv.Status == billing.StatusDraft {
-			_, err = inv.SubmitForApproval("app-default", causationID, actor)
-			if err != nil {
-				return err
-			}
+		event, err := inv.SubmitForApproval(causationID, actor)
+		if err != nil {
+			return err
 		}
 
-		event, err := inv.Issue("ledger-default-entry", evidenceID, causationID, actor, time.Now().UTC())
+		if err := u.repo.UpdateInvoice(ctx, inv); err != nil {
+			return err
+		}
+
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		if err := u.repo.CreateOutbox(ctx, "Invoice", inv.InvoiceID, event.EventType, string(payload), tenantID, inv.BrandID); err != nil {
+			return err
+		}
+
+		invoice = inv
+		return nil
+	})
+
+	return invoice, err
+}
+
+// IssueInvoice is the approval step. It does not post to the general ledger
+// yet: that needs the GL account codes from Finance (backend #109). Until
+// then the invoice's ledger_entry_id stays empty rather than holding an
+// invented ID; the billing.invoice.issued.v1 event carries the amounts a
+// future posting needs.
+func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error) {
+	causationID, _, _, _ := requestTrail(ctx)
+	actor := authenticatedActor(ctx)
+	var invoice *billing.Invoice
+
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		inv, err := u.repo.GetInvoice(ctx, tenantID, invoiceID)
+		if err != nil {
+			return err
+		}
+		if inv == nil {
+			return errors.New("invoice not found")
+		}
+
+		event, err := inv.Issue(uuid.NewString(), actor, evidenceID, causationID, time.Now().UTC())
 		if err != nil {
 			return err
 		}

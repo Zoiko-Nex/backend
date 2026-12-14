@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"sync"
 	"time"
 )
@@ -279,7 +281,7 @@ func normalizeID(id string) string {
 func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/health" || r.URL.Path == "/healthz" || r.URL.Path == "/v1/dev/token" {
+			if r.URL.Path == "/health" || r.URL.Path == "/healthz" {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -295,6 +297,9 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			}
 			tenantID := normalizeID(claims.TenantID)
 			ctx := context.WithValue(r.Context(), tenantIDKey, tenantID)
+			ctx = context.WithValue(ctx, rolesKey{}, claims.Roles)
+			// Postpaid rating reads the catalogue and customer-account as the caller.
+			ctx = contextkeys.WithBearerToken(ctx, strings.TrimPrefix(authHeader, "Bearer "))
 			// Legacy plain-string key kept for any code reading it directly.
 			ctx = context.WithValue(ctx, "tenant_id", tenantID)
 			next.ServeHTTP(w, r.WithContext(ctx))
