@@ -130,7 +130,16 @@ func main() {
 			return pool.Ping(ctx)
 		})
 
-	httpServer := httpDelivery.NewHTTPServer(cfg, logger, handler, healthHandler)
+	// Reads of submissions (leads, résumés) need a verified identity-tenancy
+	// token. Fails closed: no IDENTITY_JWKS_URL means no boot, unless
+	// ALLOW_DEV_JWT=true for local development.
+	verifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("JWT verifier", "error", err)
+		os.Exit(1)
+	}
+
+	httpServer := httpDelivery.NewHTTPServer(cfg, logger, handler, healthHandler, verifier)
 
 	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)
