@@ -87,6 +87,7 @@ type IntentEvent struct {
 	CurrencyCode     string    `json:"currency_code"`
 	ProviderPayment  string    `json:"provider_payment_id,omitempty"`
 	FailureReason    string    `json:"failure_reason,omitempty"`
+	Simulated        bool      `json:"simulated"`
 	Timestamp        time.Time `json:"timestamp"`
 }
 
@@ -106,6 +107,7 @@ func (pi *PaymentIntent) Event() *IntentEvent {
 		CurrencyCode:     pi.CurrencyCode,
 		ProviderPayment:  pi.ProviderPaymentID,
 		FailureReason:    pi.FailureReason,
+		Simulated:        pi.Simulated,
 		Timestamp:        pi.UpdatedAt,
 	}
 }

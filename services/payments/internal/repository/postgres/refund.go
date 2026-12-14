@@ -38,7 +38,7 @@ func (r *refundRepository) Create(ctx context.Context, rf *refund.Refund) error 
 			refund_amount_minor_units, currency_code,
 			reason_code, reason_description, provider_refund_id,
 			status, idempotency_key, evidence_id, credit_note_id,
-			correlation_id, requested_at, completed_at, version
+			correlation_id, requested_at, completed_at, version, simulated
 		)
 		VALUES (
 			COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()),
@@ -46,7 +46,7 @@ func (r *refundRepository) Create(ctx context.Context, rf *refund.Refund) error 
 			$5, $6,
 			$7, NULLIF($8, ''), NULLIF($9, ''),
 			$10, $11, NULLIF($12, ''), NULLIF($13, ''),
-			NULLIF($14, ''), $15, $16, $17
+			NULLIF($14, ''), $15, $16, $17, $18
 		)
 		RETURNING refund_id, requested_at
 	`
@@ -55,7 +55,7 @@ func (r *refundRepository) Create(ctx context.Context, rf *refund.Refund) error 
 		rf.RefundAmountMinor, rf.CurrencyCode,
 		rf.ReasonCode, rf.ReasonDescription, rf.ProviderRefundID,
 		rf.Status, rf.IdempotencyKey, rf.EvidenceID, rf.CreditNoteID,
-		rf.CorrelationID, rf.RequestedAt, nullableTime(rf.CompletedAt), rf.Version,
+		rf.CorrelationID, rf.RequestedAt, nullableTime(rf.CompletedAt), rf.Version, rf.Simulated,
 	).Scan(&rf.ID, &rf.RequestedAt)
 	if err != nil {
 		return fmt.Errorf("failed to create refund: %w", err)
@@ -73,13 +73,14 @@ func (r *refundRepository) Update(ctx context.Context, rf *refund.Refund) error 
 			evidence_id = NULLIF($4, ''),
 			credit_note_id = NULLIF($5, ''),
 			completed_at = $6,
-			version = $7
+			version = $7,
+			simulated = $11
 		WHERE refund_id = $8::uuid AND tenant_id = $9::uuid AND version = $10
 	`
 	tag, err := db.Exec(ctx, query,
 		rf.Status, rf.ReasonDescription, rf.ProviderRefundID, rf.EvidenceID, rf.CreditNoteID,
 		nullableTime(rf.CompletedAt), rf.Version,
-		rf.ID, rf.TenantID, rf.Version-1,
+		rf.ID, rf.TenantID, rf.Version-1, rf.Simulated,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update refund: %w", err)
@@ -150,7 +151,7 @@ const selectRefundColumns = `
 	       refund_amount_minor_units, currency_code,
 	       reason_code, reason_description, provider_refund_id,
 	       status, idempotency_key, evidence_id, credit_note_id,
-	       correlation_id, requested_at, completed_at, version
+	       correlation_id, requested_at, completed_at, version, simulated
 	FROM payments.refunds`
 
 func scanRefund(row rowScanner) (*refund.Refund, error) {
@@ -162,7 +163,7 @@ func scanRefund(row rowScanner) (*refund.Refund, error) {
 		&rf.RefundAmountMinor, &rf.CurrencyCode,
 		&rf.ReasonCode, &reasonDesc, &providerRefundID,
 		&rf.Status, &rf.IdempotencyKey, &evidenceID, &creditNoteID,
-		&correlationID, &rf.RequestedAt, &completedAt, &rf.Version,
+		&correlationID, &rf.RequestedAt, &completedAt, &rf.Version, &rf.Simulated,
 	)
 	if err != nil {
 		return nil, err

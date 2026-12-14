@@ -38,6 +38,8 @@ type Refund struct {
 	ReasonCode        string `json:"reason_code"`
 	ReasonDescription string `json:"reason_description,omitempty"`
 	ProviderRefundID  string `json:"provider_refund_id,omitempty"`
+	// Simulated is true when the dev SimulatedGateway accepted the refund.
+	Simulated bool `json:"simulated"`
 
 	Status string `json:"status"`
 

@@ -152,8 +152,8 @@ services:
     dir: payments
     table: payments_schema_migrations
     dsn_var: PAYMENTS_MIGRATE_DSN
-    requires_schema: 3
-    ships_schema: 3
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 10 ─────────────────────────────────────────────────────────────
   tax:

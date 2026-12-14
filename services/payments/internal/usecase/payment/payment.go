@@ -148,6 +148,9 @@ func (uc *paymentUsecase) Authorise(ctx context.Context, tenantID, intentID stri
 		return nil, fmt.Errorf("%w: %v", provider.ErrProviderUnavailable, err)
 	}
 
+	// Record whether a real provider produced this result, so a simulated
+	// approval is never stored or published as a real one.
+	pi.Simulated = res.Simulated
 	now := time.Now().UTC()
 	switch {
 	case res.Pending:
@@ -214,6 +217,7 @@ func (uc *paymentUsecase) Capture(ctx context.Context, tenantID, intentID string
 		return nil, fmt.Errorf("%w: provider did not capture: %s", provider.ErrProviderUnavailable, res.FailureReason)
 	}
 
+	pi.Simulated = pi.Simulated || res.Simulated
 	from := pi.Status
 	if err := pi.Capture(res.ProviderPaymentID, time.Now().UTC()); err != nil {
 		return nil, err

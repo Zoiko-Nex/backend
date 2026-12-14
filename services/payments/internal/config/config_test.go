@@ -1,0 +1,20 @@
+package config
+
+import "testing"
+
+func TestValidateRefusesSimulatedGatewayInProduction(t *testing.T) {
+	base := Config{PostgresDSN: "postgres://x", AllowSimulatedGateway: true}
+	for env, wantErr := range map[string]bool{
+		"production": true, "PROD": true, " Production ": true,
+		"": false, "dev": false, "qa": false, "staging": false,
+	} {
+		t.Setenv("APP_ENV", env)
+		if err := base.Validate(); (err != nil) != wantErr {
+			t.Errorf("APP_ENV=%q: err=%v, want error=%v", env, err, wantErr)
+		}
+	}
+	t.Setenv("APP_ENV", "production")
+	if err := (Config{PostgresDSN: "postgres://x"}).Validate(); err != nil {
+		t.Errorf("production without the simulated gateway should validate: %v", err)
+	}
+}
