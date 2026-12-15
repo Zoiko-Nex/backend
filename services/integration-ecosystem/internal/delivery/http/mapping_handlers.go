@@ -202,6 +202,11 @@ func (h *HTTPHandler) writeMappingError(w http.ResponseWriter, r *http.Request, 
 		respondHTTPError(w, r, http.StatusConflict, "MAPPING_AMBIGUOUS", err.Error())
 	case errors.Is(err, dommap.ErrNoMapping):
 		respondHTTPError(w, r, http.StatusNotFound, "MAPPING_NOT_FOUND", err.Error())
+	case errors.Is(err, dommap.ErrConnectorNotFound):
+		// Same answer for another tenant's connector and a missing one.
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+	case errors.Is(err, dommap.ErrVersionExists):
+		respondHTTPError(w, r, http.StatusConflict, "MAPPING_VERSION_EXISTS", err.Error())
 	case errors.Is(err, dommap.ErrInvalidKind), errors.Is(err, dommap.ErrIncomplete):
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 	default:

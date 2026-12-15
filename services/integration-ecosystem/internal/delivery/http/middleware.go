@@ -226,7 +226,20 @@ func RequireTenantID(next http.Handler) http.Handler {
 // tenant/brand from the verified claims (architecture rule: tenant comes from the
 // token, never a header). It populates both the local context keys and the
 // repository context keys.
-func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
+//
+// The one exception is the platform-admin override: a caller holding a
+// platform-admin role may act for another tenant or brand by sending
+// X-Tenant-ID / X-Brand-ID. For everyone else those headers are ignored. An
+// override value must be a UUID (after the identity-tenancy display prefix is
+// stripped) or the request is refused with 400 INVALID_TENANT_OVERRIDE /
+// INVALID_BRAND_OVERRIDE rather than reaching a repository, and every override
+// that changes the tenant or brand is written to the audit log, attributed to
+// the token's subject (issue #71). audit is that log; nil means slog.Default().
+func AuthMiddleware(verifier *JWTVerifier, audit ...*slog.Logger) func(http.Handler) http.Handler {
+	auditLog := slog.Default()
+	if len(audit) > 0 && audit[0] != nil {
+		auditLog = audit[0]
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -251,18 +264,46 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			if headerBrand == "" {
 				headerBrand = normalizeID(r.Header.Get("x-brand-id"))
 			}
+			// The same two roles RequireScope and identity-tenancy treat as
+			// platform admin. super_admin is not one (#71): identity-tenancy never
+			// issues it for platform access, and as a plain role name any tenant
+			// could create it.
 			isPlatformAdmin := false
 			for _, role := range claims.Roles {
-				if role == "role_platform_admin" || role == "Platform Owner" || role == "super_admin" {
+				if role == "role_platform_admin" || role == "Platform Owner" {
 					isPlatformAdmin = true
 					break
 				}
 			}
+			if isPlatformAdmin && headerTenant != "" && !isValidUUID(headerTenant) {
+				writeError(w, http.StatusBadRequest, "INVALID_TENANT_OVERRIDE", "X-Tenant-ID must be a tenant UUID", false)
+				return
+			}
+			if isPlatformAdmin && headerBrand != "" && !isValidUUID(headerBrand) {
+				writeError(w, http.StatusBadRequest, "INVALID_BRAND_OVERRIDE", "X-Brand-ID must be a brand UUID", false)
+				return
+			}
+			tokenTenant, tokenBrand := tenantID, brandID
 			if isPlatformAdmin && headerTenant != "" {
 				tenantID = headerTenant
 			}
 			if isPlatformAdmin && headerBrand != "" {
 				brandID = headerBrand
+			}
+			if !strings.EqualFold(tenantID, tokenTenant) || !strings.EqualFold(brandID, tokenBrand) {
+				// Only a platform admin reaches here: for anyone else the
+				// headers were not applied. Ids only, never token contents.
+				auditLog.WarnContext(r.Context(), "platform admin tenant override",
+					slog.String("audit_event", "integration.auth.tenant_override"),
+					slog.String("subject", claims.Sub),
+					slog.String("token_tenant_id", tokenTenant),
+					slog.String("token_brand_id", tokenBrand),
+					slog.String("effective_tenant_id", tenantID),
+					slog.String("effective_brand_id", brandID),
+					slog.String("method", r.Method),
+					slog.String("path", r.URL.Path),
+					slog.String("correlation_id", postgres.GetCorrelationID(r.Context())),
+				)
 			}
 
 			ctx := context.WithValue(r.Context(), postgres.TenantIDKey, tenantID)

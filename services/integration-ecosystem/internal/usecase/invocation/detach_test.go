@@ -76,9 +76,9 @@ func detachHarness(t *testing.T, url string, retryable bool) (Usecase, *ctxLedge
 	t.Helper()
 	ledger := &ctxLedger{}
 	h := newHarness(t, activeConnector(url), certifiedOp(retryable), Options{})
-	u := h.uc.(*usecase)
-	u.ledger = ledger
-	return u, ledger
+	caller := h.uc.(asCaller)
+	caller.Usecase.(*usecase).ledger = ledger
+	return caller, ledger
 }
 
 // cancelWhileWithProvider starts a call, cancels its context once the provider

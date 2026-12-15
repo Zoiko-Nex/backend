@@ -59,6 +59,14 @@ var (
 	// ErrEmptyMapping refuses registration of a mapping with no entries, which
 	// would resolve nothing while claiming to be production-ready.
 	ErrEmptyMapping = errors.New("a mapping with no entries cannot be registered")
+	// ErrConnectorNotFound means the connector a mapping names does not belong
+	// to the caller's tenant. A connector of another tenant and one that does
+	// not exist give the same answer, so a caller cannot learn which ids exist.
+	ErrConnectorNotFound = errors.New("connector not found")
+	// ErrVersionExists means the tenant already has a mapping with this name
+	// and version. Versions are unique per tenant, so another tenant's
+	// mappings never collide with, or reveal themselves to, this one.
+	ErrVersionExists = errors.New("a mapping with this name and version already exists")
 )
 
 // Definition is a versioned mapping's identity.

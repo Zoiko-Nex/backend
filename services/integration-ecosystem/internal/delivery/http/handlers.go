@@ -378,6 +378,11 @@ func (h *HTTPHandler) ActivateConnector(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := h.connectorUsecase.ActivateConnector(r.Context(), id); err != nil {
+		if errors.Is(err, connectorUC.ErrConnectorNotFound) {
+			// Another tenant's connector answers exactly like a missing one.
+			respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+			return
+		}
 		h.logger.ErrorContext(r.Context(), "ActivateConnector failed", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
 		return
@@ -401,6 +406,11 @@ func (h *HTTPHandler) SuspendConnector(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	if err := h.connectorUsecase.SuspendConnector(r.Context(), id, req.Reason); err != nil {
+		if errors.Is(err, connectorUC.ErrConnectorNotFound) {
+			// Another tenant's connector answers exactly like a missing one.
+			respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+			return
+		}
 		h.logger.ErrorContext(r.Context(), "SuspendConnector failed", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
 		return
@@ -419,6 +429,11 @@ func (h *HTTPHandler) RetireConnector(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.connectorUsecase.RetireConnector(r.Context(), id); err != nil {
+		if errors.Is(err, connectorUC.ErrConnectorNotFound) {
+			// Another tenant's connector answers exactly like a missing one.
+			respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+			return
+		}
 		h.logger.ErrorContext(r.Context(), "RetireConnector failed", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
 		return
@@ -447,6 +462,28 @@ func (h *HTTPHandler) EnqueueDLQ(w http.ResponseWriter, r *http.Request) {
 
 	if req.DLQID == "" {
 		req.DLQID = newUUID()
+	}
+
+	// connector_id comes from the body, so it must name a connector of the
+	// caller's tenant (#71). Otherwise the record is filed under this tenant
+	// while naming another tenant's connector. Another tenant's connector, a
+	// missing one and a malformed id all answer the same 404. An empty id is
+	// left to the record's own validation.
+	if req.ConnectorID != "" {
+		if !isValidUUID(req.ConnectorID) {
+			respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+			return
+		}
+		conn, err := h.connectorUsecase.GetConnector(r.Context(), req.ConnectorID)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "EnqueueDLQ connector lookup failed", slog.String("error", err.Error()))
+			respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Could not verify the connector.")
+			return
+		}
+		if conn == nil {
+			respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+			return
+		}
 	}
 
 	tenantID := GetTenantID(r.Context())

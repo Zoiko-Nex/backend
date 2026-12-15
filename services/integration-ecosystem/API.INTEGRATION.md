@@ -63,9 +63,48 @@ This service **verifies** RS256 JWTs issued by identity-tenancy against its JWKS
 | `Authorization: Bearer <token>` | Every route except `/health`, `/swagger*` | JWT from identity-tenancy |
 | `X-Correlation-ID: <uuid>` | Optional | Echoed back; auto-generated if omitted |
 | `Idempotency-Key: <key>` | **Required** on `POST /v1/connectors`, `…/callback-endpoints`, `…/activation-requests`, `…/invoke`, `/v1/providers/payments/*`, `/v1/providers/tax/*`, `/v1/events/publish`, `/v1/dlq/{id}/reprocess` (else `400 MISSING_IDEMPOTENCY_KEY`); ignored elsewhere | Scoped per tenant. A retry with the same key and request replays the recorded `2xx` with `Idempotent-Replay: true`; same key, different request → `422 IDEMPOTENCY_KEY_REUSED`; first request still running → `409 IDEMPOTENCY_IN_PROGRESS`. Invoke goes further — see Gateway. |
-| `X-Tenant-ID: <uuid>`, `X-Brand-ID: <uuid>` | Platform admins only (`role_platform_admin`) | Acts for that tenant/brand instead of the token's own. Ignored for anyone else. The super-admin console sends it on every call. |
+| `X-Tenant-ID: <uuid>`, `X-Brand-ID: <uuid>` | Platform admins only (a `role_platform_admin` or `Platform Owner` role in the token) | Acts for that tenant/brand instead of the token's own. Ignored for anyone else. The super-admin console sends it on every call. A malformed value from a platform admin is refused — see below. |
 
-Missing/invalid token → `401`. Mint a dev/admin token:
+Missing/invalid token → `401`.
+
+**Platform-admin override.** It applies to every route that needs the token, which
+is every route except `/health`, `/healthz`, `/swagger`, `/swagger/openapi.yaml`,
+`POST /v1/webhooks/inbound/{connection_id}` and
+`POST /v1/callbacks/nexus/{endpoint_id}/{token}`. For a platform-admin caller:
+
+- An identity display prefix (`ten_`, `tn_`, `brnd_`, `brand_`, …) is stripped
+  from the header value first. What remains must be a UUID.
+- `X-Tenant-ID` that is not a UUID → `400 INVALID_TENANT_OVERRIDE`
+  (`"X-Tenant-ID must be a tenant UUID"`). `X-Brand-ID` that is not a UUID →
+  `400 INVALID_BRAND_OVERRIDE` (`"X-Brand-ID must be a brand UUID"`). The token is
+  checked first (`401`), then `X-Tenant-ID`, then `X-Brand-ID`. A refused request
+  never reaches the route, so no scope, body or idempotency check runs. The body
+  is `{code, message, retryable: false}`.
+- An empty header means no override.
+
+For any other caller the headers are ignored, whatever they contain, and never
+cause an error.
+
+**Override audit.** When an override makes the effective tenant or brand differ
+from the token's (compared case-insensitively), the service writes one
+`WARN`-level entry to its own structured application log, with message
+`platform admin tenant override` and these fields:
+
+| Field | Value |
+|---|---|
+| `audit_event` | `integration.auth.tenant_override` |
+| `subject` | the token's `sub` |
+| `token_tenant_id`, `token_brand_id` | tenant and brand from the token |
+| `effective_tenant_id`, `effective_brand_id` | tenant and brand the request runs as |
+| `method`, `path` | HTTP method and URL path (no query string) |
+| `correlation_id` | the request's correlation id (`X-Correlation-ID`, or the generated one) |
+
+Only these fields are logged, never the token itself. Nothing is written when the
+headers are absent, ignored, refused, or name the token's own tenant and brand. The
+entry exists only in the service log: no event, outbox row or database record is
+produced.
+
+Mint a dev/admin token:
 
 ```bash
 curl -s -X POST http://localhost:8080/oauth/v1/token \
@@ -718,7 +757,7 @@ at dial time, and that is what closes the rebinding window.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|
-| `POST /v1/dlq` | tenant | `{connector_id, event_type, payload_json, failure_reason}` | `201 {dlq_id}` (PENDING) |
+| `POST /v1/dlq` | tenant | `{connector_id, event_type, payload_json, failure_reason}` | `201 {dlq_id}` (PENDING) · `404` when `connector_id` is not one of the caller's connectors |
 | `GET /v1/dlq` | tenant | — | `200 {records}` (pending) |
 | `GET /v1/dlq/{id}` | tenant | — | `200` · `404` |
 | `GET /v1/dlq/{id}/actions` | tenant | — | `200 {actions}` — who replayed it, who asked to write it off, who approved |
@@ -1334,6 +1373,8 @@ call failed with a 500.
 | HTTP | `code` | Meaning |
 |---|---|---|
 | `400` | `INVALID_INPUT` | Malformed body, bad path template, unsafe path param, invalid callback URL. |
+| `400` | `INVALID_TENANT_OVERRIDE` | Platform admin sent an `X-Tenant-ID` that is not a UUID (§3). |
+| `400` | `INVALID_BRAND_OVERRIDE` | Platform admin sent an `X-Brand-ID` that is not a UUID (§3). |
 | `401` | `UNAUTHORIZED` | Missing/invalid token. |
 | `403` | `INSUFFICIENT_SCOPE` | Caller lacks the scope for this route. |
 | `403` | `NOT_CERTIFIED` | Operation is not `CERTIFIED`, or has been `REVOKED`. |

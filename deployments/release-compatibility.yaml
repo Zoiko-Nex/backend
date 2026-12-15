@@ -326,5 +326,11 @@ services:
     #
     # 000030 adds provider_callback_refusals. The callback receiver writes it and
     # the alert runner and readiness report read it, so requires_schema moves too.
-    requires_schema: 30
-    ships_schema: 30
+    #
+    # 000031 makes mapping and schema version uniqueness per tenant (#71): it
+    # replaces the global (name, version) constraints with (tenant_id, name,
+    # version). requires_schema moves with it: the code runs on 30, but there
+    # one tenant's mapping version still refuses, and so reveals, another
+    # tenant's, which is the isolation defect this release fixes.
+    requires_schema: 31
+    ships_schema: 31
