@@ -1,8 +1,10 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -271,7 +273,8 @@ func (h *HTTPHandler) RecordQualification(w http.ResponseWriter, r *http.Request
 		// A pointer so an omitted result is refused, not read as false: an empty
 		// body used to record a FAILED qualification while the caller was told
 		// it had been recorded.
-		Passed *bool `json:"passed"`
+		Passed         *bool  `json:"passed"`
+		OverrideReason string `json:"override_reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
@@ -281,7 +284,11 @@ func (h *HTTPHandler) RecordQualification(w http.ResponseWriter, r *http.Request
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "passed is required (true or false)")
 		return
 	}
-	act, err := h.onboardingUsecase.RecordQualification(r.Context(), r.PathValue("id"),
+	ctx, ok := h.soloOverride(w, r, req.OverrideReason)
+	if !ok {
+		return
+	}
+	act, err := h.onboardingUsecase.RecordQualification(ctx, r.PathValue("id"),
 		req.Suite, req.Digest, *req.Passed, ActorFromContext(r.Context()))
 	if err != nil {
 		h.writeOnboardingError(w, r, "RecordQualification", err)
@@ -324,9 +331,10 @@ func (h *HTTPHandler) ApproveActivation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req struct {
-		Role     string `json:"role"`
-		Decision string `json:"decision"`
-		Note     string `json:"note"`
+		Role           string `json:"role"`
+		Decision       string `json:"decision"`
+		Note           string `json:"note"`
+		OverrideReason string `json:"override_reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
@@ -337,7 +345,11 @@ func (h *HTTPHandler) ApproveActivation(w http.ResponseWriter, r *http.Request) 
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "decision is required: APPROVED or REJECTED.")
 		return
 	}
-	act, err := h.onboardingUsecase.Approve(r.Context(), r.PathValue("id"),
+	ctx, ok := h.soloOverride(w, r, req.OverrideReason)
+	if !ok {
+		return
+	}
+	act, err := h.onboardingUsecase.Approve(ctx, r.PathValue("id"),
 		req.Role, ActorFromContext(r.Context()), req.Decision, req.Note)
 	if err != nil {
 		h.writeOnboardingError(w, r, "ApproveActivation", err)
@@ -356,7 +368,21 @@ func (h *HTTPHandler) ActivateConnection(w http.ResponseWriter, r *http.Request)
 	if !h.onboardingReady(w, r) {
 		return
 	}
-	act, err := h.onboardingUsecase.Activate(r.Context(), r.PathValue("id"), ActorFromContext(r.Context()))
+	// The body is optional: it carries only a super-admin override reason.
+	var req struct {
+		OverrideReason string `json:"override_reason"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+			return
+		}
+	}
+	ctx, ok := h.soloOverride(w, r, req.OverrideReason)
+	if !ok {
+		return
+	}
+	act, err := h.onboardingUsecase.Activate(ctx, r.PathValue("id"), ActorFromContext(r.Context()))
 	if err != nil {
 		h.writeOnboardingError(w, r, "ActivateConnection", err)
 		return
@@ -382,6 +408,29 @@ func (h *HTTPHandler) ListActivations(w http.ResponseWriter, r *http.Request) {
 		"activations":        mapper.MapActivations(acts),
 		"required_approvals": required,
 	})
+}
+
+// soloOverride applies a super-admin override reason to the request context.
+// No reason leaves the identity rules in force. A reason from anyone without a
+// super-admin role is refused outright rather than ignored, so nobody believes
+// an override was recorded when it was not.
+func (h *HTTPHandler) soloOverride(w http.ResponseWriter, r *http.Request, reason string) (context.Context, bool) {
+	if strings.TrimSpace(reason) == "" {
+		return r.Context(), true
+	}
+	if !isSuperAdmin(r) {
+		respondHTTPError(w, r, http.StatusForbidden, "OVERRIDE_NOT_PERMITTED",
+			"Only a super-admin can override the separate-person rule.")
+		return nil, false
+	}
+	ctx, err := onboardingUC.WithSoloOverride(r.Context(), reason)
+	if err != nil {
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+		return nil, false
+	}
+	h.logger.WarnContext(ctx, "super-admin override of the separate-person rule",
+		slog.String("actor", ActorFromContext(r.Context())), slog.String("path", r.URL.Path))
+	return ctx, true
 }
 
 func (h *HTTPHandler) writeOnboardingError(w http.ResponseWriter, r *http.Request, op string, err error) {

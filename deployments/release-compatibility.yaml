@@ -326,5 +326,12 @@ services:
     #
     # 000030 adds provider_callback_refusals. The callback receiver writes it and
     # the alert runner and readiness report read it, so requires_schema moves too.
-    requires_schema: 30
-    ships_schema: 30
+    #
+    # 000031 clears the stored hint of password credentials. It is data only and
+    # the code already hides those hints when listing, so requires_schema stays.
+    #
+    # 000032 adds the super-admin override reason columns and relaxes
+    # chk_maker_is_not_checker to allow a maker-checker only with a reason. Every
+    # activation read selects the new columns, so requires_schema moves too.
+    requires_schema: 32
+    ships_schema: 32

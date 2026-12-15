@@ -244,6 +244,17 @@ func Fingerprint(secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// DisplayHint is the hint stored and shown for a credential. A password
+// (JWT_PASSWORD_GRANT) gets none: unlike a provider-issued key, a password is
+// chosen by a person and may be reused elsewhere, and the provider's console
+// shows no suffix to match it against, so revealing part of it buys nothing.
+func DisplayHint(m Material, credentialType string) string {
+	if credentialType == "JWT_PASSWORD_GRANT" {
+		return ""
+	}
+	return HintSuffix(m.HintSecret(credentialType))
+}
+
 // HintSuffix is the last four characters, the convention provider consoles use so
 // a human can match a key against the provider's own UI. Short secrets yield no
 // hint rather than leaking most of themselves.

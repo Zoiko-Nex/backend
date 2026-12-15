@@ -120,8 +120,46 @@ func TestSingleSecretCredentialsKeepTheirFingerprintAndHint(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.kind, err)
 		}
-		if cred.Fingerprint != domcred.Fingerprint(tc.secret) || cred.HintSuffix != domcred.HintSuffix(tc.secret) {
+		wantHint := domcred.HintSuffix(tc.secret)
+		if tc.kind == "JWT_PASSWORD_GRANT" {
+			wantHint = ""
+		}
+		if cred.Fingerprint != domcred.Fingerprint(tc.secret) || cred.HintSuffix != wantHint {
 			t.Errorf("%s: fingerprint or hint changed (hint %q)", tc.kind, cred.HintSuffix)
 		}
+	}
+}
+
+// A password never yields a hint, whether stored now or carried by an older
+// record, because no part of a password should reach the screen.
+func TestPasswordCredentialShowsNoHint(t *testing.T) {
+	s := newStack(t, "")
+	ctx := context.Background()
+	connectorID := nextID()
+	if err := s.connectors.Create(ctx, &domconn.Connector{ConnectorID: connectorID, TenantID: tenantID,
+		ProviderName: "p", ConnectorType: "MVNE_PLATFORM", AuthType: "JWT_PASSWORD_GRANT", Status: domconn.StatusDraft}); err != nil {
+		t.Fatal(err)
+	}
+	cred, err := s.onboardingUC.SubmitCredential(ctx, onboardingUC.SubmitCredentialRequest{
+		ConnectorID: connectorID, Environment: "PRODUCTION", CredentialType: "JWT_PASSWORD_GRANT",
+		Material:    domcred.Material{Username: "u", Password: "long-enough-password-Q7x!", LoginURL: "https://nexus.example.invalid/login"},
+		SubmittedBy: makerID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cred.HintSuffix != "" {
+		t.Fatalf("stored hint %q", cred.HintSuffix)
+	}
+	// An older record still carrying a suffix is not shown.
+	s.credentials.byID[cred.CredentialID].HintSuffix = "Q7x!"
+	uc := onboardingUC.NewUsecase(listingCreds{s.credentials}, s.activations, s.connectors, s.connectorUC,
+		s.vault, s.outbox, memTx{}, "zoikonex", nextID, s.testSubs)
+	list, err := uc.ListCredentials(ctx, connectorID)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list: %v %d", err, len(list))
+	}
+	if list[0].HintSuffix != "" {
+		t.Fatalf("listed hint %q", list[0].HintSuffix)
 	}
 }

@@ -307,7 +307,7 @@ func (m *memActivations) Update(_ context.Context, a *domonb.Activation) error {
 	defer m.mu.Unlock()
 	// Mirrors the DB CHECK constraint, so the test exercises the same rule the
 	// database would enforce.
-	if a.CheckerIdentity != "" && strings.EqualFold(a.CheckerIdentity, a.MakerIdentity) {
+	if a.CheckerIdentity != "" && strings.EqualFold(a.CheckerIdentity, a.MakerIdentity) && strings.TrimSpace(a.CheckerOverride) == "" {
 		return errors.New("chk_maker_is_not_checker violated")
 	}
 	copied := *a
