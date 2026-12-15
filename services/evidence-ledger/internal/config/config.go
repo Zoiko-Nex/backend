@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -62,6 +63,31 @@ func envOrDefault(key, def string) string {
 
 // Validate enforces fail-fast security invariants before the service accepts
 // traffic. ALLOW_INSECURE_DB=true permits sslmode=disable for local dev only.
+//
+// With APP_ENV=production it also requires a persistent signing key: an
+// ephemeral key is discarded on restart, after which every earlier record fails
+// verification and is reported as tampered (backend #148).
 func (c Config) Validate() error {
-	return configguard.ValidateDSN(c.PostgresDSN, os.Getenv("ALLOW_INSECURE_DB") == "true")
+	if err := configguard.ValidateDSN(c.PostgresDSN, os.Getenv("ALLOW_INSECURE_DB") == "true"); err != nil {
+		return err
+	}
+	if isProductionEnv(os.Getenv("APP_ENV")) {
+		if c.EvidenceAllowEphemeralKey {
+			return errors.New("EVIDENCE_ALLOW_EPHEMERAL_KEY must not be enabled when APP_ENV is production")
+		}
+		if strings.TrimSpace(c.EvidenceSigningKeyPath) == "" {
+			return errors.New("EVIDENCE_SIGNING_KEY_PATH is required when APP_ENV is production (persistent RSA private key PEM)")
+		}
+	}
+	return nil
+}
+
+// isProductionEnv reports whether APP_ENV names a production deployment.
+func isProductionEnv(env string) bool {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "production", "prod":
+		return true
+	default:
+		return false
+	}
 }

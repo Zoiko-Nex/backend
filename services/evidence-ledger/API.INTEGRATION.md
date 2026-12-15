@@ -47,7 +47,8 @@ real `.env`). Loaded by `internal/config/config.go` unless noted otherwise.
 | `ALLOW_INSECURE_DB` | No | `false` | Set `true` only for local dev to allow `sslmode=disable` on `POSTGRES_DSN`. Must be `false` in every real environment. |
 | `EVIDENCE_SIGNING_KEY_PATH` | Prod: yes | empty | Path to the RSA private key PEM used to sign each evidence record's hash-chain link (RSA-PSS-SHA256). **P0-6.** |
 | `EVIDENCE_TRUSTED_KEYS_DIR` | No | empty | Directory of rotated-out public-key PEMs so records signed by a previous key still verify after rotation. **P0-6.** |
-| `EVIDENCE_ALLOW_EPHEMERAL_KEY` | No | `false` | Allows a throwaway in-memory signing key when `EVIDENCE_SIGNING_KEY_PATH` is empty. Dev/CI only; fails closed otherwise. **P0-6.** |
+| `EVIDENCE_ALLOW_EPHEMERAL_KEY` | No | `false` | Allows a throwaway in-memory signing key when `EVIDENCE_SIGNING_KEY_PATH` is empty. Dev/CI only; fails closed otherwise. Refused at startup when `APP_ENV` is `production`/`prod`. **P0-6.** |
+| `APP_ENV` | Yes in prod | empty | Set to `production` in production. The service then refuses to start unless `EVIDENCE_SIGNING_KEY_PATH` is set and `EVIDENCE_ALLOW_EPHEMERAL_KEY` is not `true` (backend #148). |
 | `IDENTITY_JWKS_URL` | No | empty | identity-tenancy JWKS endpoint used to verify RS256 JWTs. Empty ⇒ dev mode (see below). |
 | `ALLOW_DEV_JWT` | No | `false` | Required explicit opt-in to run with `IDENTITY_JWKS_URL` unset (self-minted dev tokens). Never `true` in production. |
 | `KAFKA_BROKERS` | No | empty | Comma-separated broker list. Optional — Kafka health check is skipped entirely when empty. |

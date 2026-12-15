@@ -2,8 +2,8 @@ package config
 
 import "testing"
 
-func TestValidateRefusesSimulatedGatewayInProduction(t *testing.T) {
-	base := Config{PostgresDSN: "postgres://x", AllowSimulatedGateway: true}
+func TestValidateRefusesStaleSimulatedGatewayFlagInProduction(t *testing.T) {
+	base := Config{PostgresDSN: "postgres://x", SimulatedGatewayRequested: true}
 	for env, wantErr := range map[string]bool{
 		"production": true, "PROD": true, " Production ": true,
 		"": false, "dev": false, "qa": false, "staging": false,

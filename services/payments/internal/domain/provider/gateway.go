@@ -18,6 +18,11 @@ import (
 // ErrProviderUnavailable is returned when the provider/adapter cannot be reached.
 var ErrProviderUnavailable = errors.New("payment provider unavailable")
 
+// ErrGatewayNotConfigured is returned when no real provider adapter is wired.
+// It is a configuration state, not a transient outage: retrying will not help
+// until an operator configures the integration-ecosystem adapter.
+var ErrGatewayNotConfigured = errors.New("payment gateway not configured: no real payment provider is connected, so payments, captures and refunds are refused")
+
 // AuthorizeRequest is the normalised authorization ask sent across the adapter
 // boundary. Amounts are exact integer minor units (ZN-ADR-011).
 type AuthorizeRequest struct {
@@ -39,9 +44,10 @@ type AuthorizeResult struct {
 	ProviderPaymentID string // provider's charge / payment id
 	DeclineCode       string // populated when Approved=false
 	DeclineReason     string
-	// Simulated is true when no real integration adapter was wired and the dev
-	// gateway synthesised the result. Revenue Assurance treats these as
-	// un-reconciled until a real provider settlement confirms them.
+	// Simulated marks a result that did not come from a real provider. The
+	// simulated gateway that produced these was removed (backend #107); the
+	// field stays so payments recorded while it ran keep their simulated flag
+	// and Revenue Assurance can still tell them apart from real settlements.
 	Simulated bool
 }
 
@@ -88,8 +94,9 @@ type RefundResult struct {
 }
 
 // Gateway is the port the usecase layer depends on. The production
-// implementation forwards to integration-ecosystem; the dev implementation
-// synthesises deterministic results (Simulated=true).
+// implementation forwards to integration-ecosystem. There is no simulated
+// implementation: when no adapter is configured, every call returns
+// ErrGatewayNotConfigured.
 type Gateway interface {
 	Authorize(ctx context.Context, req AuthorizeRequest) (AuthorizeResult, error)
 	Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error)

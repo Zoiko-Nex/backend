@@ -60,7 +60,7 @@ components:
           type: string
           description: Tokenised reference only — never raw card data.
         provider_payment_id: { type: string }
-        simulated: { type: boolean, description: "True when the dev simulated gateway produced this result; no real money moved." }
+        simulated: { type: boolean, description: "True only for records created by the removed simulated gateway; no real money moved." }
         idempotency_key: { type: string }
         evidence_id: { type: string }
         version: { type: integer }
@@ -91,7 +91,7 @@ components:
         reason_code: { type: string }
         status: { type: string, enum: [PENDING, PROCESSING, COMPLETED, FAILED] }
         provider_refund_id: { type: string }
-        simulated: { type: boolean, description: "True when the dev simulated gateway produced this result; no real money moved." }
+        simulated: { type: boolean, description: "True only for records created by the removed simulated gateway; no real money moved." }
     Settlement:
       type: object
       properties:

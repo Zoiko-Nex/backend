@@ -444,6 +444,9 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 		errors.Is(err, settlementDomain.ErrFXRateRequired):
 		writeError(w, http.StatusUnprocessableEntity, "UNPROCESSABLE", err.Error(), false)
 
+	case errors.Is(err, provider.ErrGatewayNotConfigured):
+		writeError(w, http.StatusServiceUnavailable, "PAYMENT_GATEWAY_NOT_CONFIGURED", err.Error(), false)
+
 	case errors.Is(err, provider.ErrProviderUnavailable):
 		writeError(w, http.StatusBadGateway, "PROVIDER_TIMEOUT", err.Error(), true)
 

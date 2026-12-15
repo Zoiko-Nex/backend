@@ -9,6 +9,7 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"crypto/rand"
 	"fmt"
 	"time"
@@ -145,7 +146,7 @@ func (uc *paymentUsecase) Authorise(ctx context.Context, tenantID, intentID stri
 		CorrelationID:      pi.CorrelationID,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", provider.ErrProviderUnavailable, err)
+		return nil, gatewayError(err)
 	}
 
 	// Record whether a real provider produced this result, so a simulated
@@ -211,7 +212,7 @@ func (uc *paymentUsecase) Capture(ctx context.Context, tenantID, intentID string
 		CorrelationID:     pi.CorrelationID,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", provider.ErrProviderUnavailable, err)
+		return nil, gatewayError(err)
 	}
 	if !res.Captured && !res.Pending {
 		return nil, fmt.Errorf("%w: provider did not capture: %s", provider.ErrProviderUnavailable, res.FailureReason)
@@ -361,4 +362,13 @@ func generateUUID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// gatewayError keeps "no gateway configured" distinct from a provider outage:
+// the first is a configuration refusal, the second is retryable.
+func gatewayError(err error) error {
+	if errors.Is(err, provider.ErrGatewayNotConfigured) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", provider.ErrProviderUnavailable, err)
 }

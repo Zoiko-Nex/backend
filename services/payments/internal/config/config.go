@@ -26,14 +26,15 @@ type Config struct {
 	// Empty in dev → signature verification is skipped with a logged warning.
 	WebhookSigningSecret string
 
-	// AllowSimulatedGateway must be explicitly true to boot with the no-op
-	// SimulatedGateway (dev/CI only). In production it is unset, so the service
-	// FAILS CLOSED rather than reporting fake capture/refund success — a
-	// simulated gateway must never sit in a live money path.
-	AllowSimulatedGateway bool
+	// SimulatedGatewayRequested records that the removed
+	// PAYMENTS_ALLOW_SIMULATED_GATEWAY option is still set. The simulated
+	// gateway no longer exists (backend #107); the flag is only read so a stale
+	// setting is reported instead of silently ignored, and refused in production.
+	SimulatedGatewayRequested bool
 
 	// ProviderGatewayGRPCAddr is the integration-ecosystem adapter endpoint that
-	// fronts the real Stripe/Adyen/MoMo connectors. Required in production.
+	// fronts the real Stripe/Adyen/MoMo connectors. The adapter is not built
+	// yet; until it is, payments refuses money movement at request time.
 	ProviderGatewayGRPCAddr string
 
 	// Outbox relay (ZN-ADR-010 / P0-4): Kafka brokers and poller tuning.
@@ -53,19 +54,19 @@ func Load() Config {
 		// No insecure default: POSTGRES_DSN must be supplied explicitly so a
 		// missing value fails fast at boot instead of silently downgrading to a
 		// plaintext (sslmode=disable) localhost connection. Validate() enforces it.
-		PostgresDSN:             os.Getenv("POSTGRES_DSN"),
-		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
-		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
-		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
-		RedisDB:                 0,
-		EvidenceLedgerGRPCAddr:  envOrDefault("EVIDENCE_LEDGER_GRPC_ADDR", "localhost:50056"),
-		WebhookSigningSecret:    envOrDefault("WEBHOOK_SIGNING_SECRET", ""),
-		AllowSimulatedGateway:   os.Getenv("PAYMENTS_ALLOW_SIMULATED_GATEWAY") == "true",
-		ProviderGatewayGRPCAddr: envOrDefault("PROVIDER_GATEWAY_GRPC_ADDR", ""),
-		KafkaBrokers:            splitAndTrim(envOrDefault("KAFKA_BROKERS", "")),
-		OutboxPollInterval:      durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
-		OutboxBatchSize:         intOrDefault("OUTBOX_BATCH_SIZE", 100),
-		GracefulShutdownTimeout: 15 * time.Second,
+		PostgresDSN:               os.Getenv("POSTGRES_DSN"),
+		IdentityJWKSURL:           envOrDefault("IDENTITY_JWKS_URL", ""),
+		RedisAddr:                 envOrDefault("REDIS_ADDR", "localhost:6379"),
+		RedisPassword:             envOrDefault("REDIS_PASSWORD", ""),
+		RedisDB:                   0,
+		EvidenceLedgerGRPCAddr:    envOrDefault("EVIDENCE_LEDGER_GRPC_ADDR", "localhost:50056"),
+		WebhookSigningSecret:      envOrDefault("WEBHOOK_SIGNING_SECRET", ""),
+		SimulatedGatewayRequested: os.Getenv("PAYMENTS_ALLOW_SIMULATED_GATEWAY") == "true",
+		ProviderGatewayGRPCAddr:   envOrDefault("PROVIDER_GATEWAY_GRPC_ADDR", ""),
+		KafkaBrokers:              splitAndTrim(envOrDefault("KAFKA_BROKERS", "")),
+		OutboxPollInterval:        durationOrDefault("OUTBOX_POLL_INTERVAL", 5*time.Second),
+		OutboxBatchSize:           intOrDefault("OUTBOX_BATCH_SIZE", 100),
+		GracefulShutdownTimeout:   15 * time.Second,
 	}
 }
 
@@ -75,11 +76,11 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.PostgresDSN) == "" {
 		return errors.New("POSTGRES_DSN is required (no insecure default; set a DSN with sslmode=require/verify-full)")
 	}
-	// The simulated gateway approves payments without moving money. It may run
-	// in dev, CI and QA, but never in a deployment that declares itself
-	// production: there it would record fake payments for real customers.
-	if c.AllowSimulatedGateway && isProductionEnv(os.Getenv("APP_ENV")) {
-		return errors.New("PAYMENTS_ALLOW_SIMULATED_GATEWAY must not be enabled when APP_ENV is production")
+	// The simulated gateway was removed. A production deployment that still
+	// asks for it has a stale configuration that expects fake approvals; refuse
+	// it so the mistake is visible rather than silently ignored.
+	if c.SimulatedGatewayRequested && isProductionEnv(os.Getenv("APP_ENV")) {
+		return errors.New("PAYMENTS_ALLOW_SIMULATED_GATEWAY was removed and must not be set when APP_ENV is production")
 	}
 	return nil
 }

@@ -260,6 +260,31 @@ func TestAuthorise_GatewayErrorWrapsProviderUnavailable(t *testing.T) {
 	}
 }
 
+// With no real gateway configured, authorisation is refused with the
+// configuration error (not a retryable outage) and the intent stays CREATED.
+func TestAuthorise_GatewayNotConfiguredRefusesWithoutStateChange(t *testing.T) {
+	repo := newFakeRepo()
+	pi := createIntent(t, repo, &fakeOutbox{})
+	gw := &fakeGateway{authorizeErr: provider.ErrGatewayNotConfigured}
+	ob := &fakeOutbox{}
+	uc := newUsecase(repo, ob, gw, &fakeEvidence{})
+
+	_, err := uc.Authorise(context.Background(), tTenant, pi.ID)
+	if !errors.Is(err, provider.ErrGatewayNotConfigured) {
+		t.Fatalf("expected ErrGatewayNotConfigured, got %v", err)
+	}
+	if errors.Is(err, provider.ErrProviderUnavailable) {
+		t.Errorf("not-configured must not be reported as a retryable provider outage: %v", err)
+	}
+	got, _ := repo.GetByID(context.Background(), tTenant, pi.ID)
+	if got.Status != domain.StatusCreated {
+		t.Errorf("intent status = %s, want CREATED", got.Status)
+	}
+	if ob.count() != 0 {
+		t.Errorf("expected no outbox event, got %d", ob.count())
+	}
+}
+
 func TestAuthorise_NotFound(t *testing.T) {
 	repo := newFakeRepo()
 	uc := newUsecase(repo, &fakeOutbox{}, &fakeGateway{}, &fakeEvidence{})
