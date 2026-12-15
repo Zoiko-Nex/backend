@@ -817,10 +817,10 @@ services:
       WEBHOOK_SECRET_KEY_ID:  ${WEBHOOK_SECRET_KEY_ID:-k1}
       # Keys the HMAC under which test SIM numbers (MSISDN/ICCID) and
       # per-subscriber rate limits are stored (at least 32 bytes:
-      # `openssl rand -hex 32`). Without it, registering a test SIM answers
-      # 503 and calls that need subscriber checks are refused. Never rotate
-      # it casually: rotating invalidates every registered test SIM.
-      SUBSCRIBER_HASH_KEY: ${SUBSCRIBER_HASH_KEY:-}
+      # `openssl rand -hex 32`). Required: compose refuses to start without
+      # it. Permanent: never regenerate it, or every registered test SIM and
+      # stored subscriber hash stops matching.
+      SUBSCRIBER_HASH_KEY: ${SUBSCRIBER_HASH_KEY:?set SUBSCRIBER_HASH_KEY in .env.production}
       # Public https base the provider reaches our callback endpoints on.
       # Without it, the console shows only the callback path.
       PUBLIC_CALLBACK_BASE_URL: ${PUBLIC_CALLBACK_BASE_URL:-}
