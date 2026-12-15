@@ -46,6 +46,9 @@ type fakeMappings struct {
 }
 
 func (m *fakeMappings) ToProviderPlan(context.Context, string) (string, error) { return "", nil }
+func (m *fakeMappings) ToProviderBillingCode(context.Context, string) (string, error) {
+	return "", nil
+}
 func (m *fakeMappings) ToCanonicalPlan(context.Context, string) (string, error) {
 	return "", nil
 }

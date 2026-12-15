@@ -190,6 +190,10 @@ type SIMActivateRequest struct {
 	// adapter maps it to the provider's plan code; an unmapped product is an
 	// error, never a default plan.
 	PlanReference string `json:"plan_reference"`
+	// BillingReference is the canonical billing arrangement, for providers that
+	// bill us by a code of their own. The adapter maps it to that code and
+	// refuses the activation when the provider needs one and none is mapped.
+	BillingReference string `json:"billing_reference,omitempty"`
 	// PostalCode selects a number pool where the provider needs one to allocate
 	// an MSISDN.
 	PostalCode string `json:"postal_code,omitempty"`

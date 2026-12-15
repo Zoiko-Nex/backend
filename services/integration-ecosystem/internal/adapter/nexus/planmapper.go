@@ -74,6 +74,12 @@ func (m *RegisteredPlanMapper) ToProviderPlan(ctx context.Context, planReference
 	return m.mappings.ResolveForward(ctx, m.connectorID, dommap.KindPlan, planReference)
 }
 
+// ToProviderBillingCode resolves a canonical billing reference to the code Nexus
+// bills us under. Unmapped is an error, as for a plan.
+func (m *RegisteredPlanMapper) ToProviderBillingCode(ctx context.Context, billingReference string) (string, error) {
+	return m.mappings.ResolveForward(ctx, m.connectorID, dommap.KindBillingCode, billingReference)
+}
+
 // ToCanonicalPlan resolves a provider plan code back.
 //
 // An unmapped code returns ("", nil), not an error. The asymmetry with

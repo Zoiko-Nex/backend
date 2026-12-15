@@ -61,6 +61,9 @@ type PlanMapper interface {
 	// ToProviderPlan resolves a canonical product reference to a provider plan
 	// code. An unmapped reference is an error, never a default plan.
 	ToProviderPlan(ctx context.Context, planReference string) (string, error)
+	// ToProviderBillingCode resolves a canonical billing reference to a billing
+	// code Nexus has set up. An unmapped reference is an error.
+	ToProviderBillingCode(ctx context.Context, billingReference string) (string, error)
 	// ToCanonicalPlan resolves a provider plan code back. An unmapped code
 	// returns ("", nil) — omitted northbound rather than passed through, so a
 	// provider code cannot reach a core domain by riding in a response.
@@ -188,12 +191,27 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 			fmt.Sprintf("no registered plan mapping for product %q", req.PlanReference), "", "")
 	}
 
-	body := subscriberKey(req.Subscriber)
-	body["planCode"] = providerPlan
-	if req.PostalCode != "" {
-		body["zipCode"] = req.PostalCode
+	// ActivateSubscriberDto (swagger 2026-12-12) requires all four fields, and
+	// the live API refuses an unknown billing code with 107. The MSISDN is not
+	// sent: Nexus allocates it.
+	iccid, zip := strings.TrimSpace(req.Subscriber.ICCID), strings.TrimSpace(req.PostalCode)
+	if iccid == "" {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "subscriber.iccid is required to activate a SIM on Nexus", "", "")
 	}
-	return jsonCall(opSubscriberSIM, req.IdempotencyKey, body)
+	if zip == "" {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "postal_code is required: Nexus allocates the number from it", "", "")
+	}
+	if strings.TrimSpace(req.BillingReference) == "" {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "billing_reference is required: Nexus refuses an activation without a billing code", "", "")
+	}
+	billingCode, err := a.plans.ToProviderBillingCode(ctx, req.BillingReference)
+	if err != nil || strings.TrimSpace(billingCode) == "" {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("no registered billing code mapping for %q", req.BillingReference), "", "")
+	}
+	return jsonCall(opSubscriberSIM, req.IdempotencyKey, map[string]string{
+		"iccid": iccid, "planId": providerPlan, "billingCode": billingCode, "zip": zip,
+	})
 }
 
 func (a *Adapter) buildServiceChange(op pc.Operation, operationName string, canonical any) (*pc.ProviderCall, error) {
