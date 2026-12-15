@@ -134,6 +134,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.HandleFunc("GET /v1/connectors/{id}/credentials", handler.ListCredentials)
 	mux.Handle("DELETE /v1/credentials/{id}", scoped("integration:credential:write", handler.RevokeCredential))
 
+	mux.Handle("PATCH /v1/connectors/{id}/commercial-details", scoped("integration:connector:write", handler.DeclareCommercialDetails))
 	mux.Handle("POST /v1/connectors/{id}/activation-requests", idem(scoped("integration:connector:write", handler.RequestActivation)))
 	mux.HandleFunc("GET /v1/connectors/{id}/activation-requests", handler.ListActivations)
 	mux.Handle("POST /v1/activations/{id}/qualification", scoped("integration:connector:qualify", handler.RecordQualification))

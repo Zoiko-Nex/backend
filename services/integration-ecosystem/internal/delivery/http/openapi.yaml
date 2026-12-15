@@ -1567,6 +1567,36 @@ paths:
         "400": { $ref: "#/components/responses/InvalidTenantOverride" }
         "422": { $ref: "#/components/responses/BusinessError" }
 
+  /v1/connectors/{id}/commercial-details:
+    patch:
+      summary: Declare a connector's commercial details before go-live
+      description: Requires `integration:connector:write`. Allowed in DRAFT, CONTRACTED or SANDBOX with no PRODUCTION request open. A blank or absent field keeps its value.
+      operationId: declareCommercialDetails
+      tags: [Connectors]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tenancy_mode: { type: string }
+                contracting_entity: { type: string }
+                credential_scope: { type: string }
+                funds_flow_mode: { type: string }
+                merchant_or_payee_role: { type: string }
+                regulated_role: { type: string }
+                data_processing_role: { type: string }
+                revenue_presentation: { type: string }
+                arrangement_version: { type: string }
+      responses:
+        "200": { description: The updated connector }
+        "400": { $ref: "#/components/responses/InvalidTenantOverride" }
+        "404": { description: Connector not found }
+        "409": { description: The connector is past SANDBOX, or a PRODUCTION request is open }
+        "422": { $ref: "#/components/responses/BusinessError" }
+
   /v1/connectors/{id}/activation-requests:
     post:
       summary: Open a maker–checker activation request
