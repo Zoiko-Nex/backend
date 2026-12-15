@@ -160,7 +160,7 @@ func (a *Adapter) buildDeviceGet(canonical any) (*pc.ProviderCall, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	body := map[string]string{}
+	body := map[string]any{}
 	if req.IMEI != "" {
 		body["imei"] = req.IMEI
 	}
@@ -209,9 +209,16 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
 			fmt.Sprintf("no registered billing code mapping for %q", req.BillingReference), "", "")
 	}
-	return jsonCall(opSubscriberSIM, req.IdempotencyKey, map[string]string{
-		"iccid": iccid, "planId": providerPlan, "billingCode": billingCode, "zip": zip,
-	})
+	body := map[string]any{"iccid": iccid, "planId": providerPlan, "billingCode": billingCode, "zip": zip}
+	if ea := req.EmergencyAddress; ea != nil {
+		// Without it Nexus activates the line but leaves Wi-Fi calling off.
+		address := map[string]string{"street1": ea.Street1, "city": ea.City, "state": ea.State, "zip": ea.PostalCode}
+		if ea.Street2 != "" {
+			address["street2"] = ea.Street2
+		}
+		body["e911Address"] = address
+	}
+	return jsonCall(opSubscriberSIM, req.IdempotencyKey, body)
 }
 
 func (a *Adapter) buildServiceChange(op pc.Operation, operationName string, canonical any) (*pc.ProviderCall, error) {
@@ -234,8 +241,8 @@ func (a *Adapter) buildServiceChange(op pc.Operation, operationName string, cano
 // Nexus keys most endpoints off MSISDN and ICCID, and both are sent when both are
 // known: the provider is then matching on the pair rather than on one identifier
 // that might belong to a recycled number.
-func subscriberKey(ref pc.SubscriberRef) map[string]string {
-	body := map[string]string{}
+func subscriberKey(ref pc.SubscriberRef) map[string]any {
+	body := map[string]any{}
 	if ref.MSISDN != "" {
 		body["msisdn"] = ref.MSISDN
 	}
@@ -254,7 +261,7 @@ func subscriberKey(ref pc.SubscriberRef) map[string]string {
 // safe to repeat. Retryability is decided by the result-code registry and
 // canonical.go, which classify every uncertain write as OUTCOME_UNKNOWN rather
 // than retryable.
-func jsonCall(operationName, idempotencyKey string, body map[string]string) (*pc.ProviderCall, error) {
+func jsonCall(operationName, idempotencyKey string, body map[string]any) (*pc.ProviderCall, error) {
 	if idempotencyKey != "" {
 		body["partnerTransactionId"] = idempotencyKey
 	}

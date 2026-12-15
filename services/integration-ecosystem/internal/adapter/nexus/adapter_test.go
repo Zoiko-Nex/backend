@@ -98,13 +98,29 @@ func TestActivateSendsTheFieldsNexusRequires(t *testing.T) {
 			t.Errorf("%s = %v, want %q", field, body[field], want)
 		}
 	}
-	for _, field := range []string{"planCode", "zipCode", "msisdn"} {
+	for _, field := range []string{"planCode", "zipCode", "msisdn", "e911Address"} {
 		if _, ok := body[field]; ok {
 			t.Errorf("%s is not a field of the Nexus activation request", field)
 		}
 	}
 
+	withAddress := valid()
+	withAddress.EmergencyAddress = &pc.EmergencyAddress{Street1: "101 Main St", Street2: "Ste 2", City: "Bellevue", State: "WA", PostalCode: "98006"}
+	call, err = New(plans()).Build(context.Background(), pc.OpSIMActivate, withAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := decodeBody(t, call)["e911Address"].(map[string]any)
+	for field, want := range map[string]string{"street1": "101 Main St", "street2": "Ste 2", "city": "Bellevue", "state": "WA", "zip": "98006"} {
+		if got[field] != want {
+			t.Errorf("e911Address.%s = %v, want %q", field, got[field], want)
+		}
+	}
+
 	for name, breakIt := range map[string]func(*pc.SIMActivateRequest){
+		"partial emergency address": func(r *pc.SIMActivateRequest) {
+			r.EmergencyAddress = &pc.EmergencyAddress{Street1: "101 Main St", City: "Bellevue", State: "WA"}
+		},
 		"no iccid":              func(r *pc.SIMActivateRequest) { r.Subscriber.ICCID = "" },
 		"no postal code":        func(r *pc.SIMActivateRequest) { r.PostalCode = "" },
 		"no billing reference":  func(r *pc.SIMActivateRequest) { r.BillingReference = "" },
