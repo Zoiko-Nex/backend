@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -302,9 +303,18 @@ func (p *TokenProvider) login(ctx context.Context, req TokenRequest) (string, ti
 		return "", time.Time{}, fmt.Errorf("%w: HTTP %d", ErrLoginUnavailable, resp.StatusCode)
 	}
 
+	// Nexus answers business outcomes with HTTP 200 and puts the real status in
+	// its {statusCode, message, data} envelope, so a refused login can arrive as
+	// a 200. The message is left out: it can echo the submitted username.
+	if code, ok := envelopeStatus(payload); ok && (code < 200 || code >= 300) {
+		return "", time.Time{}, fmt.Errorf("%w: provider status %d", ErrLoginRejected, code)
+	}
+
 	token := extractToken(payload)
 	if token == "" {
-		return "", time.Time{}, ErrNoTokenInResponse
+		// Field names and JSON types only, never values, so the response shape
+		// can be pinned from the error without exposing anything in it.
+		return "", time.Time{}, fmt.Errorf("%w (response shape: %s)", ErrNoTokenInResponse, describeShape(payload))
 	}
 
 	expiresAt := p.expiryFor(token)
@@ -359,22 +369,136 @@ func extractToken(payload []byte) string {
 
 	for _, key := range []string{"token", "access_token", "accessToken", "jwt", "id_token", "bearer_token"} {
 		if raw, ok := body[key]; ok {
-			var s string
-			if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
-				return strings.TrimSpace(s)
+			if s := nonEmptyString(raw); s != "" {
+				return s
 			}
 		}
 	}
 
-	// Some providers nest it one level, e.g. {"data":{"token":"..."}}.
-	for _, key := range []string{"data", "result", "response"} {
-		if raw, ok := body[key]; ok {
-			if nested := extractToken(raw); nested != "" {
-				return nested
+	// Any other field named for a token (jwtToken, authToken, Token, ...), in a
+	// fixed order so the answer never depends on map iteration. A refresh token
+	// is not a bearer token and is skipped.
+	keys := make([]string, 0, len(body))
+	for k := range body {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		lk := strings.ToLower(k)
+		if strings.Contains(lk, "refresh") || !(strings.Contains(lk, "token") || lk == "jwt" || lk == "bearer") {
+			continue
+		}
+		if s := nonEmptyString(body[k]); s != "" {
+			return s
+		}
+	}
+
+	// Some providers nest it one level, e.g. {"data":{"token":"..."}}, or put
+	// the JWT itself in the envelope's data field: {"data":"eyJ..."}.
+	for _, k := range keys {
+		switch strings.ToLower(k) {
+		case "data", "result", "response":
+		default:
+			continue
+		}
+		if s := nonEmptyString(body[k]); s != "" {
+			if looksLikeJWT(s) {
+				return s
 			}
+			continue
+		}
+		if nested := extractToken(body[k]); nested != "" {
+			return nested
 		}
 	}
 	return ""
+}
+
+// nonEmptyString returns raw as a trimmed string, or "" when it is not one.
+func nonEmptyString(raw json.RawMessage) string {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+// looksLikeJWT reports whether s has the three dot-separated base64url parts
+// of a JWT. Used only where a bare string is accepted as the token, so that a
+// message such as "Login Success" in a data field is never taken for one.
+func looksLikeJWT(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		if _, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(p, "=")); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// envelopeStatus reads the statusCode of a Nexus {statusCode, message, data}
+// envelope, when the body has one.
+func envelopeStatus(payload []byte) (int, bool) {
+	var env struct {
+		StatusCode *int `json:"statusCode"`
+	}
+	if err := json.Unmarshal(payload, &env); err != nil || env.StatusCode == nil {
+		return 0, false
+	}
+	return *env.StatusCode, true
+}
+
+// describeShape renders a JSON body as field names and value types, two levels
+// deep, with no values: {data:{token:string},statusCode:number}. It exists so
+// an unrecognised login response can be diagnosed without logging a token or
+// an echoed username.
+func describeShape(payload []byte) string {
+	var v any
+	if err := json.Unmarshal(payload, &v); err != nil {
+		return "not JSON"
+	}
+	out := shapeOf(v, 2)
+	if len(out) > 400 {
+		out = out[:400] + "..."
+	}
+	return out
+}
+
+func shapeOf(v any, depth int) string {
+	switch t := v.(type) {
+	case map[string]any:
+		if depth == 0 {
+			return "object"
+		}
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, k+":"+shapeOf(t[k], depth-1))
+		}
+		return "{" + strings.Join(parts, ",") + "}"
+	case []any:
+		return "array"
+	case string:
+		return "string"
+	case float64:
+		return "number"
+	case bool:
+		return "bool"
+	case nil:
+		return "null"
+	default:
+		return "unknown"
+	}
 }
 
 // jwtExpiry reads the exp claim without verifying the signature.
