@@ -37,6 +37,17 @@
       "action_to_fix": "Verify the MSISDN/ICCID identifies a subscriber on this partner account."
     },
     {
+      "code": "107",
+      "code_family": "NEXUS",
+      "severity": "ERROR",
+      "outcome_class": "BUSINESS_REJECTION",
+      "message": "Billing Code is not valid.",
+      "requires_escalation": false,
+      "source_document": "Observed in Nexus testing",
+      "source_version": "2026-12-15",
+      "action_to_fix": "Use a billing code Nexus has set up for this partner account."
+    },
+    {
       "code": "GENS-0001",
       "code_family": "CARRIER",
       "severity": "ERROR",
