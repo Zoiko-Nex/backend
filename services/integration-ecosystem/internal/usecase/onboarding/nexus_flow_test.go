@@ -1123,3 +1123,31 @@ func TestNexusActivationIsRecordedWhenTheCallerLeavesMidFlight(t *testing.T) {
 		t.Fatalf("ledger row does not record the applied activation: %+v", last)
 	}
 }
+
+
+// A plan definition names no subscriber and reaches a line only through a later
+// subscriber call, which stays confined to test SIMs: UAT lets it through. Any
+// other write that names nobody is still refused.
+func TestNexusUATAllowsCatalogueWritesOnly(t *testing.T) {
+	ok := `{"resultCode":{"code":"00","message":"Success"}}`
+	h, _ := uatHarness(t, []string{ok}, nil)
+	ctx := context.Background()
+	if _, err := h.s.capabilityUC.Register(ctx, capabilityUC.RegisterRequest{
+		ConnectorID: h.connectorID, OperationName: "nexus_plan_create",
+		HTTPMethod: "PUT", PathTemplate: "/plan/plan_code/{plan_code}",
+	}); err != nil {
+		t.Fatalf("register plan operation: %v", err)
+	}
+
+	_, err := h.gateway.Invoke(ctx, invocationUC.Request{
+		ConnectorID: h.connectorID, Operation: "nexus_plan_create",
+		PathParams: map[string]string{"plan_code": "ZMTEST1"},
+		Body:       []byte(`{"planName":"Test","planType":"MAIN"}`),
+	})
+	if err != nil {
+		t.Fatalf("a plan definition was refused in UAT: %v", err)
+	}
+	if _, err := h.invoke(ctx, `{"zip":"98101"}`); !errors.Is(err, guardrail.ErrNoSubscriberInCall) {
+		t.Fatalf("an untargeted subscriber write ran in UAT: %v", err)
+	}
+}

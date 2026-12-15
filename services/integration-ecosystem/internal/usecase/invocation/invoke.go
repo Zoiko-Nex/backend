@@ -404,7 +404,11 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 	if ri, ok := interpreter.(RequestInspector); ok {
 		inspector = ri
 	}
-	callTarget, err := u.opts.Guardrails.check(ctx, conn, inspector, req, writes, uat)
+	catalogueWrite := false
+	if cs, ok := interpreter.(UATCatalogueScope); ok {
+		catalogueWrite = cs.UATCatalogueWrite(op)
+	}
+	callTarget, err := u.opts.Guardrails.check(ctx, conn, inspector, req, writes, uat, catalogueWrite)
 	if err != nil {
 		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}

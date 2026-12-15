@@ -392,6 +392,22 @@ func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
 	return false
 }
 
+// UATCatalogueWrite reports whether an operation is a catalogue-level write
+// that may run in UAT without naming a test subscriber. Both the catalogue
+// name and the registered method and path must match, so another endpoint
+// registered under that name is not let through.
+func (i *Interpreter) UATCatalogueWrite(op *capability.Operation) bool {
+	if op == nil {
+		return false
+	}
+	entry, ok := Lookup(op.OperationName)
+	if !ok || !entry.CatalogueLevel || !strings.EqualFold(op.HTTPMethod, entry.Method) {
+		return false
+	}
+	path := strings.TrimRight(strings.TrimSpace(op.PathTemplate), "/")
+	return strings.EqualFold(path, entry.Path) || strings.HasSuffix(strings.ToLower(path), strings.ToLower(entry.Path))
+}
+
 // deviceKeyed: a device lookup, any operation whose subject is an IMEI, or a
 // batch-status read. A batch status is fetched by batch id alone, names no
 // subscriber, and answers per line for whoever was in the batch, so the

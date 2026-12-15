@@ -86,6 +86,11 @@ type CatalogEntry struct {
 	// subscriber. The UAT test-subscriber allowlist holds MSISDNs and ICCIDs and
 	// cannot confine it, so UAT refuses it (decision Q7, Interpreter.UATUnverifiable).
 	IMEIKeyed bool
+	// CatalogueLevel marks a write that changes only the partner's catalogue
+	// (a plan definition) and names no subscriber. It reaches a line only when
+	// a later subscriber call places someone on it, and that call stays confined
+	// to registered test SIMs, so UAT lets this write through without one.
+	CatalogueLevel bool
 }
 
 // Mutates reports whether the operation changes provider state.
@@ -312,7 +317,8 @@ var catalog = []CatalogEntry{
 	},
 	{
 		Name: "nexus_plan_create", Method: "PUT", Path: "/plan/plan_code/{plan_code}",
-		Effect:      EffectCommercial,
+		Effect:         EffectCommercial,
+		CatalogueLevel: true,
 		Description: "Create a main or top-up plan with SOC and threshold configuration. Catalogue-level: affects every subscriber later placed on it.",
 	},
 	{
