@@ -197,14 +197,43 @@ type SIMActivateRequest struct {
 	// PostalCode selects a number pool where the provider needs one to allocate
 	// an MSISDN.
 	PostalCode string `json:"postal_code,omitempty"`
+	// EmergencyAddress is where emergency services are sent for calls made over
+	// Wi-Fi. Optional: without it a provider may leave Wi-Fi calling off.
+	EmergencyAddress *EmergencyAddress `json:"emergency_address,omitempty"`
 	// IdempotencyKey is mandatory. An activation is not safe to repeat: a second
 	// one can allocate a second number or bill a second time (INT-API-009).
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+// EmergencyAddress is a US street address for emergency calls.
+type EmergencyAddress struct {
+	Street1    string `json:"street1"`
+	Street2    string `json:"street2,omitempty"`
+	City       string `json:"city"`
+	State      string `json:"state"`
+	PostalCode string `json:"postal_code"`
+}
+
+// Validate refuses a partial address: a wrong one sends help to the wrong place.
+// The error names no address content, because it can reach a log.
+func (a *EmergencyAddress) Validate() error {
+	digits := strings.Trim(a.PostalCode, "0123456789") == ""
+	if strings.TrimSpace(a.Street1) == "" || strings.TrimSpace(a.City) == "" ||
+		len(strings.TrimSpace(a.State)) != 2 || len(a.PostalCode) != 5 || !digits {
+		return NewError(ErrCodeInvalidRequest,
+			"emergency_address needs street1, city, a two-letter state and a five-digit postal_code", "", "")
+	}
+	return nil
+}
+
 func (r *SIMActivateRequest) Validate() error {
 	if err := r.Subscriber.Validate(); err != nil {
 		return err
+	}
+	if r.EmergencyAddress != nil {
+		if err := r.EmergencyAddress.Validate(); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(r.PlanReference) == "" {
 		return NewError(ErrCodeInvalidRequest,
