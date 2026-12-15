@@ -32,6 +32,12 @@ func plans() *stubPlans {
 func (s *stubPlans) ToProviderPlan(_ context.Context, ref string) (string, error) {
 	return s.toProvider[ref], nil
 }
+func (s *stubPlans) ToProviderBillingCode(_ context.Context, ref string) (string, error) {
+	if ref == "billing_standard" {
+		return "83000001", nil
+	}
+	return "", nil
+}
 func (s *stubPlans) ToCanonicalPlan(_ context.Context, code string) (string, error) {
 	return s.toCanonical[code], nil
 }
@@ -70,6 +76,46 @@ func TestUnmappedPlanIsRefusedNotDefaulted(t *testing.T) {
 	var canonical *pc.Error
 	if !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeInvalidRequest {
 		t.Fatalf("want INVALID_REQUEST for an unmapped product, got %v", err)
+	}
+}
+
+// TestActivateSendsTheFieldsNexusRequires pins the body to ActivateSubscriberDto,
+// the shape the live API accepted on 2026-12-15.
+func TestActivateSendsTheFieldsNexusRequires(t *testing.T) {
+	valid := func() *pc.SIMActivateRequest {
+		return &pc.SIMActivateRequest{Subscriber: ref(), PlanReference: "prod_unlimited",
+			BillingReference: "billing_standard", PostalCode: "10001", IdempotencyKey: "idem-1"}
+	}
+	call, err := New(plans()).Build(context.Background(), pc.OpSIMActivate, valid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := decodeBody(t, call)
+	for field, want := range map[string]string{
+		"iccid": "8901260123456789012", "planId": "TMO_UNL_50", "billingCode": "83000001", "zip": "10001",
+	} {
+		if body[field] != want {
+			t.Errorf("%s = %v, want %q", field, body[field], want)
+		}
+	}
+	for _, field := range []string{"planCode", "zipCode", "msisdn"} {
+		if _, ok := body[field]; ok {
+			t.Errorf("%s is not a field of the Nexus activation request", field)
+		}
+	}
+
+	for name, breakIt := range map[string]func(*pc.SIMActivateRequest){
+		"no iccid":              func(r *pc.SIMActivateRequest) { r.Subscriber.ICCID = "" },
+		"no postal code":        func(r *pc.SIMActivateRequest) { r.PostalCode = "" },
+		"no billing reference":  func(r *pc.SIMActivateRequest) { r.BillingReference = "" },
+		"unmapped billing code": func(r *pc.SIMActivateRequest) { r.BillingReference = "nobody_mapped" },
+	} {
+		r := valid()
+		breakIt(r)
+		var canonical *pc.Error
+		if _, err := New(plans()).Build(context.Background(), pc.OpSIMActivate, r); !errors.As(err, &canonical) || canonical.Code != pc.ErrCodeInvalidRequest {
+			t.Errorf("%s: want INVALID_REQUEST, got %v", name, err)
+		}
 	}
 }
 
