@@ -645,3 +645,71 @@ func TestLoginRefusesPlainHTTP(t *testing.T) {
 		t.Fatal("the password was sent over plain HTTP")
 	}
 }
+
+// The Nexus envelope ({statusCode, message, data}) and other field names a
+// login answer may use. Pinned once a real response has been seen.
+func TestExtractTokenReadsTheNexusEnvelope(t *testing.T) {
+	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.c2ln"
+	cases := map[string]string{
+		`{"statusCode":200,"message":"Login Success","data":"` + jwt + `"}`:                     jwt,
+		`{"statusCode":200,"message":"Login Success","data":{"jwtToken":"t1","user":{"id":1}}}`: "t1",
+		`{"statusCode":200,"data":{"authToken":"t2","refreshToken":"r"}}`:                       "t2",
+		`{"Token":"t3"}`: "t3",
+		`{"statusCode":200,"Data":{"Token":"t4"}}`: "t4",
+	}
+	for body, want := range cases {
+		if got := extractToken([]byte(body)); got != want {
+			t.Errorf("%s: want %q, got %q", body, want, got)
+		}
+	}
+	for _, body := range []string{
+		`{"statusCode":200,"data":"Login Success"}`,
+		`{"data":{"refreshToken":"r"}}`,
+	} {
+		if got := extractToken([]byte(body)); got != "" {
+			t.Errorf("%s produced a token: %q", body, got)
+		}
+	}
+}
+
+// A login refused inside a 200 envelope is a rejected credential, not a
+// missing token, and the envelope's message (which can echo the username)
+// stays out of the error.
+func TestEnvelopeRefusalIsARejectedLogin(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"statusCode":401,"message":"Invalid password for zoiko_api_user","data":null}`))
+	}))
+	defer srv.Close()
+
+	p := NewTokenProvider(&fakeResolver{loginURL: srv.URL}, srv.Client(), quiet())
+	_, err := p.Token(context.Background(), req(tenantZoiko))
+	if !errors.Is(err, ErrLoginRejected) {
+		t.Fatalf("want ErrLoginRejected, got %v", err)
+	}
+	if strings.Contains(err.Error(), "zoiko_api_user") {
+		t.Fatalf("the error carries the envelope message: %v", err)
+	}
+}
+
+// An unrecognised success names the field layout, never a value.
+func TestNoTokenErrorDescribesShapeWithoutValues(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"statusCode":200,"message":"Login Success","data":{"sessionKey":"secret-value","user":{"name":"zoiko_api_user"}}}`))
+	}))
+	defer srv.Close()
+
+	p := NewTokenProvider(&fakeResolver{loginURL: srv.URL}, srv.Client(), quiet())
+	_, err := p.Token(context.Background(), req(tenantZoiko))
+	if !errors.Is(err, ErrNoTokenInResponse) {
+		t.Fatalf("want ErrNoTokenInResponse, got %v", err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "data:{sessionKey:string,user:object}") {
+		t.Errorf("shape missing from %q", msg)
+	}
+	if strings.Contains(msg, "secret-value") || strings.Contains(msg, "zoiko_api_user") || strings.Contains(msg, "Login Success") {
+		t.Fatalf("the error carries response values: %v", msg)
+	}
+}
