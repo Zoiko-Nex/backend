@@ -145,8 +145,8 @@ func Load() Config {
 		WebhookConcurrency:    envInt("WEBHOOK_CONCURRENCY", 8),
 		WebhookRequestTimeout: envDuration("WEBHOOK_REQUEST_TIMEOUT_MS", 10000),
 		// §8.2 default: 10 in-flight per endpoint.
-		WebhookPerEndpointConcurrency: envInt("WEBHOOK_PER_ENDPOINT_CONCURRENCY", 10),
-		WebhookPerTenantConcurrency:   envInt("WEBHOOK_PER_TENANT_CONCURRENCY", 50),
+		WebhookPerEndpointConcurrency:    envInt("WEBHOOK_PER_ENDPOINT_CONCURRENCY", 10),
+		WebhookPerTenantConcurrency:      envInt("WEBHOOK_PER_TENANT_CONCURRENCY", 50),
 		ConnectorPerConnectorConcurrency: envInt("CONNECTOR_PER_CONNECTOR_CONCURRENCY", 10),
 		ConnectorPerTenantConcurrency:    envInt("CONNECTOR_PER_TENANT_CONCURRENCY", 50),
 

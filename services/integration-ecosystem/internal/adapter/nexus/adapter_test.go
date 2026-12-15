@@ -220,7 +220,9 @@ func (s statusPlans) ToCanonicalStatus(_ context.Context, status string) pc.Serv
 	return CanonicalServiceState(v)
 }
 
-func withStatuses(m map[string]string) statusPlans { return statusPlans{stubPlans: plans(), statuses: m} }
+func withStatuses(m map[string]string) statusPlans {
+	return statusPlans{stubPlans: plans(), statuses: m}
+}
 
 // TestCanonicalContractCarriesNoProviderVocabulary is the property the whole
 // adapter exists to hold. A SOC is a T-Mobile service-ordering code; if one

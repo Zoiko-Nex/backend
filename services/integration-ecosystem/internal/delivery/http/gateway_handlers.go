@@ -745,6 +745,22 @@ func isPlatformCaller(r *http.Request) bool {
 	return false
 }
 
+// isSuperAdmin reports a caller who may override the separate-person rule of
+// connector activation: the platform roles, plus super_admin, which the auth
+// middleware already treats as platform admin.
+func isSuperAdmin(r *http.Request) bool {
+	claims := GetClaims(r.Context())
+	if claims == nil {
+		return false
+	}
+	for _, role := range claims.Roles {
+		if role == "role_platform_admin" || role == "Platform Owner" || role == "super_admin" {
+			return true
+		}
+	}
+	return false
+}
+
 // parseTMFQuery reads a TMF688 hub query string into an event-type filter.
 // TMF clients send eventType=a,b; anything else is ignored rather than rejected,
 // which keeps a conformant client working without us implementing the full

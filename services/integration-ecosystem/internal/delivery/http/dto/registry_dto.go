@@ -16,29 +16,32 @@ type ApprovalResponse struct {
 	Note             string    `json:"note,omitempty"`
 	EvidenceRef      string    `json:"evidence_ref,omitempty"`
 	DecidedAt        time.Time `json:"decided_at"`
+	Override         string    `json:"override_reason,omitempty"`
 }
 
 type ActivationResponse struct {
-	ActivationID        string             `json:"activation_id"`
-	ConnectorID         string             `json:"connector_id"`
-	Environment         string             `json:"environment"`
-	MakerIdentity       string             `json:"maker_identity"`
-	MakerAt             time.Time          `json:"maker_at"`
-	AdapterVersion      string             `json:"adapter_version,omitempty"`
-	QualificationStatus string             `json:"qualification_status"`
-	QualificationSuite  string             `json:"qualification_suite,omitempty"`
-	QualificationDigest string             `json:"qualification_digest,omitempty"`
-	QualificationAt     *time.Time         `json:"qualification_at,omitempty"`
-	ApprovalsComplete   bool               `json:"approvals_complete"`
-	CheckerIdentity     string             `json:"checker_identity,omitempty"`
-	CheckedAt           *time.Time         `json:"checked_at,omitempty"`
-	State               string             `json:"state"`
-	RejectReason        string             `json:"reject_reason,omitempty"`
-	EvidenceRef         string             `json:"evidence_ref,omitempty"`
-	CreatedAt           time.Time          `json:"created_at"`
-	UpdatedAt           time.Time          `json:"updated_at"`
-	Version             int                `json:"version"`
-	Approvals           []ApprovalResponse `json:"approvals,omitempty"`
+	ActivationID          string             `json:"activation_id"`
+	ConnectorID           string             `json:"connector_id"`
+	Environment           string             `json:"environment"`
+	MakerIdentity         string             `json:"maker_identity"`
+	MakerAt               time.Time          `json:"maker_at"`
+	AdapterVersion        string             `json:"adapter_version,omitempty"`
+	QualificationStatus   string             `json:"qualification_status"`
+	QualificationSuite    string             `json:"qualification_suite,omitempty"`
+	QualificationDigest   string             `json:"qualification_digest,omitempty"`
+	QualificationAt       *time.Time         `json:"qualification_at,omitempty"`
+	QualificationOverride string             `json:"qualification_override_reason,omitempty"`
+	ApprovalsComplete     bool               `json:"approvals_complete"`
+	CheckerIdentity       string             `json:"checker_identity,omitempty"`
+	CheckedAt             *time.Time         `json:"checked_at,omitempty"`
+	CheckerOverride       string             `json:"checker_override_reason,omitempty"`
+	State                 string             `json:"state"`
+	RejectReason          string             `json:"reject_reason,omitempty"`
+	EvidenceRef           string             `json:"evidence_ref,omitempty"`
+	CreatedAt             time.Time          `json:"created_at"`
+	UpdatedAt             time.Time          `json:"updated_at"`
+	Version               int                `json:"version"`
+	Approvals             []ApprovalResponse `json:"approvals,omitempty"`
 }
 
 type OperationResponse struct {

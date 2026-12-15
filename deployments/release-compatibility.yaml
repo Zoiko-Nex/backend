@@ -319,7 +319,6 @@ services:
     #
     # 000028 adds incident owner, resolution and update attribution. The incident
     # routes read and write them, so requires_schema moves too.
-    #
     # 000029 adds connector_operations.completion_deadline_seconds and a partial
     # index on open PENDING invocations. Every operation read selects the column
     # and reconciliation joins on it, so requires_schema moves too.
@@ -327,10 +326,16 @@ services:
     # 000030 adds provider_callback_refusals. The callback receiver writes it and
     # the alert runner and readiness report read it, so requires_schema moves too.
     #
-    # 000031 makes mapping and schema version uniqueness per tenant (#71): it
-    # replaces the global (name, version) constraints with (tenant_id, name,
-    # version). requires_schema moves with it: the code runs on 30, but there
-    # one tenant's mapping version still refuses, and so reveals, another
-    # tenant's, which is the isolation defect this release fixes.
-    requires_schema: 31
-    ships_schema: 31
+    # 000031 clears the stored hint of password credentials. It is data only and
+    # the code already hides those hints when listing, so requires_schema stays.
+    #
+    # 000032 adds the super-admin override reason columns and relaxes
+    # chk_maker_is_not_checker to allow a maker-checker only with a reason.
+    # Every activation read selects the new columns, so requires_schema moves too.
+    #
+    # 000033 makes mapping and schema version uniqueness per tenant (#71).
+    # It replaces the global (name, version) constraints with
+    # (tenant_id, name, version). The application requires this migration
+    # to prevent cross-tenant mapping version interference.
+    requires_schema: 33
+    ships_schema: 33

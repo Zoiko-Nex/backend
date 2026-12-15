@@ -183,8 +183,8 @@ const activationColumns = `
 	activation_id, connector_id, tenant_id, environment,
 	maker_identity, maker_at, COALESCE(adapter_version,''),
 	qualification_status, COALESCE(qualification_suite,''), COALESCE(qualification_digest,''),
-	qualification_at, approvals_complete,
-	COALESCE(checker_identity,''), checked_at, state, COALESCE(reject_reason,''),
+	qualification_at, COALESCE(qualification_override_reason,''), approvals_complete,
+	COALESCE(checker_identity,''), checked_at, COALESCE(checker_override_reason,''), state, COALESCE(reject_reason,''),
 	COALESCE(evidence_ref,''), COALESCE(correlation_id,''),
 	created_at, updated_at, version`
 
@@ -282,6 +282,8 @@ func (r *activationRepository) Update(ctx context.Context, a *onboarding.Activat
 			state                = $8,
 			reject_reason        = NULLIF($9,''),
 			evidence_ref         = NULLIF($10,''),
+			qualification_override_reason = NULLIF($14,''),
+			checker_override_reason       = NULLIF($15,''),
 			updated_at           = NOW(),
 			version              = version + 1
 		WHERE activation_id = $11::uuid AND tenant_id = $12::uuid AND version = $13
@@ -289,6 +291,7 @@ func (r *activationRepository) Update(ctx context.Context, a *onboarding.Activat
 		a.QualificationStatus, a.QualificationSuite, a.QualificationDigest, a.QualificationAt,
 		a.ApprovalsComplete, a.CheckerIdentity, a.CheckedAt, a.State, a.RejectReason,
 		a.EvidenceRef, a.ActivationID, a.TenantID, a.Version,
+		a.QualificationOverride, a.CheckerOverride,
 	)
 	if err != nil {
 		return err
@@ -310,17 +313,18 @@ func (r *activationRepository) AddApproval(ctx context.Context, ap *onboarding.A
 	_, err := db.Exec(ctx, `
 		INSERT INTO integration.connector_activation_approvals (
 			activation_id, tenant_id, approval_role, approver_identity,
-			decision, note, evidence_ref, decided_at
-		) VALUES ($1::uuid, $2::uuid, $3, $4, $5, NULLIF($6,''), NULLIF($7,''), $8)
+			decision, note, evidence_ref, decided_at, override_reason
+		) VALUES ($1::uuid, $2::uuid, $3, $4, $5, NULLIF($6,''), NULLIF($7,''), $8, NULLIF($9,''))
 		ON CONFLICT (activation_id, approval_role) DO UPDATE SET
 			approver_identity = EXCLUDED.approver_identity,
 			decision          = EXCLUDED.decision,
 			note              = EXCLUDED.note,
 			evidence_ref      = EXCLUDED.evidence_ref,
-			decided_at        = EXCLUDED.decided_at
+			decided_at        = EXCLUDED.decided_at,
+			override_reason   = EXCLUDED.override_reason
 	`,
 		ap.ActivationID, ap.TenantID, ap.ApprovalRole, ap.ApproverIdentity,
-		ap.Decision, ap.Note, ap.EvidenceRef, ap.DecidedAt,
+		ap.Decision, ap.Note, ap.EvidenceRef, ap.DecidedAt, ap.Override,
 	)
 	return err
 }
@@ -329,7 +333,8 @@ func (r *activationRepository) ListApprovals(ctx context.Context, activationID s
 	db := GetQueryer(ctx, r.pool)
 	rows, err := db.Query(ctx, `
 		SELECT approval_id, activation_id, tenant_id, approval_role,
-		       approver_identity, decision, COALESCE(note,''), COALESCE(evidence_ref,''), decided_at
+		       approver_identity, decision, COALESCE(note,''), COALESCE(evidence_ref,''), decided_at,
+		       COALESCE(override_reason,'')
 		FROM integration.connector_activation_approvals
 		WHERE activation_id = $1::uuid AND tenant_id = $2::uuid
 		ORDER BY decided_at
@@ -343,7 +348,7 @@ func (r *activationRepository) ListApprovals(ctx context.Context, activationID s
 	for rows.Next() {
 		ap := onboarding.Approval{}
 		if err := rows.Scan(&ap.ApprovalID, &ap.ActivationID, &ap.TenantID, &ap.ApprovalRole,
-			&ap.ApproverIdentity, &ap.Decision, &ap.Note, &ap.EvidenceRef, &ap.DecidedAt); err != nil {
+			&ap.ApproverIdentity, &ap.Decision, &ap.Note, &ap.EvidenceRef, &ap.DecidedAt, &ap.Override); err != nil {
 			return nil, err
 		}
 		out = append(out, ap)
@@ -358,8 +363,8 @@ func scanActivation(s scanner) (*onboarding.Activation, error) {
 		&a.ActivationID, &a.ConnectorID, &a.TenantID, &a.Environment,
 		&a.MakerIdentity, &a.MakerAt, &a.AdapterVersion,
 		&a.QualificationStatus, &a.QualificationSuite, &a.QualificationDigest,
-		&qualAt, &a.ApprovalsComplete,
-		&a.CheckerIdentity, &checkedAt, &a.State, &a.RejectReason,
+		&qualAt, &a.QualificationOverride, &a.ApprovalsComplete,
+		&a.CheckerIdentity, &checkedAt, &a.CheckerOverride, &a.State, &a.RejectReason,
 		&a.EvidenceRef, &a.CorrelationID,
 		&a.CreatedAt, &a.UpdatedAt, &a.Version,
 	)

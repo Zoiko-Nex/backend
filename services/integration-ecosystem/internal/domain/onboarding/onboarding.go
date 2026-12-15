@@ -149,7 +149,7 @@ const (
 var (
 	ErrActivationNotFound  = errors.New("activation request not found")
 	ErrMakerCannotCheck    = errors.New("the person who created or last materially changed this connection cannot approve it; another user must") // ED-2026-08 §10
-	ErrQualificationNeeded = errors.New("automated qualification has not passed; run it and fix what it reports first") // ED-2026-08 §10 stage 2
+	ErrQualificationNeeded = errors.New("automated qualification has not passed; run it and fix what it reports first")                           // ED-2026-08 §10 stage 2
 	ErrApprovalsIncomplete = errors.New("mandatory approvals are incomplete")
 	ErrAlreadyActivated    = errors.New("activation request has already been actioned")
 	ErrInvalidApprovalRole = errors.New("unknown approval role")
@@ -165,6 +165,17 @@ var (
 	ErrApproverAlreadySigned = errors.New("you have already signed another approval role on this request; each role needs a different person") // ED-2026-08 §10
 )
 
+// Super-admin override (product decision, 2026-12-15): a super-admin may run
+// every stage of a request alone, in any environment, by giving a reason. The
+// identity rules above are what it lifts; every other condition (qualification
+// passed, every mandatory role decided, topology complete) still applies. The
+// reason is stored on the stage it was used for and carried on its event, so
+// a solo run is never indistinguishable from an independent one.
+const (
+	MinOverrideReason = 10
+	MaxOverrideReason = 500
+)
+
 // Activation is one maker–checker run for one connector in one environment.
 type Activation struct {
 	ActivationID        string     `json:"activation_id"`
@@ -178,16 +189,22 @@ type Activation struct {
 	QualificationSuite  string     `json:"qualification_suite,omitempty"`
 	QualificationDigest string     `json:"qualification_digest,omitempty"`
 	QualificationAt     *time.Time `json:"qualification_at,omitempty"`
-	ApprovalsComplete   bool       `json:"approvals_complete"`
-	CheckerIdentity     string     `json:"checker_identity,omitempty"`
-	CheckedAt           *time.Time `json:"checked_at,omitempty"`
-	State               string     `json:"state"`
-	RejectReason        string     `json:"reject_reason,omitempty"`
-	EvidenceRef         string     `json:"evidence_ref,omitempty"`
-	CorrelationID       string     `json:"correlation_id,omitempty"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
-	Version             int        `json:"version"`
+	// QualificationOverride is the super-admin's reason for recording the
+	// qualification on a request they opened; empty when the rule held.
+	QualificationOverride string     `json:"qualification_override,omitempty"`
+	ApprovalsComplete     bool       `json:"approvals_complete"`
+	CheckerIdentity       string     `json:"checker_identity,omitempty"`
+	CheckedAt             *time.Time `json:"checked_at,omitempty"`
+	// CheckerOverride is the super-admin's reason for activating a request they
+	// opened or signed; empty when the rule held.
+	CheckerOverride string    `json:"checker_override,omitempty"`
+	State           string    `json:"state"`
+	RejectReason    string    `json:"reject_reason,omitempty"`
+	EvidenceRef     string    `json:"evidence_ref,omitempty"`
+	CorrelationID   string    `json:"correlation_id,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	Version         int       `json:"version"`
 
 	// Approvals is populated on read.
 	Approvals []Approval `json:"approvals,omitempty"`
@@ -195,15 +212,18 @@ type Activation struct {
 
 // Approval is one stage-3/4/5 decision.
 type Approval struct {
-	ApprovalID       string    `json:"approval_id"`
-	ActivationID     string    `json:"activation_id"`
-	TenantID         string    `json:"tenant_id"`
-	ApprovalRole     string    `json:"approval_role"`
-	ApproverIdentity string    `json:"approver_identity"`
-	Decision         string    `json:"decision"`
-	Note             string    `json:"note,omitempty"`
-	EvidenceRef      string    `json:"evidence_ref,omitempty"`
-	DecidedAt        time.Time `json:"decided_at"`
+	ApprovalID       string `json:"approval_id"`
+	ActivationID     string `json:"activation_id"`
+	TenantID         string `json:"tenant_id"`
+	ApprovalRole     string `json:"approval_role"`
+	ApproverIdentity string `json:"approver_identity"`
+	Decision         string `json:"decision"`
+	Note             string `json:"note,omitempty"`
+	EvidenceRef      string `json:"evidence_ref,omitempty"`
+	// Override is the super-admin's reason for signing a role the identity
+	// rules would have refused them; empty when the rules held.
+	Override  string    `json:"override,omitempty"`
+	DecidedAt time.Time `json:"decided_at"`
 }
 
 // RequiredApprovals computes which roles must sign off for this connection.
@@ -309,12 +329,14 @@ func (a *Activation) CanActivate(required []string) error {
 
 // CanRecordApproval enforces independent review at stages 3–5: each role is
 // decided once, and by a different identity from every other role.
-func (a *Activation) CanRecordApproval(role, approverIdentity string) error {
+//
+// override lifts the different-identity rule only; a role is still decided once.
+func (a *Activation) CanRecordApproval(role, approverIdentity string, override bool) error {
 	for _, ap := range a.Approvals {
 		if ap.ApprovalRole == role {
 			return fmt.Errorf("%w: %s was %s by %s", ErrRoleAlreadyDecided, role, strings.ToLower(ap.Decision), ap.ApproverIdentity)
 		}
-		if strings.EqualFold(ap.ApproverIdentity, approverIdentity) {
+		if !override && strings.EqualFold(ap.ApproverIdentity, approverIdentity) {
 			return fmt.Errorf("%w: %s already signed %s", ErrApproverAlreadySigned, approverIdentity, ap.ApprovalRole)
 		}
 	}

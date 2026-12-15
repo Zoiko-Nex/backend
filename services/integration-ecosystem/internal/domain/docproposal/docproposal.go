@@ -170,12 +170,12 @@ type Proposal struct {
 	// not determine. The second half matters more than the first.
 	Summary string `json:"summary,omitempty"`
 
-	State       string     `json:"state"`
-	CreatedBy   string     `json:"created_by"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ReviewedBy  string     `json:"reviewed_by,omitempty"`
-	ReviewedAt  *time.Time `json:"reviewed_at,omitempty"`
-	AppliedCount int       `json:"applied_count"`
+	State        string     `json:"state"`
+	CreatedBy    string     `json:"created_by"`
+	CreatedAt    time.Time  `json:"created_at"`
+	ReviewedBy   string     `json:"reviewed_by,omitempty"`
+	ReviewedAt   *time.Time `json:"reviewed_at,omitempty"`
+	AppliedCount int        `json:"applied_count"`
 
 	Operations []ProposedOperation `json:"operations,omitempty"`
 }

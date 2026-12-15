@@ -30,7 +30,7 @@ import (
 var (
 	ErrConnectorNotFound  = errors.New("connector not found")
 	ErrTopologyIncomplete = errors.New("connection topology is incomplete: set tenancy_mode, funds_flow_mode, merchant_or_payee_role, regulated_role, data_processing_role, revenue_presentation and arrangement_version before production activation") // ED-2026-08 §4.1
-	ErrRevenueUnderReview = errors.New("revenue_presentation is UNDER_REVIEW, which blocks a resale arrangement; set it to its decided value first") // ED-2026-08 §4.3
+	ErrRevenueUnderReview = errors.New("revenue_presentation is UNDER_REVIEW, which blocks a resale arrangement; set it to its decided value first")                                                                                                    // ED-2026-08 §4.3
 	ErrNoCredential       = errors.New("no ACTIVE credential is installed for this environment")
 )
 
@@ -173,9 +173,9 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 	// another tenant's Vault path.
 	vaultPath := domcred.VaultPathFor(u.vaultMount, conn.TenantID, conn.ConnectorID, env)
 
-	// The hint never comes from supplementary material (BT's apigw-client-id),
-	// and the fingerprint covers every secret the credential holds.
-	hintSecret := req.Material.HintSecret(req.CredentialType)
+	// The hint never comes from supplementary material (BT's apigw-client-id)
+	// nor from a password, and the fingerprint covers every secret the
+	// credential holds.
 	now := time.Now().UTC()
 	cred := &dom.Credential{
 		CredentialID:        u.newID(),
@@ -186,7 +186,7 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 		CredentialType:      req.CredentialType,
 		VaultPath:           vaultPath,
 		Fingerprint:         req.Material.FingerprintFor(req.CredentialType),
-		HintSuffix:          domcred.HintSuffix(hintSecret),
+		HintSuffix:          domcred.DisplayHint(req.Material, req.CredentialType),
 		Status:              dom.CredActive,
 		ExpiresAt:           req.ExpiresAt,
 		SubmittedBy:         req.SubmittedBy,
@@ -290,6 +290,7 @@ func (u *usecase) ListCredentials(ctx context.Context, connectorID string) ([]do
 	}
 	for i := range creds {
 		hideBroadbandHint(conn, &creds[i])
+		hidePasswordHint(&creds[i])
 	}
 	return creds, nil
 }
@@ -306,6 +307,16 @@ func hideBroadbandHint(conn *connector.Connector, c *dom.Credential) {
 		return
 	}
 	if conn == nil || strings.EqualFold(strings.TrimSpace(conn.ConnectorType), string(pc.CapabilityFixedBroadband)) {
+		c.HintSuffix = ""
+	}
+}
+
+// hidePasswordHint drops the display hint of a password credential. Records
+// stored before passwords stopped getting a hint carry its last four
+// characters until migration 000031 clears them; this keeps them off the
+// screen in the meantime.
+func hidePasswordHint(c *dom.Credential) {
+	if c.CredentialType == "JWT_PASSWORD_GRANT" {
 		c.HintSuffix = ""
 	}
 }
@@ -459,8 +470,13 @@ func (u *usecase) RecordQualification(ctx context.Context, activationID, suite, 
 		if act.State == dom.ActActivated || act.State == dom.ActRejected || act.State == dom.ActWithdrawn {
 			return dom.ErrAlreadyActivated
 		}
-		if recordedBy == "" || equalFold(recordedBy, act.MakerIdentity) {
+		override := soloOverride(ctx)
+		if recordedBy == "" || (override == "" && equalFold(recordedBy, act.MakerIdentity)) {
 			return ErrQualificationRecorder
+		}
+		act.QualificationOverride = ""
+		if equalFold(recordedBy, act.MakerIdentity) {
+			act.QualificationOverride = override
 		}
 		if len(act.Approvals) > 0 {
 			return ErrQualificationAfterApproval
@@ -487,6 +503,8 @@ func (u *usecase) RecordQualification(ctx context.Context, activationID, suite, 
 			"status":       act.QualificationStatus,
 			"suite":        suite,
 			"digest":       digest,
+			"recorded_by":  recordedBy,
+			"override":     act.QualificationOverride,
 		})
 	})
 	return out, err
@@ -515,15 +533,22 @@ func (u *usecase) Approve(ctx context.Context, activationID, role, approver, dec
 		}
 		// The maker cannot self-approve a stage either — §10's intent is
 		// independent review, not a form the same person fills in twice.
-		if equalFold(approver, act.MakerIdentity) {
+		override := soloOverride(ctx)
+		if override == "" && equalFold(approver, act.MakerIdentity) {
 			return dom.ErrMakerCannotCheck
 		}
 		// Approvers sign off the qualification evidence, so there must be some.
 		if act.QualificationStatus != dom.QualPassed {
 			return dom.ErrQualificationNeeded
 		}
-		if err := act.CanRecordApproval(role, approver); err != nil {
+		if err := act.CanRecordApproval(role, approver, override != ""); err != nil {
 			return err
+		}
+		// The reason is kept only when a rule was actually lifted, so an
+		// independent signature never reads as an override.
+		used := ""
+		if override != "" && (equalFold(approver, act.MakerIdentity) || act.CanRecordApproval(role, approver, false) != nil) {
+			used = override
 		}
 
 		if err := u.activations.AddApproval(ctx, &dom.Approval{
@@ -533,6 +558,7 @@ func (u *usecase) Approve(ctx context.Context, activationID, role, approver, dec
 			ApproverIdentity: approver,
 			Decision:         decision,
 			Note:             note,
+			Override:         used,
 			DecidedAt:        time.Now().UTC(),
 		}); err != nil {
 			return err
@@ -564,6 +590,7 @@ func (u *usecase) Approve(ctx context.Context, activationID, role, approver, dec
 			"role":         role,
 			"approver":     approver,
 			"decision":     decision,
+			"override":     used,
 		})
 	})
 	return out, err
@@ -583,8 +610,13 @@ func (u *usecase) Activate(ctx context.Context, activationID, checker string) (*
 		}
 		// Identity rule first: it is the control most likely to be probed, and a
 		// clear refusal is more useful than "approvals incomplete".
+		override := soloOverride(ctx)
+		act.CheckerOverride = ""
 		if err := act.AssertChecker(checker); err != nil {
-			return err
+			if override == "" || checker == "" {
+				return err
+			}
+			act.CheckerOverride = override
 		}
 		required, err := u.requiredFor(ctx, act.ConnectorID)
 		if err != nil {
@@ -637,6 +669,7 @@ func (u *usecase) Activate(ctx context.Context, activationID, checker string) (*
 				"environment":  act.Environment,
 				"maker":        act.MakerIdentity,
 				"checker":      checker,
+				"override":     act.CheckerOverride,
 			})
 		}
 		// The connector transition runs inside the same transaction, so a failure
@@ -664,6 +697,7 @@ func (u *usecase) Activate(ctx context.Context, activationID, checker string) (*
 			"environment":  act.Environment,
 			"maker":        act.MakerIdentity,
 			"checker":      checker,
+			"override":     act.CheckerOverride,
 		})
 	})
 	return out, err

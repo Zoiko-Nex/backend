@@ -61,3 +61,48 @@ func TestCredentialStatusTransitions(t *testing.T) {
 		}
 	}
 }
+
+// The super-admin override is stored on each stage, and the database accepts a
+// maker as checker only when the reason is recorded.
+func TestActivationOverrideRoundTripAndConstraint(t *testing.T) {
+	pool := testPool(t)
+	tenant := uuid.NewString()
+	ctx := tenantCtx(tenant)
+	connector := createTestConnector(t, pool, tenant)
+	repo := NewActivationRepository(pool)
+
+	now := time.Now().UTC()
+	a := &onboarding.Activation{
+		ActivationID: uuid.NewString(), ConnectorID: connector, TenantID: tenant, Environment: onboarding.EnvSandbox,
+		MakerIdentity: "admin@x", MakerAt: now, QualificationStatus: onboarding.QualPending, State: onboarding.ActDraft,
+		CreatedAt: now, UpdatedAt: now, Version: 1,
+	}
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AddApproval(ctx, &onboarding.Approval{
+		ActivationID: a.ActivationID, TenantID: tenant, ApprovalRole: onboarding.ApprovalOperational,
+		ApproverIdentity: "admin@x", Decision: "APPROVED", Override: "solo run on dev", DecidedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Maker as checker without a reason: refused by the constraint.
+	a.CheckerIdentity, a.CheckedAt, a.State = "ADMIN@x", &now, onboarding.ActActivated
+	if err := repo.Update(ctx, a); err == nil {
+		t.Fatal("maker activated without an override reason")
+	}
+	// With the reason: accepted and read back.
+	a.QualificationOverride, a.CheckerOverride = "solo qualification", "solo activation"
+	if err := repo.Update(ctx, a); err != nil {
+		t.Fatalf("override update: %v", err)
+	}
+	got, err := repo.GetByID(ctx, a.ActivationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.QualificationOverride != "solo qualification" || got.CheckerOverride != "solo activation" ||
+		len(got.Approvals) != 1 || got.Approvals[0].Override != "solo run on dev" {
+		t.Fatalf("round trip: %q %q %+v", got.QualificationOverride, got.CheckerOverride, got.Approvals)
+	}
+}

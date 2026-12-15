@@ -17,12 +17,13 @@ func MapActivation(a *onboarding.Activation) dto.ActivationResponse {
 		ApprovalsComplete: a.ApprovalsComplete, CheckerIdentity: a.CheckerIdentity, CheckedAt: a.CheckedAt,
 		State: a.State, RejectReason: a.RejectReason, EvidenceRef: a.EvidenceRef,
 		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt, Version: a.Version,
+		QualificationOverride: a.QualificationOverride, CheckerOverride: a.CheckerOverride,
 	}
 	for _, ap := range a.Approvals {
 		out.Approvals = append(out.Approvals, dto.ApprovalResponse{
 			ApprovalID: ap.ApprovalID, ActivationID: ap.ActivationID, ApprovalRole: ap.ApprovalRole,
 			ApproverIdentity: ap.ApproverIdentity, Decision: ap.Decision, Note: ap.Note,
-			EvidenceRef: ap.EvidenceRef, DecidedAt: ap.DecidedAt,
+			EvidenceRef: ap.EvidenceRef, DecidedAt: ap.DecidedAt, Override: ap.Override,
 		})
 	}
 	return out

@@ -1023,9 +1023,9 @@ tenant-scoped; every write emits an evidence event.
 | `GET /v1/connectors/{id}/credentials` | tenant | — | `200 {credentials}` (fingerprint, hint; never the secret) |
 | `POST /v1/connectors/{id}/activation-requests` | `integration:connector:write` | `{environment, adapter_version?}` — `environment` required (`400`); `Idempotency-Key` required | `201 {activation, required_approvals}` · `409` one already open · `422` no credential / no test subscribers / topology incomplete |
 | `GET /v1/connectors/{id}/activation-requests` | tenant | — | `200 {activations, required_approvals}` with `approvals[{approval_role, approver_identity, decision, note}]` |
-| `POST /v1/activations/{id}/qualification` | `integration:connector:qualify` | `{suite, digest, passed}` — all required | `200` · `409` the maker may not record it · `422` |
-| `POST /v1/activations/{id}/approvals` | per role | `{role, decision, note?}` — `decision` is required and must be `APPROVED` or `REJECTED`; it is never defaulted (`400`) | `200` · `409` role already decided, or this identity already signed another role |
-| `POST /v1/activations/{id}/activate` | `integration:connector:activate` | `{}` | `200` · `409` |
+| `POST /v1/activations/{id}/qualification` | `integration:connector:qualify` | `{suite, digest, passed, override_reason?}` — `suite`, `digest`, `passed` required | `200` · `403 OVERRIDE_NOT_PERMITTED` · `409` the maker may not record it · `422` |
+| `POST /v1/activations/{id}/approvals` | per role | `{role, decision, note?, override_reason?}` — `decision` is required and must be `APPROVED` or `REJECTED`; it is never defaulted (`400`) | `200` · `403 OVERRIDE_NOT_PERMITTED` · `409` role already decided, or this identity already signed another role |
+| `POST /v1/activations/{id}/activate` | `integration:connector:activate` | `{override_reason?}` (body optional) | `200` · `403 OVERRIDE_NOT_PERMITTED` · `409` |
 | `POST /v1/activations/{id}/withdraw` | `integration:connector:write` | `{reason}` | `200` WITHDRAWN · `409` already closed |
 
 - **One request open** per connector and environment; withdraw one that can no
@@ -1037,6 +1037,16 @@ tenant-scoped; every write emits an evidence event.
 - **Approvals are independent and final.** Each role is decided once, by a
   different identity from every other role; the maker cannot approve, and
   neither the maker nor any approver can be the checker.
+- **Super-admin override.** A caller with `role_platform_admin`,
+  `Platform Owner` or `super_admin` may send `override_reason` (10 to 500
+  characters) on qualification, approval and activation to act alone: it lifts
+  only the different-person rules above. Qualification must still pass, every
+  role is still decided once, and every mandatory role must be decided. The
+  reason is stored on the stage it was used for (`qualification_override_reason`,
+  `approvals[].override_reason`, `checker_override_reason`) and carried on the
+  stage's event as `override`. It is empty when the rules held. Anyone else
+  sending a reason gets `403 OVERRIDE_NOT_PERMITTED`; a reason out of range gets
+  `422`.
 - **`SANDBOX` opens UAT; it never goes live.** A sandbox request, once activated,
   moves the connector to `SANDBOX`. Only a `PRODUCTION` request certifies and
   activates, and it re-checks the topology at activation time.
