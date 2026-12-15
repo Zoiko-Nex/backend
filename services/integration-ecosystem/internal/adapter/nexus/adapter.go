@@ -454,9 +454,9 @@ func (a *Adapter) parseProvisioningResult(ctx context.Context, body []byte, raw 
 			MSISDN: firstNonEmptyString(raw.MSISDN, fields["msisdn"]),
 			ICCID:  firstNonEmptyString(raw.ICCID, fields["iccid"]),
 		},
-		State:             state,
-		Confirmed:         confirmed,
-		AllocatedMSISDN:   firstNonEmptyString(fields["allocatedMsisdn"], fields["assignedMsisdn"]),
+		State:           state,
+		Confirmed:       confirmed,
+		AllocatedMSISDN: firstNonEmptyString(fields["allocatedMsisdn"], fields["assignedMsisdn"]),
 		// The provider's own transaction id first. partnerTransactionId is the id
 		// we sent, echoed back; it is a reference only when Nexus gives no other.
 		ProviderReference: firstNonEmptyString(fields["transactionId"], fields["partnerTransactionId"]),
