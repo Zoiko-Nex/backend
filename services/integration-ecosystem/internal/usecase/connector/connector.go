@@ -15,6 +15,11 @@ import (
 // ErrInvalidUATMode is an unknown uat_mode value.
 var ErrInvalidUATMode = errors.New("uat_mode must be PROVIDER_SANDBOX or PRODUCTION_TEST_SUBSCRIBERS")
 
+// ErrConnectorNotFound means no connector with that id belongs to the caller's
+// tenant. Another tenant's connector and a missing one are the same error, so
+// a lifecycle call cannot be used to learn which connector ids exist (#71).
+var ErrConnectorNotFound = errors.New("connector not found")
+
 type ConnectorUsecase interface {
 	RegisterConnector(ctx context.Context, req RegisterConnectorRequest) error
 	ActivateConnector(ctx context.Context, id string) error
@@ -157,7 +162,7 @@ func (u *connectorUsecase) CertifyConnector(ctx context.Context, id, certifiedBy
 			return err
 		}
 		if c == nil {
-			return errors.New("connector not found")
+			return ErrConnectorNotFound
 		}
 		// Certifying something already certified or already live is a no-op rather
 		// than an error: the approval flow is idempotent on retry, and re-stamping
@@ -199,7 +204,7 @@ func (u *connectorUsecase) OpenSandbox(ctx context.Context, id string) error {
 			return err
 		}
 		if c == nil {
-			return errors.New("connector not found")
+			return ErrConnectorNotFound
 		}
 		if c.Status == connector.StatusSandbox {
 			return nil
@@ -248,7 +253,7 @@ func (u *connectorUsecase) ActivateConnector(ctx context.Context, id string) err
 			return err
 		}
 		if c == nil {
-			return errors.New("connector not found")
+			return ErrConnectorNotFound
 		}
 
 		event, err := c.Activate()
@@ -282,7 +287,7 @@ func (u *connectorUsecase) SuspendConnector(ctx context.Context, id, reason stri
 			return err
 		}
 		if c == nil {
-			return errors.New("connector not found")
+			return ErrConnectorNotFound
 		}
 
 		event, err := c.Suspend(reason)
@@ -316,7 +321,7 @@ func (u *connectorUsecase) RetireConnector(ctx context.Context, id string) error
 			return err
 		}
 		if c == nil {
-			return errors.New("connector not found")
+			return ErrConnectorNotFound
 		}
 
 		event, err := c.Retire()

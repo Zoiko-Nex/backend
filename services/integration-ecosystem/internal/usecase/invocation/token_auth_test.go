@@ -20,6 +20,7 @@ import (
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	"zoikonex/integration-ecosystem/internal/repository/oauth2cc"
+	"zoikonex/integration-ecosystem/internal/repository/postgres"
 )
 
 // fakeTokenSource records how the gateway uses a token source.
@@ -339,8 +340,9 @@ func TestInvoke_OAuth2EndToEndWithTheRealTokenSource(t *testing.T) {
 		Options{OAuth2Tokens: oauth2cc.GatewayTokens{Provider: tokens}, VaultMount: "zoikonex"},
 		func() string { return "inv_e2e" })
 
+	ctx := context.WithValue(context.Background(), postgres.TenantIDKey, conn.TenantID)
 	for i := 0; i < 3; i++ {
-		res, err := uc.Invoke(context.Background(), Request{
+		res, err := uc.Invoke(ctx, Request{
 			ConnectorID: conn.ConnectorID, Operation: "calculate_tax", Body: []byte(`{}`),
 		})
 		if err != nil || res.Status != http.StatusOK {

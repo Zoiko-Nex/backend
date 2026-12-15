@@ -19,21 +19,32 @@ import (
 	dlqdom "zoikonex/integration-ecosystem/internal/domain/dlq"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
+	"zoikonex/integration-ecosystem/internal/repository/postgres"
 	dlqUC "zoikonex/integration-ecosystem/internal/usecase/dlq"
 )
 
 // ─── Fakes ────────────────────────────────────────────────────────────────────
 
+// fakeConnectorRepo filters like the Postgres repository (issue #71): the
+// connector is found only by its own id and only for the tenant in the
+// context. A fake that returned it for any id or tenant would let a usecase
+// that stopped passing the caller's tenant pass every test.
 type fakeConnectorRepo struct {
 	conn *connector.Connector
 }
 
 func (f *fakeConnectorRepo) Create(context.Context, *connector.Connector) error { return nil }
-func (f *fakeConnectorRepo) GetByID(context.Context, string) (*connector.Connector, error) {
+func (f *fakeConnectorRepo) GetByID(ctx context.Context, id string) (*connector.Connector, error) {
+	if f.conn == nil || id != f.conn.ConnectorID || postgres.GetTenantID(ctx) != f.conn.TenantID {
+		return nil, nil
+	}
 	return f.conn, nil
 }
-func (f *fakeConnectorRepo) ListByTenant(context.Context, string, string, string) ([]connector.Connector, error) {
-	return nil, nil
+func (f *fakeConnectorRepo) ListByTenant(_ context.Context, tenantID, _, _ string) ([]connector.Connector, error) {
+	if f.conn == nil || tenantID == "" || tenantID != f.conn.TenantID {
+		return nil, nil
+	}
+	return []connector.Connector{*f.conn}, nil
 }
 func (f *fakeConnectorRepo) Update(context.Context, *connector.Connector) error { return nil }
 
@@ -109,6 +120,30 @@ type harness struct {
 	dlq    *fakeDLQ
 }
 
+// asCaller stands in for the authenticated request: a call whose context
+// carries no tenant is made as the connector's own tenant, the way
+// AuthMiddleware binds the token's tenant. A context that already names a
+// tenant is left alone, so a test can call as another tenant.
+type asCaller struct {
+	Usecase
+	tenantID string
+}
+
+func (a asCaller) bind(ctx context.Context) context.Context {
+	if postgres.GetTenantID(ctx) == "" {
+		return context.WithValue(ctx, postgres.TenantIDKey, a.tenantID)
+	}
+	return ctx
+}
+
+func (a asCaller) Invoke(ctx context.Context, req Request) (*Result, error) {
+	return a.Usecase.Invoke(a.bind(ctx), req)
+}
+
+func (a asCaller) ListInvocations(ctx context.Context, connectorID string, limit int) ([]invocation.Record, error) {
+	return a.Usecase.ListInvocations(a.bind(ctx), connectorID, limit)
+}
+
 func newHarness(t *testing.T, conn *connector.Connector, op *capability.Operation, opts Options) *harness {
 	t.Helper()
 	ledger := &fakeLedger{}
@@ -127,7 +162,11 @@ func newHarness(t *testing.T, conn *connector.Connector, op *capability.Operatio
 		opts,
 		func() string { return "inv_fixed" },
 	)
-	return &harness{uc: uc, ledger: ledger, dlq: dlq}
+	tenantID := ""
+	if conn != nil {
+		tenantID = conn.TenantID
+	}
+	return &harness{uc: asCaller{Usecase: uc, tenantID: tenantID}, ledger: ledger, dlq: dlq}
 }
 
 func activeConnector(baseURL string) *connector.Connector {
@@ -301,7 +340,7 @@ func TestInvoke_RejectsUncertifiedOperationWhenGateOn(t *testing.T) {
 	op.CertificationStatus = capability.CertSandboxPassed
 
 	h := newHarness(t, activeConnector("https://provider.example.com"), op, Options{RequireCertification: true})
-	_, err := h.uc.Invoke(context.Background(), Request{ConnectorID: "x", Operation: "calculate_tax"})
+	_, err := h.uc.Invoke(context.Background(), Request{ConnectorID: activeConnector("").ConnectorID, Operation: "calculate_tax"})
 	if !errors.Is(err, capability.ErrNotCertified) {
 		t.Fatalf("expected ErrNotCertified, got %v", err)
 	}
@@ -309,7 +348,7 @@ func TestInvoke_RejectsUncertifiedOperationWhenGateOn(t *testing.T) {
 
 func TestInvoke_RejectsUnregisteredOperation(t *testing.T) {
 	h := newHarness(t, activeConnector("https://provider.example.com"), nil, Options{})
-	_, err := h.uc.Invoke(context.Background(), Request{ConnectorID: "x", Operation: "definitely_not_registered"})
+	_, err := h.uc.Invoke(context.Background(), Request{ConnectorID: activeConnector("").ConnectorID, Operation: "definitely_not_registered"})
 	if !errors.Is(err, ErrOperationNotFound) {
 		t.Fatalf("expected ErrOperationNotFound, got %v", err)
 	}

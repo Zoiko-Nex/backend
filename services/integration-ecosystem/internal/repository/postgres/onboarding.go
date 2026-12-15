@@ -132,12 +132,16 @@ func (r *credentialRepository) MarkStatus(ctx context.Context, credentialID, sta
 
 // TouchLastUsed is best-effort and runs on the pool: it must never join, or fail,
 // the transaction of the provider call it describes.
+//
+// Scoped to the caller's tenant like every other credential query (#71): a
+// credential id alone is not authority over another tenant's row. With no
+// tenant in the context it matches nothing.
 func (r *credentialRepository) TouchLastUsed(ctx context.Context, credentialID string, at time.Time) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE integration.connector_credentials
 		SET last_used_at = $1
-		WHERE credential_id = $2::uuid
-	`, at.UTC(), credentialID)
+		WHERE credential_id = $2::uuid AND tenant_id = NULLIF($3, '')::uuid
+	`, at.UTC(), credentialID, GetTenantID(ctx))
 	return err
 }
 
