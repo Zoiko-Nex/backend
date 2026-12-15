@@ -185,6 +185,30 @@ services:
     labels:
       <<: *prod-labels
 
+  # Holds provider credentials (integration-ecosystem reads them through
+  # VAULT_ADDR / VAULT_TOKEN). It starts sealed after every restart and must
+  # be unsealed before credentials resolve. No token or unseal key lives in
+  # this file. Not published on a host port: reachable
+  # only on the internal network, which is why TLS is off on its listener.
+  vault:
+    image: hashicorp/vault:1.17
+    container_name: zoikonex-prod-vault
+    command: ["server"]
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_LOCAL_CONFIG: |
+        {
+          "listener": [{"tcp": {"address": "0.0.0.0:8200", "tls_disable": true}}],
+          "storage": {"file": {"path": "/vault/data"}},
+          "api_addr": "http://vault:8200",
+          "ui": true
+        }
+    volumes:
+      - vault-data:/vault/data
+      - vault-config:/vault/config
+    restart: unless-stopped
+
   # ════════════════════════════════════════════════════════════════════════════
   # Migration one-shots  (profile: migrate — run deliberately, not on every up)
   # ════════════════════════════════════════════════════════════════════════════
@@ -860,6 +884,10 @@ volumes:
   kafka_prod_data:      { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
   zookeeper_prod_data:  { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
   zookeeper_prod_log:   { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
+  # Existing volumes on the VM, created without labels: keep these names
+  # and do not add labels, or Compose will not reattach the stored data.
+  vault-data:
+  vault-config:
 
 # ─── Networks ─────────────────────────────────────────────────────────────────
 networks:
