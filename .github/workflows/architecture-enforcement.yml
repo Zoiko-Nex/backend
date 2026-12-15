@@ -297,3 +297,96 @@ jobs:
             fi
           done
           echo "PASSED: integration tests ran against PostgreSQL."
+
+  # ─── Job 8: Integration Ecosystem PostgreSQL Integration Tests ───────────────
+  # The integration-ecosystem database tests (issue #71's two-tenant isolation
+  # suite among them) read INTEGRATION_TEST_DSN and skip without it. This job
+  # sets it, applies the service's migrations exactly as production does
+  # (golang-migrate, same version table), exercises the newest down migration,
+  # and FAILS if any test skips instead of running, or a required test is
+  # missing.
+  ie-postgres-integration:
+    name: "Integration Ecosystem · PostgreSQL Integration Tests"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Same major version as deployments/docker-compose.production.yml.
+        image: postgres:16-alpine
+        env:
+          # Ephemeral CI-only container credentials; not a deployment secret.
+          POSTGRES_USER: ie_it
+          POSTGRES_PASSWORD: ie_it_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ie_it -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PG_ADMIN_DSN: postgres://ie_it:ie_it_ci_only@localhost:5432/postgres?sslmode=disable
+      INTEGRATION_TEST_DSN: postgres://ie_it:ie_it_ci_only@localhost:5432/ie_integration?sslmode=disable
+      MIGRATIONS_DIR: services/integration-ecosystem/migrations
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.0"
+          cache: true
+          cache-dependency-path: services/integration-ecosystem/go.sum
+
+      - name: Create the test database
+        run: psql "$PG_ADMIN_DSN" -v ON_ERROR_STOP=1 -c "CREATE DATABASE ie_integration"
+
+      - name: Apply Integration Ecosystem migrations in order (golang-migrate)
+        run: |
+          set -euo pipefail
+          migrate() {
+            local db="${INTEGRATION_TEST_DSN}&x-migrations-table=integration_schema_migrations"
+            docker run --rm --network host -v "$GITHUB_WORKSPACE/$MIGRATIONS_DIR:/migrations:ro" migrate/migrate:v4.18.1 -path=/migrations -database "$db" "$@"
+          }
+          migrate up
+          # Exercise the newest migration's down script, then re-apply it.
+          migrate down 1
+          migrate up
+
+      - name: Verify the schema is at the newest migration
+        run: |
+          set -euo pipefail
+          expected=$(ls "$MIGRATIONS_DIR"/*.up.sql | xargs -n1 basename | cut -d_ -f1 | sed "s/^0*//" | sort -n | tail -1)
+          actual=$(psql "$INTEGRATION_TEST_DSN" -v ON_ERROR_STOP=1 -tAc "SELECT version FROM integration_schema_migrations WHERE NOT dirty")
+          echo "expected schema ${expected}, database at ${actual:-<none>}"
+          [ "$actual" = "$expected" ]
+
+      - name: Run PostgreSQL integration tests (fail on skip)
+        working-directory: services/integration-ecosystem
+        run: |
+          set -euo pipefail
+          # Every package whose tests read INTEGRATION_TEST_DSN; -p 1 so the
+          # packages do not run against the shared database at the same time.
+          # TestTimeoutsOpenTheBreaker is a unit test (no database) with a 10ms
+          # provider timeout that is timing-sensitive on a loaded runner; it
+          # runs in go-build's unit tests and is skipped here so this job only
+          # fails on what it exists to check.
+          go test -count=1 -p 1 -v -timeout 900s -skip '^TestTimeoutsOpenTheBreaker$' \
+            ./internal/repository/postgres/ \
+            ./internal/usecase/callback/ \
+            ./internal/usecase/invocation/ \
+            ./internal/usecase/guardrail/ \
+            ./internal/usecase/resultcode/ \
+            ./internal/domain/callback/ 2>&1 | tee integration.log
+          if grep -q -- '--- SKIP' integration.log; then
+            echo "FAILED: a database test skipped instead of running against PostgreSQL."
+            exit 1
+          fi
+          required="TestTenantIsolationConnectorLookupListingAndUpdate TestTenantIsolationMappingCreationVersioningAndEntries TestTenantIsolationExternalIdentifiers TestTenantIsolationIdempotencyKeys TestTenantIsolationInvocationRecords TestTenantIsolationCredentialsAndVaultPaths TestTenantIsolationCredentialLastUsed TestTenantIsolationDLQ TestTenantIsolationInboundWebhookResolutionAndDocumentedDedup TestTenantIsolationDocumentationProposals TestOneTenantsTokenCannotAuthenticateAtAnotherTenantsEndpoint TestACallbackIsMatchedListedAndDeduplicatedOnlyWithinItsEndpointsTenant TestEveryQueryPreparesAgainstTheMigratedSchema"
+          for t in $required; do
+            if ! grep -q -- "--- PASS: ${t} " integration.log; then
+              echo "FAILED: ${t} did not run and pass."
+              exit 1
+            fi
+          done
+          echo "PASSED: integration tests ran against PostgreSQL."

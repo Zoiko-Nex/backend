@@ -303,7 +303,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).
 	// /health stays public — auth + tenant guard are skipped for it.
 	authed := RequireTenantID(mux)
-	authed = AuthMiddleware(verifier)(authed)
+	authed = AuthMiddleware(verifier, logger)(authed)
 
 	// The inbound gateway needs its own mux so it can use a path parameter while
 	// staying outside the JWT chain. Keeping it off the authed mux is deliberate:
