@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
+	domconn "zoikonex/integration-ecosystem/internal/domain/connector"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	domonb "zoikonex/integration-ecosystem/internal/domain/onboarding"
 	onboardingUC "zoikonex/integration-ecosystem/internal/usecase/onboarding"
@@ -446,6 +447,8 @@ func (h *HTTPHandler) writeOnboardingError(w http.ResponseWriter, r *http.Reques
 		errors.Is(err, domonb.ErrActivationAlreadyOpen),
 		errors.Is(err, onboardingUC.ErrQualificationRecorder),
 		errors.Is(err, onboardingUC.ErrQualificationAfterApproval),
+		errors.Is(err, onboardingUC.ErrTopologyLocked),
+		errors.Is(err, onboardingUC.ErrTopologyUnderApproval),
 		errors.Is(err, onboardingUC.ErrUATNotFromLive):
 		respondHTTPError(w, r, http.StatusConflict, "GOVERNANCE_CONFLICT", err.Error())
 	case errors.Is(err, onboardingUC.ErrNoTestSubscribers), errors.Is(err, onboardingUC.ErrQualificationEvidence),
@@ -459,6 +462,14 @@ func (h *HTTPHandler) writeOnboardingError(w http.ResponseWriter, r *http.Reques
 		errors.Is(err, domonb.ErrApprovalsIncomplete),
 		errors.Is(err, domonb.ErrAlreadyActivated):
 		respondHTTPError(w, r, http.StatusConflict, "ACTIVATION_NOT_READY", err.Error())
+	case errors.Is(err, onboardingUC.ErrTopologyUnchanged),
+		errors.Is(err, domconn.ErrInvalidTenancyMode),
+		errors.Is(err, domconn.ErrInvalidRevenuePresent),
+		errors.Is(err, domconn.ErrInvalidCredentialScope),
+		errors.Is(err, domconn.ErrInvalidProcessingRole),
+		errors.Is(err, domconn.ErrInvalidPayeeRole),
+		errors.Is(err, domconn.ErrPooledTenantReceipts):
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
 	case errors.Is(err, onboardingUC.ErrTopologyIncomplete),
 		errors.Is(err, onboardingUC.ErrRevenueUnderReview),
 		errors.Is(err, onboardingUC.ErrNoCredential),
@@ -474,4 +485,26 @@ func (h *HTTPHandler) writeOnboardingError(w http.ResponseWriter, r *http.Reques
 		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "the request could not be completed; it has been logged")
 	}
+}
+
+// DeclareCommercialDetails godoc
+// PATCH /v1/connectors/{id}/commercial-details
+//
+// Sets the ED-2026-08 §4.1 commercial details of a connector that is not live.
+// An absent or blank field keeps its value.
+func (h *HTTPHandler) DeclareCommercialDetails(w http.ResponseWriter, r *http.Request) {
+	if !h.onboardingReady(w, r) {
+		return
+	}
+	var req onboardingUC.Topology
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	c, err := h.onboardingUsecase.DeclareTopology(r.Context(), r.PathValue("id"), req, ActorFromContext(r.Context()))
+	if err != nil {
+		h.writeOnboardingError(w, r, "DeclareCommercialDetails", err)
+		return
+	}
+	respond(w, http.StatusOK, c)
 }

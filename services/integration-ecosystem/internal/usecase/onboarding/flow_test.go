@@ -299,8 +299,16 @@ func (m *memActivations) GetByID(_ context.Context, id string) (*domonb.Activati
 	copied.Approvals = append([]domonb.Approval(nil), m.approvals[id]...)
 	return &copied, nil
 }
-func (m *memActivations) ListByConnector(context.Context, string) ([]domonb.Activation, error) {
-	return nil, nil
+func (m *memActivations) ListByConnector(_ context.Context, connectorID string) ([]domonb.Activation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []domonb.Activation
+	for _, a := range m.byID {
+		if a.ConnectorID == connectorID {
+			out = append(out, *a)
+		}
+	}
+	return out, nil
 }
 func (m *memActivations) Update(_ context.Context, a *domonb.Activation) error {
 	m.mu.Lock()

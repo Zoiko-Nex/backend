@@ -13,6 +13,7 @@ package onboarding
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -62,6 +63,8 @@ type Usecase interface {
 	// RequiredApprovals exposes the computed approver set so a UI can show what
 	// is still outstanding instead of guessing.
 	RequiredApprovals(ctx context.Context, connectorID string) ([]string, error)
+	// DeclareTopology sets the commercial details of a connector that is not live.
+	DeclareTopology(ctx context.Context, connectorID string, t Topology, actor string) (*connector.Connector, error)
 }
 
 type usecase struct {
@@ -789,25 +792,21 @@ func assertTopologyComplete(c *connector.Connector) error {
 // registered in the v3.0 Event Catalog; they are collected in one place so that
 // registration is a rename in this function rather than a hunt across the package.
 func (u *usecase) emit(ctx context.Context, eventType, aggregateID string, fields map[string]string) error {
-	payload := "{"
-	first := true
+	event := make(map[string]string, len(fields)+1)
 	for k, v := range fields {
-		if !first {
-			payload += ","
-		}
-		first = false
-		payload += fmt.Sprintf("%q:%q", k, v)
+		event[k] = v
 	}
-	if !first {
-		payload += ","
+	event["timestamp"] = time.Now().UTC().Format(time.RFC3339)
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return err
 	}
-	payload += fmt.Sprintf("%q:%q}", "timestamp", time.Now().UTC().Format(time.RFC3339))
 
 	return u.outboxRepo.Create(ctx, &outbox.Outbox{
 		AggregateType: "ConnectorOnboarding",
 		AggregateID:   aggregateID,
 		EventType:     eventType,
-		PayloadJSON:   payload,
+		PayloadJSON:   string(payload),
 		Status:        "PENDING",
 	})
 }
