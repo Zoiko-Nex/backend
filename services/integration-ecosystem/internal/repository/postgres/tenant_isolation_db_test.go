@@ -1,7 +1,7 @@
 package postgres
 
 // Issue #71: two-tenant isolation through the repositories every adapter path
-// uses, against a real migrated database (schema 31). Tenants A and B are
+// uses, against a real migrated database (schema 33). Tenants A and B are
 // random UUIDs and each owns a Nexus connector and a BT Wholesale connector.
 // For every operation, the other tenant's attempt must find nothing and change
 // nothing, and the owner's own access must still work (positive control).
@@ -160,7 +160,7 @@ func TestTenantIsolationMappingCreationVersioningAndEntries(t *testing.T) {
 		}
 	}
 
-	// D3 (000031): both tenants may use the same name and version, on Nexus
+	// D3 (000033): both tenants may use the same name and version, on Nexus
 	// and on BT; within one tenant the pair is still unique.
 	defs := map[string]*dommap.Definition{}
 	for _, own := range []isoTenant{a, b} {
