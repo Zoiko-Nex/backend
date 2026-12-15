@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 
 	"zoikonex/integration-ecosystem/internal/domain/capability"
@@ -151,11 +153,16 @@ func (i *Interpreter) Mutates(op *capability.Operation) bool {
 }
 
 // Interpret classifies a Nexus response against the connector's registry.
-func (i *Interpreter) Interpret(ctx context.Context, conn *connector.Connector, _ *capability.Operation,
+func (i *Interpreter) Interpret(ctx context.Context, conn *connector.Connector, op *capability.Operation,
 	status int, body []byte, mutates bool) resultcode.Interpretation {
 
 	results, decodable := ExtractResults(body)
-	if !decodable && status >= 200 && status < 300 {
+	if !decodable && status >= 200 && status < 300 && op != nil && op.OperationName == opESIMQR && isImage(body) {
+		// POST /esim/qr answers with the image itself (text/plain base64, or the
+		// file), never a resultCode. Only a real image counts: an error page in
+		// its place stays unmapped.
+		results = nil
+	} else if !decodable && status >= 200 && status < 300 {
 		// A 2xx we cannot read is not a success we can assert. Reported as an
 		// unmapped result so a write becomes OUTCOME_UNKNOWN.
 		results = []resultcode.Result{{Code: "", Message: "response was not decodable JSON"}}
@@ -172,6 +179,22 @@ func (i *Interpreter) Interpret(ctx context.Context, conn *connector.Connector, 
 		return rows, err
 	}
 	return resultcode.Interpret(status, results, mutates, lookup)
+}
+
+// opESIMQR is the one operation that does not answer in JSON.
+const opESIMQR = "nexus_esim_qr"
+
+// isImage reports whether body is a PNG or JPEG, raw or base64-encoded.
+func isImage(body []byte) bool {
+	body = bytes.TrimSpace(body)
+	if decoded, err := base64.StdEncoding.DecodeString(string(body)); err == nil {
+		body = decoded
+	}
+	switch http.DetectContentType(body) {
+	case "image/png", "image/jpeg":
+		return true
+	}
+	return false
 }
 
 // ExtractResults pulls every result Nexus reported out of a response body.

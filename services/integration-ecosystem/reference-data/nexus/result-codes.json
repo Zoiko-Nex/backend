@@ -37,6 +37,17 @@
       "action_to_fix": "Verify the MSISDN/ICCID identifies a subscriber on this partner account."
     },
     {
+      "code": "106",
+      "code_family": "NEXUS",
+      "severity": "ERROR",
+      "outcome_class": "BUSINESS_REJECTION",
+      "message": "The Sim was not found in the system.",
+      "requires_escalation": false,
+      "source_document": "Observed in Nexus testing",
+      "source_version": "2026-12-15",
+      "action_to_fix": "Check the SIM number (ICCID) was sent and belongs to this partner account."
+    },
+    {
       "code": "107",
       "code_family": "NEXUS",
       "severity": "ERROR",

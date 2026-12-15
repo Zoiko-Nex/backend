@@ -2,8 +2,10 @@ package nexus
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"regexp"
+	"strings"
 	"testing"
 
 	"zoikonex/integration-ecosystem/internal/domain/capability"
@@ -182,5 +184,34 @@ func TestUATUnverifiableIsDeviceLookupsOnly(t *testing.T) {
 		if got := i.UATUnverifiable(&tc.op); got != tc.want {
 			t.Errorf("%s %q: got %v, want %v", tc.op.OperationName, tc.op.PathTemplate, got, tc.want)
 		}
+	}
+}
+
+// POST /esim/qr answers with the image as text/plain base64 and no resultCode.
+// Seen on the live API on 2026-12-15, where it was reported as an error.
+func TestInterpretESIMQRImage(t *testing.T) {
+	in := referenceInterpreter(t)
+	conn := &connector.Connector{ConnectorID: "c", TenantID: "t"}
+	qr := &capability.Operation{OperationName: "nexus_esim_qr"}
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("\x00", 32))
+	encoded := []byte(base64.StdEncoding.EncodeToString(png))
+
+	for name, tc := range map[string]struct {
+		op     *capability.Operation
+		status int
+		body   []byte
+		want   resultcode.Class
+	}{
+		"base64 image":           {qr, 200, encoded, resultcode.ClassSuccess},
+		"image file":             {qr, 200, png, resultcode.ClassSuccess},
+		"error page":             {qr, 200, []byte("<html>error</html>"), resultcode.ClassUnmapped},
+		"image on a refusal":     {qr, 403, encoded, resultcode.ClassAuthFailure},
+		"image for another call": {&capability.Operation{OperationName: "nexus_device_sim"}, 200, encoded, resultcode.ClassUnmapped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := in.Interpret(context.Background(), conn, tc.op, tc.status, tc.body, false); got.Class != tc.want {
+				t.Fatalf("class = %s, want %s", got.Class, tc.want)
+			}
+		})
 	}
 }
