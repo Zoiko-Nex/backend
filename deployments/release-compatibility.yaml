@@ -326,5 +326,8 @@ services:
     #
     # 000030 adds provider_callback_refusals. The callback receiver writes it and
     # the alert runner and readiness report read it, so requires_schema moves too.
+    #
+    # 000031 clears the stored hint of password credentials. It is data only and
+    # the code already hides those hints when listing, so requires_schema stays.
     requires_schema: 30
-    ships_schema: 30
+    ships_schema: 31

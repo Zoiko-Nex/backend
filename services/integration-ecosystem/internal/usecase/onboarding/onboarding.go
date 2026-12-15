@@ -173,9 +173,9 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 	// another tenant's Vault path.
 	vaultPath := domcred.VaultPathFor(u.vaultMount, conn.TenantID, conn.ConnectorID, env)
 
-	// The hint never comes from supplementary material (BT's apigw-client-id),
-	// and the fingerprint covers every secret the credential holds.
-	hintSecret := req.Material.HintSecret(req.CredentialType)
+	// The hint never comes from supplementary material (BT's apigw-client-id)
+	// nor from a password, and the fingerprint covers every secret the
+	// credential holds.
 	now := time.Now().UTC()
 	cred := &dom.Credential{
 		CredentialID:        u.newID(),
@@ -186,7 +186,7 @@ func (u *usecase) SubmitCredential(ctx context.Context, req SubmitCredentialRequ
 		CredentialType:      req.CredentialType,
 		VaultPath:           vaultPath,
 		Fingerprint:         req.Material.FingerprintFor(req.CredentialType),
-		HintSuffix:          domcred.HintSuffix(hintSecret),
+		HintSuffix:          domcred.DisplayHint(req.Material, req.CredentialType),
 		Status:              dom.CredActive,
 		ExpiresAt:           req.ExpiresAt,
 		SubmittedBy:         req.SubmittedBy,
@@ -290,6 +290,7 @@ func (u *usecase) ListCredentials(ctx context.Context, connectorID string) ([]do
 	}
 	for i := range creds {
 		hideBroadbandHint(conn, &creds[i])
+		hidePasswordHint(&creds[i])
 	}
 	return creds, nil
 }
@@ -306,6 +307,16 @@ func hideBroadbandHint(conn *connector.Connector, c *dom.Credential) {
 		return
 	}
 	if conn == nil || strings.EqualFold(strings.TrimSpace(conn.ConnectorType), string(pc.CapabilityFixedBroadband)) {
+		c.HintSuffix = ""
+	}
+}
+
+// hidePasswordHint drops the display hint of a password credential. Records
+// stored before passwords stopped getting a hint carry its last four
+// characters until migration 000031 clears them; this keeps them off the
+// screen in the meantime.
+func hidePasswordHint(c *dom.Credential) {
+	if c.CredentialType == "JWT_PASSWORD_GRANT" {
 		c.HintSuffix = ""
 	}
 }
