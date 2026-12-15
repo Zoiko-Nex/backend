@@ -64,9 +64,10 @@ var blockedNets = func() []*net.IPNet {
 		// returning one usually means something is being spoofed.
 		"192.0.0.0/24", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24",
 		"198.18.0.0/15", "240.0.0.0/4", "2001:db8::/32",
-		// IPv4-mapped IPv6: ::ffff:127.0.0.1 would otherwise bypass the v4 list
-		// on a naive check. Handled additionally by unmapping in isBlocked.
-		"::ffff:0:0/96",
+		// IPv4-mapped IPv6 (::ffff:127.0.0.1) is handled by unmapping in
+		// isBlocked, which judges it against the v4 ranges above. It must not
+		// be listed as ::ffff:0:0/96: Go compares a 4-byte address against
+		// that network as 0.0.0.0/0, which blocks every IPv4 host.
 	}
 	out := make([]*net.IPNet, 0, len(cidrs))
 	for _, c := range cidrs {
