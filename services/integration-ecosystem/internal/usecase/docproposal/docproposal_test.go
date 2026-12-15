@@ -69,7 +69,7 @@ func (f *fakeCapability) Register(_ context.Context, req capabilityUC.RegisterRe
 }
 func (f *fakeCapability) List(context.Context, string) ([]domcap.Operation, error) { return nil, nil }
 func (f *fakeCapability) Get(context.Context, string) (*domcap.Operation, error)   { return nil, nil }
-func (f *fakeCapability) Certify(context.Context, string, string, string) (*domcap.Operation, error) {
+func (f *fakeCapability) Certify(context.Context, string, string, string, string) (*domcap.Operation, error) {
 	return nil, nil
 }
 func (f *fakeCapability) SetCompletionDeadline(context.Context, string, *int, string) (*domcap.Operation, error) {

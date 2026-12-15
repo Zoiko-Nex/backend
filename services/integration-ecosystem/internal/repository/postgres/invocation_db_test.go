@@ -46,3 +46,41 @@ func TestInvocationLedgerRecordsProviderAnswer(t *testing.T) {
 		t.Fatalf("provider answer not round-tripped: %+v", r)
 	}
 }
+
+// Evidence for a UAT sign-off must be this tenant's own newest success.
+func TestLatestSuccess(t *testing.T) {
+	pool := testPool(t)
+	repo := NewInvocationRepository(pool)
+	tenant, other := uuid.NewString(), uuid.NewString()
+	connector := createTestConnector(t, pool, tenant)
+	finder := NewInvocationSuccessFinder(pool)
+	find := func(tenantID, op string) *invocation.Record {
+		t.Helper()
+		rec, err := finder.LatestSuccess(tenantCtx(tenantID), connector, op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	if find(tenant, "nexus_device_sim") != nil {
+		t.Fatal("found evidence in an empty ledger")
+	}
+	now := time.Now().UTC()
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	for i, outcome := range []string{invocation.OutcomeSuccess, invocation.OutcomeSuccess, invocation.OutcomeProviderError} {
+		if err := repo.Create(tenantCtx(tenant), &invocation.Record{
+			InvocationID: ids[i], ConnectorID: connector, TenantID: tenant, DataResidencyRegion: "us-east-1",
+			OperationName: "nexus_device_sim", ProviderName: "nexus", HTTPMethod: "POST",
+			RequestURL: "https://nexus.invalid/device/sim", Attempts: 1, Outcome: outcome,
+			CreatedAt: now.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := find(tenant, "nexus_device_sim"); got == nil || got.InvocationID != ids[1] {
+		t.Fatalf("got %+v, want the newest success", got)
+	}
+	if find(tenant, "other") != nil || find(other, "nexus_device_sim") != nil {
+		t.Fatal("evidence leaked across operations or tenants")
+	}
+}

@@ -590,7 +590,9 @@ right one when a single provider endpoint is misbehaving.
 
 - **Do not certify an operation to make a call work.** Certification means a gate
   was exercised. `POST /v1/operations/{id}/certify` records a claim about
-  evidence; using it to unblock a caller makes that claim false.
+  evidence; using it to unblock a caller makes that claim false. `SANDBOX_PASSED`
+  attaches the newest successful call by itself; a written `evidence_note` is only
+  for operations that cannot be called before go-live.
 - **Do not add a result code to the result-code registry by inference.** A guessed
   classification turns a decline into a retry, and a retry into a duplicate
   activation. Capture the provider's own taxonomy.

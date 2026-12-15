@@ -183,7 +183,7 @@ func main() {
 	// ─── Use Cases ────────────────────────────────────────────────────────────
 	connectorUsecase := connectorUC.NewConnectorUsecase(connectorRepo, outboxRepo, txManager)
 	dlqUsecase := dlqUC.NewDLQUsecase(dlqRepo, pgstore.NewDLQActionRepository(pool), outboxRepo, txManager)
-	capabilityUsecase := capabilityUC.NewUsecase(operationRepo, connectorRepo, outboxRepo, txManager, newUUID)
+	capabilityUsecase := capabilityUC.NewUsecase(operationRepo, connectorRepo, outboxRepo, txManager, newUUID, pgstore.NewInvocationSuccessFinder(pool))
 
 	// Each subsystem is left nil when its prerequisite secret is absent; the HTTP
 	// layer turns that into a 503 on those routes only.

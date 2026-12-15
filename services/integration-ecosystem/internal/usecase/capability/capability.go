@@ -8,12 +8,16 @@ package capability
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
+	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
 )
@@ -21,7 +25,17 @@ import (
 var (
 	ErrConnectorNotFound = errors.New("connector not found")
 	ErrOperationNotFound = errors.New("operation not found")
+	// ErrTestEvidenceRequired refuses a UAT sign-off that rests on nothing.
+	ErrTestEvidenceRequired = errors.New("no successful call of this operation is on record; run it first, or describe in at least 10 characters how it was tested")
 )
+
+// minEvidenceNote keeps a written explanation from being a single keystroke.
+const minEvidenceNote = 10
+
+// SuccessFinder finds the recorded call that proves an operation worked.
+type SuccessFinder interface {
+	LatestSuccess(ctx context.Context, connectorID, operationName string) (*invocation.Record, error)
+}
 
 // RegisterRequest carries the inputs for adding an operation.
 type RegisterRequest struct {
@@ -43,7 +57,10 @@ type Usecase interface {
 	Register(ctx context.Context, req RegisterRequest) (*domcap.Operation, error)
 	List(ctx context.Context, connectorID string) ([]domcap.Operation, error)
 	Get(ctx context.Context, operationID string) (*domcap.Operation, error)
-	Certify(ctx context.Context, operationID, status, actor string) (*domcap.Operation, error)
+	// Certify advances the certification state. SANDBOX_PASSED needs evidence: the
+	// newest recorded success is attached by itself, otherwise note must say how
+	// the operation was tested.
+	Certify(ctx context.Context, operationID, status, actor, note string) (*domcap.Operation, error)
 	// SetCompletionDeadline records (or, with nil, clears) how long a PENDING
 	// invocation of the operation may wait for its completing callback.
 	SetCompletionDeadline(ctx context.Context, operationID string, seconds *int, actor string) (*domcap.Operation, error)
@@ -56,6 +73,7 @@ type usecase struct {
 	outboxRepo outbox.OutboxRepository
 	txManager  postgres.TxManager
 	newID      func() string
+	successes  SuccessFinder
 }
 
 func NewUsecase(
@@ -64,8 +82,9 @@ func NewUsecase(
 	outboxRepo outbox.OutboxRepository,
 	txManager postgres.TxManager,
 	newID func() string,
+	successes SuccessFinder,
 ) Usecase {
-	return &usecase{operations: operations, connectors: connectors, outboxRepo: outboxRepo, txManager: txManager, newID: newID}
+	return &usecase{operations: operations, connectors: connectors, outboxRepo: outboxRepo, txManager: txManager, newID: newID, successes: successes}
 }
 
 func (u *usecase) Register(ctx context.Context, req RegisterRequest) (*domcap.Operation, error) {
@@ -127,7 +146,7 @@ func (u *usecase) Get(ctx context.Context, operationID string) (*domcap.Operatio
 
 // Certify advances the sandbox-certification state machine and emits an event —
 // connector.certified.v1 is one of the events v2.2 §4.18 lists for this domain.
-func (u *usecase) Certify(ctx context.Context, operationID, status, actor string) (*domcap.Operation, error) {
+func (u *usecase) Certify(ctx context.Context, operationID, status, actor, note string) (*domcap.Operation, error) {
 	var out *domcap.Operation
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		op, err := u.operations.GetByID(ctx, operationID)
@@ -140,6 +159,21 @@ func (u *usecase) Certify(ctx context.Context, operationID, status, actor string
 		if err := op.Certify(status, actor); err != nil {
 			return err
 		}
+		evidence := map[string]string{"actor": actor}
+		if note = strings.TrimSpace(note); note != "" {
+			evidence["evidence_note"] = note
+		}
+		if status == domcap.CertSandboxPassed {
+			proof, err := u.successes.LatestSuccess(ctx, op.ConnectorID, op.OperationName)
+			if err != nil {
+				return err
+			}
+			if proof != nil {
+				evidence["evidence_invocation_id"] = proof.InvocationID
+			} else if utf8.RuneCountInString(note) < minEvidenceNote {
+				return ErrTestEvidenceRequired
+			}
+		}
 		if err := u.operations.Update(ctx, op); err != nil {
 			return err
 		}
@@ -147,7 +181,7 @@ func (u *usecase) Certify(ctx context.Context, operationID, status, actor string
 		if status == domcap.CertRevoked {
 			eventType = "ConnectorOperationRevoked"
 		}
-		if err := u.emit(ctx, op, eventType); err != nil {
+		if err := u.emitWith(ctx, op, eventType, evidence); err != nil {
 			return err
 		}
 		out = op
@@ -206,16 +240,27 @@ func (u *usecase) Delete(ctx context.Context, operationID string) error {
 // emit writes the domain event to the outbox in the same transaction as the state
 // change (P0-4). A broker outage cannot lose it: the row is already committed.
 func (u *usecase) emit(ctx context.Context, op *domcap.Operation, eventType string) error {
-	payload := fmt.Sprintf(
-		`{"operation_id":%q,"connector_id":%q,"tenant_id":%q,"operation_name":%q,"certification_status":%q,"timestamp":%q}`,
-		op.OperationID, op.ConnectorID, op.TenantID, op.OperationName, op.CertificationStatus,
-		time.Now().UTC().Format(time.RFC3339),
-	)
+	return u.emitWith(ctx, op, eventType, nil)
+}
+
+func (u *usecase) emitWith(ctx context.Context, op *domcap.Operation, eventType string, extra map[string]string) error {
+	event := map[string]string{
+		"operation_id": op.OperationID, "connector_id": op.ConnectorID, "tenant_id": op.TenantID,
+		"operation_name": op.OperationName, "certification_status": op.CertificationStatus,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	}
+	for k, v := range extra {
+		event[k] = v
+	}
+	payload, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
 	return u.outboxRepo.Create(ctx, &outbox.Outbox{
 		AggregateType: "ConnectorOperation",
 		AggregateID:   op.OperationID,
 		EventType:     eventType,
-		PayloadJSON:   payload,
+		PayloadJSON:   string(payload),
 		Status:        "PENDING",
 	})
 }
