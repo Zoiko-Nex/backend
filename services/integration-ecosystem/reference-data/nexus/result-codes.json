@@ -15,6 +15,17 @@
       "action_to_fix": "Applied. With status INPROGRESS it is accepted but not yet applied; completion arrives by callback."
     },
     {
+      "code": "00",
+      "code_family": "NEXUS",
+      "severity": "INFO",
+      "outcome_class": "SUCCESS",
+      "message": "Success",
+      "requires_escalation": false,
+      "source_document": "Observed in Nexus testing",
+      "source_version": "2026-12-15",
+      "action_to_fix": "None. Synchronous success as answered by POST /device/sim on the live API."
+    },
+    {
       "code": "105",
       "code_family": "NEXUS",
       "severity": "ERROR",
