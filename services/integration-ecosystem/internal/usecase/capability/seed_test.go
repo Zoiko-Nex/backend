@@ -37,7 +37,7 @@ func (f *fakeUsecase) Register(_ context.Context, req RegisterRequest) (*domcap.
 
 func (f *fakeUsecase) List(context.Context, string) ([]domcap.Operation, error) { return nil, nil }
 func (f *fakeUsecase) Get(context.Context, string) (*domcap.Operation, error)   { return nil, nil }
-func (f *fakeUsecase) Certify(_ context.Context, _, _, _ string) (*domcap.Operation, error) {
+func (f *fakeUsecase) Certify(_ context.Context, _, _, _, _ string) (*domcap.Operation, error) {
 	return nil, errors.New("the seeder must never certify anything")
 }
 func (f *fakeUsecase) SetCompletionDeadline(context.Context, string, *int, string) (*domcap.Operation, error) {

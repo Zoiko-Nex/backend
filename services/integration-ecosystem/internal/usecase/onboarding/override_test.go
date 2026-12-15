@@ -50,7 +50,7 @@ func openSoloRequest(t *testing.T) (*stack, *domonb.Activation, []string) {
 		t.Fatalf("operation: %v", err)
 	}
 	for _, st := range []string{capability.CertSandboxPassed, capability.CertCertified} {
-		if _, err := s.capabilityUC.Certify(ctx, op.OperationID, st, approverID); err != nil {
+		if _, err := s.capabilityUC.Certify(ctx, op.OperationID, st, approverID, "tested against the fake provider"); err != nil {
 			t.Fatalf("certify %s: %v", st, err)
 		}
 	}

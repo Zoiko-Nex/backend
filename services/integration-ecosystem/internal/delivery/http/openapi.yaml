@@ -455,7 +455,11 @@ paths:
               required: [status]
               properties:
                 status: { $ref: "#/components/schemas/CertificationStatus" }
+                evidence_note:
+                  type: string
+                  description: How the operation was tested. Required (10+ characters) for `SANDBOX_PASSED` when no successful call of it is on record; otherwise that call is attached as evidence.
       responses:
+        "422": { $ref: "#/components/responses/BusinessError" }
         "200":
           description: Certification updated
           content:

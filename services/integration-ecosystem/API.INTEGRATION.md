@@ -228,7 +228,7 @@ operator has not registered here.
 |---|---|---|---|
 | `POST /v1/connectors/{id}/operations` | `integration:connector:write` | `{operation_name, http_method, path_template, static_headers?, timeout_ms?, is_retryable?, description?}` | `201 {operation}` (UNCERTIFIED) |
 | `GET /v1/connectors/{id}/operations` | tenant | — | `200 {operations}` |
-| `POST /v1/operations/{id}/certify` | `integration:connector:certify` | `{status}` | `200 {operation}` |
+| `POST /v1/operations/{id}/certify` | `integration:connector:certify` | `{status, evidence_note?}` | `200 {operation}` · `422 TEST_EVIDENCE_REQUIRED` for `SANDBOX_PASSED` with no successful call on record and no note |
 | `PUT /v1/operations/{id}/completion-deadline` | `integration:connector:write` | `{completion_deadline_seconds}` (positive integer, or `null` to clear; the field is required) | `200 {operation}` |
 | `DELETE /v1/operations/{id}` | `integration:connector:write` | — | `204` |
 

@@ -119,14 +119,15 @@ func (h *HTTPHandler) CertifyOperation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Status string `json:"status"`
+		Status       string `json:"status"`
+		EvidenceNote string `json:"evidence_note"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
 		return
 	}
 
-	op, err := h.capabilityUsecase.Certify(r.Context(), operationID, req.Status, ActorFromContext(r.Context()))
+	op, err := h.capabilityUsecase.Certify(r.Context(), operationID, req.Status, ActorFromContext(r.Context()), req.EvidenceNote)
 	if err != nil {
 		h.writeCapabilityError(w, r, "CertifyOperation", err)
 		return
@@ -194,6 +195,8 @@ func (h *HTTPHandler) writeCapabilityError(w http.ResponseWriter, r *http.Reques
 	switch {
 	case errors.Is(err, capabilityUC.ErrConnectorNotFound), errors.Is(err, capabilityUC.ErrOperationNotFound):
 		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, capabilityUC.ErrTestEvidenceRequired):
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "TEST_EVIDENCE_REQUIRED", err.Error())
 	case errors.Is(err, domcap.ErrInvalidPathTemplate), errors.Is(err, domcap.ErrInvalidHTTPMethod),
 		errors.Is(err, domcap.ErrOperationNameRequired), errors.Is(err, domcap.ErrInvalidDeadline):
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())

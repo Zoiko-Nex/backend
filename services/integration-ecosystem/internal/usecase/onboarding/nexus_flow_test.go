@@ -237,7 +237,7 @@ func newNexusHarness(t *testing.T, answers []string, registerRetryable bool, opt
 		t.Fatalf("register operation: %v", err)
 	}
 	for _, status := range []string{capability.CertSandboxPassed, capability.CertCertified} {
-		if _, err := s.capabilityUC.Certify(ctx, op.OperationID, status, approverID); err != nil {
+		if _, err := s.capabilityUC.Certify(ctx, op.OperationID, status, approverID, "tested against the fake provider"); err != nil {
 			t.Fatalf("certify %s: %v", status, err)
 		}
 	}
@@ -550,7 +550,7 @@ func TestNexusUATRefusesDeviceLookupsBeforeDispatch(t *testing.T) {
 
 	// Outside UAT, device lookups behave as before.
 	for _, status := range []string{capability.CertSandboxPassed, capability.CertCertified} {
-		if _, err := h.s.capabilityUC.Certify(ctx, deviceOp.OperationID, status, approverID); err != nil {
+		if _, err := h.s.capabilityUC.Certify(ctx, deviceOp.OperationID, status, approverID, "tested against the fake provider"); err != nil {
 			t.Fatalf("certify %s: %v", status, err)
 		}
 	}

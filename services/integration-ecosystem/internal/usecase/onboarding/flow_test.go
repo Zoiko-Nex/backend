@@ -220,6 +220,16 @@ func (m *memInvocations) List(context.Context, string, int) ([]dominv.Record, er
 	defer m.mu.Unlock()
 	return m.records, nil
 }
+func (m *memInvocations) LatestSuccess(_ context.Context, connectorID, operation string) (*dominv.Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.records) - 1; i >= 0; i-- {
+		if r := m.records[i]; r.ConnectorID == connectorID && r.OperationName == operation && r.Outcome == dominv.OutcomeSuccess {
+			return &r, nil
+		}
+	}
+	return nil, nil
+}
 func (m *memInvocations) last() dominv.Record {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -429,7 +439,7 @@ func newStack(t *testing.T, providerURL string) *stack {
 	tx := memTx{}
 
 	s.connectorUC = connectorUC.NewConnectorUsecase(s.connectors, s.outbox, tx)
-	s.capabilityUC = capabilityUC.NewUsecase(s.operations, s.connectors, s.outbox, tx, nextID)
+	s.capabilityUC = capabilityUC.NewUsecase(s.operations, s.connectors, s.outbox, tx, nextID, s.invocations)
 	s.onboardingUC = onboardingUC.NewUsecase(
 		s.credentials, s.activations, s.connectors, s.connectorUC,
 		s.vault, s.outbox, tx, "zoikonex", nextID, s.testSubs,
@@ -545,13 +555,13 @@ func TestStripeOnboardingFlow(t *testing.T) {
 	}
 
 	// Certifying straight from UNCERTIFIED must be refused (§11.1).
-	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertCertified, approverID); err == nil {
+	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertCertified, approverID, "tested against the fake provider"); err == nil {
 		t.Fatal("certification skipped the sandbox stage")
 	}
-	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertSandboxPassed, approverID); err != nil {
+	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertSandboxPassed, approverID, "tested against the fake provider"); err != nil {
 		t.Fatalf("sandbox pass: %v", err)
 	}
-	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertCertified, approverID); err != nil {
+	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertCertified, approverID, "tested against the fake provider"); err != nil {
 		t.Fatalf("certify: %v", err)
 	}
 
@@ -736,7 +746,7 @@ func TestUncertifiedOperationIsRefused(t *testing.T) {
 
 	// Revoke the certification that helper granted.
 	op, _ := s.operations.GetByName(ctx, connectorID, "charge_card")
-	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertRevoked, "secops@zoiko.com"); err != nil {
+	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertRevoked, "secops@zoiko.com", "tested against the fake provider"); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 
@@ -860,10 +870,10 @@ func activeConnectorWithOperation(t *testing.T, s *stack, baseURL string, retrya
 	if err != nil {
 		t.Fatalf("helper operation: %v", err)
 	}
-	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertSandboxPassed, approverID); err != nil {
+	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertSandboxPassed, approverID, "tested against the fake provider"); err != nil {
 		t.Fatalf("helper sandbox: %v", err)
 	}
-	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertCertified, approverID); err != nil {
+	if _, err := s.capabilityUC.Certify(ctx, op.OperationID, capability.CertCertified, approverID, "tested against the fake provider"); err != nil {
 		t.Fatalf("helper certify: %v", err)
 	}
 
