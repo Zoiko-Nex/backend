@@ -222,7 +222,7 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 	case state.CallbackSourceCIDRs == 0:
 		g3.Blockers = append(g3.Blockers,
 			"the callback endpoint allows no source addresses, so every MVNOC callback is refused — "+
-				"MVNOC has not yet provided the IPs it sends from")
+				"add the IPs MVNOC sends from to its allowlist")
 	}
 	if state.CallbackRefusedSources > 0 {
 		g3.Blockers = append(g3.Blockers, fmt.Sprintf(

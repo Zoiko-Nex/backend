@@ -662,7 +662,7 @@ migration):
 3. Register STATUS mappings: create a mapping version with `STATUS` entries
    (provider status → `ACTIVE`/`SUSPENDED`/`DEACTIVATED`/`PENDING`) and have a
    **second identity** register it. Until then every subscriber `state` is
-   `UNKNOWN`. That is intended: the Nexus status vocabulary has not been captured,
+   `UNKNOWN`. That is intended: no status mapping ships with the code,
    and an unverified mapping to `ACTIVE` is the failure this prevents.
 4. UAT only: register the test SIMs with `POST /v1/connectors/{id}/test-subscribers`.
 
