@@ -46,6 +46,14 @@ type UATScope interface {
 	UATUnverifiable(op *capability.Operation) bool
 }
 
+// UATCatalogueScope is optionally implemented by an interpreter whose provider
+// has catalogue-level writes (a plan definition) that name no subscriber. Such
+// a write may run in UAT without a test subscriber: it reaches a line only
+// through a later subscriber call, which stays confined to the allowlist.
+type UATCatalogueScope interface {
+	UATCatalogueWrite(op *capability.Operation) bool
+}
+
 // ErrUATUnverifiableOperation refuses such an operation in UAT, before any
 // credential is resolved or anything is sent.
 var ErrUATUnverifiableOperation = errors.New("in UAT this operation is refused: its request cannot be validated against the registered test-subscriber allowlist")
@@ -108,7 +116,7 @@ func (g *Guardrails) hashKeys(t *target) error {
 // UAT confinement (§15) and brand authorization (§3). It runs before any
 // credential is resolved.
 func (g *Guardrails) check(ctx context.Context, conn *connector.Connector,
-	inspector RequestInspector, req Request, writes, uat bool) (*target, error) {
+	inspector RequestInspector, req Request, writes, uat, catalogueWrite bool) (*target, error) {
 
 	if g == nil {
 		if uat {
@@ -122,7 +130,9 @@ func (g *Guardrails) check(ctx context.Context, conn *connector.Connector,
 		return nil, err
 	}
 
-	if uat && (writes || len(t.refs) > 0) {
+	// A catalogue-level write that names nobody skips only the allowlist; the
+	// brand check below still applies.
+	if uat && (writes || len(t.refs) > 0) && !(catalogueWrite && len(t.refs) == 0) {
 		if writes && len(t.refs) == 0 {
 			return nil, guardrail.ErrNoSubscriberInCall
 		}
