@@ -6,6 +6,7 @@ package refund
 
 import (
 	"context"
+	"errors"
 	"crypto/rand"
 	"fmt"
 	"time"
@@ -120,7 +121,7 @@ func (uc *refundUsecase) CreateRefund(ctx context.Context, tenantID string, in C
 		CorrelationID:     rf.CorrelationID,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", provider.ErrProviderUnavailable, err)
+		return nil, gatewayError(err)
 	}
 
 	now := time.Now().UTC()
@@ -245,4 +246,13 @@ func generateUUID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// gatewayError keeps "no gateway configured" distinct from a provider outage:
+// the first is a configuration refusal, the second is retryable.
+func gatewayError(err error) error {
+	if errors.Is(err, provider.ErrGatewayNotConfigured) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", provider.ErrProviderUnavailable, err)
 }

@@ -371,6 +371,28 @@ func TestCreateRefund_GatewayErrorWrapsProviderUnavailable(t *testing.T) {
 	}
 }
 
+// With no real gateway configured, a refund is refused and nothing is stored.
+func TestCreateRefund_GatewayNotConfiguredRefusesWithoutRecord(t *testing.T) {
+	paymentRepo := newFakePaymentRepo()
+	paymentRepo.put(capturedIntent(1000))
+	gw := &fakeGateway{refundErr: provider.ErrGatewayNotConfigured}
+	refundRepo := newFakeRefundRepo()
+	ob := &fakeOutbox{}
+	uc := newUsecase(refundRepo, paymentRepo, ob, gw, &fakeEvidence{})
+
+	in := validRefundInput()
+	_, err := uc.CreateRefund(context.Background(), tTenant, in)
+	if !errors.Is(err, provider.ErrGatewayNotConfigured) {
+		t.Fatalf("expected ErrGatewayNotConfigured, got %v", err)
+	}
+	if existing, _ := refundRepo.FindByIdempotencyKey(context.Background(), tTenant, in.IdempotencyKey); existing != nil {
+		t.Errorf("expected no refund record, found %+v", existing)
+	}
+	if len(ob.messages) != 0 {
+		t.Errorf("expected no outbox event, got %d", len(ob.messages))
+	}
+}
+
 func TestCreateRefund_EvidenceAppendFailureAbortsRefund(t *testing.T) {
 	paymentRepo := newFakePaymentRepo()
 	paymentRepo.put(capturedIntent(1000))

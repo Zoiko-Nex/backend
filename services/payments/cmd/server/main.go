@@ -17,8 +17,8 @@ import (
 	grpcDelivery "zoikonex/payments/internal/delivery/grpc"
 	"zoikonex/payments/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/payments/internal/delivery/http"
-	pgstore "zoikonex/payments/internal/repository/postgres"
 	providerdomain "zoikonex/payments/internal/domain/provider"
+	pgstore "zoikonex/payments/internal/repository/postgres"
 	provideradapter "zoikonex/payments/internal/repository/provider"
 	paymentUC "zoikonex/payments/internal/usecase/payment"
 	refundUC "zoikonex/payments/internal/usecase/refund"
@@ -92,24 +92,21 @@ func main() {
 	idemStore := pgstore.NewIdempotencyStore(pool)
 
 	// ─── Provider gateway (Integration & Ecosystem adapter boundary) ─────────
-	// Production wires the integration-ecosystem adapter (real Stripe/Adyen/MoMo).
-	// The no-op SimulatedGateway reports every capture/refund as succeeded, so it
-	// must NEVER sit in a live money path: boot FAILS CLOSED unless the operator
-	// explicitly opts in with PAYMENTS_ALLOW_SIMULATED_GATEWAY=true (dev/CI only).
-	var gateway providerdomain.Gateway
-	switch {
-	case cfg.ProviderGatewayGRPCAddr != "":
-		// TODO(payments): construct the integration-ecosystem gRPC adapter here.
-		// Until that adapter lands, refuse to boot rather than silently faking money.
-		logger.Error("PROVIDER_GATEWAY_GRPC_ADDR is set but the real gateway adapter is not yet implemented; refusing to start")
-		os.Exit(1)
-	case cfg.AllowSimulatedGateway:
-		gateway = provideradapter.NewSimulatedGateway()
-		logger.Warn("payment provider gateway: SIMULATED (no external calls) — PAYMENTS_ALLOW_SIMULATED_GATEWAY=true; NOT for production")
-	default:
-		logger.Error("no payment provider gateway configured: set PROVIDER_GATEWAY_GRPC_ADDR for the real adapter, or PAYMENTS_ALLOW_SIMULATED_GATEWAY=true for dev. Refusing to start with no gateway.")
-		os.Exit(1)
+	// The real gateway is the integration-ecosystem adapter (Stripe/Adyen/MoMo),
+	// which is not built yet. There is no simulated gateway: until the adapter
+	// exists, payments boots with UnconfiguredGateway, so health checks and reads
+	// keep working while every authorise, capture and refund is refused with
+	// PAYMENT_GATEWAY_NOT_CONFIGURED. No payment is ever reported as approved
+	// without a real provider (backend #107).
+	if cfg.ProviderGatewayGRPCAddr != "" {
+		logger.Error("PROVIDER_GATEWAY_GRPC_ADDR is set but the integration-ecosystem gateway adapter is not implemented yet; payments will be refused",
+			slog.String("provider_gateway_grpc_addr", cfg.ProviderGatewayGRPCAddr))
 	}
+	if cfg.SimulatedGatewayRequested {
+		logger.Warn("PAYMENTS_ALLOW_SIMULATED_GATEWAY is set but the simulated gateway was removed; ignoring it")
+	}
+	var gateway providerdomain.Gateway = provideradapter.NewUnconfiguredGateway()
+	logger.Warn("payment provider gateway: NOT CONFIGURED; authorise, capture and refund requests will be refused")
 
 	// ─── Evidence Ledger gRPC Client (Stream 5 & Stream 6) ─────────────────────
 	var evClient evidenceclient.Client
