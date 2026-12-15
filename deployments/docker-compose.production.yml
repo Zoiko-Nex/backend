@@ -185,6 +185,30 @@ services:
     labels:
       <<: *prod-labels
 
+  # Holds provider credentials (integration-ecosystem reads them through
+  # VAULT_ADDR / VAULT_TOKEN). It starts sealed after every restart and must
+  # be unsealed before credentials resolve. No token or unseal key lives in
+  # this file. Not published on a host port: reachable
+  # only on the internal network, which is why TLS is off on its listener.
+  vault:
+    image: hashicorp/vault:1.17
+    container_name: zoikonex-prod-vault
+    command: ["server"]
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_LOCAL_CONFIG: |
+        {
+          "listener": [{"tcp": {"address": "0.0.0.0:8200", "tls_disable": true}}],
+          "storage": {"file": {"path": "/vault/data"}},
+          "api_addr": "http://vault:8200",
+          "ui": true
+        }
+    volumes:
+      - vault-data:/vault/data
+      - vault-config:/vault/config
+    restart: unless-stopped
+
   # ════════════════════════════════════════════════════════════════════════════
   # Migration one-shots  (profile: migrate — run deliberately, not on every up)
   # ════════════════════════════════════════════════════════════════════════════
@@ -817,10 +841,10 @@ services:
       WEBHOOK_SECRET_KEY_ID:  ${WEBHOOK_SECRET_KEY_ID:-k1}
       # Keys the HMAC under which test SIM numbers (MSISDN/ICCID) and
       # per-subscriber rate limits are stored (at least 32 bytes:
-      # `openssl rand -hex 32`). Without it, registering a test SIM answers
-      # 503 and calls that need subscriber checks are refused. Never rotate
-      # it casually: rotating invalidates every registered test SIM.
-      SUBSCRIBER_HASH_KEY: ${SUBSCRIBER_HASH_KEY:-}
+      # `openssl rand -hex 32`). Required: compose refuses to start without
+      # it. Permanent: never regenerate it, or every registered test SIM and
+      # stored subscriber hash stops matching.
+      SUBSCRIBER_HASH_KEY: ${SUBSCRIBER_HASH_KEY:?set SUBSCRIBER_HASH_KEY in .env.production}
       # Public https base the provider reaches our callback endpoints on.
       # Without it, the console shows only the callback path.
       PUBLIC_CALLBACK_BASE_URL: ${PUBLIC_CALLBACK_BASE_URL:-}
@@ -860,6 +884,10 @@ volumes:
   kafka_prod_data:      { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
   zookeeper_prod_data:  { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
   zookeeper_prod_log:   { driver: local, labels: { com.zoikonex.project: "zoikonex" } }
+  # Existing volumes on the VM, created without labels: keep these names
+  # and do not add labels, or Compose will not reattach the stored data.
+  vault-data:
+  vault-config:
 
 # ─── Networks ─────────────────────────────────────────────────────────────────
 networks:
