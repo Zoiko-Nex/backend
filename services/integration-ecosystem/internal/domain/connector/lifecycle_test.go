@@ -2,6 +2,7 @@ package connector
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -185,5 +186,22 @@ func TestSuspendRefusesOtherStates(t *testing.T) {
 		if _, err := at(status).Suspend("why"); !errors.Is(err, ErrInvalidConnectorState) {
 			t.Errorf("suspending a %s connector was permitted", status)
 		}
+	}
+}
+
+// TestTooLongCommercialDetailIsRefusedBeforeTheDatabase. funds_flow_mode is a
+// 50-character column; a longer value used to reach the database and come back
+// as a 500. Nothing is changed when one field is too long.
+func TestTooLongCommercialDetailIsRefusedBeforeTheDatabase(t *testing.T) {
+	c := &Connector{}
+	long := strings.Repeat("x", 51)
+	if err := c.ApplyTopology("", "", "", long, "", "", "", "", ""); !errors.Is(err, ErrTopologyTooLong) {
+		t.Fatalf("51-character funds flow: %v", err)
+	}
+	if c.FundsFlowMode != "" {
+		t.Fatalf("a refused value was kept: %q", c.FundsFlowMode)
+	}
+	if err := c.ApplyTopology("", "", "", strings.Repeat("x", 50), "", "", "", "", ""); err != nil {
+		t.Fatalf("50 characters refused: %v", err)
 	}
 }

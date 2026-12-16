@@ -468,7 +468,8 @@ func (h *HTTPHandler) writeOnboardingError(w http.ResponseWriter, r *http.Reques
 		errors.Is(err, domconn.ErrInvalidCredentialScope),
 		errors.Is(err, domconn.ErrInvalidProcessingRole),
 		errors.Is(err, domconn.ErrInvalidPayeeRole),
-		errors.Is(err, domconn.ErrPooledTenantReceipts):
+		errors.Is(err, domconn.ErrPooledTenantReceipts),
+		errors.Is(err, domconn.ErrTopologyTooLong):
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
 	case errors.Is(err, onboardingUC.ErrTopologyIncomplete),
 		errors.Is(err, onboardingUC.ErrRevenueUnderReview),
