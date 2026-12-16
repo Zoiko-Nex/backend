@@ -1,0 +1,7 @@
+{
+  "type": "https://api.transatel.com/connectivity-management/subscribers/docs#errors/INTERNAL_ERROR",
+  "title": "INTERNAL_ERROR",
+  "status": 500,
+  "detail": "Request failed - Server error, please check maintenance schedule or try again later",
+  "path": "/connectivity-management/subscribers/api/subscribers/sim-serial/8944133397300000000/activate"
+}

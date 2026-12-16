@@ -1,0 +1,7 @@
+{
+  "type": "https://api.transatel.com/connectivity-management/subscribers/docs#errors/CONFLICT",
+  "title": "CONFLICT",
+  "status": 409,
+  "detail": "Another request is still pending on this SIM card",
+  "path": "/connectivity-management/subscribers/api/subscribers/sim-serial/8944133397300000000/activate"
+}

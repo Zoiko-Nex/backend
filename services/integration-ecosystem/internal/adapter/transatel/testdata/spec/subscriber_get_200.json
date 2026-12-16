@@ -1,0 +1,35 @@
+{
+  "mvnoRef": "<Customer account name>",
+  "msisdn": "33612345678",
+  "simSerial": "8944133397300000000",
+  "primaryImsi": "234858800000000",
+  "group": "Group A1",
+  "groupReference": "cde91fc4-4c55-4bf2-9488-b623f1a68957",
+  "ratePlan": "M2MA_WW_TSL_PPU_1",
+  "status": "Active",
+  "lastModifiedDate": "2019-08-24T14:15:22Z",
+  "activationDate": "2019-08-24T14:15:22Z",
+  "endCommitmentDate": "2024-04-19",
+  "holidayRemainingDays": 0,
+  "holidayScheduled": false,
+  "serviceProfile": "default_data",
+  "serviceProfileDeviation": false,
+  "options": [
+    {
+      "name": "TSL_DATA",
+      "value": "on",
+      "activationDate": "2023-05-01"
+    },
+    {
+      "name": "TSL_BAR_DATA",
+      "value": "off",
+      "activationDate": "2023-04-01",
+      "inactivationDate": "2023-05-01"
+    }
+  ],
+  "metadata": {
+    "brand": "brand_A",
+    "device_id": "device_001",
+    "device_model": "model_003"
+  }
+}

@@ -8,9 +8,8 @@ import (
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 )
 
-// Activation translation tests, against SYNTHETIC bodies. The request shape is
-// the one Zoiko's legacy WooCommerce integration sent to Transatel; the UK pack
-// may still change it.
+// Activation translation tests, on bodies in the shape of the public spec's
+// ActivateRequestWithOptions and ProvisioningResponse.
 
 func activateReq() *pc.SIMActivateRequest {
 	return &pc.SIMActivateRequest{
@@ -86,17 +85,20 @@ func TestBuildSuspendUnsupported(t *testing.T) {
 }
 
 func TestParseActivateAcceptedIsPending(t *testing.T) {
-	out, err := bound("conn-uk").Parse(context.Background(), pc.OpSIMActivate, 200,
-		[]byte(`{"transactionId":"tx-42","iccid":"8944000000000000001"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := out.(*pc.ProvisioningResult)
-	if r.State != pc.ServicePending || r.Confirmed {
-		t.Errorf("an accepted activation is PENDING and unconfirmed, got %s confirmed=%v", r.State, r.Confirmed)
-	}
-	if r.ProviderReference != "tx-42" || r.Subscriber.ICCID != "8944000000000000001" {
-		t.Errorf("ref/iccid = %q/%q", r.ProviderReference, r.Subscriber.ICCID)
+	// SUCCESS is the synchronous step only, so it is not confirmation either.
+	for _, ts := range []string{"PENDING", "SUCCESS"} {
+		out, err := bound("conn-uk").Parse(context.Background(), pc.OpSIMActivate, 201,
+			[]byte(`{"transactionId":"tx-42","simSerial":"8944000000000000001","transactionStatus":"`+ts+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := out.(*pc.ProvisioningResult)
+		if r.State != pc.ServicePending || r.Confirmed {
+			t.Errorf("%s: an accepted activation is PENDING and unconfirmed, got %s confirmed=%v", ts, r.State, r.Confirmed)
+		}
+		if r.ProviderReference != "tx-42" || r.Subscriber.ICCID != "8944000000000000001" {
+			t.Errorf("%s: ref/iccid = %q/%q", ts, r.ProviderReference, r.Subscriber.ICCID)
+		}
 	}
 }
 
@@ -121,10 +123,13 @@ func TestParseActivateErrors(t *testing.T) {
 		{"auth", 401, ``, pc.ErrCodeAuthentication},
 		{"forbidden", 403, ``, pc.ErrCodeAuthentication},
 		{"throttled", 429, ``, pc.ErrCodeRateLimited},
-		{"unknown SIM", 404, `{"title":"Not Found","detail":"No SIM with serial 1"}`, pc.ErrCodeNotFound},
+		{"unknown SIM", 400, `{"title":"SUBSCRIBER_NOT_FOUND","detail":"Subscriber is unknown"}`, pc.ErrCodeNotFound},
+		{"404 is a wrong path", 404, `{"title":"NOT_FOUND","detail":"URL does not map any operation"}`, pc.ErrCodeUnmapped},
 		{"bare 404", 404, ``, pc.ErrCodeUnmapped},
-		{"already active", 400, `{"title":"Bad Request","detail":"SIM is not dedicated to activation"}`, pc.ErrCodeDeclined},
-		{"conflict", 409, `{}`, pc.ErrCodeDeclined},
+		{"wrong media type", 415, ``, pc.ErrCodeUnmapped},
+		{"not for this account", 501, `{"title":"NOT_IMPLEMENTED"}`, pc.ErrCodeUnsupported},
+		{"already active", 400, `{"title":"BAD_REQUEST","detail":"SIM is not dedicated to activation"}`, pc.ErrCodeDeclined},
+		{"pending on SIM", 409, `{"title":"CONFLICT","detail":"Another request is still pending on this SIM card"}`, pc.ErrCodeDeclined},
 		{"unprocessable", 422, `{}`, pc.ErrCodeDeclined},
 		{"server error", 500, ``, pc.ErrCodeOutcomeUnknown},
 		{"gateway timeout", 504, ``, pc.ErrCodeOutcomeUnknown},
@@ -143,9 +148,9 @@ func TestParseActivateErrors(t *testing.T) {
 
 func TestParseActivateCarriesProviderDetail(t *testing.T) {
 	_, err := bound("conn-uk").Parse(context.Background(), pc.OpSIMActivate, 400,
-		[]byte(`{"title":"Bad Request","detail":"SIM is not dedicated to activation"}`))
+		[]byte(`{"title":"BAD_REQUEST","detail":"SIM is not dedicated to activation"}`))
 	e := pcErr(t, err)
-	if e.ProviderMessage != "SIM is not dedicated to activation" {
+	if e.ProviderCode != "BAD_REQUEST" || e.ProviderMessage != "SIM is not dedicated to activation" {
 		t.Errorf("provider message = %q; the detail field is what operators need to see", e.ProviderMessage)
 	}
 }

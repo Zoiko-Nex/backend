@@ -50,10 +50,10 @@ const (
 // adapter cannot see the database or the process wiring, so it is told.
 type State struct {
 	Credentials string
-	// PlanMappings and StatusMappings count active entries in active,
-	// registered mappings for this connector (INT-ARC-012).
-	PlanMappings   int
-	StatusMappings int
+	// PlanMappings counts active entries in active, registered PLAN mappings
+	// for this connector (INT-ARC-012). Line statuses need no mapping: the
+	// adapter translates Transatel's fixed status list itself.
+	PlanMappings int
 	// TestSubscribers registered for UAT on this connector.
 	TestSubscribers int
 	// ProvisioningWritesRouted: the canonical gateway routes provisioning
@@ -76,15 +76,15 @@ type Readiness struct {
 	WhyNot      string `json:"why_not,omitempty"`
 }
 
-// Supplier answers still open, numbered as in README.md "Questions the UK MVNA
-// interface pack must answer".
+// Answers still open, numbered as in README.md "Open questions".
 const (
-	qPorting   = "PAC/STAC porting flows unconfirmed for the UK account (README question 6)"
-	qSIMSwap   = "SIM-swap authentication rules unconfirmed (README question 7)"
-	qUsage     = "usage, roaming and spending-cap interfaces unconfirmed (README question 8)"
-	qWebhooks  = "webhook authentication, retry and ordering unconfirmed (README question 9)"
-	qIdem      = "whether Transatel deduplicates on externalReference is unconfirmed (README question 10)"
-	qESIM      = "eSIM profile operations are not in the canonical contract; needs the UK profile model (README question 5)"
+	qPermitted = "which Transatel APIs the UK account may call is unconfirmed (README question 1)"
+	qESIM      = "eSIM profile operations are not in the canonical contract; needs the account's profile delivery rules (README question 3, #177)"
+	qIdem      = "the spec promises no deduplication on externalReference; Transatel's answer is pending (README question 4)"
+	qWebhooks  = "event signing is public (X-TSL-Signature-256); retry and ordering are unconfirmed (README question 5, #178)"
+	qPorting   = "UK porting endpoints are public; the dates, notifications and PAC/STAC rules need UK Operations sign-off (README question 6, #177)"
+	qSIMSwap   = "SIM-swap authentication rules are a Zoiko decision, not yet made (README question 7)"
+	qUsage     = "usage, roaming and spending-cap sources unconfirmed (README question 8)"
 	qWritesOff = "the canonical gateway routes no provisioning write yet (activate/suspend/restore): a separately approved phase"
 )
 
@@ -100,11 +100,8 @@ func Assess(fixtureDir string, s State) Readiness {
 	fixtures := countFixtures(fixtureDir)
 
 	// Blockers every test shares: nothing can be certified without a real
-	// response to test against, an entitled API version and working credentials.
-	var common []string
-	if apiVersion == "unconfirmed" {
-		common = append(common, "API version unconfirmed: the UK MVNA interface pack has not been received")
-	}
+	// response from our account to test against and working credentials.
+	common := []string{qPermitted}
 	if fixtures == 0 {
 		common = append(common, "no captured Transatel UK response (testdata/README.md lists what to capture)")
 	}
@@ -131,7 +128,7 @@ func Assess(fixtureDir string, s State) Readiness {
 		var out []string
 		for _, op := range ops {
 			if !implemented[op] {
-				out = append(out, "adapter does not implement "+string(op)+": no evidence of Transatel's shape")
+				out = append(out, "adapter does not implement "+string(op)+" yet (#176)")
 			}
 		}
 		return out
@@ -139,15 +136,15 @@ func Assess(fixtureDir string, s State) Readiness {
 
 	tests := []CertTest{
 		{ID: "M01", Name: "activate pSIM/eSIM",
-			Done: []string{"activation translation: SIM serial in the path, idempotency key as externalReference, answer read as PENDING (not ACTIVE)"},
+			Done: []string{"activation translation per the public spec: SIM serial in the path, ratePlan from the PLAN mapping, idempotency key as externalReference, answer read as PENDING (not ACTIVE)"},
 			Blockers: concat(needOps(pc.OpSIMActivate), writesBlocker(),
 				when(s.PlanMappings == 0, "no registered PLAN mapping: activation refuses every product"),
 				[]string{qESIM})},
 		{ID: "M02", Name: "reject invalid SIM/device",
-			Done:     []string{"400/409/422 on a write read as DECLINED with the provider's detail; a bare 404 is not guessed"},
-			Blockers: concat(writesBlocker(), []string{"refusal body shapes not captured"})},
+			Done:     []string{"400/409/422 on a write read as DECLINED with the RFC 7807 title and detail; SUBSCRIBER_NOT_FOUND read as not found; a 404 read as a wrong path"},
+			Blockers: concat(writesBlocker(), []string{"refusals not yet seen from our account"})},
 		{ID: "M03", Name: "plan change + proration",
-			Blockers: []string{"the canonical contract has no plan-change operation", "no evidence of Transatel's plan-change shape"}},
+			Blockers: []string{"the canonical contract has no plan-change operation", "Transatel's modify call is not built yet (#176)"}},
 		{ID: "M04", Name: "suspend/restore",
 			Blockers: concat(needOps(pc.OpSubscriberSuspend, pc.OpSubscriberRestore), writesBlocker())},
 		{ID: "M05", Name: "port-in reject/success",
@@ -159,10 +156,10 @@ func Assess(fixtureDir string, s State) Readiness {
 		{ID: "M08", Name: "usage, roaming and caps",
 			Blockers: []string{"no Transatel usage feed or caps operation", qUsage}},
 		{ID: "M09", Name: "terminate and number hold",
-			Blockers: []string{"the canonical contract has no termination operation"}},
+			Blockers: []string{"the canonical contract has no termination operation", "Transatel's terminate call is not built yet (#176)"}},
 
 		{ID: "X01", Name: "tenant-leak attempt",
-			Done:     []string{"adapter bound per connector; status and plan mappings resolve through the tenant filter"},
+			Done:     []string{"adapter bound per connector; plan mappings resolve through the tenant filter"},
 			Blockers: []string{"two-tenant isolation test (#71) not run"}},
 		{ID: "X02", Name: "duplicate command",
 			Done:     []string{"idempotency key required on writes and sent as externalReference"},
@@ -171,9 +168,9 @@ func Assess(fixtureDir string, s State) Readiness {
 			Done:     []string{"5xx, timeouts and unreadable 2xx on a write read as OUTCOME_UNKNOWN, never re-sent"},
 			Blockers: writesBlocker()},
 		{ID: "X04", Name: "duplicate/out-of-order callbacks",
-			Blockers: []string{"no Transatel callback parser", qWebhooks}},
+			Blockers: []string{"no Transatel event parser (#178)", qWebhooks}},
 		{ID: "X05", Name: "callback forgery",
-			Blockers: []string{"no Transatel callback parser", qWebhooks}},
+			Blockers: []string{"no Transatel event parser (#178)", qWebhooks}},
 		{ID: "X06", Name: "provider outage and replay",
 			Done:     when(s.ProviderBreakerWired, "provider calls pass the circuit breaker and concurrency bulkhead"),
 			Blockers: when(!s.ProviderBreakerWired, "provider circuit breaker not wired in this deployment")},
@@ -181,8 +178,8 @@ func Assess(fixtureDir string, s State) Readiness {
 			Done:     []string{"401/403 read as an authentication failure; OAuth2 client-credentials token handled by the gateway"},
 			Blockers: []string{"token endpoint not yet exercised against Transatel"}},
 		{ID: "X08", Name: "inventory/usage/charging drift",
-			Blockers: concat(when(s.StatusMappings == 0, "no registered STATUS mapping: every line state reads UNKNOWN"),
-				[]string{"no Transatel reconciliation source (inventory or usage)"})},
+			Done:     []string{"line statuses translated in the adapter from the public status list"},
+			Blockers: []string{"no Transatel reconciliation source (inventory or usage)"}},
 		{ID: "X09", Name: "disaster recovery and alert escalation",
 			Done:     []string{"connector alerts and incidents are provider-independent"},
 			Blockers: []string{"not yet exercised for a Transatel connector"}},

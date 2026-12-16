@@ -1,0 +1,7 @@
+{
+  "type": "https://api.transatel.com/connectivity-management/subscribers/docs#errors/BAD_REQUEST",
+  "title": "BAD_REQUEST",
+  "status": 400,
+  "detail": "Request failed - Invalid request",
+  "path": "/connectivity-management/subscribers/api/subscribers/sim-serial/8944133397300000000/activate"
+}

@@ -311,10 +311,10 @@ Read-only lookups against the tenant's `MVNE_PLATFORM` connection. No
 provisioning write (activation, suspension, restore) is exposed here.
 
 Adapters: Nexus (MVNOC / T-Mobile, RUNBOOK §8) and Transatel (Zoiko Mobile UK,
-RUNBOOK §9). Transatel is registered but **not callable yet**: its operations
-are registered only once the UK interface pack confirms the paths.
-(`OAUTH2_CLIENT_CREDENTIALS`, which it authenticates with, is now supported — see
-the auth-type note above.)
+RUNBOOK §9). Transatel is registered but **not callable yet**: its paths are known
+from Transatel's public spec (RUNBOOK §9.1), but there are no credentials or test
+SIMs for our account yet. (`OAUTH2_CLIENT_CREDENTIALS`, which it authenticates
+with, is supported — see the auth-type note above.)
 
 ```bash
 curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
@@ -1005,9 +1005,10 @@ different `readiness` body: the brand pack **M01–M09** and cross-cutting pack
 `{provider, api_version, captured_fixtures, implemented_operations[], tests[{id, name, status, blockers[], done[]}], activatable, why_not}`.
 `status` is `BLOCKED` or `READY_TO_ASSESS` only. What it reads: the adapter's implemented
 operations and pinned API version, captured fixtures, the connector's credentials,
-UAT test subscribers, active registered PLAN/STATUS mapping entries, and whether the
-provider circuit breaker is wired. Every test is `BLOCKED` today: the UK interface pack
-has not arrived, so the API version is unconfirmed and no response has been captured.
+UAT test subscribers, active registered PLAN mapping entries, and whether the
+provider circuit breaker is wired. `api_version` is the public spec version the adapter
+follows (1.43). Every test is `BLOCKED` today: which APIs our account may call is
+unconfirmed and no response from our account has been captured.
 Any other provider still gets `422 NO_READINESS_REPORT`.
 
 `activatable` is the only summary worth acting on, and `why_not` gives the

@@ -710,60 +710,61 @@ as ambiguous.
 The MVNA/MVNE for Zoiko Mobile UK on the EE network. Same severity as Nexus: when
 it is broken, UK customers cannot be activated or looked up.
 
-**Status: not callable.** Two independent blockers, both outside the adapter:
+**Status: not callable yet.** The adapter follows Transatel's public OpenAPI spec
+(connectivity-management subscribers 1.43, see
+`internal/adapter/transatel/README.md`). What is missing is the account:
 
-1. Transatel issues OAuth2 client-credentials tokens. The gateway now supports
-   `OAUTH2_CLIENT_CREDENTIALS` (RFC 6749, see the auth-type note in
-   `API.INTEGRATION.md`), but it has not been exercised against Transatel: its
-   token endpoint must be on the connector's `base_url` host and answer in RFC
-   6749 form, which is unconfirmed until the UK pack or sandbox shows it.
-2. The UK MVNA interface pack has not been received, so no operation path is
-   confirmed and none is shipped. The France "Light MVNO" guide is **not** a UK
-   contract and must not be used to fill the gap.
+1. Client ID and secret for our UK account, and test SIMs. Tokens come from
+   `https://api.transatel.com/authentication/api/token` (OAuth2 client
+   credentials, same host as the API), which the gateway supports but has not
+   yet exercised against Transatel.
+2. Which APIs the account may call, and the rate plan for each product.
 
-What the adapter does today is in `internal/adapter/transatel/README.md`.
+Activation also needs the canonical gateway to route provisioning writes, which
+it does not yet.
 
 ### 9.1 Onboarding prerequisites (per tenant connection)
 
-There is **no catalogue seed** for Transatel: `POST /v1/connectors/{id}/operations/seed`
-answers `422 NO_CATALOG`. That is intended — a seed would compile unconfirmed paths in.
-Once the UK pack confirms them:
+There is no catalogue seed for Transatel yet: `POST /v1/connectors/{id}/operations/seed`
+answers `422 NO_CATALOG` (a seed is planned with #176).
 
-1. Register each operation by hand with `POST /v1/connectors/{id}/operations`
+1. Register each operation with `POST /v1/connectors/{id}/operations`
    (`operation_name`, `http_method`, `path_template`, `is_retryable`), using exactly
-   these `operation_name` values — the adapter asks for them by name:
+   these values. `base_url` is `https://api.transatel.com/connectivity-management/subscribers`.
 
-   | Operation name | Canonical operation | Addressed by |
-   |---|---|---|
-   | `transatel_subscriber_get_by_iccid` | `provisioning.subscriber.get` | `{iccid}` |
-   | `transatel_subscriber_get_by_msisdn` | `provisioning.subscriber.get` | `{msisdn}` |
-   | `transatel_sim_activate_by_iccid` | `provisioning.sim.activate` | `{iccid}` |
+   | Operation name | Method | Path template | Canonical operation |
+   |---|---|---|---|
+   | `transatel_subscriber_get_by_iccid` | GET | `/api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
+   | `transatel_subscriber_get_by_msisdn` | GET | `/api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
+   | `transatel_sim_activate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
 
-   `is_retryable` must be **false** on `transatel_sim_activate_by_iccid`: whether
-   Transatel deduplicates on `externalReference` is unconfirmed.
-2. Register STATUS mappings (provider status → `ACTIVE`/`SUSPENDED`/`DEACTIVATED`/`PENDING`)
-   and have a **second identity** register them. Until then every `state` is `UNKNOWN`.
-3. Register PLAN mappings (canonical product → Transatel rate plan). Without one,
-   an activation for that product is refused with `INVALID_REQUEST` — never sent on
-   a default plan.
+   `is_retryable` must be **false** on `transatel_sim_activate_by_iccid`: the spec
+   promises no deduplication on `externalReference`.
+2. Register PLAN mappings (canonical product → Transatel rate plan) and approve
+   them. Without one, an activation for that product is refused with
+   `INVALID_REQUEST`, never sent on a default plan. No STATUS mapping is needed:
+   the adapter translates Transatel's status list itself.
 
 ### 9.2 Diagnosing a failure
 
-Transatel signals failure through HTTP status (no result-code registry). Error text
-is read from the problem-JSON `detail` / `title` fields.
+Transatel signals failure through HTTP status with an RFC 7807 body. The error
+code is the body's `title`, the message its `detail`.
 
 | Symptom | Likely cause | Action |
 |---|---|---|
 | Every call rejected "login to transatel failed: oauth2: token_url refused" | `token_url` is not `https`, or not on the `base_url` host | Correct the credential or `base_url`; the secret is never sent to another host |
 | Every call rejected "login to transatel failed: oauth2: token request rejected: HTTP 401 (invalid_client)" | Wrong or revoked client id/secret | Re-submit the credential through onboarding |
-| Every call rejected "… token response is not a usable bearer token" | Token endpoint does not answer in RFC 6749 form | Capture the response shape (without the token) and raise it; see blocker 1 |
+| `AUTHENTICATION_FAILED` with `INSUFFICIENT_PERMISSION` | The account is not entitled to this API | Ask the Transatel account manager to grant it |
+| `UNSUPPORTED_OPERATION` with `NOT_IMPLEMENTED` (HTTP 501) | Service not available to the account | Ask the Transatel account manager |
 | `501` "not registered in the capability matrix" | Operation not registered | 9.1 step 1 |
-| Every `state` is `UNKNOWN` | No STATUS mapping for the status Transatel returned | Capture the status value, register the mapping (9.1 step 2) |
-| `plan_reference` empty on lookups | Rate plan not mapped back to a product | 9.1 step 3 |
-| `INVALID_REQUEST` "no registered transatel rate plan" | Activation for an unmapped product | 9.1 step 3. Do not map it to "any" plan |
+| `UNMAPPED_PROVIDER_ERROR` on a 404, 405, 406 or 415 | Wrong `path_template`, method or content type: Transatel's 404 means the URL maps to no operation | Check the registered operation against 9.1 |
+| `RESOURCE_NOT_FOUND` with `SUBSCRIBER_NOT_FOUND` | The SIM or number is not on the account | Check the identifier |
+| `state` is `UNKNOWN` | Line is `Available`, `Loaded`, `Pre-Activated` or `TestMode` (not in service), or Transatel sent a status outside its list | Read the raw status in the execution record |
+| `plan_reference` empty on lookups | Rate plan not mapped back to a product | 9.1 step 2 |
+| `INVALID_REQUEST` "no registered transatel rate plan" | Activation for an unmapped product | 9.1 step 2. Do not map it to "any" plan |
 | `INVALID_REQUEST` "addressed by ICCID" | Activation request carried only an MSISDN | The caller must supply the SIM's ICCID |
-| `UNMAPPED_PROVIDER_ERROR` on a bare `404` | Probably a wrong `path_template` | Check the registered path before assuming the SIM is unknown |
-| `DECLINED` with "…dedicated to activation…" | SIM is not in an activatable state (seen in the legacy integration for an already-active SIM) | Read the subscriber first. Do not retry the activation |
+| `DECLINED` with `CONFLICT` "Another request is still pending on this SIM card" | An earlier request on the SIM has not finished | Wait for it; do not retry blindly |
+| `DECLINED` on activation | SIM not in an activatable state, or a bad request | Read the subscriber first. Do not retry the activation |
 | `OUTCOME_UNKNOWN` on activation | 5xx, timeout, or an unreadable 2xx after the request was sent | **Do not retry.** See 9.3 |
 
 ### 9.3 OUTCOME_UNKNOWN on activation
@@ -778,9 +779,10 @@ matched to the exact ZoikoNex attempt.
    inactive → re-issue with the **same** idempotency key. Still ambiguous → escalate
    to Transatel with the `externalReference`.
 
-An accepted activation is reported as `PENDING`, unconfirmed: Transatel answers with
-a transaction id, not the new line state. Do not treat it as live until a read
-(or event) says so.
+An accepted activation is reported as `PENDING`, unconfirmed: Transatel answers 201
+with a transaction id and `transactionStatus` PENDING or SUCCESS, which covers only
+the synchronous step. Do not treat the line as live until a read shows `Active`,
+the transaction's `asyncStatus` is `DONE`, or the ACTIVATED event arrives.
 
 ### 9.4 Emergency disablement and rollback
 
@@ -795,10 +797,10 @@ cheapest first, none needs a migration:
 
 ### 9.5 Alerting
 
-⛔ **Not configured.** Transatel rate limits and SLAs are unknown until the UK pack
-arrives. Signals to alert on once thresholds exist: token-fetch failures,
-`OUTCOME_UNKNOWN` count on activation, `UNKNOWN` state rate on lookups (missing
-STATUS mappings), activations `PENDING` beyond the agreed SLA.
+⛔ **Not configured.** Transatel rate limits, quota and SLAs are account-specific
+and not yet known. Signals to alert on once thresholds exist: token-fetch failures,
+`OUTCOME_UNKNOWN` count on activation, `UNKNOWN` state rate on lookups, activations
+`PENDING` beyond the agreed SLA.
 
 ## 10. BT Wholesale — Zoiko Broadband (issue #69)
 
