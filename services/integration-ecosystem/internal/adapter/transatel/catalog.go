@@ -25,6 +25,7 @@ import (
 const (
 	subscribersAPI = "/connectivity-management/subscribers"
 	simsAPI        = "/sim-management/sims"
+	webhooksAPI    = "/webhooks"
 )
 
 const (
@@ -42,6 +43,11 @@ const (
 	opUKCodeRequest    = "transatel_uk_switch_code_request_by_iccid"
 	opESIMGet          = "transatel_esim_get_by_iccid"
 	opESIMRelease      = "transatel_esim_release_by_iccid"
+
+	opWebhookList   = "transatel_webhook_list"
+	opWebhookCreate = "transatel_webhook_create"
+	opWebhookUpdate = "transatel_webhook_update"
+	opWebhookTest   = "transatel_webhook_send_test_event"
 )
 
 // CatalogEntry is one Transatel call.
@@ -61,7 +67,11 @@ type CatalogEntry struct {
 	// The others are invoked directly (test SIMs in UAT, the console).
 	CanonicalOp pc.Operation
 	Secret      bool
-	Description string
+	// AccountLevel: the call configures the account (its webhooks), not a
+	// line, so it names no subscriber. In UAT it is allowed without one; it
+	// cannot touch a customer's line.
+	AccountLevel bool
+	Description  string
 }
 
 // Effect is the entry's effect class, the vocabulary rate policies use.
@@ -131,6 +141,20 @@ var catalog = []CatalogEntry{
 	{Name: opESIMRelease, Method: "PATCH", Path: simsAPI + "/api/esims/sim-serial/{iccid}",
 		Mutates: true, Secret: true,
 		Description: "Release the eSIM profile for download. The answer carries the activation code and QR: deliver once to the customer, never store or log. Write, never retried."},
+
+	// Webhooks (#178): register our callback URL with Transatel through the
+	// platform, so the client secret never leaves Vault. Webhooks API 1.33.
+	{Name: opWebhookList, Method: "GET", Path: webhooksAPI + "/api/webhooks", AccountLevel: true,
+		Description: "The account's registered webhooks. Read."},
+	{Name: opWebhookCreate, Method: "POST", Path: webhooksAPI + "/api/webhooks",
+		Mutates: true, Secret: true, AccountLevel: true,
+		Description: "Register a webhook. Body: mvnoRef, status active, targetUrl (our callback URL), secret (that URL's token, RUNBOOK 9.4), email, events. The body carries the secret: never stored. Write, never retried."},
+	{Name: opWebhookUpdate, Method: "PUT", Path: webhooksAPI + "/api/webhooks/{webhookId}",
+		Mutates: true, Secret: true, AccountLevel: true,
+		Description: "Change a webhook (after rotating our callback URL: new targetUrl and secret together). Write, never retried."},
+	{Name: opWebhookTest, Method: "POST", Path: webhooksAPI + "/api/webhooks/{webhookId}",
+		Mutates: true, AccountLevel: true,
+		Description: "Ask Transatel to send a test event to the webhook. Changes no line. Write, never retried."},
 }
 
 // Catalog returns a copy of the matrix.
@@ -164,8 +188,12 @@ func ValidateCatalog() error {
 		if e.CanonicalOp != "" && pc.MutatesProvisioningState(e.CanonicalOp) != e.Mutates {
 			return fmt.Errorf("%s: disagrees with %s about whether it writes", e.Name, e.CanonicalOp)
 		}
-		if !strings.HasPrefix(e.Path, subscribersAPI+"/api/") && !strings.HasPrefix(e.Path, simsAPI+"/api/") {
+		if !strings.HasPrefix(e.Path, subscribersAPI+"/api/") && !strings.HasPrefix(e.Path, simsAPI+"/api/") &&
+			!strings.HasPrefix(e.Path, webhooksAPI+"/api/") {
 			return fmt.Errorf("%s: path %q is not under a known Transatel API", e.Name, e.Path)
+		}
+		if e.AccountLevel && strings.Contains(e.Path, "{iccid}") {
+			return fmt.Errorf("%s: an account-level call must not name a line", e.Name)
 		}
 		if e.Secret && !e.Mutates {
 			return fmt.Errorf("%s: only a write may answer with a credential here", e.Name)

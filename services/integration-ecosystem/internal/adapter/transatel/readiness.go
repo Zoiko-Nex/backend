@@ -185,7 +185,7 @@ func Assess(fixtureDir string, s State) Readiness {
 			Blockers: when(!s.ProviderBreakerWired, "provider circuit breaker not wired in this deployment")},
 		{ID: "X07", Name: "credential failure",
 			Done:     []string{"401/403 read as an authentication failure; OAuth2 client-credentials token handled by the gateway"},
-			Blockers: []string{"token endpoint not yet exercised against Transatel"}},
+			Blockers: []string{"a call with the platform's token not yet made against Transatel (the login itself was accepted 2026-12-17)"}},
 		{ID: "X08", Name: "inventory/usage/charging drift",
 			Done:     []string{"line statuses translated in the adapter from the public status list"},
 			Blockers: []string{"no Transatel reconciliation source (inventory or usage)"}},

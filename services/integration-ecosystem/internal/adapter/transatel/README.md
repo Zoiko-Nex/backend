@@ -32,7 +32,7 @@ public spec and is not a source for this adapter.
 | UK porting (PAC / STAC) | In the catalogue, invoked directly. Port-in and switch-in events complete their request (DONE as SUCCESS; CANCELED, INVALIDATED, ATTACH/FAILED as refused). The number being ported in must be a test number in UAT. Use for customers waits on UK Operations sign-off (question 6). Cancelling a PAC / STAC is left out: the code would be in the URL |
 | eSIM profile | In the catalogue: state read and release. The release answers with the activation code and QR, returned once and never stored |
 | Inbound events | Built (#178): `POST /v1/callbacks/transatel/{endpoint_id}/{token}`, signature `X-TSL-Signature-256` required, `204` on receipt. Completing events (ACTIVATED, SUSPENDED, REACTIVATED, TERMINATED, MODIFIED, swaps) complete the invocation with the same `transactionId`. See `callback.go` and RUNBOOK §9.4 |
-| Authentication | Not in the adapter by design. OAuth2 client credentials at `https://api.transatel.com/authentication/api/token`, handled by the invocation gateway (`repository/oauth2cc`). Same host as the API, as the gateway requires. Not yet exercised: no credentials |
+| Authentication | Not in the adapter by design. The account's API client ID and secret are the "username" and "password" Transatel issued; Transatel compares them exactly as typed (RUNBOOK 9.7). Check a login with `scripts/transatel-login-check.sh`. OAuth2 client credentials at `https://api.transatel.com/authentication/api/token`, handled by the invocation gateway (`repository/oauth2cc`). Same host as the API, as the gateway requires. Token issued for our account on 2026-12-17 |
 | Fixtures | `testdata/spec/` holds the spec's published examples; no capture from our account yet. See `testdata/README.md` |
 
 ## Endpoints used
@@ -59,6 +59,10 @@ checked against it by `docs_test.go`.
 | `transatel_uk_switch_code_request_by_iccid` | `POST /connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/{codeType}/request` | (direct invoke) |
 | `transatel_esim_get_by_iccid` | `GET /sim-management/sims/api/esims/sim-serial/{iccid}` | (direct invoke) |
 | `transatel_esim_release_by_iccid` | `PATCH /sim-management/sims/api/esims/sim-serial/{iccid}` | (direct invoke) |
+| `transatel_webhook_list` | `GET /webhooks/api/webhooks` | (direct invoke) |
+| `transatel_webhook_create` | `POST /webhooks/api/webhooks` | (direct invoke) |
+| `transatel_webhook_update` | `PUT /webhooks/api/webhooks/{webhookId}` | (direct invoke) |
+| `transatel_webhook_send_test_event` | `POST /webhooks/api/webhooks/{webhookId}` | (direct invoke) |
 
 ## Activation
 

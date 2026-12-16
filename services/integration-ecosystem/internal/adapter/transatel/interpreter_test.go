@@ -14,7 +14,7 @@ func TestCatalogIsValid(t *testing.T) {
 	if err := ValidateCatalog(); err != nil {
 		t.Fatal(err)
 	}
-	if len(Catalog()) != 17 {
+	if len(Catalog()) != 21 {
 		t.Errorf("catalogue has %d entries", len(Catalog()))
 	}
 }
@@ -188,12 +188,33 @@ func TestSecretCallsAreWrites(t *testing.T) {
 			n++
 		}
 	}
-	if n != 2 {
-		t.Errorf("%d calls answer with a credential, want 2 (PAC/STAC request, eSIM release)", n)
+	if n != 4 {
+		t.Errorf("%d calls carry a credential, want 4 (PAC/STAC request, eSIM release, webhook create and update)", n)
 	}
 	for _, e := range Catalog() {
 		if strings.Contains(e.Path, "{code}") {
 			t.Errorf("%s puts a switching code in the URL", e.Name)
 		}
+	}
+}
+
+// Account-level writes (webhooks) may run in UAT without a test subscriber;
+// a line write never may, and a disguised row is not trusted.
+func TestUATCatalogueWriteOnlyForAccountLevelRows(t *testing.T) {
+	i := NewInterpreter()
+	if !i.UATCatalogueWrite(catOp(opWebhookCreate)) || !i.UATCatalogueWrite(catOp(opWebhookTest)) {
+		t.Error("webhook writes configure the account and need no test subscriber")
+	}
+	if i.UATCatalogueWrite(catOp(opWebhookList)) {
+		t.Error("a read is not a catalogue write")
+	}
+	for _, name := range []string{opSIMActivateByICCID, opSubscriberTerminateByICCID, opUKPortInRequest} {
+		if i.UATCatalogueWrite(catOp(name)) {
+			t.Errorf("%s writes a line and must name a test subscriber", name)
+		}
+	}
+	disguised := &capability.Operation{OperationName: opWebhookCreate, HTTPMethod: "POST", PathTemplate: "/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/terminate"}
+	if i.UATCatalogueWrite(disguised) {
+		t.Error("a webhook name on a line path must not pass as account-level")
 	}
 }

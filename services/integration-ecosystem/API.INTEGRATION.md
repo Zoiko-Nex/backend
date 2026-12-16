@@ -175,7 +175,10 @@ no embedded credentials, and is on the **same host as the connector's
 `base_url`** (the port may differ); otherwise the secret is not sent and the call
 is rejected as a login failure. The request is `POST token_url` with HTTP Basic
 client authentication and `grant_type=client_credentials` (+ `scope`) in a form
-body; redirects are not followed. The response must carry `access_token` and,
+body; redirects are not followed. The id and secret are form-encoded before Basic
+(RFC 6749 §2.3.1); after a `401 invalid_client`, and only when that encoding
+changed them, the request is repeated once with them exactly as typed, because
+some providers (Transatel) compare them unencoded. The response must carry `access_token` and,
 when present, `token_type: Bearer`; `expires_in` is honoured (5 minutes assumed
 when absent, capped at 24 hours). Tokens are cached per tenant, connector and
 environment, shared by concurrent calls, renewed `OAUTH2_TOKEN_REFRESH_MARGIN_MS`
@@ -312,10 +315,9 @@ Read-only lookups against the tenant's `MVNE_PLATFORM` connection. No
 provisioning write (activation, suspension, restore) is exposed here.
 
 Adapters: Nexus (MVNOC / T-Mobile, RUNBOOK §8) and Transatel (Zoiko Mobile UK,
-RUNBOOK §9). Transatel is registered but **not callable yet**: its paths are known
-from Transatel's public spec (RUNBOOK §9.1), but there are no credentials or test
-SIMs for our account yet. (`OAUTH2_CLIENT_CREDENTIALS`, which it authenticates
-with, is supported — see the auth-type note above.)
+RUNBOOK §9). Transatel's paths come from its public spec (RUNBOOK §9.1); the ZM UK
+connection has its API login and two test SIMs and is in test mode (2026-12-17).
+It authenticates with `OAUTH2_CLIENT_CREDENTIALS` — see the auth-type note above.
 
 ```bash
 curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
