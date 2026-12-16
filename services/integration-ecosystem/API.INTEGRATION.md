@@ -70,7 +70,7 @@ Missing/invalid token → `401`.
 **Platform-admin override.** It applies to every route that needs the token, which
 is every route except `/health`, `/healthz`, `/swagger`, `/swagger/openapi.yaml`,
 `POST /v1/webhooks/inbound/{connection_id}` and
-`POST /v1/callbacks/nexus/{endpoint_id}/{token}`. For a platform-admin caller:
+`POST /v1/callbacks/{provider}/{endpoint_id}/{token}`. For a platform-admin caller:
 
 - An identity display prefix (`ten_`, `tn_`, `brnd_`, `brand_`, …) is stripped
   from the header value first. What remains must be a UUID.
@@ -1133,12 +1133,13 @@ a source-address allowlist.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|
-| `POST /v1/connectors/{id}/callback-endpoints` | `integration:connector:activate` | `{allowed_source_cidrs?:[…], enforce_source_allowlist?: true, port_out_unavailable_code?: "6H", redelivery_window_seconds?: 900, rotate?: false}` | `201 {endpoint, url_path, url?}` — **the URL contains the secret and is shown only now** · `409 CALLBACK_ENDPOINT_EXISTS` when one is active and `rotate` is not `true` |
+| `POST /v1/connectors/{id}/callback-endpoints` | `integration:connector:activate` | `{allowed_source_cidrs?:[…], enforce_source_allowlist?: true, port_out_unavailable_code?: "6H", redelivery_window_seconds?: 900, rotate?: false}` | `201 {endpoint, url_path, url?}` — **the URL contains the secret and is shown only now** · `409 CALLBACK_ENDPOINT_EXISTS` when one is active and `rotate` is not `true` · `422 CALLBACKS_NOT_SUPPORTED` for a provider with no callback receiver (only `nexus` and `transatel` have one) |
 | `GET /v1/connectors/{id}/callback-endpoints` | tenant | — | `200` endpoint (no secret) · `404` none |
 | `PUT /v1/connectors/{id}/callback-endpoints/{endpoint_id}` | `integration:connector:activate` | any of the create fields but `rotate` | `200` |
 | `GET /v1/connectors/{id}/callback-refusals` | tenant | — | `200 {refusals[{refusal_id, connector_id, callback_endpoint_id, source_address, reason, refusal_count, first_seen_at, last_seen_at}]}` — callbacks that presented the endpoint's secret from an address not on its allowlist, one row per source, newest first (max 200). **Not an allowlist to copy:** confirm each address with the provider first. A wrong secret is never recorded. |
 | `GET /v1/connectors/{id}/callbacks` | tenant | `?limit` | `200 {callbacks[{callback_id, request_type, provider_transaction_id, batch_id, result_code, result_class, outcome, outcome_final, matched_invocation_id, status, answered_code, received_at, delivery_count}]}` |
 | `POST /v1/callbacks/nexus/{endpoint_id}/{token}` | **public** (URL secret + allowlist) | the provider's notification | `200` the reply Nexus expects · `401` token · `403` source · `404` endpoint (also a malformed id) |
+| `POST /v1/callbacks/transatel/{endpoint_id}/{token}` | **public** (URL secret + allowlist + `X-TSL-Signature-256`) | a Transatel event `{header:{eventId, eventType, eventDate}, body:{…}}` | `204` stored · `401` token or signature (missing, or not HMAC-SHA256 of the raw body keyed by the URL token) · `403` source · `404` endpoint |
 
 Endpoint settings:
 
@@ -1159,7 +1160,8 @@ Receiving:
 - With `enforce_source_allowlist` on and no addresses, **every callback is
   refused** — the safe state until MVNOC supplies the addresses it sends from.
 - **The URL secret is never logged.** This service logs callback paths as
-  `/v1/callbacks/nexus/{endpoint_id}/***`. Load balancer, ingress and WAF access
+  `/v1/callbacks/{provider}/{endpoint_id}/***`, and masks any segment that is not
+  a provider name or an endpoint id. Load balancer, ingress and WAF access
   logs in front of it **must redact the same segment** — a logged URL is a
   usable one.
 - Notifications are stored **before** they are acknowledged; a storage failure

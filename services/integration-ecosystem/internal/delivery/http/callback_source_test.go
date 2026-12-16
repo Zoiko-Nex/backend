@@ -54,7 +54,22 @@ func TestCallbackSourceAddressReadsEveryForwardedLine(t *testing.T) {
 // The callback URL's last segment is its secret. No log line may carry it.
 func TestCallbackSecretNeverReachesTheLogs(t *testing.T) {
 	const secret = "s3cr3t-callback-token-value"
-	path := providerCallbackPrefix + "6f1c1f9e-7f43-4f2e-9a63-2b1d7c6f0a11/" + secret
+	for _, path := range []string{
+		providerCallbackPrefix + "nexus/6f1c1f9e-7f43-4f2e-9a63-2b1d7c6f0a11/" + secret,
+		providerCallbackPrefix + "transatel/6f1c1f9e-7f43-4f2e-9a63-2b1d7c6f0a11/" + secret,
+		// Older or malformed shapes must not leak either.
+		providerCallbackPrefix + "6f1c1f9e-7f43-4f2e-9a63-2b1d7c6f0a11/" + secret,
+		providerCallbackPrefix + secret,
+		providerCallbackPrefix + "nexus/6f1c1f9e-7f43-4f2e-9a63-2b1d7c6f0a11/" + secret + "/extra",
+	} {
+		t.Run(path[len(providerCallbackPrefix):len(providerCallbackPrefix)+5], func(t *testing.T) {
+			assertSecretNotLogged(t, path, secret)
+		})
+	}
+}
+
+func assertSecretNotLogged(t *testing.T, path, secret string) {
+	t.Helper()
 
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
@@ -73,7 +88,7 @@ func TestCallbackSecretNeverReachesTheLogs(t *testing.T) {
 	if strings.Contains(buf.String(), secret) {
 		t.Fatalf("callback secret logged: %s", buf.String())
 	}
-	if !strings.Contains(buf.String(), "6f1c1f9e-7f43-4f2e-9a63-2b1d7c6f0a11") {
+	if strings.Contains(path, "6f1c1f9e") && !strings.Contains(buf.String(), "6f1c1f9e-7f43-4f2e-9a63-2b1d7c6f0a11") {
 		t.Fatalf("the endpoint id should still be logged for diagnosis: %s", buf.String())
 	}
 }

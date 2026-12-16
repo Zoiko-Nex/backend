@@ -23,8 +23,8 @@
 //     refusing.
 //
 // Swaps, modify and the transaction-status read are in the spec but not built
-// yet (#176). UK porting and the eSIM profile are #177;
-// inbound events (X-TSL-Signature-256) are #178.
+// yet (#176). UK porting and the eSIM profile are #177. Inbound events are
+// read by CallbackParser (callback.go).
 //
 // # What is deliberately NOT here
 //

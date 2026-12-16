@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +19,17 @@ import (
 
 // Provider callbacks (ZN-INT-IDD-001 §7, Appendix A).
 
-// providerCallbackPrefix is the public path MVNOC posts to. The router's
-// bypass of the JWT chain and the route registration share it.
-const providerCallbackPrefix = "/v1/callbacks/nexus/"
+// providerCallbackPrefix starts the public paths providers post to:
+// /v1/callbacks/{provider}/{endpoint_id}/{token}. The router's bypass of the
+// JWT chain and the route registration share it.
+const providerCallbackPrefix = "/v1/callbacks/"
+
+// callbackProviderName is the shape of a provider segment in a callback URL.
+var callbackProviderName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// callbackSignatureHeaders are the headers providers sign callbacks in. The
+// provider's parser decides whether one is required.
+var callbackSignatureHeaders = []string{"X-TSL-Signature-256"}
 
 // maxCallbackBody bounds what is read from an unauthenticated caller.
 const maxCallbackBody = 1 << 20
@@ -32,8 +41,21 @@ func loggablePath(path string) string {
 	if !ok {
 		return path
 	}
-	endpointID, _, _ := strings.Cut(rest, "/")
-	return providerCallbackPrefix + endpointID + "/***"
+	// Keep only segments that cannot be a secret: an endpoint id (a UUID), and
+	// a provider name in first place followed by one. Anything else, in any
+	// position, is masked, so a malformed or older-style URL cannot slip its
+	// token into a log line. A token is 43 base64url characters, so it is never
+	// a UUID and never a provider name.
+	segs := strings.Split(rest, "/")
+	for i, s := range segs {
+		switch {
+		case isValidUUID(s):
+		case i == 0 && len(segs) > 1 && callbackProviderName.MatchString(s) && isValidUUID(segs[1]):
+		default:
+			segs[i] = "***"
+		}
+	}
+	return providerCallbackPrefix + strings.Join(segs, "/")
 }
 
 // CallbackConfig is deployment configuration for the public route.
@@ -85,10 +107,11 @@ func (c CallbackConfig) sourceAddr(r *http.Request) netip.Addr {
 }
 
 // ReceiveProviderCallback godoc
-// POST /v1/callbacks/nexus/{endpoint_id}/{token}
+// POST /v1/callbacks/{provider}/{endpoint_id}/{token}
 //
-// Public: the provider has no ZoikoNex identity. The URL secret and the source
-// allowlist authenticate it; the endpoint establishes the tenant.
+// Public: the provider has no ZoikoNex identity. The URL secret, the source
+// allowlist and, for a provider that signs (Transatel), the signature
+// authenticate it; the endpoint establishes the tenant.
 func (h *HTTPHandler) ReceiveProviderCallback(w http.ResponseWriter, r *http.Request) {
 	if h.callbacks == nil {
 		respondHTTPError(w, r, http.StatusServiceUnavailable, "MISCONFIGURED", "provider callbacks are not configured")
@@ -99,13 +122,24 @@ func (h *HTTPHandler) ReceiveProviderCallback(w http.ResponseWriter, r *http.Req
 		respondHTTPError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "callback body too large")
 		return
 	}
+	var signature string
+	for _, name := range callbackSignatureHeaders {
+		if v := r.Header.Get(name); v != "" {
+			signature = v
+			break
+		}
+	}
 	reply := h.callbacks.Receive(r.Context(), callbackUC.Inbound{
+		Provider:   r.PathValue("provider"),
 		EndpointID: r.PathValue("endpoint_id"),
 		Token:      r.PathValue("token"),
+		Signature:  signature,
 		Source:     h.callbackConfig.sourceAddr(r),
 		Body:       body,
 	})
-	w.Header().Set("Content-Type", "application/json")
+	if len(reply.Body) > 0 {
+		w.Header().Set("Content-Type", "application/json")
+	}
 	w.WriteHeader(reply.Status)
 	_, _ = w.Write(reply.Body)
 }
@@ -124,12 +158,12 @@ type endpointResponse struct {
 	UpdatedAt              time.Time `json:"updated_at"`
 }
 
-func toEndpointResponse(ep *domcb.Endpoint) endpointResponse {
+func toEndpointResponse(ep *domcb.Endpoint, provider string) endpointResponse {
 	return endpointResponse{
 		CallbackEndpointID: ep.CallbackEndpointID, AllowedSourceCIDRs: ep.AllowedSourceCIDRs,
 		EnforceSourceAllowlist: ep.EnforceSourceAllowlist, PortOutUnavailableCode: ep.PortOutUnavailableCode,
 		RedeliveryWindowSecs: int(ep.RedeliveryWindow / time.Second),
-		URLPath:              providerCallbackPrefix + ep.CallbackEndpointID + "/{token}",
+		URLPath:              providerCallbackPrefix + provider + "/" + ep.CallbackEndpointID + "/{token}",
 		CreatedAt:            ep.CreatedAt, CreatedBy: ep.CreatedBy, UpdatedAt: ep.UpdatedAt,
 	}
 }
@@ -172,6 +206,29 @@ func (h *HTTPHandler) callbacksReady(w http.ResponseWriter, r *http.Request) boo
 	return true
 }
 
+// callbackProvider is the provider segment of a connector's callback URL. It
+// answers the request itself (and returns false) when the connector is missing
+// or its provider has no callback receiver.
+func (h *HTTPHandler) callbackProvider(w http.ResponseWriter, r *http.Request) (string, bool) {
+	c, err := h.connectorUsecase.GetConnector(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "GetConnector failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to retrieve connector.")
+		return "", false
+	}
+	if c == nil {
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+		return "", false
+	}
+	provider := strings.ToLower(strings.TrimSpace(c.ProviderName))
+	if !h.callbacks.Receives(provider) {
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "CALLBACKS_NOT_SUPPORTED",
+			"this provider does not send callbacks to ZoikoNex")
+		return "", false
+	}
+	return provider, true
+}
+
 func (h *HTTPHandler) writeCallbackError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	switch {
 	case errors.Is(err, domcb.ErrEndpointNotFound):
@@ -198,6 +255,10 @@ func (h *HTTPHandler) CreateCallbackEndpoint(w http.ResponseWriter, r *http.Requ
 	if !h.callbacksReady(w, r) {
 		return
 	}
+	provider, ok := h.callbackProvider(w, r)
+	if !ok {
+		return
+	}
 	var req endpointSettingsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "invalid request body")
@@ -208,9 +269,9 @@ func (h *HTTPHandler) CreateCallbackEndpoint(w http.ResponseWriter, r *http.Requ
 		h.writeCallbackError(w, r, "CreateCallbackEndpoint", err)
 		return
 	}
-	path := providerCallbackPrefix + created.Endpoint.CallbackEndpointID + "/" + created.Token
+	path := providerCallbackPrefix + provider + "/" + created.Endpoint.CallbackEndpointID + "/" + created.Token
 	out := map[string]any{
-		"endpoint": toEndpointResponse(created.Endpoint),
+		"endpoint": toEndpointResponse(created.Endpoint, provider),
 		"url_path": path,
 		"note":     "the URL contains a secret and is shown only now; rotating the endpoint retires it",
 	}
@@ -227,18 +288,26 @@ func (h *HTTPHandler) GetCallbackEndpoint(w http.ResponseWriter, r *http.Request
 	if !h.callbacksReady(w, r) {
 		return
 	}
+	provider, ok := h.callbackProvider(w, r)
+	if !ok {
+		return
+	}
 	ep, err := h.callbacks.ActiveEndpoint(r.Context(), r.PathValue("id"))
 	if err != nil {
 		h.writeCallbackError(w, r, "GetCallbackEndpoint", err)
 		return
 	}
-	respond(w, http.StatusOK, toEndpointResponse(ep))
+	respond(w, http.StatusOK, toEndpointResponse(ep, provider))
 }
 
 // UpdateCallbackEndpoint godoc
 // PUT /v1/connectors/{id}/callback-endpoints/{endpoint_id}
 func (h *HTTPHandler) UpdateCallbackEndpoint(w http.ResponseWriter, r *http.Request) {
 	if !h.callbacksReady(w, r) {
+		return
+	}
+	provider, ok := h.callbackProvider(w, r)
+	if !ok {
 		return
 	}
 	var req endpointSettingsRequest
@@ -252,7 +321,7 @@ func (h *HTTPHandler) UpdateCallbackEndpoint(w http.ResponseWriter, r *http.Requ
 		h.writeCallbackError(w, r, "UpdateCallbackEndpoint", err)
 		return
 	}
-	respond(w, http.StatusOK, toEndpointResponse(ep))
+	respond(w, http.StatusOK, toEndpointResponse(ep, provider))
 }
 
 // ListProviderCallbacks godoc

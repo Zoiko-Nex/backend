@@ -1,0 +1,41 @@
+{
+  "header": {
+    "eventId": "627e77fc-7694-4188-8f19-13ca3dbf8f51",
+    "eventType": "CONNECTIVITY-MANAGEMENT/SUBSCRIBER/ACTIVATED",
+    "eventDate": "2023-05-19T13:30:00Z"
+  },
+  "body": {
+    "transactionId": "139311f7-63c0-4f51-adeb-3c5e36a5e746",
+    "mvnoRef": "<Customer account name>",
+    "msisdn": "33601234567",
+    "simSerial": "8933220000123456789",
+    "subscriberNumber": "12345678.00000001",
+    "primaryImsi": "208220123456789",
+    "group": "Group A1",
+    "groupReference": "7ef2ed3d-7469-4581-aa35-336f506e6aed",
+    "source": "api",
+    "externalReference": "RX12345ZVGT",
+    "ratePlan": "<Rate plan reference>",
+    "status": "Active",
+    "statusDate": "2023-05-19T13:30:00Z",
+    "activationDate": "2023-05-19T13:30:00Z",
+    "options": [
+      {
+        "name": "TSL_DATA",
+        "value": "on",
+        "activationDate": "2023-05-19"
+      },
+      {
+        "name": "TSL_BAR_DATA",
+        "value": "off",
+        "activationDate": "2023-05-19",
+        "inactivationDate": "2023-05-19"
+      }
+    ],
+    "metadata": {
+      "brand": "brand_A",
+      "device_id": "device_001",
+      "device_model": "model_003"
+    }
+  }
+}

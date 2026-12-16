@@ -211,7 +211,8 @@ func main() {
 	// every validation is answered with the endpoint's fallback code (never 7A)
 	// and logged as an error.
 	callbackUsecase := callbackUC.New(pgstore.NewCallbackRepository(pool), resultCodeRepo, nexusadapter.CallbackParser{Hasher: subscriberHasher},
-		nil, outboxRepo, txManager, logger)
+		nil, outboxRepo, txManager, logger).
+		WithProvider(transateladapter.ProviderName, transateladapter.CallbackParser{Hasher: subscriberHasher})
 
 	var trustedProxies []netip.Prefix
 	for _, cidr := range cfg.CallbackTrustedProxyCIDRs {

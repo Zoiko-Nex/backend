@@ -25,7 +25,7 @@ public spec and is not a source for this adapter.
 | `provisioning.sim.activate`, `provisioning.subscriber.suspend`, `provisioning.subscriber.restore` (Transatel "reactivate"), `provisioning.subscriber.terminate` | Translation implemented (Build/Parse). **Not callable**: the canonical gateway refuses every provisioning write (`providergateway.dispatch`) |
 | Transaction status, SIM swap, MSISDN swap, modify | In the spec, not built yet: #176 |
 | UK porting (PAC / STAC), eSIM profile | In the spec, not built yet: #177 |
-| Inbound events (`X-TSL-Signature-256`) | Not built yet: #178 |
+| Inbound events | Built (#178): `POST /v1/callbacks/transatel/{endpoint_id}/{token}`, signature `X-TSL-Signature-256` required, `204` on receipt. See `callback.go` and RUNBOOK §9.4. Not yet matched to the invocation they answer (#176) |
 | Authentication | Not in the adapter by design. OAuth2 client credentials at `https://api.transatel.com/authentication/api/token`, handled by the invocation gateway (`repository/oauth2cc`). Same host as the API, as the gateway requires. Not yet exercised: no credentials |
 | Fixtures | `testdata/spec/` holds the spec's published examples; no capture from our account yet. See `testdata/README.md` |
 
@@ -111,7 +111,7 @@ A 404 is never read as a missing line: Transatel's gateway answers 404
 2. Rate plan (or service profile) for each Zoiko Mobile UK product; any required `group` or `options`.
 3. eSIM: one-time delivery of the activation code / QR, resend and swap rules (#177).
 4. Does Transatel deduplicate on `externalReference`? Rate limits and quota?
-5. Events: retry duration and ordering guarantees (signing is public) (#178).
+5. Events: retry duration and ordering guarantees (signing is public and built).
 6. UK porting: dates, notifications and PAC / STAC rules, signed off by UK Operations (#177).
 7. SIM swap authentication rules (a Zoiko decision).
 8. Usage, roaming and spending caps: which feed is authoritative.

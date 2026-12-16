@@ -40,18 +40,33 @@ type Parsed struct {
 
 // Parser reads one provider's notifications and builds its replies.
 type Parser interface {
+	// Verify checks a provider's signature over the raw body, keyed by the
+	// endpoint secret from the URL (already authenticated). A provider that
+	// does not sign returns nil.
+	Verify(secret, signature string, body []byte) error
 	Parse(body []byte) (Parsed, error)
-	Ack(now time.Time) []byte
+	// Ack is the status and body that tell the provider a notification is
+	// stored and must not be sent again.
+	Ack(now time.Time) (int, []byte)
 	PortOutAnswer(code string) []byte
 	ValidPortOutCode(code string) bool
 }
 
+// DefaultProvider is the provider whose parser New takes, and the one a
+// delivery without a provider is read as.
+const DefaultProvider = "nexus"
+
 // Inbound is one delivery as it arrived.
 type Inbound struct {
+	// Provider is the provider segment of the callback URL; it picks the
+	// parser. Empty means DefaultProvider.
+	Provider   string
 	EndpointID string
 	Token      string
-	Source     netip.Addr
-	Body       []byte
+	// Signature is the provider's signature header, if it sends one.
+	Signature string
+	Source    netip.Addr
+	Body      []byte
 }
 
 // Reply is what to send back.
@@ -65,6 +80,7 @@ type Usecase struct {
 	repo      domcb.Repository
 	codes     resultcode.Repository
 	parser    Parser
+	parsers   map[string]Parser
 	validator domcb.PortOutValidator
 	outbox    outbox.OutboxRepository
 	tx        postgres.TxManager
@@ -78,7 +94,22 @@ type Usecase struct {
 func New(repo domcb.Repository, codes resultcode.Repository, parser Parser, validator domcb.PortOutValidator,
 	outboxRepo outbox.OutboxRepository, tx postgres.TxManager, logger *slog.Logger) *Usecase {
 	return &Usecase{repo: repo, codes: codes, parser: parser, validator: validator,
-		outbox: outboxRepo, tx: tx, logger: logger, now: time.Now}
+		parsers: map[string]Parser{DefaultProvider: parser},
+		outbox:  outboxRepo, tx: tx, logger: logger, now: time.Now}
+}
+
+// WithProvider adds the parser for another provider's notifications, received
+// at the callback URL carrying that provider's name. Endpoints, storage and
+// publication are shared.
+func (u *Usecase) WithProvider(name string, p Parser) *Usecase {
+	u.parsers[name] = p
+	return u
+}
+
+// Receives reports whether notifications from a provider can be received.
+func (u *Usecase) Receives(provider string) bool {
+	_, ok := u.parsers[provider]
+	return ok
 }
 
 func plain(status int, msg string) Reply {
@@ -89,7 +120,12 @@ func plain(status int, msg string) Reply {
 // Receive handles one delivery. Every refusal is answered without saying which
 // check failed beyond the status: the caller may not be MVNOC.
 func (u *Usecase) Receive(ctx context.Context, in Inbound) Reply {
-	if uuid.Validate(in.EndpointID) != nil {
+	provider := in.Provider
+	if provider == "" {
+		provider = DefaultProvider
+	}
+	parser, ok := u.parsers[provider]
+	if !ok || uuid.Validate(in.EndpointID) != nil {
 		return plain(http.StatusNotFound, "not found")
 	}
 	ep, err := u.repo.EndpointByID(ctx, in.EndpointID)
@@ -124,10 +160,20 @@ func (u *Usecase) Receive(ctx context.Context, in Inbound) Reply {
 		}
 		return plain(http.StatusForbidden, "forbidden")
 	}
+	if err := parser.Verify(in.Token, in.Signature, in.Body); err != nil {
+		// The URL secret matched but the body is not signed with it: altered
+		// in transit, or the provider's webhook holds a different secret.
+		// Not recorded, like a wrong secret; logged so a misconfigured
+		// webhook is found.
+		u.logger.WarnContext(ctx, "callback signature refused",
+			slog.String("callback_endpoint_id", ep.CallbackEndpointID),
+			slog.String("provider", provider), slog.String("reason", err.Error()))
+		return plain(http.StatusUnauthorized, "unauthorized")
+	}
 	// From here on the endpoint has established the tenant.
 	ctx = context.WithValue(ctx, postgres.TenantIDKey, ep.TenantID)
 
-	n, err := u.parser.Parse(in.Body)
+	n, err := parser.Parse(in.Body)
 	if err != nil {
 		return plain(http.StatusBadRequest, "invalid notification")
 	}
@@ -140,7 +186,7 @@ func (u *Usecase) Receive(ctx context.Context, in Inbound) Reply {
 	}
 
 	if n.PortOut != nil {
-		return u.answerPortOut(ctx, ep, n, rec)
+		return u.answerPortOut(ctx, parser, ep, n, rec)
 	}
 
 	var outcome resultcode.Interpretation
@@ -213,13 +259,15 @@ func (u *Usecase) Receive(ctx context.Context, in Inbound) Reply {
 	}
 	if redelivered != nil {
 		// Already stored; acknowledge again so the provider stops.
-		return Reply{Status: http.StatusOK, Body: u.parser.Ack(u.now())}
+		status, body := parser.Ack(u.now())
+		return Reply{Status: status, Body: body}
 	}
 	if rec.Status == domcb.StatusUnknownType || rec.Status == domcb.StatusUnmatched || rec.Status == domcb.StatusSuperseded {
 		u.logger.WarnContext(ctx, "callback needs attention", slog.String("status", rec.Status),
 			slog.String("request_type", n.RequestType), slog.String("callback_id", rec.CallbackID))
 	}
-	return Reply{Status: http.StatusOK, Body: u.parser.Ack(u.now())}
+	status, body := parser.Ack(u.now())
+	return Reply{Status: status, Body: body}
 }
 
 // isFinal reports whether a notification is the last word on the request it
@@ -315,7 +363,7 @@ func (u *Usecase) MatchPending(ctx context.Context, tenantID, connectorID, provi
 // answer the spec does not list — gets the endpoint's fallback code, which can
 // never be 7A. Every validation is stored: a carrier retrying after a delay
 // asks again, and each answer is part of the record.
-func (u *Usecase) answerPortOut(ctx context.Context, ep *domcb.Endpoint, n Parsed, rec *domcb.Received) Reply {
+func (u *Usecase) answerPortOut(ctx context.Context, parser Parser, ep *domcb.Endpoint, n Parsed, rec *domcb.Received) Reply {
 	code := ep.PortOutUnavailableCode
 	req := *n.PortOut
 	req.TenantID, req.ConnectorID = ep.TenantID, ep.ConnectorID
@@ -328,7 +376,7 @@ func (u *Usecase) answerPortOut(ctx context.Context, ep *domcb.Endpoint, n Parse
 		case err != nil:
 			u.logger.ErrorContext(ctx, "port-out validator failed; answered with fallback",
 				slog.String("connector_id", ep.ConnectorID), slog.String("error", err.Error()))
-		case !u.parser.ValidPortOutCode(got):
+		case !parser.ValidPortOutCode(got):
 			u.logger.ErrorContext(ctx, "port-out validator returned an unlisted code; answered with fallback",
 				slog.String("connector_id", ep.ConnectorID), slog.String("returned", got))
 		default:
@@ -352,7 +400,7 @@ func (u *Usecase) answerPortOut(ctx context.Context, ep *domcb.Endpoint, n Parse
 			code = ep.PortOutUnavailableCode
 		}
 	}
-	return Reply{Status: http.StatusOK, Body: u.parser.PortOutAnswer(code)}
+	return Reply{Status: http.StatusOK, Body: parser.PortOutAnswer(code)}
 }
 
 func (u *Usecase) publish(ctx context.Context, ep *domcb.Endpoint, n Parsed, rec *domcb.Received, outcome resultcode.Interpretation) error {
