@@ -43,10 +43,18 @@ func isoVerifier(t *testing.T) *JWTVerifier {
 
 func isoToken(t *testing.T, v *JWTVerifier, roles ...string) string {
 	t.Helper()
+	return isoTokenAs(t, v, false, roles...)
+}
+
+// isoTokenAs signs a token whose platform_tenant claim is platformTenant: the
+// assertion identity-tenancy makes only for subjects of the platform tenant.
+func isoTokenAs(t *testing.T, v *JWTVerifier, platformTenant bool, roles ...string) string {
+	t.Helper()
 	now := time.Now()
 	tok, err := v.SignToken(JWTClaims{
 		Sub: "synthetic-operator", TenantID: isoTokenTenant, BrandID: isoTokenBrand,
 		Iat: now.Unix(), Nbf: now.Unix(), Exp: now.Add(time.Minute).Unix(), Roles: roles,
+		PlatformTenant: platformTenant,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +66,12 @@ func isoToken(t *testing.T, v *JWTVerifier, roles ...string) string {
 // and brand the handler saw, the response, and the audit log output.
 func overrideCall(t *testing.T, v *JWTVerifier, roles []string, headerTenant, headerBrand string) (tenant, brand string, rec *httptest.ResponseRecorder, audit string) {
 	t.Helper()
+	return overrideCallAs(t, v, false, roles, headerTenant, headerBrand)
+}
+
+// overrideCallAs is overrideCall with the token's platform_tenant claim set.
+func overrideCallAs(t *testing.T, v *JWTVerifier, platformTenant bool, roles []string, headerTenant, headerBrand string) (tenant, brand string, rec *httptest.ResponseRecorder, audit string) {
+	t.Helper()
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
 	reached := false
@@ -67,7 +81,7 @@ func overrideCall(t *testing.T, v *JWTVerifier, roles []string, headerTenant, he
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	req := httptest.NewRequest(http.MethodGet, "/v1/connectors", nil)
-	req.Header.Set("Authorization", "Bearer "+isoToken(t, v, roles...))
+	req.Header.Set("Authorization", "Bearer "+isoTokenAs(t, v, platformTenant, roles...))
 	if headerTenant != "" {
 		req.Header.Set("X-Tenant-ID", headerTenant)
 	}
@@ -104,7 +118,7 @@ func TestTenantHeaderIsIgnoredForAnOrdinaryCaller(t *testing.T) {
 func TestPlatformAdminOverrideIsValidatedAndAudited(t *testing.T) {
 	v := isoVerifier(t)
 	for _, role := range []string{"role_platform_admin", "Platform Owner"} {
-		tenant, brand, rec, audit := overrideCall(t, v, []string{role}, "ten_"+isoOtherTenant, isoOtherBrand)
+		tenant, brand, rec, audit := overrideCallAs(t, v, true, []string{role}, "ten_"+isoOtherTenant, isoOtherBrand)
 		if rec.Code != http.StatusNoContent || tenant != isoOtherTenant || brand != isoOtherBrand {
 			t.Fatalf("%s override: %d, acted as %s/%s; want %s/%s", role, rec.Code, tenant, brand, isoOtherTenant, isoOtherBrand)
 		}
@@ -127,7 +141,7 @@ func TestPlatformAdminOverrideIsValidatedAndAudited(t *testing.T) {
 		}
 
 		// Overriding to the token's own tenant is not an override.
-		if _, _, rec, audit := overrideCall(t, v, []string{role}, isoTokenTenant, ""); rec.Code != http.StatusNoContent || audit != "" {
+		if _, _, rec, audit := overrideCallAs(t, v, true, []string{role}, isoTokenTenant, ""); rec.Code != http.StatusNoContent || audit != "" {
 			t.Fatalf("%s naming its own tenant: %d, audit %q", role, rec.Code, audit)
 		}
 	}
@@ -143,7 +157,7 @@ func TestPlatformAdminOverrideMustBeAUUID(t *testing.T) {
 		{isoOtherTenant + "' OR '1'='1", "", "INVALID_TENANT_OVERRIDE"},
 		{isoOtherTenant, "brand-x", "INVALID_BRAND_OVERRIDE"},
 	} {
-		tenant, _, rec, audit := overrideCall(t, v, []string{"role_platform_admin"}, tc.tenant, tc.brand)
+		tenant, _, rec, audit := overrideCallAs(t, v, true, []string{"role_platform_admin"}, tc.tenant, tc.brand)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.code) {
 			t.Fatalf("override %q/%q: %d %s, want 400 %s", tc.tenant, tc.brand, rec.Code, rec.Body, tc.code)
 		}
@@ -392,7 +406,7 @@ func TestDLQEnqueueNamingAnotherTenantsConnectorIsNotFound(t *testing.T) {
 // into another tenant.
 func TestARoleNamedSuperAdminCannotOverrideTheTenant(t *testing.T) {
 	v := isoVerifier(t)
-	tenant, brand, rec, audit := overrideCall(t, v, []string{"super_admin"}, isoOtherTenant, isoOtherBrand)
+	tenant, brand, rec, audit := overrideCallAs(t, v, true, []string{"super_admin"}, isoOtherTenant, isoOtherBrand)
 	if rec.Code != http.StatusNoContent || tenant != isoTokenTenant || brand != isoTokenBrand {
 		t.Fatalf("super_admin with X-Tenant-ID of another tenant: %d, acted as %s/%s; want the token's %s/%s",
 			rec.Code, tenant, brand, isoTokenTenant, isoTokenBrand)

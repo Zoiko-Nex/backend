@@ -224,6 +224,27 @@ func (h *HTTPHandler) deriveRoles(ctx context.Context, tenantID, userID string) 
 	return claims
 }
 
+// filterClientScopes is deriveRoles' guard for client-credential tokens, whose
+// roles claim is the client's allowed scopes verbatim. Outside the platform
+// tenant it drops any scope that reads as admin or platform authority, the same
+// rule deriveRoles applies to role names and policy actions. Registration
+// refuses reserved names too; this also covers clients stored before that.
+func (h *HTTPHandler) filterClientScopes(ctx context.Context, tenantID, clientID string, scopes []string, platform bool) []string {
+	if platform {
+		return scopes
+	}
+	out := make([]string, 0, len(scopes))
+	for _, s := range scopes {
+		if authorization.IsPlatformLevelAction(s) {
+			h.logger.Warn("dropped platform-level scope from client token claims",
+				slog.String("client_id", clientID), slog.String("tenant_id", tenantID), slog.String("scope", s))
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // isPlatformTenant reports whether tenantID is the synthetic platform
 // tenant created by migrations/000009 (identified by its stable domain
 // suffix, not a hardcoded id).
@@ -461,6 +482,9 @@ func (h *HTTPHandler) issueSession(ctx context.Context, u *user.User, deviceFing
 		Email:        u.Email,
 		Groups:       h.deriveGroups(ctx, u.TenantID, u.ID),
 		Roles:        h.deriveRoles(ctx, u.TenantID, u.ID),
+		// Asserted only by this service, from the subject's own tenant, so
+		// consumers need not trust a role name alone for platform authority.
+		PlatformTenant: h.isPlatformTenant(ctx, u.TenantID),
 	}
 
 	accessToken, err := h.jwtManager.SignToken(claims)
@@ -644,6 +668,8 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		Email:        refreshedUser.Email,
 		Groups:       h.deriveGroups(r.Context(), refreshedUser.TenantID, refreshedUser.ID),
 		Roles:        h.deriveRoles(r.Context(), refreshedUser.TenantID, refreshedUser.ID),
+		// Re-derived on every refresh, like the roles claim.
+		PlatformTenant: h.isPlatformTenant(r.Context(), refreshedUser.TenantID),
 	}
 
 	accessToken, err := h.jwtManager.SignToken(claims)
@@ -2157,6 +2183,8 @@ func (h *HTTPHandler) TokenExchange(w http.ResponseWriter, r *http.Request) {
 		}
 
 		sessionID := "ses_cc_" + cc.ID
+		// From the service account's own tenant, never from the client.
+		platformTenant := h.isPlatformTenant(r.Context(), sa.TenantID)
 		claims := JWTClaims{
 			Iss:          "https://identity.zoikonex.com",
 			Sub:          sa.ID,
@@ -2170,7 +2198,10 @@ func (h *HTTPHandler) TokenExchange(w http.ResponseWriter, r *http.Request) {
 			IdentityType: "Machine",
 			Email:        sa.TechnicalName + "@serviceaccount.zoikonex.internal",
 			Groups:       []string{},
-			Roles:        cc.AllowedScopes,
+			// Allowed scopes become the roles claim verbatim, so filter them
+			// the way deriveRoles filters a user's role names and actions.
+			Roles:          h.filterClientScopes(r.Context(), sa.TenantID, cc.ClientID, cc.AllowedScopes, platformTenant),
+			PlatformTenant: platformTenant,
 		}
 
 		accessToken, err := h.jwtManager.SignToken(claims)

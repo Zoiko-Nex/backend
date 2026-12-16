@@ -733,24 +733,17 @@ func (h *HTTPHandler) writeWebhookError(w http.ResponseWriter, r *http.Request, 
 }
 
 func isPlatformCaller(r *http.Request) bool {
-	claims := GetClaims(r.Context())
-	if claims == nil {
-		return false
-	}
-	for _, role := range claims.Roles {
-		if role == "role_platform_admin" || role == "Platform Owner" {
-			return true
-		}
-	}
-	return false
+	return isTrustedPlatformAdmin(GetClaims(r.Context()))
 }
 
 // isSuperAdmin reports a caller who may override the separate-person rule of
-// connector activation: the platform roles, plus super_admin, which the auth
-// middleware already treats as platform admin.
+// connector activation: the platform roles, plus super_admin. Like every
+// platform authority it needs identity-tenancy's platform_tenant assertion as
+// well (see isTrustedPlatformAdmin): a role name alone is one a tenant could
+// hold, since identity reserves these names only outside the platform tenant.
 func isSuperAdmin(r *http.Request) bool {
 	claims := GetClaims(r.Context())
-	if claims == nil {
+	if claims == nil || !claims.PlatformTenant {
 		return false
 	}
 	for _, role := range claims.Roles {
