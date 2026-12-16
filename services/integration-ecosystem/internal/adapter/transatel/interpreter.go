@@ -35,6 +35,14 @@ func (*Interpreter) Mutates(op *capability.Operation) bool {
 	return true
 }
 
+// UATCatalogueWrite reports whether a write configures the account rather
+// than a line (its webhooks), so UAT may make it without naming a test
+// subscriber. Only an exact catalogue row qualifies.
+func (*Interpreter) UATCatalogueWrite(op *capability.Operation) bool {
+	e, ok := lookup(op.OperationName, op.HTTPMethod, op.PathTemplate)
+	return ok && e.AccountLevel && e.Mutates
+}
+
 // Effect is the catalogue effect class, "" for an unknown operation.
 func (*Interpreter) Effect(op *capability.Operation) string {
 	if e, ok := lookup(op.OperationName, op.HTTPMethod, op.PathTemplate); ok {

@@ -710,15 +710,13 @@ as ambiguous.
 The MVNA/MVNE for Zoiko Mobile UK on the EE network. Same severity as Nexus: when
 it is broken, UK customers cannot be activated or looked up.
 
-**Status: not callable yet.** The adapter follows Transatel's public OpenAPI spec
-(connectivity-management subscribers 1.43, see
-`internal/adapter/transatel/README.md`). What is missing is the account:
-
-1. Client ID and secret for our UK account, and test SIMs. Tokens come from
-   `https://api.transatel.com/authentication/api/token` (OAuth2 client
-   credentials, same host as the API), which the gateway supports but has not
-   yet exercised against Transatel.
-2. Which APIs the account may call, and which product uses which service profile.
+**Status (2026-12-17): ZM UK connected in test mode.** The adapter follows
+Transatel's public OpenAPI spec (connectivity-management subscribers 1.43, see
+`internal/adapter/transatel/README.md`). The ZM UK connector holds the API
+login (Transatel issued a token), two registered test SIMs and the product to
+service profile list. Still to confirm on the first live calls: which APIs the
+account may use (the token's scope is `uaa-compatibility`), and the API spelling
+of the service profiles.
 
 Activation also needs the canonical gateway to route provisioning writes, which
 it does not yet.
@@ -752,6 +750,10 @@ has its own path prefix on that host), `uat_mode` to `PRODUCTION_TEST_SUBSCRIBER
    | `transatel_uk_switch_code_request_by_iccid` | POST | `/connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/{codeType}/request` | (direct invoke) |
    | `transatel_esim_get_by_iccid` | GET | `/sim-management/sims/api/esims/sim-serial/{iccid}` | (direct invoke) |
    | `transatel_esim_release_by_iccid` | PATCH | `/sim-management/sims/api/esims/sim-serial/{iccid}` | (direct invoke) |
+   | `transatel_webhook_list` | GET | `/webhooks/api/webhooks` | (direct invoke) |
+   | `transatel_webhook_create` | POST | `/webhooks/api/webhooks` | (direct invoke) |
+   | `transatel_webhook_update` | PUT | `/webhooks/api/webhooks/{webhookId}` | (direct invoke) |
+   | `transatel_webhook_send_test_event` | POST | `/webhooks/api/webhooks/{webhookId}` | (direct invoke) |
 
    Terminate, SIM swap and eSIM release cannot be undone: test them only on a
    spare SIM. In UAT the SIM serial or number in the path, and `newSimSerial`,
@@ -781,7 +783,7 @@ code is the body's `title`, the message its `detail`.
 | Symptom | Likely cause | Action |
 |---|---|---|
 | Every call rejected "login to transatel failed: oauth2: token_url refused" | `token_url` is not `https`, or not on the `base_url` host | Correct the credential or `base_url`; the secret is never sent to another host |
-| Every call rejected "login to transatel failed: oauth2: token request rejected: HTTP 401 (invalid_client)" | Wrong or revoked client id/secret | Re-submit the credential through onboarding |
+| Every call rejected "login to transatel failed: oauth2: token request rejected: HTTP 401 (invalid_client)" | Wrong or revoked client id/secret. **Check our side first:** run `scripts/transatel-login-check.sh <file>` (see 9.7). If it says ACCEPTED, the credential is right and the fault is ours | If the script says REFUSED, ask Transatel for the API client ID and secret and re-submit through onboarding. If it says ACCEPTED, see 9.7 |
 | `AUTHENTICATION_FAILED` with `INSUFFICIENT_PERMISSION` | The account is not entitled to this API | Ask the Transatel account manager to grant it |
 | `UNSUPPORTED_OPERATION` with `NOT_IMPLEMENTED` (HTTP 501) | Service not available to the account | Ask the Transatel account manager |
 | `501` "not registered in the capability matrix" | Operation not registered | 9.1 step 1 |
@@ -823,7 +825,10 @@ tables and outbox as Nexus callbacks.
 1. Create the connector's callback endpoint:
    `POST /v1/connectors/{id}/callback-endpoints`. Its `url` (shown once) is
    `.../v1/callbacks/transatel/{endpoint_id}/{token}`.
-2. Register the webhook with Transatel, `POST https://api.transatel.com/webhooks/api/webhooks`:
+2. Register the webhook with Transatel through the platform, so the client
+   secret never leaves Vault: invoke `transatel_webhook_create`
+   (`POST https://api.transatel.com/webhooks/api/webhooks`). It is an
+   account-level call, allowed in test mode without a test SIM. Body:
    `targetUrl` = that URL, **`secret` = the `{token}` segment of it**,
    `status` = `active`, `mvnoRef` = our account, `email` = the ops contact,
    `events` = the subscriber and UK portability types we use.
@@ -866,6 +871,35 @@ cheapest first, none needs a migration:
 and not yet known. Signals to alert on once thresholds exist: token-fetch failures,
 `OUTCOME_UNKNOWN` count on activation, `UNKNOWN` state rate on lookups, activations
 `PENDING` beyond the agreed SLA.
+
+
+### 9.7 Lessons from connecting ZM UK (2026-12-17)
+
+Written down so the next connection does not repeat them.
+
+1. **The login is the API login.** For account `MVNA_UK_EEL_ZOIKOTELECOM` the
+   "username" and "password" Transatel gave are the API **client ID** and
+   **client secret**. They are typed into the Connect screen as such.
+2. **Transatel wants the client ID and secret exactly as typed.** The token
+   source form-encodes them before HTTP Basic, as RFC 6749 §2.3.1 says
+   (`!` → `%21`, `%` → `%25`). Transatel does not undo that, so a secret with
+   symbols was refused as `invalid_client` although it was correct. Since
+   backend #187 the token source retries once with the values as typed after
+   `401 invalid_client`, only when the encoding changed them. If a login is
+   refused again, prove which side is wrong before asking anyone:
+   `scripts/transatel-login-check.sh <file>` sends the values exactly as typed
+   and prints only ACCEPTED or REFUSED with Transatel's error code. Write the
+   file with an editor (two lines, `CLIENT_ID=` and `CLIENT_SECRET=`), and
+   `shred -u` it afterwards: the platform keeps the credential in Vault.
+3. **No carrier rules for Transatel.** Transatel ships no result codes or rate
+   limits (the adapter reads its answers itself), so the console's setup must
+   not wait for them. Fixed in frontend #162; the provider catalogue's
+   `ships_reference_data` says which providers have them.
+4. **Activation profile versus bundle.** Every SIM is activated on the profile
+   "Commercial Zoiko"; the data bundle profile (Zoiko 1GB … Unlimited) is
+   applied afterwards with modify (9.1 step 2).
+5. **Profile names are display names** in the documents we were given; confirm
+   the API spelling on the first live lookup before activating anything.
 
 ## 10. BT Wholesale — Zoiko Broadband (issue #69)
 
