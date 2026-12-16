@@ -900,6 +900,12 @@ Written down so the next connection does not repeat them.
    applied afterwards with modify (9.1 step 2).
 5. **Profile names are display names** in the documents we were given; confirm
    the API spelling on the first live lookup before activating anything.
+6. **A working login is not permission.** The token can be issued while an API
+   still answers `403 INSUFFICIENT_PERMISSION` ("not allowed with current
+   scope"); the token's `scope` shows what the account may do. On 2026-12-17 the
+   ZM UK login had only `uaa-compatibility`: SIM management (eSIM reads) worked,
+   subscribers and webhooks were refused. Only Transatel can grant scopes. Check
+   each API with one read before planning tests on it.
 
 ## 10. BT Wholesale — Zoiko Broadband (issue #69)
 
