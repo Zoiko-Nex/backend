@@ -212,7 +212,7 @@ fills them in.
 `PRODUCTION_TEST_SUBSCRIBERS` for a provider with no sandbox, such as MVNOC Nexus
 (see "Onboarding, UAT and guardrails" below). Responses also carry `scope_type`,
 `uat_mode`, `api_version`, `timeout_ms`, `rate_limit_per_minute`, `certified_at`
-and `certified_by`; `tenant_id`/`brand_id` are deliberately not returned (ZN-ADR-018).
+and `certified_by`, plus `suspended_from` while `SUSPENDED`; `tenant_id`/`brand_id` are deliberately not returned (ZN-ADR-018).
 
 **`base_url` is what makes a connector callable.** Registered without it, a
 connector is a catalogue entry that `POST /v1/connectors/{id}/invoke` will reject

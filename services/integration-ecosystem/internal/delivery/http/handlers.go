@@ -447,7 +447,7 @@ func (h *HTTPHandler) SetConnectorTimeout(w http.ResponseWriter, r *http.Request
 		h.writeConnectorChangeError(w, r, "SetConnectorTimeout", err)
 		return
 	}
-	respond(w, http.StatusOK, c)
+	respond(w, http.StatusOK, mapper.MapToConnectorResponse(c))
 }
 
 func (h *HTTPHandler) writeConnectorChangeError(w http.ResponseWriter, r *http.Request, op string, err error) {

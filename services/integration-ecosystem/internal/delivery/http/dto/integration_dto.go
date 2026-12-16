@@ -21,8 +21,10 @@ type ConnectorResponse struct {
 	ArrangementVersion  string `json:"arrangement_version,omitempty"`
 	// Fields the console needs and previously had to invent defaults for.
 	// tenant_id and brand_id are deliberately absent (ZN-ADR-018).
-	ScopeType          string     `json:"scope_type"`
-	UATMode            string     `json:"uat_mode"`
+	ScopeType string `json:"scope_type"`
+	UATMode   string `json:"uat_mode"`
+	// SuspendedFrom is the state resuming returns to; only while SUSPENDED.
+	SuspendedFrom      string     `json:"suspended_from,omitempty"`
 	APIVersion         string     `json:"api_version,omitempty"`
 	TimeoutMs          int        `json:"timeout_ms"`
 	RateLimitPerMinute int        `json:"rate_limit_per_minute,omitempty"`
