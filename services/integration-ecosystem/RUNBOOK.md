@@ -737,9 +737,13 @@ answers `422 NO_CATALOG` (a seed is planned with #176).
    | `transatel_subscriber_get_by_iccid` | GET | `/api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
    | `transatel_subscriber_get_by_msisdn` | GET | `/api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
    | `transatel_sim_activate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
+   | `transatel_subscriber_suspend_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/suspend` | `provisioning.subscriber.suspend` |
+   | `transatel_subscriber_reactivate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/reactivate` | `provisioning.subscriber.restore` |
+   | `transatel_subscriber_terminate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/terminate` | `provisioning.subscriber.terminate` |
 
-   `is_retryable` must be **false** on `transatel_sim_activate_by_iccid`: the spec
-   promises no deduplication on `externalReference`.
+   `is_retryable` must be **false** on every POST: the spec promises no
+   deduplication. Terminate cannot be undone; register it only when the tenant
+   is ready to test it on a spare SIM.
 2. Register PLAN mappings (canonical product → Transatel rate plan) and approve
    them. Without one, an activation for that product is refused with
    `INVALID_REQUEST`, never sent on a default plan. No STATUS mapping is needed:
@@ -762,7 +766,7 @@ code is the body's `title`, the message its `detail`.
 | `state` is `UNKNOWN` | Line is `Available`, `Loaded`, `Pre-Activated` or `TestMode` (not in service), or Transatel sent a status outside its list | Read the raw status in the execution record |
 | `plan_reference` empty on lookups | Rate plan not mapped back to a product | 9.1 step 2 |
 | `INVALID_REQUEST` "no registered transatel rate plan" | Activation for an unmapped product | 9.1 step 2. Do not map it to "any" plan |
-| `INVALID_REQUEST` "addressed by ICCID" | Activation request carried only an MSISDN | The caller must supply the SIM's ICCID |
+| `INVALID_REQUEST` "addressed by ICCID" | A write carried only an MSISDN | Look the line up first and send its SIM serial |
 | `DECLINED` with `CONFLICT` "Another request is still pending on this SIM card" | An earlier request on the SIM has not finished | Wait for it; do not retry blindly |
 | `DECLINED` on activation | SIM not in an activatable state, or a bad request | Read the subscriber first. Do not retry the activation |
 | `OUTCOME_UNKNOWN` on activation | 5xx, timeout, or an unreadable 2xx after the request was sent | **Do not retry.** See 9.3 |

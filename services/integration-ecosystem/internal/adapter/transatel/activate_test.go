@@ -76,14 +76,6 @@ func TestBuildActivateWrongType(t *testing.T) {
 	}
 }
 
-func TestBuildSuspendUnsupported(t *testing.T) {
-	_, err := bound("conn-uk").Build(context.Background(), pc.OpSubscriberSuspend,
-		&pc.ServiceChangeRequest{Subscriber: pc.SubscriberRef{ICCID: "1"}, Reason: "r", IdempotencyKey: "k"})
-	if e := pcErr(t, err); e.Code != pc.ErrCodeUnsupported {
-		t.Errorf("code = %s", e.Code)
-	}
-}
-
 func TestParseActivateAcceptedIsPending(t *testing.T) {
 	// SUCCESS is the synchronous step only, so it is not confirmation either.
 	for _, ts := range []string{"PENDING", "SUCCESS"} {

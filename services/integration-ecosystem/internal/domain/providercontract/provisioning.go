@@ -32,6 +32,10 @@ const (
 	OpSIMActivate       Operation = "provisioning.sim.activate"
 	OpSubscriberSuspend Operation = "provisioning.subscriber.suspend"
 	OpSubscriberRestore Operation = "provisioning.subscriber.restore"
+	// OpSubscriberTerminate ends the line permanently: the SIM loses network
+	// access and the provider may not allow it back. Distinct from suspend so a
+	// caller can never reach it by accident.
+	OpSubscriberTerminate Operation = "provisioning.subscriber.terminate"
 )
 
 // provisioningOperations is the set this contract version covers. It is not the
@@ -42,7 +46,8 @@ var provisioningOperations = map[Operation]bool{
 	OpDeviceGet:         true,
 	OpSIMActivate:       true,
 	OpSubscriberSuspend: true,
-	OpSubscriberRestore: true,
+	OpSubscriberRestore:   true,
+	OpSubscriberTerminate: true,
 }
 
 // IsProvisioning reports whether an operation belongs to this contract.
@@ -56,7 +61,7 @@ func IsProvisioning(op Operation) bool { return provisioningOperations[op] }
 // about whether the same operation has an effect.
 func MutatesProvisioningState(op Operation) bool {
 	switch op {
-	case OpSIMActivate, OpSubscriberSuspend, OpSubscriberRestore:
+	case OpSIMActivate, OpSubscriberSuspend, OpSubscriberRestore, OpSubscriberTerminate:
 		return true
 	default:
 		return false

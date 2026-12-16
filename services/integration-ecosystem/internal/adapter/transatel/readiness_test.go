@@ -107,12 +107,13 @@ func TestFixturesAreCounted(t *testing.T) {
 	}
 }
 
-// The report's per-operation statements (M01 activation built, M04 suspend and
-// restore missing) are pinned to what the adapter implements. If the adapter
-// gains an operation, this fails until the report is updated with it.
+// The report's per-operation statements (M01 activation, M04 suspend and
+// restore, M09 terminate built) are pinned to what the adapter implements. If
+// the adapter gains an operation, this fails until the report is updated.
 func TestReportMatchesImplementedOperations(t *testing.T) {
 	got := (&Adapter{}).Operations()
-	want := []pc.Operation{pc.OpSubscriberGet, pc.OpSIMActivate}
+	want := []pc.Operation{pc.OpSubscriberGet, pc.OpSIMActivate,
+		pc.OpSubscriberSuspend, pc.OpSubscriberRestore, pc.OpSubscriberTerminate}
 	if len(got) != len(want) {
 		t.Fatalf("adapter operations changed to %v: update readiness.go M-test statements", got)
 	}
@@ -122,10 +123,14 @@ func TestReportMatchesImplementedOperations(t *testing.T) {
 		}
 	}
 	r := Assess(t.TempDir(), best())
-	if !hasBlocker(testByID(t, r, "M04"), "does not implement provisioning.subscriber.suspend") {
-		t.Errorf("M04 should report suspend as unimplemented")
-	}
-	if hasBlocker(testByID(t, r, "M01"), "does not implement") {
-		t.Errorf("M01 reports activation unimplemented, but the adapter implements it")
+	for _, id := range []string{"M04", "M09"} {
+		for _, b := range testByID(t, r, id).Blockers {
+			if strings.Contains(b, "does not implement") || strings.Contains(b, "not built yet") {
+				t.Errorf("%s still says the operation is missing: %q", id, b)
+			}
+		}
+		if len(testByID(t, r, id).Done) == 0 {
+			t.Errorf("%s should say what is built", id)
+		}
 	}
 }

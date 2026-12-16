@@ -37,7 +37,7 @@ func (f fakeMappings) ResolveReverse(_ context.Context, connectorID string, kind
 
 var mappings = fakeMappings{
 	"conn-uk": {
-		dommap.KindPlan:   {"TSL-UK-10GB": "zm-uk-10gb"},
+		dommap.KindPlan: {"TSL-UK-10GB": "zm-uk-10gb"},
 	},
 }
 
@@ -61,13 +61,11 @@ func TestIdentity(t *testing.T) {
 		t.Error("IsProvider must ignore case and surrounding space")
 	}
 	ops := a.Operations()
-	if len(ops) != 2 || ops[0] != pc.OpSubscriberGet || ops[1] != pc.OpSIMActivate {
-		t.Errorf("want subscriber.get and sim.activate only, got %v", ops)
+	if len(ops) != 5 {
+		t.Errorf("want get, activate, suspend, restore, terminate, got %v", ops)
 	}
-	for _, op := range []pc.Operation{pc.OpSubscriberSuspend, pc.OpSubscriberRestore} {
-		if pc.Supports(a, op) {
-			t.Errorf("%s is not built yet (#176) and must stay unsupported", op)
-		}
+	if pc.Supports(a, pc.OpDeviceGet) {
+		t.Error("device lookup is not a Transatel operation")
 	}
 }
 
@@ -108,7 +106,6 @@ func TestBuildRefuses(t *testing.T) {
 	}{
 		"no identifier": {pc.OpSubscriberGet, &pc.SubscriberGetRequest{}, pc.ErrCodeInvalidRequest},
 		"wrong type":    {pc.OpSubscriberGet, &pc.DeviceGetRequest{IMEI: "1"}, pc.ErrCodeInvalidRequest},
-		"suspend op":    {pc.OpSubscriberSuspend, &pc.ServiceChangeRequest{}, pc.ErrCodeUnsupported},
 		"device op":     {pc.OpDeviceGet, &pc.DeviceGetRequest{IMEI: "1"}, pc.ErrCodeUnsupported},
 	}
 	for name, c := range cases {
@@ -193,18 +190,18 @@ func TestParseErrors(t *testing.T) {
 		body   string
 		want   pc.ErrorCode
 	}{
-		"401":                       {401, problem(401, "UNAUTHORIZED", "no valid token"), pc.ErrCodeAuthentication},
-		"403 not permitted":         {403, problem(403, "INSUFFICIENT_PERMISSION", "not allowed with current scope"), pc.ErrCodeAuthentication},
-		"subscriber not found 400":  {400, problem(400, "SUBSCRIBER_NOT_FOUND", "Subscriber is unknown"), pc.ErrCodeNotFound},
-		"subscriber not found 404":  {404, problem(404, "SUBSCRIBER_NOT_FOUND", "Subscriber is unknown"), pc.ErrCodeNotFound},
-		"404 is a wrong path":       {404, problem(404, "NOT_FOUND", "URL does not map any operation"), pc.ErrCodeUnmapped},
-		"bare 404":                  {404, ``, pc.ErrCodeUnmapped},
-		"405 wrong method":          {405, problem(405, "METHOD_NOT_ALLOWED", ""), pc.ErrCodeUnmapped},
-		"429":                       {429, problem(429, "TOO_MANY_REQUESTS", ""), pc.ErrCodeRateLimited},
-		"501 not for this account":  {501, problem(501, "NOT_IMPLEMENTED", "Service access is not permitted"), pc.ErrCodeUnsupported},
-		"503":                       {503, `<html>down</html>`, pc.ErrCodeProviderUnavailable},
-		"400 other":                 {400, problem(400, "BAD_REQUEST", "Invalid request"), pc.ErrCodeUnmapped},
-		"200 not json":              {200, `<html>ok</html>`, pc.ErrCodeUnmapped},
+		"401":                      {401, problem(401, "UNAUTHORIZED", "no valid token"), pc.ErrCodeAuthentication},
+		"403 not permitted":        {403, problem(403, "INSUFFICIENT_PERMISSION", "not allowed with current scope"), pc.ErrCodeAuthentication},
+		"subscriber not found 400": {400, problem(400, "SUBSCRIBER_NOT_FOUND", "Subscriber is unknown"), pc.ErrCodeNotFound},
+		"subscriber not found 404": {404, problem(404, "SUBSCRIBER_NOT_FOUND", "Subscriber is unknown"), pc.ErrCodeNotFound},
+		"404 is a wrong path":      {404, problem(404, "NOT_FOUND", "URL does not map any operation"), pc.ErrCodeUnmapped},
+		"bare 404":                 {404, ``, pc.ErrCodeUnmapped},
+		"405 wrong method":         {405, problem(405, "METHOD_NOT_ALLOWED", ""), pc.ErrCodeUnmapped},
+		"429":                      {429, problem(429, "TOO_MANY_REQUESTS", ""), pc.ErrCodeRateLimited},
+		"501 not for this account": {501, problem(501, "NOT_IMPLEMENTED", "Service access is not permitted"), pc.ErrCodeUnsupported},
+		"503":                      {503, `<html>down</html>`, pc.ErrCodeProviderUnavailable},
+		"400 other":                {400, problem(400, "BAD_REQUEST", "Invalid request"), pc.ErrCodeUnmapped},
+		"200 not json":             {200, `<html>ok</html>`, pc.ErrCodeUnmapped},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

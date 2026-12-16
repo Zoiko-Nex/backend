@@ -146,6 +146,7 @@ func Assess(fixtureDir string, s State) Readiness {
 		{ID: "M03", Name: "plan change + proration",
 			Blockers: []string{"the canonical contract has no plan-change operation", "Transatel's modify call is not built yet (#176)"}},
 		{ID: "M04", Name: "suspend/restore",
+			Done:     []string{"suspend and reactivate translated per the public spec, addressed by SIM serial, answer read as PENDING until confirmed"},
 			Blockers: concat(needOps(pc.OpSubscriberSuspend, pc.OpSubscriberRestore), writesBlocker())},
 		{ID: "M05", Name: "port-in reject/success",
 			Blockers: []string{"the canonical contract has no porting operation", qPorting}},
@@ -156,7 +157,9 @@ func Assess(fixtureDir string, s State) Readiness {
 		{ID: "M08", Name: "usage, roaming and caps",
 			Blockers: []string{"no Transatel usage feed or caps operation", qUsage}},
 		{ID: "M09", Name: "terminate and number hold",
-			Blockers: []string{"the canonical contract has no termination operation", "Transatel's terminate call is not built yet (#176)"}},
+			Done: []string{"terminate translated per the public spec, addressed by SIM serial, answer read as PENDING until confirmed"},
+			Blockers: concat(needOps(pc.OpSubscriberTerminate), writesBlocker(),
+				[]string{"number hold after termination is not in the public spec: ask Transatel"})},
 
 		{ID: "X01", Name: "tenant-leak attempt",
 			Done:     []string{"adapter bound per connector; plan mappings resolve through the tenant filter"},
