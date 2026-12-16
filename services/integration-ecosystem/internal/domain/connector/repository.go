@@ -45,6 +45,8 @@ type Connector struct {
 	// PROVIDER_SANDBOX, or PRODUCTION_TEST_SUBSCRIBERS where the provider has no
 	// sandbox and UAT is production confined to registered test subscribers.
 	UATMode string `json:"uat_mode,omitempty"`
+	// SuspendedFrom is the state to return to on resume; empty unless SUSPENDED.
+	SuspendedFrom string `json:"suspended_from,omitempty"`
 	// CertifiedAt is INT-LCM-004 evidence that the applicable G1-G8 gates passed.
 	// Nil means the connector has never been certified and cannot be activated.
 	CertifiedAt *time.Time `json:"certified_at,omitempty"`

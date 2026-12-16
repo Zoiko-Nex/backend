@@ -419,6 +419,51 @@ func (h *HTTPHandler) SuspendConnector(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, map[string]string{"status": "SUSPENDED"})
 }
 
+// ResumeConnector godoc
+// POST /v1/connectors/{id}/resume
+//
+// Returns a suspended connector to the state it was suspended from.
+func (h *HTTPHandler) ResumeConnector(w http.ResponseWriter, r *http.Request) {
+	status, err := h.connectorUsecase.ResumeConnector(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.writeConnectorChangeError(w, r, "ResumeConnector", err)
+		return
+	}
+	respond(w, http.StatusOK, map[string]string{"status": status})
+}
+
+// SetConnectorTimeout godoc
+// PATCH /v1/connectors/{id}/timeout
+func (h *HTTPHandler) SetConnectorTimeout(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TimeoutMs int `json:"timeout_ms"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	c, err := h.connectorUsecase.SetTimeout(r.Context(), r.PathValue("id"), req.TimeoutMs, ActorFromContext(r.Context()))
+	if err != nil {
+		h.writeConnectorChangeError(w, r, "SetConnectorTimeout", err)
+		return
+	}
+	respond(w, http.StatusOK, c)
+}
+
+func (h *HTTPHandler) writeConnectorChangeError(w http.ResponseWriter, r *http.Request, op string, err error) {
+	switch {
+	case errors.Is(err, connectorUC.ErrConnectorNotFound):
+		// Another tenant's connector answers exactly like a missing one.
+		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", "Connector not found.")
+	case errors.Is(err, connector.ErrInvalidConnectorState), errors.Is(err, connector.ErrTimeoutOutOfRange),
+		errors.Is(err, connector.ErrTimeoutUnchanged):
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", err.Error())
+	default:
+		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "the request could not be completed; it has been logged")
+	}
+}
+
 // RetireConnector godoc
 // POST /v1/connectors/{id}/retire
 func (h *HTTPHandler) RetireConnector(w http.ResponseWriter, r *http.Request) {

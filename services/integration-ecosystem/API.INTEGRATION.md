@@ -145,7 +145,9 @@ All `/v1` routes require `Authorization: Bearer <token>`.
 | `GET /v1/connectors/{id}` | — | `200` · `404` |
 | `GET /v1/connector-vocabulary` | — | `200 {connector_types, auth_types, tenancy_modes, credential_scopes, revenue_presentations, merchant_or_payee_roles, data_processing_roles, uat_modes, approval_roles, environments, subscriber_identifier_types}` — each a list of strings; the exact values the connector, activation and test-subscriber APIs accept, served from the lists validation uses. Build option lists from it, never from constants in the client. |
 | `POST /v1/connectors/{id}/activate` | — | `200` ACTIVE · `422` |
-| `POST /v1/connectors/{id}/suspend` | `{reason?}` | `200` SUSPENDED · `422` |
+| `POST /v1/connectors/{id}/suspend` | `{reason?}` | `200` SUSPENDED · `422`. From `SANDBOX`, `CERTIFIED` or `ACTIVE`; every call is refused while suspended |
+| `POST /v1/connectors/{id}/resume` | — | `200 {status}`, the state it was suspended from · `422`. Scope `integration:connector:activate` |
+| `PATCH /v1/connectors/{id}/timeout` | `{timeout_ms}` (1000 to 50000) | `200` connector · `422`. Time limit of one provider call; the change is recorded |
 | `POST /v1/connectors/{id}/retire` | — | `200` RETIRED · `422` |
 
 `connector_type` ∈ `TAX_PROVIDER`, `PAYMENT_GATEWAY`, `MOBILE_MONEY`,

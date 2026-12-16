@@ -28,6 +28,10 @@ type ConnectorUsecase interface {
 	// governed SANDBOX activation request.
 	OpenSandbox(ctx context.Context, id string) error
 	SuspendConnector(ctx context.Context, id, reason string) error
+	// ResumeConnector ends a suspension and returns the state it went back to.
+	ResumeConnector(ctx context.Context, id string) (string, error)
+	// SetTimeout changes the time limit of provider calls and records who did it.
+	SetTimeout(ctx context.Context, id string, timeoutMs int, actor string) (*connector.Connector, error)
 	RetireConnector(ctx context.Context, id string) error
 	GetConnector(ctx context.Context, id string) (*connector.Connector, error)
 	ListConnectors(ctx context.Context, tenantID, connType, status string) ([]connector.Connector, error)
@@ -311,6 +315,71 @@ func (u *connectorUsecase) SuspendConnector(ctx context.Context, id, reason stri
 			PayloadJSON:   string(payload),
 			Status:        "PENDING",
 		})
+	})
+}
+
+// change loads a connector, applies mutate and stores it together with the event
+// mutate returns, in one transaction.
+func (u *connectorUsecase) change(ctx context.Context, id string, mutate func(*connector.Connector) (eventType string, event any, err error)) (*connector.Connector, error) {
+	var out *connector.Connector
+	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		c, err := u.repo.GetByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if c == nil {
+			return ErrConnectorNotFound
+		}
+		eventType, event, err := mutate(c)
+		if err != nil {
+			return err
+		}
+		if err := u.repo.Update(ctx, c); err != nil {
+			return err
+		}
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		out = c
+		return u.outboxRepo.Create(ctx, &outbox.Outbox{
+			AggregateType: "Connector",
+			AggregateID:   c.ConnectorID,
+			EventType:     eventType,
+			PayloadJSON:   string(payload),
+			Status:        "PENDING",
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (u *connectorUsecase) ResumeConnector(ctx context.Context, id string) (string, error) {
+	c, err := u.change(ctx, id, func(c *connector.Connector) (string, any, error) {
+		event, err := c.Resume()
+		if err != nil {
+			return "", nil, err
+		}
+		return event.EventType, event, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return c.Status, nil
+}
+
+func (u *connectorUsecase) SetTimeout(ctx context.Context, id string, timeoutMs int, actor string) (*connector.Connector, error) {
+	return u.change(ctx, id, func(c *connector.Connector) (string, any, error) {
+		from := c.TimeoutMs
+		if err := c.SetTimeout(timeoutMs); err != nil {
+			return "", nil, err
+		}
+		return "ConnectorTimeoutChanged", map[string]any{
+			"connector_id": c.ConnectorID, "tenant_id": c.TenantID, "changed_by": actor,
+			"timeout_ms_from": from, "timeout_ms_to": c.TimeoutMs,
+		}, nil
 	})
 }
 

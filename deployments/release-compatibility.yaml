@@ -337,5 +337,8 @@ services:
     # It replaces the global (name, version) constraints with
     # (tenant_id, name, version). The application requires this migration
     # to prevent cross-tenant mapping version interference.
-    requires_schema: 33
-    ships_schema: 33
+    #
+    # 000034 adds connectors.suspended_from. Every connector read selects it, so
+    # requires_schema moves too.
+    requires_schema: 34
+    ships_schema: 34

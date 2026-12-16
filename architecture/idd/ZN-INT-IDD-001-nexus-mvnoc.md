@@ -518,7 +518,7 @@ placeholders.
 |---|---|---|
 | Requests/minute | unknown | INT-API-018 — enforced client-side before dispatch |
 | Concurrency | 10 in-flight per connector, 50 per tenant, per replica — **enforced (0.17.0)** | INT-API-019 — partner bulkhead |
-| Timeout | 5000 ms (registry default) | INT-API-014 |
+| Timeout | 30000 ms. The registry default of 5000 ms is too short: on 2026-12-16 `/subscriber/hlr` did not answer within it twice and a plan change took 4.3 s. Set on the connector with `PATCH /v1/connectors/{id}/timeout` | INT-API-014 |
 | Retry | 3 attempts, exponential + jitter, retryable classes only | INT-API-014/015 |
 | Circuit breaker | ≥50% failure over 20 attempts, ≥10 observations; one probe after 60 s, doubling to 15 min — **enforced (0.17.0)** | INT-REL-001, ED-2026-08 §8.2 |
 

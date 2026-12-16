@@ -175,6 +175,12 @@ func (c *isoConnectors) ActivateConnector(ctx context.Context, id string) error 
 func (c *isoConnectors) SuspendConnector(ctx context.Context, id, _ string) error {
 	return c.check(ctx, id)
 }
+func (c *isoConnectors) ResumeConnector(ctx context.Context, id string) (string, error) {
+	return "SANDBOX", c.check(ctx, id)
+}
+func (c *isoConnectors) SetTimeout(ctx context.Context, id string, _ int, _ string) (*domconn.Connector, error) {
+	return &domconn.Connector{ConnectorID: id}, c.check(ctx, id)
+}
 func (c *isoConnectors) RetireConnector(ctx context.Context, id string) error {
 	return c.check(ctx, id)
 }
@@ -198,7 +204,7 @@ func TestAnotherTenantsConnectorLifecycleIsNotFound(t *testing.T) {
 	conns := &isoConnectors{owner: map[string]string{isoNexusB: isoOtherTenant, isoBTB: isoOtherTenant, isoNexusOwn: isoTokenTenant}}
 	h := &HTTPHandler{logger: slog.New(slog.NewTextHandler(io.Discard, nil)), connectorUsecase: conns}
 	routes := map[string]func(http.ResponseWriter, *http.Request){
-		"activate": h.ActivateConnector, "suspend": h.SuspendConnector, "retire": h.RetireConnector,
+		"activate": h.ActivateConnector, "suspend": h.SuspendConnector, "retire": h.RetireConnector, "resume": h.ResumeConnector,
 	}
 	call := func(action, id string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/v1/connectors/"+id+"/"+action, strings.NewReader(`{"reason":"synthetic"}`)).
