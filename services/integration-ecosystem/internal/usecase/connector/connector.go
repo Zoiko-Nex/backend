@@ -8,6 +8,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
+	"zoikonex/integration-ecosystem/internal/domain/providercatalog"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
 )
 
@@ -96,6 +97,17 @@ func NewConnectorUsecase(
 }
 
 func (u *connectorUsecase) RegisterConnector(ctx context.Context, req RegisterConnectorRequest) error {
+	// A listed provider's fixed settings come from the catalogue: a setting
+	// left out is filled, one that contradicts it is refused (#172).
+	if p, ok := providercatalog.Lookup(req.ProviderName); ok {
+		s := providercatalog.Settings{ConnectorType: req.ConnectorType, AuthType: req.AuthType, BaseURL: req.BaseURL,
+			APIVersion: req.APIVersion, UATMode: req.UATMode, TimeoutMs: req.TimeoutMs}
+		if err := p.Apply(&s); err != nil {
+			return err
+		}
+		req.ConnectorType, req.AuthType, req.BaseURL = s.ConnectorType, s.AuthType, s.BaseURL
+		req.APIVersion, req.UATMode, req.TimeoutMs = s.APIVersion, s.UATMode, s.TimeoutMs
+	}
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		c := &connector.Connector{}
 		event, err := c.Register(

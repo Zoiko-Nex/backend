@@ -82,6 +82,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// The values the connector and activation APIs accept, for the console's
 	// option lists. Same authentication as reading connectors.
 	mux.HandleFunc("GET /v1/connector-vocabulary", handler.GetConnectorVocabulary)
+	// Each supported provider's fixed settings (#172), for the console's
+	// provider choices. Same authentication as reading connectors.
+	mux.HandleFunc("GET /v1/providers/catalog", handler.GetProviderCatalog)
 	// Lifecycle transitions carry scopes. INT-LCM-013 puts a change to the
 	// production call surface behind elevated permissions, and these three were
 	// bare HandleFuncs — activate in particular used to take a DRAFT connector
