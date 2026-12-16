@@ -1,6 +1,7 @@
 package nexus
 
 import (
+	"net/http"
 	"time"
 
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
@@ -35,6 +36,10 @@ func (p CallbackParser) Parse(body []byte) (callbackUC.Parsed, error) {
 	return parsed, nil
 }
 
-func (CallbackParser) Ack(now time.Time) []byte          { return Ack(now) }
+// Verify: MVNOC does not sign notifications; the URL secret and the source
+// allowlist authenticate them.
+func (CallbackParser) Verify(string, string, []byte) error { return nil }
+
+func (CallbackParser) Ack(now time.Time) (int, []byte)   { return http.StatusOK, Ack(now) }
 func (CallbackParser) PortOutAnswer(code string) []byte  { return PortOutAnswer(code) }
 func (CallbackParser) ValidPortOutCode(code string) bool { return ValidPortOutCode(code) }

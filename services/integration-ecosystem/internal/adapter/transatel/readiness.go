@@ -81,7 +81,7 @@ const (
 	qPermitted = "which Transatel APIs the UK account may call is unconfirmed (README question 1)"
 	qESIM      = "eSIM profile operations are not in the canonical contract; needs the account's profile delivery rules (README question 3, #177)"
 	qIdem      = "the spec promises no deduplication on externalReference; Transatel's answer is pending (README question 4)"
-	qWebhooks  = "event signing is public (X-TSL-Signature-256); retry and ordering are unconfirmed (README question 5, #178)"
+	qWebhooks  = "event retry and ordering guarantees are unconfirmed (README question 5)"
 	qPorting   = "UK porting endpoints are public; the dates, notifications and PAC/STAC rules need UK Operations sign-off (README question 6, #177)"
 	qSIMSwap   = "SIM-swap authentication rules are a Zoiko decision, not yet made (README question 7)"
 	qUsage     = "usage, roaming and spending-cap sources unconfirmed (README question 8)"
@@ -171,9 +171,11 @@ func Assess(fixtureDir string, s State) Readiness {
 			Done:     []string{"5xx, timeouts and unreadable 2xx on a write read as OUTCOME_UNKNOWN, never re-sent"},
 			Blockers: writesBlocker()},
 		{ID: "X04", Name: "duplicate/out-of-order callbacks",
-			Blockers: []string{"no Transatel event parser (#178)", qWebhooks}},
+			Done:     []string{"events stored before the 204; a redelivered event is acknowledged but not stored or published again"},
+			Blockers: []string{"events not yet matched to the invocation they answer (#176)", qWebhooks}},
 		{ID: "X05", Name: "callback forgery",
-			Blockers: []string{"no Transatel event parser (#178)", qWebhooks}},
+			Done:     []string{"URL secret, source allowlist and X-TSL-Signature-256 (HMAC-SHA256 of the raw body) all required"},
+			Blockers: []string{"no event received from our account yet"}},
 		{ID: "X06", Name: "provider outage and replay",
 			Done:     when(s.ProviderBreakerWired, "provider calls pass the circuit breaker and concurrency bulkhead"),
 			Blockers: when(!s.ProviderBreakerWired, "provider circuit breaker not wired in this deployment")},

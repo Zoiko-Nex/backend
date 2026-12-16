@@ -315,9 +315,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// from routes that must not be.
 	inboundMux := http.NewServeMux()
 	inboundMux.HandleFunc("POST "+inboundWebhookPrefix+"{connection_id}", handler.ReceiveInboundWebhook)
-	// Provider callbacks (ZN-INT-IDD-001 §7): public, authenticated by the URL
-	// secret and the endpoint's source allowlist inside the handler.
-	inboundMux.HandleFunc("POST "+providerCallbackPrefix+"{endpoint_id}/{token}", handler.ReceiveProviderCallback)
+	// Provider callbacks (ZN-INT-IDD-001 §7; Transatel events, #178): public,
+	// authenticated inside the handler by the URL secret, the endpoint's source
+	// allowlist and, where the provider signs, the signature.
+	inboundMux.HandleFunc("POST "+providerCallbackPrefix+"{provider}/{endpoint_id}/{token}", handler.ReceiveProviderCallback)
 
 	var root http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Public routes — no auth. Everything else falls through to the JWT chain.

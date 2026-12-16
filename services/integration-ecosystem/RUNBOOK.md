@@ -788,7 +788,40 @@ with a transaction id and `transactionStatus` PENDING or SUCCESS, which covers o
 the synchronous step. Do not treat the line as live until a read shows `Active`,
 the transaction's `asyncStatus` is `DONE`, or the ACTIVATED event arrives.
 
-### 9.4 Emergency disablement and rollback
+### 9.4 Events (callbacks)
+
+Transatel sends events (activated, suspended, reactivated, terminated, swaps,
+UK porting) to a webhook registered with its webhooks API. They arrive at
+`POST /v1/callbacks/transatel/{endpoint_id}/{token}`, through the same receiver,
+tables and outbox as Nexus callbacks.
+
+1. Create the connector's callback endpoint:
+   `POST /v1/connectors/{id}/callback-endpoints`. Its `url` (shown once) is
+   `.../v1/callbacks/transatel/{endpoint_id}/{token}`.
+2. Register the webhook with Transatel, `POST https://api.transatel.com/webhooks/api/webhooks`:
+   `targetUrl` = that URL, **`secret` = the `{token}` segment of it**,
+   `status` = `active`, `mvnoRef` = our account, `email` = the ops contact,
+   `events` = the subscriber and UK portability types we use.
+   The secret is required: an event without a valid `X-TSL-Signature-256`
+   (`sha256=` + hex HMAC-SHA256 of the raw body, keyed by the token) is
+   refused with `401`.
+3. Rotating the endpoint changes the token, so update the webhook's
+   `targetUrl` and `secret` at Transatel in the same change.
+
+What is stored: the event header and an allowlist of body fields, with MSISDN
+and SIM serial kept only as last four digits and a keyed hash. PAC / STAC codes,
+IMSI and metadata are never stored. Each stored event is published as
+`integration.transatel.<event>.received.v1` (for example
+`integration.transatel.subscriber_activated.received.v1`). A redelivery (same
+body) is acknowledged again but not stored or published twice. France and
+Belgium portability events, and any type we do not know, are stored as
+`UNKNOWN_TYPE` and logged for attention.
+
+Not yet: matching an event to the invocation it answers. Transatel's
+`transactionId` comes back in the 201, not from our request, and the invocation
+ledger does not record it yet (#176).
+
+### 9.5 Emergency disablement and rollback
 
 Kill switch and operation revocation work exactly as for Nexus (8.4). Rollback,
 cheapest first, none needs a migration:
@@ -799,7 +832,7 @@ cheapest first, none needs a migration:
    `cmd/server/main.go`. The routes answer `501`.
 3. **Full revert** of the change. No schema to unwind.
 
-### 9.5 Alerting
+### 9.6 Alerting
 
 ⛔ **Not configured.** Transatel rate limits, quota and SLAs are account-specific
 and not yet known. Signals to alert on once thresholds exist: token-fetch failures,
