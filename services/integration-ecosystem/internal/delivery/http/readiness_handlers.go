@@ -230,7 +230,7 @@ func (h *HTTPHandler) transatelReadiness(w http.ResponseWriter, r *http.Request,
 			if !d.IsActive || !d.IsRegistered {
 				continue // an unregistered mapping does not resolve (INT-ARC-012)
 			}
-			for kind, count := range map[dommap.Kind]*int{dommap.KindPlan: &state.PlanMappings, dommap.KindStatus: &state.StatusMappings} {
+			for kind, count := range map[dommap.Kind]*int{dommap.KindPlan: &state.PlanMappings} {
 				entries, err := h.mappings.ListEntries(ctx, d.MappingID, kind)
 				if err != nil {
 					fail("mapping entries", err)

@@ -4,40 +4,36 @@
 // This is the only place Transatel request shapes, field names and status
 // strings may appear. Everything above it speaks providercontract.
 //
+// # Source
+//
+// Transatel publishes an OpenAPI spec per API. Shapes here follow the
+// connectivity-management subscribers spec, version 1.43, retrieved
+// 2026-12-16 from developers.transatel.com (ZN-INT-TSL-001 §04). The spec is
+// public; what our UK account may call, its rate plans and its test SIMs are
+// not, and come from the Transatel account.
+//
 // # Scope
 //
-//   - provisioning.subscriber.get — read.
+//   - provisioning.subscriber.get — read, by SIM serial or by MSISDN.
 //   - provisioning.sim.activate — translation only. The canonical gateway still
-//     refuses every provisioning write until idempotency, evidence and
-//     compensation are designed (providergateway.dispatch); this adapter is
-//     ready for when it stops refusing, as the Nexus adapter is.
+//     refuses every provisioning write (providergateway.dispatch); this adapter
+//     is ready for when it stops refusing.
 //
-// The UK MVNA interface pack has not been received. ZN-INT-MVNO-001 §5C is
-// explicit that the published France "Light MVNO" guide is not a UK contract,
-// so nothing here is derived from it. The activation body is taken from
-// Zoiko's own legacy WooCommerce integration (transatel-api-manager v2.0.5),
-// which activated live SIMs: `POST …/subscribers/sim-serial/{iccid}/activate`
-// with ratePlan / externalReference, answering with a transactionId. That is
-// evidence of a working shape, not a UK contract — see README.md.
-//
-// Suspend and restore are not implemented: the legacy integration never called
-// them, so there is no evidence of their shape at all.
+// Suspend, reactivate, terminate, swaps and the transaction-status read are in
+// the spec but not built yet (#176). UK porting and the eSIM profile are #177;
+// inbound events (X-TSL-Signature-256) are #178.
 //
 // # What is deliberately NOT here
 //
-//   - Authentication. Transatel issues OAuth2 client-credentials tokens; the
-//     invocation gateway resolves credentials, and OAUTH2_CLIENT_CREDENTIALS
-//     support is tracked separately (#67). An adapter never sees a secret.
+//   - Authentication. Transatel issues OAuth2 client-credentials tokens from
+//     https://api.transatel.com/authentication/api/token; the invocation
+//     gateway fetches and caches them (repository/oauth2cc). An adapter never
+//     sees a secret.
 //   - Endpoint paths. The adapter names a capability-matrix operation; the
-//     matrix maps it to a path. Paths are registered once the UK pack confirms
-//     them, so no unverified URL is compiled in.
-//   - Status meanings. Transatel line states resolve through the connector's
-//     registered STATUS mappings (INT-ARC-012). With none registered every
-//     state is UNKNOWN — a wrong ACTIVE is unbilled service.
-//   - eSIM profile lifecycle. §5C requires it to be kept separate from the
-//     subscriber lifecycle. It needs its own canonical operations (profile
-//     get / release / resend), which are a contract change, not a field on
-//     SubscriberGetResponse. See README.md.
+//     connector's registered operation maps it to a path (RUNBOOK §9.1).
+//   - Rate plans. Each product's rate plan is per account, so it resolves
+//     through the connector's PLAN mappings (INT-ARC-012). Line statuses are a
+//     fixed public list, so they are translated here (lineStates).
 package transatel
 
 import (
@@ -54,11 +50,10 @@ import (
 // ProviderName is the connectors.provider_name this adapter serves.
 const ProviderName = "transatel"
 
-// apiVersion pins the provider API version (INT-API-006 / ED-2026-08 §6.1).
-//
-// "unconfirmed" until the UK MVNA pack names the version Zoiko is entitled to.
-// A placeholder that says so beats a plausible-looking number nobody verified.
-const apiVersion = "unconfirmed"
+// apiVersion pins the provider API version (INT-API-006 / ED-2026-08 §6.1): the
+// version of the public connectivity-management subscribers spec this adapter
+// was checked against.
+const apiVersion = "1.43"
 
 // IsProvider reports whether a connector's provider_name names Transatel.
 // Operator-entered, so case and surrounding space do not matter.
@@ -86,15 +81,15 @@ const (
 type Mappings interface {
 	// ResolveForward maps a canonical value to the provider's (plan on activate).
 	ResolveForward(ctx context.Context, connectorID string, kind dommap.Kind, canonicalValue string) (string, error)
-	// ResolveReverse maps a provider value to the canonical one (status, plan on read).
+	// ResolveReverse maps a provider value to the canonical one (plan on read).
 	ResolveReverse(ctx context.Context, connectorID string, kind dommap.Kind, providerValue string) (string, error)
 }
 
 // Adapter implements providercontract.Adapter for Transatel provisioning.
 //
 // The registered instance holds only the mapping registry. The gateway binds it
-// to the resolved connector per call (ForConnector), so status and plan
-// mappings always come from that connector — and, through the repository's
+// to the resolved connector per call (ForConnector), so plan mappings always
+// come from that connector — and, through the repository's
 // tenant filter, that tenant.
 type Adapter struct {
 	mappings    Mappings
@@ -102,7 +97,7 @@ type Adapter struct {
 }
 
 // New builds the adapter the gateway registers. mappings may be nil, in which
-// case every state reads UNKNOWN and no plan is reported.
+// case no plan is reported on reads and every activation is refused.
 func New(mappings Mappings) *Adapter { return &Adapter{mappings: mappings} }
 
 // ForConnector returns a fresh adapter bound to one connector. A new value per
@@ -156,9 +151,11 @@ func (a *Adapter) buildSubscriberGet(canonical any) (*pc.ProviderCall, error) {
 	return call, nil
 }
 
-// activateBody is the Transatel activation request, as the legacy integration
-// sent it. Only the fields ZoikoNex can fill from the canonical request are
-// carried; see buildSIMActivate for what is left out and why.
+// activateBody is the spec's ActivateRequestWithOptions variant, which requires
+// only ratePlan. The other variant, ActivateRequestWithServiceProfile, is not
+// used until the account confirms it sells by service profile (#175). Only the
+// fields ZoikoNex can fill from the canonical request are carried; see
+// buildSIMActivate for what is left out and why.
 type activateBody struct {
 	RatePlan          string `json:"ratePlan"`
 	ExternalReference string `json:"externalReference"`
@@ -197,14 +194,16 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 
 	// externalReference carries the idempotency key, so a Transatel transaction
 	// can be traced back to the exact ZoikoNex attempt that caused it, and an
-	// OUTCOME_UNKNOWN can be reconciled by looking it up. Whether Transatel
-	// deduplicates on it is unknown (README question 10): nothing here assumes
-	// it does.
+	// OUTCOME_UNKNOWN can be reconciled by looking it up. The spec calls it an
+	// optional reference and promises no deduplication on it, so nothing here
+	// assumes any.
 	//
-	// Not sent, though the legacy integration did:
-	//   - subscriberCountryOfResidence: not on the canonical request, and the
-	//     legacy defaults ("FRA", "UK") were wrong. Pending the UK pack.
-	//   - options (bundle add-ons) and group: no canonical concept yet.
+	// Optional fields not sent:
+	//   - subscriberCountryOfResidence: ISO 3166-1 alpha-2 (GB, not UK); not
+	//     on the canonical request, and the subscriber's residence is not
+	//     implied by the UK account.
+	//   - options (bundle add-ons), group, isCorporate, metadata: no canonical
+	//     concept yet.
 	// PostalCode is ignored: Transatel numbers come with the SIM, not a pool.
 	body, err := json.Marshal(activateBody{RatePlan: strings.TrimSpace(ratePlan), ExternalReference: strings.TrimSpace(req.IdempotencyKey)})
 	if err != nil {
@@ -224,10 +223,9 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 
 // Parse translates a Transatel answer into the canonical response.
 //
-// Transatel's public APIs are REST and signal failure through HTTP status, so
-// the status is classified here rather than through a result-code registry. If
-// the UK pack shows business refusals arriving as 2xx with an error body (as
-// Nexus does), this must move to an InterpretedParser instead.
+// Transatel signals failure through HTTP status with an RFC 7807 body
+// (developers.transatel.com/docs/errors), so the status and the body's title
+// are classified here rather than through a result-code registry.
 func (a *Adapter) Parse(ctx context.Context, op pc.Operation, status int, body []byte) (any, error) {
 	switch op {
 	case pc.OpSubscriberGet:
@@ -251,17 +249,15 @@ func (a *Adapter) Parse(ctx context.Context, op pc.Operation, status int, body [
 	}
 }
 
-// keysTransaction: the legacy integration read "transactionId" from every
-// activation answer; the rest are defensive candidates.
-var keysTransaction = []string{"transactionId", "transaction_id", "id"}
-
-// parseActivation reads an accepted activation.
+// parseActivation reads an accepted activation (spec ProvisioningResponse:
+// simSerial, transactionId, transactionStatus).
 //
-// Transatel answers with a transaction id, not the new line state: the
-// activation is accepted, not yet applied. So the result is PENDING and
-// unconfirmed, and the caller must read the subscriber (or await an event)
-// before treating the line as live — a premature ACTIVE is billed service with
-// no signal.
+// transactionStatus is PENDING or SUCCESS, and both describe only the
+// synchronous step: the transaction's asyncStatus (DONE / ERROR / PENDING) or
+// the ACTIVATED event says whether the line is live. So the result is PENDING
+// and unconfirmed either way, and the caller must read the subscriber (or await
+// an event) before treating the line as live — a premature ACTIVE is billed
+// service with no signal.
 func parseActivation(op pc.Operation, status int, body []byte) (any, error) {
 	result := &pc.ProvisioningResult{State: pc.ServicePending, Confirmed: false}
 	if len(strings.TrimSpace(string(body))) == 0 {
@@ -276,36 +272,55 @@ func parseActivation(op pc.Operation, status int, body []byte) (any, error) {
 			fmt.Sprintf("transatel answered %s with HTTP %d but the body is not JSON; the activation may have been accepted, so query subscriber state before retrying", op, status), "", "")
 	}
 	fields := flatten(body)
-	result.Subscriber = pc.SubscriberRef{ICCID: first(fields, keysICCID), MSISDN: first(fields, keysMSISDN)}
-	result.ProviderReference = first(fields, keysTransaction)
+	result.Subscriber = pc.SubscriberRef{ICCID: fields[fieldSIMSerial]}
+	result.ProviderReference = fields[fieldTransactionID]
 	return result, nil
 }
 
-// Field names are UNVERIFIED. They are the candidates a SIM-centric REST API
-// is likely to use, read defensively so that a wrong guess yields an empty
-// field (and so UNKNOWN), never a wrong value. Narrow this list to the single
-// confirmed key per field once the UK pack or a captured response exists.
-var (
-	keysICCID  = []string{"iccid", "simSerial", "sim_serial"}
-	keysMSISDN = []string{"msisdn", "MSISDN"}
-	keysStatus = []string{"status", "lineStatus", "line_status", "simStatus", "sim_status"}
-	keysPlan   = []string{"ratePlan", "rate_plan", "offer", "offerCode", "offer_code"}
-	keysRef    = []string{"subscriberId", "subscriber_id", "id"}
+// Field names from the spec's SubscriptionDetailsResponse and
+// ProvisioningResponse. subscriberNumber is Transatel's own reference for the
+// subscriber; mvnoRef names our MVNO account, not the line, so it is not read.
+const (
+	fieldSIMSerial        = "simSerial"
+	fieldMSISDN           = "msisdn"
+	fieldStatus           = "status"
+	fieldRatePlan         = "ratePlan"
+	fieldSubscriberNumber = "subscriberNumber"
+	fieldTransactionID    = "transactionId"
 )
+
+// lineStates translates the spec's subscriber status enum. A value missing
+// from it reads UNKNOWN: a wrong ACTIVE is unbilled service.
+//
+// Available, Loaded and Pre-Activated are SIMs not yet in service, and TestMode
+// is a SIM in Transatel's pre-commercial test mode. None is live service and
+// none is a suspension or an ending, so they read UNKNOWN rather than being
+// forced onto a canonical state that does not describe them.
+var lineStates = map[string]pc.ServiceState{
+	"Active":          pc.ServiceActive,
+	"Suspended":       pc.ServiceSuspended,
+	"Operator_Barred": pc.ServiceSuspended,
+	"Tariff_Holiday":  pc.ServiceSuspended,
+	"Terminated":      pc.ServiceDeactivated,
+	"Available":       pc.ServiceUnknown,
+	"Loaded":          pc.ServiceUnknown,
+	"Pre-Activated":   pc.ServiceUnknown,
+	"TestMode":        pc.ServiceUnknown,
+}
 
 func (a *Adapter) parseSubscriber(ctx context.Context, body []byte) *pc.SubscriberGetResponse {
 	fields := flatten(body)
 	resp := &pc.SubscriberGetResponse{
 		Subscriber: pc.SubscriberRef{
-			ICCID:  first(fields, keysICCID),
-			MSISDN: first(fields, keysMSISDN),
+			ICCID:  fields[fieldSIMSerial],
+			MSISDN: fields[fieldMSISDN],
 		},
-		State:             a.canonicalState(ctx, first(fields, keysStatus)),
-		ProviderReference: first(fields, keysRef),
+		State:             canonicalState(fields[fieldStatus]),
+		ProviderReference: fields[fieldSubscriberNumber],
 	}
 	// An unmapped plan code is left empty, which means "not mapped" — never
 	// passed through, so a Transatel code cannot reach a core domain.
-	if plan := first(fields, keysPlan); plan != "" && a.mappings != nil {
+	if plan := fields[fieldRatePlan]; plan != "" && a.mappings != nil {
 		if canonical, err := a.mappings.ResolveReverse(ctx, a.connectorID, dommap.KindPlan, plan); err == nil {
 			resp.PlanReference = canonical
 		}
@@ -313,41 +328,35 @@ func (a *Adapter) parseSubscriber(ctx context.Context, body []byte) *pc.Subscrib
 	return resp
 }
 
-// canonicalState resolves a Transatel line state through registered STATUS
-// mappings. No built-in vocabulary, deliberately: see the package comment.
-func (a *Adapter) canonicalState(ctx context.Context, providerStatus string) pc.ServiceState {
-	if providerStatus == "" || a.mappings == nil {
-		return pc.ServiceUnknown
-	}
-	canonical, err := a.mappings.ResolveReverse(ctx, a.connectorID, dommap.KindStatus, providerStatus)
-	if err != nil {
-		return pc.ServiceUnknown
-	}
-	switch s := pc.ServiceState(strings.ToUpper(strings.TrimSpace(canonical))); s {
-	case pc.ServiceActive, pc.ServiceSuspended, pc.ServiceDeactivated, pc.ServicePending:
+// canonicalState translates a Transatel status. The match is exact: the spec
+// fixes the spelling, and a near miss is not trusted.
+func canonicalState(providerStatus string) pc.ServiceState {
+	if s, ok := lineStates[providerStatus]; ok {
 		return s
-	default:
-		// A mapping to anything else ("LIVE", a typo) is not trusted.
-		return pc.ServiceUnknown
 	}
+	return pc.ServiceUnknown
 }
 
-// errorFor maps a non-2xx answer to the canonical taxonomy. Reads only: a write
-// would need OUTCOME_UNKNOWN on 5xx/timeouts, which belongs with the write path.
+// titleSubscriberNotFound is the one error title that changes the
+// classification (the subscribers spec and the errors page). Other titles are
+// carried as the provider code for diagnostics.
+const titleSubscriberNotFound = "SUBSCRIBER_NOT_FOUND"
+
+// errorFor maps a non-2xx answer to a read.
+//
+// Transatel's gateway answers 404 NOT_FOUND when the URL maps to no operation,
+// so a 404 is a wrong path_template, never a missing line. A missing line is
+// the SUBSCRIBER_NOT_FOUND title, whatever the status.
 func errorFor(op pc.Operation, status int, body []byte) *pc.Error {
 	code, msg := providerError(body)
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return pc.NewError(pc.ErrCodeAuthentication,
-			fmt.Sprintf("transatel rejected our credential on %s", op), code, msg)
-	case status == http.StatusNotFound && code != "":
-		// Only a 404 that carries a provider error body is read as "no such
-		// subscriber". A bare 404 is as likely a wrong path_template as a
-		// missing line, so it is reported as an adapter gap instead.
+	if code == titleSubscriberNotFound {
 		return pc.NewError(pc.ErrCodeNotFound,
 			fmt.Sprintf("transatel has no such subscriber for %s", op), code, msg)
-	case status == http.StatusTooManyRequests:
-		return pc.NewError(pc.ErrCodeRateLimited, fmt.Sprintf("transatel throttled %s", op), code, msg)
+	}
+	if e := sharedError(op, status, code, msg); e != nil {
+		return e
+	}
+	switch {
 	case status >= 500:
 		return pc.NewError(pc.ErrCodeProviderUnavailable,
 			fmt.Sprintf("transatel was unavailable for %s (HTTP %d)", op, status), code, msg)
@@ -365,24 +374,19 @@ func errorFor(op pc.Operation, status int, body []byte) *pc.Error {
 // have activated the SIM.
 func writeErrorFor(op pc.Operation, status int, body []byte) *pc.Error {
 	code, msg := providerError(body)
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return pc.NewError(pc.ErrCodeAuthentication,
-			fmt.Sprintf("transatel rejected our credential on %s", op), code, msg)
-	case status == http.StatusTooManyRequests:
-		return pc.NewError(pc.ErrCodeRateLimited, fmt.Sprintf("transatel throttled %s", op), code, msg)
-	case status == http.StatusNotFound && (code != "" || msg != ""):
+	if code == titleSubscriberNotFound {
 		return pc.NewError(pc.ErrCodeNotFound,
 			fmt.Sprintf("transatel has no such SIM for %s", op), code, msg)
-	case status == http.StatusNotFound:
-		// Bare 404: most likely a wrong path_template, so nothing was reached.
-		return pc.NewError(pc.ErrCodeUnmapped,
-			fmt.Sprintf("transatel answered %s with a bare HTTP 404; check the registered path before assuming the SIM is unknown", op), code, msg)
+	}
+	if e := sharedError(op, status, code, msg); e != nil {
+		return e
+	}
+	switch {
 	case status == http.StatusBadRequest || status == http.StatusConflict || status == http.StatusUnprocessableEntity:
-		// A business refusal. The legacy integration saw "…dedicated to
-		// activation…" here for a SIM that was already active; that is reported
-		// as a refusal with the provider's words, not reinterpreted as success,
-		// because "already active" is not "active on the plan we asked for".
+		// A business refusal (the spec's 400 and 409 on every write). An
+		// already-active SIM is reported as a refusal with the provider's words,
+		// not reinterpreted as success, because "already active" is not "active
+		// on the plan we asked for".
 		return pc.NewError(pc.ErrCodeDeclined, fmt.Sprintf("transatel refused %s", op), code, msg)
 	default:
 		return pc.NewError(pc.ErrCodeOutcomeUnknown,
@@ -391,55 +395,58 @@ func writeErrorFor(op pc.Operation, status int, body []byte) *pc.Error {
 	}
 }
 
-// providerError pulls a code and message from an error body, if there is one.
-// "detail" and "title" are what the legacy integration found in Transatel
-// error bodies (problem-JSON style); the rest are unverified candidates.
-func providerError(body []byte) (code, msg string) {
-	fields := flatten(body)
-	return first(fields, []string{"code", "errorCode", "error_code", "error"}),
-		first(fields, []string{"detail", "message", "title", "errorMessage", "error_description", "description"})
+// sharedError classifies the answers Transatel's API gateway gives before an
+// operation runs, so they mean the same on reads and writes: nothing happened.
+func sharedError(op pc.Operation, status int, code, msg string) *pc.Error {
+	switch {
+	case status == http.StatusUnauthorized:
+		return pc.NewError(pc.ErrCodeAuthentication,
+			fmt.Sprintf("transatel rejected our credential on %s", op), code, msg)
+	case status == http.StatusForbidden:
+		// INSUFFICIENT_PERMISSION: the token is valid but the account is not
+		// entitled to this API. Only Transatel can change that.
+		return pc.NewError(pc.ErrCodeAuthentication,
+			fmt.Sprintf("transatel refused %s: the account is not permitted to use this API", op), code, msg)
+	case status == http.StatusTooManyRequests:
+		return pc.NewError(pc.ErrCodeRateLimited, fmt.Sprintf("transatel throttled %s", op), code, msg)
+	case status == http.StatusNotFound, status == http.StatusMethodNotAllowed,
+		status == http.StatusNotAcceptable, status == http.StatusUnsupportedMediaType:
+		return pc.NewError(pc.ErrCodeUnmapped,
+			fmt.Sprintf("transatel answered %s with HTTP %d: the request did not map to a Transatel operation; check the registered path and method", op, status), code, msg)
+	case status == http.StatusNotImplemented:
+		return pc.NewError(pc.ErrCodeUnsupported,
+			fmt.Sprintf("transatel does not implement %s for this account (HTTP 501)", op), code, msg)
+	}
+	return nil
 }
 
-// flatten copies scalar fields from a JSON object, and from one level of a
-// nested "data" object, into a string map. Top-level keys win.
+// providerError reads an RFC 7807 error body: the code is in title (for
+// example SUBSCRIBER_NOT_FOUND), the explanation in detail.
+func providerError(body []byte) (code, msg string) {
+	fields := flatten(body)
+	return fields["title"], fields["detail"]
+}
+
+// flatten copies the scalar top-level fields of a JSON object into a string
+// map. Transatel's subscriber and error bodies are flat.
 func flatten(body []byte) map[string]string {
 	out := map[string]string{}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return out
 	}
-	if data, ok := obj["data"]; ok {
-		absorb(out, data)
-	}
-	absorb(out, body)
-	return out
-}
-
-func absorb(dst map[string]string, raw json.RawMessage) {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return
-	}
 	for k, v := range obj {
 		var s string
 		if json.Unmarshal(v, &s) == nil {
-			dst[k] = strings.TrimSpace(s)
+			out[k] = strings.TrimSpace(s)
 			continue
 		}
 		var n json.Number
 		if json.Unmarshal(v, &n) == nil {
-			dst[k] = n.String()
+			out[k] = n.String()
 		}
 	}
-}
-
-func first(fields map[string]string, keys []string) string {
-	for _, k := range keys {
-		if v := fields[k]; v != "" {
-			return v
-		}
-	}
-	return ""
+	return out
 }
 
 var (

@@ -11,7 +11,7 @@ import (
 
 func best() State {
 	return State{
-		Credentials: CredentialsActive, PlanMappings: 3, StatusMappings: 4,
+		Credentials: CredentialsActive, PlanMappings: 3,
 		TestSubscribers: 2, ProvisioningWritesRouted: true, ProviderBreakerWired: true,
 	}
 }
@@ -50,15 +50,15 @@ func TestReadinessCoversTheWholePack(t *testing.T) {
 	}
 }
 
-// Nothing is ready today, whatever the connector's data says: the API version
-// is unconfirmed and no response has been captured.
-func TestNothingReadyWithoutTheUKPack(t *testing.T) {
+// Nothing is ready today, whatever the connector's data says: the account's
+// permitted APIs are unconfirmed and no response has been captured.
+func TestNothingReadyWithoutTheAccount(t *testing.T) {
 	r := Assess(t.TempDir(), best())
 	for _, c := range r.Tests {
 		if c.Status != TestBlocked {
-			t.Errorf("%s is %s, want BLOCKED while the UK pack is missing", c.ID, c.Status)
+			t.Errorf("%s is %s, want BLOCKED while the account is unconfirmed", c.ID, c.Status)
 		}
-		if !hasBlocker(c, "API version unconfirmed") || !hasBlocker(c, "no captured Transatel UK response") {
+		if !hasBlocker(c, "may call is unconfirmed") || !hasBlocker(c, "no captured Transatel UK response") {
 			t.Errorf("%s does not carry the shared supplier blockers: %v", c.ID, c.Blockers)
 		}
 	}
@@ -69,7 +69,7 @@ func TestNothingReadyWithoutTheUKPack(t *testing.T) {
 
 func TestConnectorDataIsRead(t *testing.T) {
 	s := best()
-	s.PlanMappings, s.StatusMappings, s.TestSubscribers = 0, 0, 0
+	s.PlanMappings, s.TestSubscribers = 0, 0
 	s.Credentials = CredentialsCompromised
 	s.ProvisioningWritesRouted, s.ProviderBreakerWired = false, false
 	r := Assess(t.TempDir(), s)
@@ -79,9 +79,6 @@ func TestConnectorDataIsRead(t *testing.T) {
 		if !hasBlocker(m01, want) {
 			t.Errorf("M01 missing blocker %q: %v", want, m01.Blockers)
 		}
-	}
-	if !hasBlocker(testByID(t, r, "X08"), "no registered STATUS mapping") {
-		t.Errorf("X08 should report the missing STATUS mapping")
 	}
 	if !hasBlocker(testByID(t, r, "X06"), "circuit breaker not wired") {
 		t.Errorf("X06 should report the unwired breaker")

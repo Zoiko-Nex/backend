@@ -1,0 +1,7 @@
+{
+  "type": "https://api.transatel.com/connectivity-management/subscribers/docs#errors/NOT_IMPLEMENTED",
+  "title": "NOT_IMPLEMENTED",
+  "status": 501,
+  "detail": "Service access is not permitted",
+  "path": "/connectivity-management/subscribers/api/subscribers/sim-serial/8944133397300000000"
+}

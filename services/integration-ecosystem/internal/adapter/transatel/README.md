@@ -1,85 +1,111 @@
 # Transatel adapter — Zoiko Mobile UK (EE via Transatel)
 
-Issue: Zoiko-Nex/backend#72 · Handoff: ZN-INT-MVNO-001 v2.0 §5C · Route tier: T1
+Issue: Zoiko-Nex/backend#72 · Handoff: ZN-INT-MVNO-001 v2.0 §5C · Engineering spec: ZN-INT-TSL-001 · Route tier: T1
+
+## Source of truth
+
+Transatel publishes an OpenAPI spec for each API at developers.transatel.com
+(Download button on each API reference page). This adapter follows the
+**connectivity-management subscribers spec, version 1.43**, retrieved
+2026-12-16, served at `https://api.transatel.com/connectivity-management/subscribers/docs/api-docs`.
+Errors follow RFC 7807 (developers.transatel.com/docs/errors).
+
+The public spec settles paths, shapes, statuses and error format. It does not
+say what our UK account may call, which rate plans it has, or give test SIMs:
+those come from the Transatel account (open questions below).
+
+The old WooCommerce plugin (`transatel-api-manager` v2.0.5) is superseded by the
+public spec and is not a source for this adapter.
 
 ## Status
 
 | Area | State |
 |---|---|
-| `provisioning.subscriber.get` | Implemented; field names unverified |
-| `provisioning.sim.activate` | Translation implemented (Build/Parse). **Not callable** — the canonical gateway refuses every provisioning write until idempotency, evidence and compensation are designed |
-| Suspend, restore, swap, port | Not implemented — no evidence of their Transatel shape |
-| eSIM profile lifecycle | Not started — needs new canonical operations (see below) |
-| Authentication | Not in the adapter by design. `OAUTH2_CLIENT_CREDENTIALS` is handled by the invocation gateway (`repository/oauth2cc`); not yet exercised against Transatel's token endpoint |
-| Contract fixtures | None — see `testdata/README.md` |
+| `provisioning.subscriber.get` | Implemented: by SIM serial, or by MSISDN when no SIM serial is given |
+| `provisioning.sim.activate` | Translation implemented (Build/Parse). **Not callable**: the canonical gateway refuses every provisioning write (`providergateway.dispatch`) |
+| Transaction status, suspend, reactivate, terminate, SIM swap, MSISDN swap, modify | In the spec, not built yet: #176 |
+| UK porting (PAC / STAC), eSIM profile | In the spec, not built yet: #177 |
+| Inbound events (`X-TSL-Signature-256`) | Not built yet: #178 |
+| Authentication | Not in the adapter by design. OAuth2 client credentials at `https://api.transatel.com/authentication/api/token`, handled by the invocation gateway (`repository/oauth2cc`). Same host as the API, as the gateway requires. Not yet exercised: no credentials |
+| Fixtures | `testdata/spec/` holds the spec's published examples; no capture from our account yet. See `testdata/README.md` |
 
-## Dependencies on other issues
+## Endpoints used
 
-- OAuth2 client-credentials auth — now in the gateway (RFC 6749). Transatel's
-  token endpoint must be on the connector's `base_url` host and answer in RFC
-  6749 form; unconfirmed until the UK pack or sandbox shows it.
-- **#71** — two-tenant isolation test (gate before release).
-- **#66** — *not* a blocker: routing is per tenant, and Zoiko Mobile UK has one
-  provisioning connector.
+Base: `https://api.transatel.com/connectivity-management/subscribers`
 
-## Activation — where the shape comes from
-
-Not from the France "Light MVNO" guide. From Zoiko's own legacy WooCommerce
-integration (`transatel-api-manager` v2.0.5), which activated live SIMs:
-
-| | Legacy plugin | This adapter |
+| Operation name (capability matrix) | Method and path | Canonical operation |
 |---|---|---|
-| Path | `POST /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/activate` | operation `transatel_sim_activate_by_iccid`, path registered in the capability matrix |
-| `ratePlan` | hard-coded `"MVNA Wholesale PAYM 7"` | resolved from the canonical product through the connector's PLAN mapping; unmapped → refused |
-| `externalReference` | `WC-<order id>` | the idempotency key, so an OUTCOME_UNKNOWN can be reconciled |
-| `subscriberCountryOfResidence` | defaulted to `FRA` / `UK` (wrong) | not sent — question 11 |
-| `options[]` (bundle add-ons), `group` | per product / `"ZOIKO eSIM"` | not sent — no canonical concept yet |
-| Answer | `transactionId` | `ProvisioningResult{State: PENDING, Confirmed: false, ProviderReference: transactionId}` |
-| "…dedicated to activation…" error | fell back to `/modify` | `DECLINED` with the provider's detail; the caller decides |
+| `transatel_subscriber_get_by_iccid` | `GET /api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
+| `transatel_subscriber_get_by_msisdn` | `GET /api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
+| `transatel_sim_activate_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
 
-Errors on a write: 401/403 auth, 429 throttled, 400/409/422 declined, 404 with a
-body not-found, bare 404 unmapped, everything else (5xx, timeouts, unreadable
-2xx) **OUTCOME_UNKNOWN** — query subscriber state before retrying.
+## Activation
 
-The legacy plugin also called `/modify`, `PUT …/contact-info` and
-`GET /sim-management/sims/api/esims/sim-serial/{iccid}`. None has a canonical
-operation yet (contact info belongs with customer data; eSIM profile is below).
+Request: the spec's `ActivateRequestWithOptions` variant.
 
-## Questions the UK MVNA interface pack must answer
+| Field | Sent | Source |
+|---|---|---|
+| `ratePlan` (required in this variant) | yes | the connector's PLAN mapping for the canonical product; unmapped is refused, never defaulted |
+| `externalReference` | yes | the idempotency key, so an OUTCOME_UNKNOWN can be traced. The spec promises no deduplication on it |
+| `serviceProfile` | no | the other variant; used only if the account sells by service profile (question 2) |
+| `subscriberCountryOfResidence` | no | optional; ISO 3166-1 alpha-2 (`GB`, not `UK`). Not on the canonical request |
+| `options`, `group`, `isCorporate`, `metadata` | no | no canonical concept yet |
 
-ZN-INT-MVNO-001 §5C: the France "Light MVNO" guide is not a UK contract.
+Answer: 201 `{simSerial, transactionId, transactionStatus}` where
+`transactionStatus` is `PENDING` or `SUCCESS`. Both describe only the
+synchronous step, so the result is always `PENDING`, unconfirmed. The line is
+live once the transaction's `asyncStatus` is `DONE` or the ACTIVATED event
+arrives (#176, #178).
 
-1. Which interfaces are enabled on the UK account: Authentication, Connectivity
-   Management, SIM Management, Webhooks? Exact API version to pin.
-2. Subscriber lookup: endpoint, addressing (ICCID and/or MSISDN), response fields.
-3. Line status vocabulary and which states are final.
-4. Error envelope: are business refusals non-2xx, or 2xx with an error body?
-5. eSIM: profile states and events, one-time secure delivery of the activation
-   code/QR, resend and swap rules.
-6. Porting: PAC and STAC flows (port-in, protected port-out) — M05, M06.
-7. SIM swap authentication — M07.
-8. Spending caps, roaming and tariff mapping — M08.
-9. Webhook authentication (signature/mTLS), retry and ordering guarantees — X04, X05.
-10. Does the API accept an idempotency key on writes? Does it deduplicate on
-    `externalReference`? Rate limits?
-11. Activation: is `subscriberCountryOfResidence` required on the UK account,
-    and in which code format? Which `group` and `options` apply per brand/product?
-12. Is activation asynchronous (transaction id → event), and which event or
-    status confirms it?
+## Line statuses
 
-## eSIM profile lifecycle (to design)
+The spec's fixed list, translated in `adapter.go` (`lineStates`). No STATUS
+mapping is needed per connector.
 
-§5C requires subscriber lifecycle and eSIM profile lifecycle to be separate.
-Proposed canonical operations (contract change, ED-2026-08 change process):
-`provisioning.esim_profile.get`, `.release`, `.resend`. Not added until the UK
-pack confirms the profile model.
+| Transatel | Canonical |
+|---|---|
+| `Active` | ACTIVE |
+| `Suspended`, `Operator_Barred`, `Tariff_Holiday` | SUSPENDED |
+| `Terminated` | DEACTIVATED |
+| `Available`, `Loaded`, `Pre-Activated`, `TestMode` | UNKNOWN (not yet in service; no canonical state describes them) |
+
+Any other value, or a different spelling, reads UNKNOWN.
+
+## Errors
+
+The code is the RFC 7807 `title`, the message is `detail`.
+
+| Answer | Read as | Write as |
+|---|---|---|
+| title `SUBSCRIBER_NOT_FOUND` (any status) | RESOURCE_NOT_FOUND | RESOURCE_NOT_FOUND |
+| 401 | AUTHENTICATION_FAILED | AUTHENTICATION_FAILED |
+| 403 (`INSUFFICIENT_PERMISSION`: account not entitled) | AUTHENTICATION_FAILED | AUTHENTICATION_FAILED |
+| 404, 405, 406, 415 (the URL or method maps to no operation) | UNMAPPED_PROVIDER_ERROR | UNMAPPED_PROVIDER_ERROR |
+| 429 | RATE_LIMITED | RATE_LIMITED |
+| 501 (not available to the account) | UNSUPPORTED_OPERATION | UNSUPPORTED_OPERATION |
+| 400, 409, 422 | UNMAPPED_PROVIDER_ERROR | DECLINED |
+| 5xx, timeout, other | PROVIDER_UNAVAILABLE | **OUTCOME_UNKNOWN**: query before retrying |
+
+A 404 is never read as a missing line: Transatel's gateway answers 404
+`NOT_FOUND` when the URL maps to no operation.
+
+## Open questions (Transatel account and Zoiko)
+
+1. Which APIs is the UK account permitted to use (otherwise 403 `INSUFFICIENT_PERMISSION`)?
+2. Rate plan (or service profile) for each Zoiko Mobile UK product; any required `group` or `options`.
+3. eSIM: one-time delivery of the activation code / QR, resend and swap rules (#177).
+4. Does Transatel deduplicate on `externalReference`? Rate limits and quota?
+5. Events: retry duration and ordering guarantees (signing is public) (#178).
+6. UK porting: dates, notifications and PAC / STAC rules, signed off by UK Operations (#177).
+7. SIM swap authentication rules (a Zoiko decision).
+8. Usage, roaming and spending caps: which feed is authoritative.
+
+Also needed to test at all: client ID and secret for our account, and test SIMs.
 
 ## Certification pack (M01–M09, X01–X09)
 
-None runnable yet: M-tests need writes exposed through the gateway; X-tests need a sandbox connector.
-
 What blocks each test is computed, not kept here: `readiness.go`, served at
 `GET /v1/connectors/{id}/certification-readiness` for a Transatel connector. It
-reads the adapter's operations, API version, captured fixtures and the
-connector's credentials, test subscribers and registered mappings. No test can
-be reported passed; that needs a run against Transatel with evidence recorded.
+reads the adapter's operations, captured fixtures and the connector's
+credentials, test subscribers and PLAN mappings. No test can be reported
+passed; that needs a run against Transatel with evidence recorded.

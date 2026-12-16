@@ -1,0 +1,7 @@
+{
+  "type": "https://api.transatel.com/connectivity-management/subscribers/docs#errors/INSUFFICIENT_PERMISSION",
+  "title": "INSUFFICIENT_PERMISSION",
+  "status": 403,
+  "detail": "Request failed - Request is not allowed with current scope",
+  "path": "/connectivity-management/subscribers/api/subscribers/sim-serial/8944133397300000000"
+}

@@ -1,26 +1,24 @@
-# Transatel adapter fixtures — EMPTY BY DESIGN
+# Transatel adapter fixtures
 
-No Transatel UK response has been captured, so there are no fixtures. The rule the
-Stripe and Nexus corpora follow applies: **a fixture is a record of what the
-provider actually sent.** Inventing bodies and testing the adapter against them
-would produce a green suite that verifies nothing.
+## `spec/` — Transatel's published examples
 
-`adapter_test.go` uses clearly labelled synthetic bodies to test the adapter's
-*safety rules* (never guess ACTIVE, never pass an unmapped plan through, classify
-every HTTP status). It is not a contract test.
+Copied unchanged from the examples in the connectivity-management subscribers
+spec, version 1.43 (retrieved 2026-12-16). `spec_test.go` runs them. They show
+Transatel's documented shapes; they are **not** captures from our account, and
+readiness does not count them (it counts only `.json` files directly in this
+folder).
 
-## To capture (sandbox, synthetic subscribers only — never production data)
+## Captures from our account — none yet
+
+A capture is a record of what Transatel actually sent our UK account. Once
+credentials and test SIMs exist, capture these here (test SIMs only, never
+customer lines), masking MSISDN and ICCID to synthetic values (INT-DPR-006):
 
 | Fixture | Call | Purpose |
 |---|---|---|
-| `subscriber_get_active.json` | lookup by ICCID, live test line | real field names for iccid/msisdn/status/plan |
-| `subscriber_get_suspended.json` | lookup, barred test line | status vocabulary |
-| `subscriber_get_by_msisdn.json` | lookup by MSISDN | confirms MSISDN addressing exists |
-| `error_not_found.json` | unknown ICCID | 404 body shape |
-| `error_unauthorized.json` | expired token | 401 body shape |
-| `error_rate_limited.json` | if reproducible | 429 body + Retry-After |
-
-Mask MSISDN/ICCID to synthetic values before committing (INT-DPR-006).
-
-After capture: narrow the `keys*` candidate lists in `adapter.go` to the one
-confirmed key each, and register the STATUS and PLAN mappings for the connector.
+| `subscriber_get_active.json` | lookup by SIM serial, live test line | confirms the field names on our account |
+| `subscriber_get_suspended.json` | lookup, suspended test line | confirms the status value |
+| `subscriber_get_by_msisdn.json` | lookup by MSISDN | confirms MSISDN lookup is permitted |
+| `error_subscriber_not_found.json` | unknown SIM serial | the real status and title |
+| `error_unauthorized.json` | expired token | 401 body |
+| `activate_accepted.json` | activation of a test SIM | transaction id and status |

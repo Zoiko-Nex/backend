@@ -3,17 +3,17 @@ package transatel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	dommap "zoikonex/integration-ecosystem/internal/domain/mapping"
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 )
 
-// These are unit tests of the adapter's translation rules, run against
-// SYNTHETIC bodies written inline. They are not contract tests: no Transatel UK
-// response has been captured, and testdata/ stays empty until one is (see
-// testdata/README.md). Passing here says the adapter behaves safely on the
-// shapes it guesses at — not that the guesses are right.
+// Unit tests of the adapter's translation rules, on bodies written inline in the
+// shape of Transatel's public spec (connectivity-management subscribers 1.43).
+// spec_test.go runs the spec's own published examples. Neither is a capture
+// from our account: see testdata/README.md.
 
 // fakeMappings answers per connector, so binding can be tested.
 type fakeMappings map[string]map[dommap.Kind]map[string]string
@@ -37,7 +37,6 @@ func (f fakeMappings) ResolveReverse(_ context.Context, connectorID string, kind
 
 var mappings = fakeMappings{
 	"conn-uk": {
-		dommap.KindStatus: {"ACTIVE_LINE": "ACTIVE", "BARRED": "SUSPENDED", "WEIRD": "LIVE"},
 		dommap.KindPlan:   {"TSL-UK-10GB": "zm-uk-10gb"},
 	},
 }
@@ -67,7 +66,7 @@ func TestIdentity(t *testing.T) {
 	}
 	for _, op := range []pc.Operation{pc.OpSubscriberSuspend, pc.OpSubscriberRestore} {
 		if pc.Supports(a, op) {
-			t.Errorf("%s has no evidence of its Transatel shape and must stay unsupported", op)
+			t.Errorf("%s is not built yet (#176) and must stay unsupported", op)
 		}
 	}
 }
@@ -122,8 +121,8 @@ func TestBuildRefuses(t *testing.T) {
 	}
 }
 
-func TestParseMapsStatusAndPlanThroughRegistry(t *testing.T) {
-	body := []byte(`{"iccid":"8944000000000000001","msisdn":"447700900001","status":"ACTIVE_LINE","ratePlan":"TSL-UK-10GB","subscriberId":"sub-1"}`)
+func TestParseReadsSpecFields(t *testing.T) {
+	body := []byte(`{"mvnoRef":"Zoiko","simSerial":"8944000000000000001","msisdn":"447700900001","subscriberNumber":"sub-1","status":"Active","ratePlan":"TSL-UK-10GB"}`)
 	got, err := bound("conn-uk").Parse(context.Background(), pc.OpSubscriberGet, 200, body)
 	if err != nil {
 		t.Fatal(err)
@@ -137,32 +136,36 @@ func TestParseMapsStatusAndPlanThroughRegistry(t *testing.T) {
 	}
 }
 
-func TestParseReadsNestedData(t *testing.T) {
-	body := []byte(`{"data":{"simSerial":"8944000000000000001","lineStatus":"BARRED"}}`)
-	got, err := bound("conn-uk").Parse(context.Background(), pc.OpSubscriberGet, 200, body)
-	if err != nil {
-		t.Fatal(err)
+// Every value of the spec's status enum is translated, and only the three that
+// describe service read as a canonical state.
+func TestLineStatesCoverSpecEnum(t *testing.T) {
+	want := map[string]pc.ServiceState{
+		"Active": pc.ServiceActive, "Suspended": pc.ServiceSuspended, "Operator_Barred": pc.ServiceSuspended,
+		"Tariff_Holiday": pc.ServiceSuspended, "Terminated": pc.ServiceDeactivated,
+		"Available": pc.ServiceUnknown, "Loaded": pc.ServiceUnknown, "Pre-Activated": pc.ServiceUnknown, "TestMode": pc.ServiceUnknown,
 	}
-	r := got.(*pc.SubscriberGetResponse)
-	if r.State != pc.ServiceSuspended || r.Subscriber.ICCID != "8944000000000000001" {
-		t.Errorf("got %+v", r)
+	if len(lineStates) != len(want) {
+		t.Errorf("lineStates has %d entries, the spec enum has %d", len(lineStates), len(want))
+	}
+	for status, state := range want {
+		got, _ := New(nil).Parse(context.Background(), pc.OpSubscriberGet, 200, []byte(`{"status":"`+status+`"}`))
+		if s := got.(*pc.SubscriberGetResponse).State; s != state {
+			t.Errorf("%s reads %s, want %s", status, s, state)
+		}
 	}
 }
 
-// The safety property: nothing reads ACTIVE unless a registered mapping says so.
+// The safety property: nothing reads ACTIVE unless Transatel said exactly Active.
 func TestParseNeverGuessesActive(t *testing.T) {
-	cases := map[string]struct {
-		connector string
-		body      string
-	}{
-		"unmapped status":          {"conn-uk", `{"status":"ACTIVE"}`},
-		"mapping to non-canonical": {"conn-uk", `{"status":"WEIRD"}`},
-		"no status field":          {"conn-uk", `{"iccid":"8944000000000000001"}`},
-		"other tenant's connector": {"conn-other", `{"status":"ACTIVE_LINE"}`},
-	}
-	for name, c := range cases {
+	for name, body := range map[string]string{
+		"upper case":      `{"status":"ACTIVE"}`,
+		"lower case":      `{"status":"active"}`,
+		"unknown value":   `{"status":"Live"}`,
+		"no status field": `{"simSerial":"8944000000000000001"}`,
+		"other key":       `{"lineStatus":"Active"}`,
+	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := bound(c.connector).Parse(context.Background(), pc.OpSubscriberGet, 200, []byte(c.body))
+			got, err := bound("conn-uk").Parse(context.Background(), pc.OpSubscriberGet, 200, []byte(body))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -170,11 +173,6 @@ func TestParseNeverGuessesActive(t *testing.T) {
 				t.Errorf("state = %s, want UNKNOWN", s)
 			}
 		})
-	}
-	// Unbound / no registry at all.
-	got, _ := New(nil).Parse(context.Background(), pc.OpSubscriberGet, 200, []byte(`{"status":"ACTIVE_LINE"}`))
-	if s := got.(*pc.SubscriberGetResponse).State; s != pc.ServiceUnknown {
-		t.Errorf("unbound state = %s, want UNKNOWN", s)
 	}
 }
 
@@ -185,20 +183,28 @@ func TestParseDoesNotPassThroughUnmappedPlan(t *testing.T) {
 	}
 }
 
+func problem(status int, title, detail string) string {
+	return fmt.Sprintf(`{"type":"https://api.transatel.com/x#errors/%s","title":%q,"status":%d,"detail":%q,"path":"/x"}`, title, title, status, detail)
+}
+
 func TestParseErrors(t *testing.T) {
 	cases := map[string]struct {
 		status int
 		body   string
 		want   pc.ErrorCode
 	}{
-		"401":                 {401, `{"error":"invalid_token"}`, pc.ErrCodeAuthentication},
-		"403":                 {403, ``, pc.ErrCodeAuthentication},
-		"404 with error body": {404, `{"code":"SIM_NOT_FOUND","message":"unknown sim"}`, pc.ErrCodeNotFound},
-		"bare 404":            {404, ``, pc.ErrCodeUnmapped},
-		"429":                 {429, ``, pc.ErrCodeRateLimited},
-		"503":                 {503, `<html>down</html>`, pc.ErrCodeProviderUnavailable},
-		"400":                 {400, `{"code":"BAD"}`, pc.ErrCodeUnmapped},
-		"200 not json":        {200, `<html>ok</html>`, pc.ErrCodeUnmapped},
+		"401":                       {401, problem(401, "UNAUTHORIZED", "no valid token"), pc.ErrCodeAuthentication},
+		"403 not permitted":         {403, problem(403, "INSUFFICIENT_PERMISSION", "not allowed with current scope"), pc.ErrCodeAuthentication},
+		"subscriber not found 400":  {400, problem(400, "SUBSCRIBER_NOT_FOUND", "Subscriber is unknown"), pc.ErrCodeNotFound},
+		"subscriber not found 404":  {404, problem(404, "SUBSCRIBER_NOT_FOUND", "Subscriber is unknown"), pc.ErrCodeNotFound},
+		"404 is a wrong path":       {404, problem(404, "NOT_FOUND", "URL does not map any operation"), pc.ErrCodeUnmapped},
+		"bare 404":                  {404, ``, pc.ErrCodeUnmapped},
+		"405 wrong method":          {405, problem(405, "METHOD_NOT_ALLOWED", ""), pc.ErrCodeUnmapped},
+		"429":                       {429, problem(429, "TOO_MANY_REQUESTS", ""), pc.ErrCodeRateLimited},
+		"501 not for this account":  {501, problem(501, "NOT_IMPLEMENTED", "Service access is not permitted"), pc.ErrCodeUnsupported},
+		"503":                       {503, `<html>down</html>`, pc.ErrCodeProviderUnavailable},
+		"400 other":                 {400, problem(400, "BAD_REQUEST", "Invalid request"), pc.ErrCodeUnmapped},
+		"200 not json":              {200, `<html>ok</html>`, pc.ErrCodeUnmapped},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -214,11 +220,12 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+// The RFC 7807 title is the provider code, detail the message.
 func TestProviderErrorCarriedForDiagnostics(t *testing.T) {
-	_, err := bound("conn-uk").Parse(context.Background(), pc.OpSubscriberGet, 404,
-		[]byte(`{"code":"SIM_NOT_FOUND","message":"unknown sim"}`))
+	_, err := bound("conn-uk").Parse(context.Background(), pc.OpSubscriberGet, 400,
+		[]byte(problem(400, "SUBSCRIBER_NOT_FOUND", "Subscriber is unknown")))
 	e := pcErr(t, err)
-	if e.ProviderCode != "SIM_NOT_FOUND" || e.ProviderMessage != "unknown sim" {
+	if e.ProviderCode != "SUBSCRIBER_NOT_FOUND" || e.ProviderMessage != "Subscriber is unknown" {
 		t.Errorf("got %+v", e)
 	}
 }
