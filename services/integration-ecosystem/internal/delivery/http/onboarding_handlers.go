@@ -506,5 +506,5 @@ func (h *HTTPHandler) DeclareCommercialDetails(w http.ResponseWriter, r *http.Re
 		h.writeOnboardingError(w, r, "DeclareCommercialDetails", err)
 		return
 	}
-	respond(w, http.StatusOK, c)
+	respond(w, http.StatusOK, mapper.MapToConnectorResponse(c))
 }
