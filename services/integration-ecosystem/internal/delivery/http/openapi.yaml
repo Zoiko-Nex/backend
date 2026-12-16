@@ -20,7 +20,8 @@ info:
     from the body. `/health` and `/swagger*` are public.
 
     **Platform-admin override**: a caller whose token holds `role_platform_admin`
-    or `Platform Owner` may act for another tenant/brand with the `X-Tenant-ID` /
+    or `Platform Owner` **and** identity-tenancy's `platform_tenant: true` claim
+    (a role name alone is not honoured) may act for another tenant/brand with the `X-Tenant-ID` /
     `X-Brand-ID` headers (see the `XTenantID` and `XBrandID` parameters). For
     anyone else those headers are ignored. On every operation that requires
     BearerAuth, a platform admin's non-UUID override is refused before the
@@ -210,8 +211,8 @@ paths:
     post:
       summary: Enqueue a failed delivery into the DLQ
       description: >-
-        `connector_id` must be one of the caller's own connectors; any other id
-        is a 404.
+        Requires the `integration:dlq:write` scope. `connector_id` must be one of
+        the caller's own connectors; any other id is a 404.
       operationId: enqueueDLQ
       tags: [DLQ]
       parameters:
@@ -232,6 +233,7 @@ paths:
                 properties:
                   dlq_id: { type: string, format: uuid }
         "400": { $ref: "#/components/responses/InvalidInputOrTenantOverride" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/BusinessError" }
     get:
@@ -1883,8 +1885,8 @@ components:
       in: header
       required: false
       description: |
-        Platform admins only (role_platform_admin or Platform Owner); ignored for
-        any other caller. Acts for this tenant instead of the token's. An identity
+        Platform admins only (role_platform_admin or Platform Owner, and the
+        token's platform_tenant claim); ignored for any other caller. Acts for this tenant instead of the token's. An identity
         display prefix (ten_, tn_, …) is stripped; the rest must be a UUID, or the
         request is refused with 400 INVALID_TENANT_OVERRIDE before the operation
         runs. Accepted on every operation that requires BearerAuth.
@@ -1894,8 +1896,8 @@ components:
       in: header
       required: false
       description: |
-        Platform admins only (role_platform_admin or Platform Owner); ignored for
-        any other caller. Acts for this brand instead of the token's. An identity
+        Platform admins only (role_platform_admin or Platform Owner, and the
+        token's platform_tenant claim); ignored for any other caller. Acts for this brand instead of the token's. An identity
         display prefix (brnd_, brand_, …) is stripped; the rest must be a UUID, or
         the request is refused with 400 INVALID_BRAND_OVERRIDE before the operation
         runs (X-Tenant-ID is checked first). Accepted on every operation that
@@ -2705,7 +2707,7 @@ components:
           format: uuid
           description: |
             Defaults to the caller's tenant. Publishing into another tenant
-            requires role_platform_admin.
+            requires role_platform_admin and the token's platform_tenant claim.
         brand_id: { type: string, format: uuid }
         jurisdiction_code: { type: string }
         correlation_id: { type: string }

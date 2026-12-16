@@ -63,7 +63,7 @@ This service **verifies** RS256 JWTs issued by identity-tenancy against its JWKS
 | `Authorization: Bearer <token>` | Every route except `/health`, `/swagger*` | JWT from identity-tenancy |
 | `X-Correlation-ID: <uuid>` | Optional | Echoed back; auto-generated if omitted |
 | `Idempotency-Key: <key>` | **Required** on `POST /v1/connectors`, `…/callback-endpoints`, `…/activation-requests`, `…/invoke`, `/v1/providers/payments/*`, `/v1/providers/tax/*`, `/v1/events/publish`, `/v1/dlq/{id}/reprocess` (else `400 MISSING_IDEMPOTENCY_KEY`); ignored elsewhere | Scoped per tenant. A retry with the same key and request replays the recorded `2xx` with `Idempotent-Replay: true`; same key, different request → `422 IDEMPOTENCY_KEY_REUSED`; first request still running → `409 IDEMPOTENCY_IN_PROGRESS`. Invoke goes further — see Gateway. |
-| `X-Tenant-ID: <uuid>`, `X-Brand-ID: <uuid>` | Platform admins only (a `role_platform_admin` or `Platform Owner` role in the token) | Acts for that tenant/brand instead of the token's own. Ignored for anyone else. The super-admin console sends it on every call. A malformed value from a platform admin is refused — see below. |
+| `X-Tenant-ID: <uuid>`, `X-Brand-ID: <uuid>` | Platform admins only: a `role_platform_admin` or `Platform Owner` role **and** identity-tenancy's `platform_tenant: true` claim in the token. A role name alone is not honoured | Acts for that tenant/brand instead of the token's own. Ignored for anyone else. The super-admin console sends it on every call. A malformed value from a platform admin is refused — see below. |
 
 Missing/invalid token → `401`.
 
@@ -759,7 +759,7 @@ at dial time, and that is what closes the rebinding window.
 
 | Method & Path | Scope | Body | Success |
 |---|---|---|---|
-| `POST /v1/dlq` | tenant | `{connector_id, event_type, payload_json, failure_reason}` | `201 {dlq_id}` (PENDING) · `404` when `connector_id` is not one of the caller's connectors |
+| `POST /v1/dlq` | `integration:dlq:write` | `{connector_id, event_type, payload_json, failure_reason}` | `201 {dlq_id}` (PENDING) · `403 INSUFFICIENT_SCOPE` · `404` when `connector_id` is not one of the caller's connectors |
 | `GET /v1/dlq` | tenant | — | `200 {records}` (pending) |
 | `GET /v1/dlq/{id}` | tenant | — | `200` · `404` |
 | `GET /v1/dlq/{id}/actions` | tenant | — | `200 {actions}` — who replayed it, who asked to write it off, who approved |
@@ -1041,7 +1041,8 @@ tenant-scoped; every write emits an evidence event.
   different identity from every other role; the maker cannot approve, and
   neither the maker nor any approver can be the checker.
 - **Super-admin override.** A caller with `role_platform_admin`,
-  `Platform Owner` or `super_admin` may send `override_reason` (10 to 500
+  `Platform Owner` or `super_admin` **and** identity-tenancy's
+  `platform_tenant: true` claim may send `override_reason` (10 to 500
   characters) on qualification, approval and activation to act alone: it lifts
   only the different-person rules above. Qualification must still pass, every
   role is still decided once, and every mandatory role must be decided. The
@@ -1495,4 +1496,4 @@ See [`seed/SEED.md`](seed/SEED.md) for fixed IDs and copy-paste curl examples.
 
 ## Permissions
 
-A route that needs a permission answers `403 INSUFFICIENT_SCOPE` when the token's `roles` claim lacks it. Also: `POST /v1/connectors` needs `integration:connector:write`; `POST`/`PATCH`/`DELETE /v1/hub*` and rotate-secret need `integration:hub:write`; `POST /v1/dlq` needs `integration:dlq:write`. Reads of `/v1/hub` stay open to the tenant. A tenant admin (`role_tenant_admin`) or platform admin passes every check. A granted action pattern such as `integration:hub:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.
+A route that needs a permission answers `403 INSUFFICIENT_SCOPE` when the token's `roles` claim lacks it. Also: `POST /v1/connectors` needs `integration:connector:write`; `POST`/`PATCH`/`DELETE /v1/hub*` and rotate-secret need `integration:hub:write`; `POST /v1/dlq` needs `integration:dlq:write`. Reads of `/v1/hub` stay open to the tenant. A tenant admin (`role_tenant_admin`) or platform admin (a platform role **and** `platform_tenant: true`; a role name alone is not enough) passes every check, except that only a platform admin passes a `platform:` scope. A granted action pattern such as `integration:hub:*` also passes. Matching uses identity-tenancy's rules (exact, `*`, or `prefix:*` on `:` boundaries), so a role whose name merely mentions the domain does not.

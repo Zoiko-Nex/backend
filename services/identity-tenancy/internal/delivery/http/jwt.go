@@ -40,6 +40,9 @@ type JWTClaims struct {
 	Email        string   `json:"email"`
 	Groups       []string `json:"groups"`
 	Roles        []string `json:"roles"`
+	// PlatformTenant is true only when the subject belongs to the platform
+	// tenant. Consumers require it in addition to a platform role name.
+	PlatformTenant bool `json:"platform_tenant,omitempty"`
 }
 
 // JWKSKey defines a single JSON Web Key for OIDC discovery.

@@ -226,8 +226,8 @@ func RequireTenantID(next http.Handler) http.Handler {
 // token, never a header). It populates both the local context keys and the
 // repository context keys.
 //
-// The one exception is the platform-admin override: a caller holding a
-// platform-admin role may act for another tenant or brand by sending
+// The one exception is the platform-admin override: a trusted platform admin
+// (see isTrustedPlatformAdmin) may act for another tenant or brand by sending
 // X-Tenant-ID / X-Brand-ID. For everyone else those headers are ignored. An
 // override value must be a UUID (after the identity-tenancy display prefix is
 // stripped) or the request is refused with 400 INVALID_TENANT_OVERRIDE /
@@ -266,14 +266,9 @@ func AuthMiddleware(verifier *JWTVerifier, audit ...*slog.Logger) func(http.Hand
 			// The same two roles RequireScope and identity-tenancy treat as
 			// platform admin. super_admin is not one (#71): identity-tenancy never
 			// issues it for platform access, and as a plain role name any tenant
-			// could create it.
-			isPlatformAdmin := false
-			for _, role := range claims.Roles {
-				if role == "role_platform_admin" || role == "Platform Owner" {
-					isPlatformAdmin = true
-					break
-				}
-			}
+			// could create it. A role name alone is not enough either: the token
+			// must also carry identity-tenancy's platform_tenant assertion.
+			isPlatformAdmin := isTrustedPlatformAdmin(claims)
 			if isPlatformAdmin && headerTenant != "" && !isValidUUID(headerTenant) {
 				writeError(w, http.StatusBadRequest, "INVALID_TENANT_OVERRIDE", "X-Tenant-ID must be a tenant UUID", false)
 				return

@@ -49,11 +49,31 @@ func scopeMatches(granted, requiredScope string) bool {
 	return false
 }
 
+// isTrustedPlatformAdmin reports whether a verified token carries platform-admin
+// authority: a platform-admin role name AND identity-tenancy's platform_tenant
+// assertion. A role name alone is not trusted. Role names come from roles a
+// tenant administrator can create, so before identity-tenancy reserved these
+// names any tenant could hold "Platform Owner". platform_tenant is set only by
+// identity-tenancy, from its own lookup of the subject's tenant, and is part of
+// the signed token. Tokens issued before identity-tenancy set it lose platform
+// authority until they are refreshed (access tokens live 15 minutes).
+func isTrustedPlatformAdmin(claims *JWTClaims) bool {
+	if claims == nil || !claims.PlatformTenant {
+		return false
+	}
+	for _, role := range claims.Roles {
+		if role == "role_platform_admin" || role == "Platform Owner" {
+			return true
+		}
+	}
+	return false
+}
+
 // RequireScope asserts the caller holds the required scope or an admin role.
 //
-// Same rules as identity-tenancy: role_platform_admin / "Platform Owner" satisfy
-// anything; role_tenant_admin / "Tenant Admin" satisfy any non-"platform:" scope
-// within their own tenant; otherwise a granted role must match the scope string.
+// A trusted platform admin (see isTrustedPlatformAdmin) satisfies anything;
+// role_tenant_admin / "Tenant Admin" satisfy any non-"platform:" scope within
+// their own tenant; otherwise a granted role must match the scope string.
 //
 // This is what separates the two kinds of route in this service. Reading your own
 // connectors is ordinary tenant-admin work. Registering an operation, or invoking
@@ -69,11 +89,11 @@ func RequireScope(requiredScope string) func(http.Handler) http.Handler {
 				return
 			}
 
+			if isTrustedPlatformAdmin(claims) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			for _, role := range claims.Roles {
-				if role == "role_platform_admin" || role == "Platform Owner" {
-					next.ServeHTTP(w, r)
-					return
-				}
 				if !isPlatformScope && (role == "role_tenant_admin" || role == "Tenant Admin") {
 					next.ServeHTTP(w, r)
 					return

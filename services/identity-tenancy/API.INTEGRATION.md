@@ -55,7 +55,10 @@ Which routes need what is in the table in §6.
 - `access_token` lifetime is **15 minutes** (`expires_in: 900`). Refresh before/at expiry.
 - **Refresh tokens rotate**: each `/refresh` call returns a *new* refresh token and
   invalidates the old one. Always store the latest. Reusing an old one → `401`.
-- The JWT carries `tenant_id`, `brand_id`, `roles`, `groups`, `email`, `sub` (user id).
+- The JWT carries `tenant_id`, `brand_id`, `roles`, `groups`, `email`, `sub` (user id),
+  and `platform_tenant: true` only when the subject (user or service account) belongs
+  to the platform tenant. Services honour platform-admin authority only when the
+  token has `platform_tenant: true` as well as a platform role, never for a role name alone.
   You can decode it client-side for display, but **never trust it for authz** — the
   server re-checks scopes on every call.
 
@@ -150,6 +153,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 - `POST /v1/roles` returns **400 `RESERVED_ROLE_NAME`** for `role_platform_admin`, `Platform Owner`, `role_tenant_admin`, `Tenant Admin`, `super_admin`, `superadmin` or `*` (case-insensitive).
 - `POST /v1/policies`, `PUT /v1/roles/{id}/permissions` and `PUT /v1/groups/{id}/permissions` return **403 `PLATFORM_ACTION_NOT_ALLOWED`** for an allow rule whose action starts with `*` or `platform:`, or is one of those names. The full `*`/`*` wildcard still needs a tenant or platform admin caller on all three routes (403 `UNAUTHORIZED` otherwise).
 - At login and refresh, any such role name or action already stored for a user is left out of the token and logged as a warning.
+- A `client_credentials` token's `roles` are the client's allowed scopes, filtered the same way: any such scope is left out of the token and logged. Registering an OAuth client whose allowed scopes include one of the reserved names is refused for every tenant.
 
 ---
 

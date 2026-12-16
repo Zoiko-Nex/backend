@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"zoikonex/identity-tenancy/internal/domain/audit"
+	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/domain/user"
 	"zoikonex/identity-tenancy/internal/repository/postgres"
 )
@@ -277,6 +278,13 @@ func (u *serviceAccountUsecase) RegisterClient(
 	id, saID, clientID, secretHash string,
 	redirectURIs, allowedScopes []string,
 ) error {
+	// Allowed scopes become the roles claim of every token this client is
+	// issued, so they must not carry a platform- or tenant-admin identifier.
+	for _, scope := range allowedScopes {
+		if authorization.IsReservedRoleName(scope) {
+			return authorization.ErrReservedRoleName
+		}
+	}
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		sa, err := u.repo.GetByID(ctx, saID)
 		if err != nil {
