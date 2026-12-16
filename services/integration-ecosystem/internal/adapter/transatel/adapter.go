@@ -15,12 +15,15 @@
 // # Scope
 //
 //   - provisioning.subscriber.get — read, by SIM serial or by MSISDN.
-//   - provisioning.sim.activate — translation only. The canonical gateway still
-//     refuses every provisioning write (providergateway.dispatch); this adapter
-//     is ready for when it stops refusing.
+//   - provisioning.sim.activate, provisioning.subscriber.suspend,
+//     provisioning.subscriber.restore (Transatel "reactivate") and
+//     provisioning.subscriber.terminate — translation only. The canonical
+//     gateway still refuses every provisioning write
+//     (providergateway.dispatch); this adapter is ready for when it stops
+//     refusing.
 //
-// Suspend, reactivate, terminate, swaps and the transaction-status read are in
-// the spec but not built yet (#176). UK porting and the eSIM profile are #177;
+// Swaps, modify and the transaction-status read are in the spec but not built
+// yet (#176). UK porting and the eSIM profile are #177;
 // inbound events (X-TSL-Signature-256) are #178.
 //
 // # What is deliberately NOT here
@@ -74,7 +77,20 @@ const (
 	// Activation is addressed by SIM serial only: Transatel activates a SIM, and
 	// the number is an outcome of that, not an input.
 	opSIMActivateByICCID = "transatel_sim_activate_by_iccid"
+	// Lifecycle changes are addressed by SIM serial too, like everything that
+	// writes in the subscribers API.
+	opSubscriberSuspendByICCID    = "transatel_subscriber_suspend_by_iccid"
+	opSubscriberReactivateByICCID = "transatel_subscriber_reactivate_by_iccid"
+	opSubscriberTerminateByICCID  = "transatel_subscriber_terminate_by_iccid"
 )
+
+// lifecycleOps maps each canonical lifecycle change to the operation that
+// performs it.
+var lifecycleOps = map[pc.Operation]string{
+	pc.OpSubscriberSuspend:   opSubscriberSuspendByICCID,
+	pc.OpSubscriberRestore:   opSubscriberReactivateByICCID,
+	pc.OpSubscriberTerminate: opSubscriberTerminateByICCID,
+}
 
 // Mappings is the slice of the INT-ARC-012 mapping registry this adapter reads.
 // The postgres MappingRepository satisfies it; tests supply a fake.
@@ -111,7 +127,8 @@ func (a *Adapter) Capability() pc.Capability { return pc.CapabilityProvisioning 
 func (a *Adapter) APIVersion() string        { return apiVersion }
 
 func (a *Adapter) Operations() []pc.Operation {
-	return []pc.Operation{pc.OpSubscriberGet, pc.OpSIMActivate}
+	return []pc.Operation{pc.OpSubscriberGet, pc.OpSIMActivate,
+		pc.OpSubscriberSuspend, pc.OpSubscriberRestore, pc.OpSubscriberTerminate}
 }
 
 // ─── Build ───────────────────────────────────────────────────────────────────
@@ -122,10 +139,45 @@ func (a *Adapter) Build(ctx context.Context, op pc.Operation, canonical any) (*p
 		return a.buildSubscriberGet(canonical)
 	case pc.OpSIMActivate:
 		return a.buildSIMActivate(ctx, canonical)
+	case pc.OpSubscriberSuspend, pc.OpSubscriberRestore, pc.OpSubscriberTerminate:
+		return buildLifecycle(op, canonical)
 	default:
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("transatel adapter does not implement %q", op), "", "")
 	}
+}
+
+// buildLifecycle translates suspend, restore and terminate. Transatel's
+// SuspendRequest, ReactivateRequest and TerminateRequest take only an optional
+// ratePlan and metadata, and neither is sent: changing the plan is not what
+// these operations mean, and metadata persists on the subscriber. The body is
+// an empty JSON object. The canonical reason stays in ZoikoNex's own record;
+// Transatel has no field for it.
+func buildLifecycle(op pc.Operation, canonical any) (*pc.ProviderCall, error) {
+	req, ok := canonical.(*pc.ServiceChangeRequest)
+	if !ok {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("expected *providercontract.ServiceChangeRequest, got %T", canonical), "", "")
+	}
+	if err := req.Validate(op); err != nil {
+		return nil, err
+	}
+	iccid := strings.TrimSpace(req.Subscriber.ICCID)
+	if iccid == "" {
+		// Transatel addresses every write by SIM serial. Looking the SIM up from
+		// a number first is the caller's job, so the line acted on is the one
+		// the caller checked.
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("transatel %s is addressed by ICCID; the request carries none", op), "", "")
+	}
+	return &pc.ProviderCall{
+		OperationName:  lifecycleOps[op],
+		PathParams:     map[string]string{"iccid": iccid},
+		Body:           []byte(`{}`),
+		ContentType:    "application/json",
+		Headers:        map[string]string{"Accept": "application/json"},
+		IdempotencyKey: req.IdempotencyKey,
+	}, nil
 }
 
 func (a *Adapter) buildSubscriberGet(canonical any) (*pc.ProviderCall, error) {
@@ -238,27 +290,29 @@ func (a *Adapter) Parse(ctx context.Context, op pc.Operation, status int, body [
 				fmt.Sprintf("transatel answered %s with HTTP %d but the body is not JSON", op, status), "", "")
 		}
 		return a.parseSubscriber(ctx, body), nil
-	case pc.OpSIMActivate:
+	case pc.OpSIMActivate, pc.OpSubscriberSuspend, pc.OpSubscriberRestore, pc.OpSubscriberTerminate:
 		if status < 200 || status > 299 {
 			return nil, writeErrorFor(op, status, body)
 		}
-		return parseActivation(op, status, body)
+		return parseTransaction(op, status, body)
 	default:
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("transatel adapter cannot parse %q", op), "", "")
 	}
 }
 
-// parseActivation reads an accepted activation (spec ProvisioningResponse:
-// simSerial, transactionId, transactionStatus).
+// parseTransaction reads an accepted write: activate, suspend, reactivate or
+// terminate all answer 201 with the spec's ProvisioningResponse (simSerial,
+// transactionId, transactionStatus).
 //
 // transactionStatus is PENDING or SUCCESS, and both describe only the
 // synchronous step: the transaction's asyncStatus (DONE / ERROR / PENDING) or
-// the ACTIVATED event says whether the line is live. So the result is PENDING
-// and unconfirmed either way, and the caller must read the subscriber (or await
-// an event) before treating the line as live — a premature ACTIVE is billed
-// service with no signal.
-func parseActivation(op pc.Operation, status int, body []byte) (any, error) {
+// the matching event says whether the change happened. So the result is
+// PENDING and unconfirmed either way, and the caller must read the subscriber
+// (or await an event) before treating the change as done — a premature ACTIVE
+// is billed service with no signal, a premature SUSPENDED is a customer cut off
+// on paper only.
+func parseTransaction(op pc.Operation, status int, body []byte) (any, error) {
 	result := &pc.ProvisioningResult{State: pc.ServicePending, Confirmed: false}
 	if len(strings.TrimSpace(string(body))) == 0 {
 		// 202/204 with nothing to read: accepted, no reference to trace.
@@ -269,7 +323,7 @@ func parseActivation(op pc.Operation, status int, body []byte) (any, error) {
 		// failure invites a retry, and a retried activation is the duplicate
 		// effect INT-API-016 exists to stop.
 		return nil, pc.NewError(pc.ErrCodeOutcomeUnknown,
-			fmt.Sprintf("transatel answered %s with HTTP %d but the body is not JSON; the activation may have been accepted, so query subscriber state before retrying", op, status), "", "")
+			fmt.Sprintf("transatel answered %s with HTTP %d but the body is not JSON; the change may have been accepted, so query subscriber state before retrying", op, status), "", "")
 	}
 	fields := flatten(body)
 	result.Subscriber = pc.SubscriberRef{ICCID: fields[fieldSIMSerial]}

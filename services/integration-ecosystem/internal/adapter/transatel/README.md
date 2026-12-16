@@ -22,8 +22,8 @@ public spec and is not a source for this adapter.
 | Area | State |
 |---|---|
 | `provisioning.subscriber.get` | Implemented: by SIM serial, or by MSISDN when no SIM serial is given |
-| `provisioning.sim.activate` | Translation implemented (Build/Parse). **Not callable**: the canonical gateway refuses every provisioning write (`providergateway.dispatch`) |
-| Transaction status, suspend, reactivate, terminate, SIM swap, MSISDN swap, modify | In the spec, not built yet: #176 |
+| `provisioning.sim.activate`, `provisioning.subscriber.suspend`, `provisioning.subscriber.restore` (Transatel "reactivate"), `provisioning.subscriber.terminate` | Translation implemented (Build/Parse). **Not callable**: the canonical gateway refuses every provisioning write (`providergateway.dispatch`) |
+| Transaction status, SIM swap, MSISDN swap, modify | In the spec, not built yet: #176 |
 | UK porting (PAC / STAC), eSIM profile | In the spec, not built yet: #177 |
 | Inbound events (`X-TSL-Signature-256`) | Not built yet: #178 |
 | Authentication | Not in the adapter by design. OAuth2 client credentials at `https://api.transatel.com/authentication/api/token`, handled by the invocation gateway (`repository/oauth2cc`). Same host as the API, as the gateway requires. Not yet exercised: no credentials |
@@ -38,6 +38,9 @@ Base: `https://api.transatel.com/connectivity-management/subscribers`
 | `transatel_subscriber_get_by_iccid` | `GET /api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
 | `transatel_subscriber_get_by_msisdn` | `GET /api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
 | `transatel_sim_activate_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
+| `transatel_subscriber_suspend_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/suspend` | `provisioning.subscriber.suspend` |
+| `transatel_subscriber_reactivate_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/reactivate` | `provisioning.subscriber.restore` |
+| `transatel_subscriber_terminate_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/terminate` | `provisioning.subscriber.terminate` |
 
 ## Activation
 
@@ -56,6 +59,19 @@ Answer: 201 `{simSerial, transactionId, transactionStatus}` where
 synchronous step, so the result is always `PENDING`, unconfirmed. The line is
 live once the transaction's `asyncStatus` is `DONE` or the ACTIVATED event
 arrives (#176, #178).
+
+## Suspend, reactivate, terminate
+
+Addressed by SIM serial only; a request carrying only a number is refused, so
+the caller looks the SIM up first and acts on the line it checked. The body is
+`{}`: the spec's optional `ratePlan` would change the plan and `metadata`
+persists on the subscriber, so neither is sent. The canonical `reason` and the
+idempotency key are kept in ZoikoNex's own record (Transatel has no field for
+the reason). Each answers 201 like activation and is read as `PENDING`,
+unconfirmed, until a read or event confirms it.
+
+**Terminate cannot be undone** (spec: "This operation cannot be reverted").
+Whether Transatel holds the number afterwards is not in the public spec.
 
 ## Line statuses
 
