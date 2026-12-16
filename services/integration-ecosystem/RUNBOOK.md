@@ -125,6 +125,36 @@ start/end, verification output, and the evidence reference.
 
 ---
 
+### 1.3 Moving the database to another server (#174)
+
+Copying the `integration` schema is not enough on its own: two settings must move
+with it, **unchanged**, or data already stored stops working. Neither may be
+regenerated for the new server.
+
+| Setting | What it protects in the database | If it changes |
+|---|---|---|
+| `SUBSCRIBER_HASH_KEY` | Registered UAT test subscribers (`connector_test_subscribers`), and the keyed hashes of MSISDNs and ICCIDs in stored callbacks and per-subscriber rate limits | No test SIM matches any more: every UAT call is refused as "not a test subscriber" until each SIM is registered again |
+| `WEBHOOK_SECRET_ENC_KEY` (+ `WEBHOOK_SECRET_KEY_ID`) | Sealed signing secrets of outbound webhook subscriptions and of the generic inbound webhook endpoints (`/v1/webhooks/inbound/...`) | Those secrets cannot be opened: outbound deliveries fail as `SECURITY` (7.3) and inbound endpoints refuse every call until their secrets are rotated |
+
+Not affected by either key: provider callback URLs (`/v1/callbacks/{provider}/...`,
+Nexus and Transatel). Their token is stored as a plain SHA-256 and keeps working
+after the move. Provider credentials are not in the database at all: they stay in
+Vault, which must be the same Vault (or migrated with its paths unchanged).
+
+Steps:
+1. Confirm both settings are backed up somewhere other than the VM (a secrets
+   manager), and read them from there for the new server.
+2. Copy the `integration` schema (dump and restore), then run the migrations to
+   the release's version (1.2).
+3. Start the service with the same two settings and the same Vault.
+4. Check: one test-SIM read on each UAT connector succeeds (proves
+   `SUBSCRIBER_HASH_KEY`), and, where outbound webhooks exist, one delivery
+   succeeds (proves `WEBHOOK_SECRET_ENC_KEY`).
+5. Certifications, test records and evidence are copied with the schema: never
+   recreate them, because they record calls that really happened.
+
+No key value is ever written in this repository, an issue or a log.
+
 ## 2. Provision the secrets
 
 ### 2.1 Webhook signing-secret sealing key
