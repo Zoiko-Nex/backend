@@ -128,8 +128,9 @@ func (*Interpreter) ResponseTransactionID(status int, body []byte) string {
 }
 
 // Subscribers lists the subscribers a request body names: the new SIM of a SIM
-// swap and the new number of a number swap. They must be test subscribers in
-// UAT too, or a swap could move a test line onto a customer's SIM.
+// swap, the new number of a number swap, and the number a port-in moves. They
+// must be test subscribers in UAT too, or a swap or port could reach a real
+// customer's SIM or number.
 func (*Interpreter) Subscribers(body []byte) ([]guardrail.SubscriberRef, bool) {
 	trimmed := strings.TrimSpace(string(body))
 	if trimmed == "" {
@@ -140,7 +141,11 @@ func (*Interpreter) Subscribers(body []byte) ([]guardrail.SubscriberRef, bool) {
 		return nil, false
 	}
 	var refs []guardrail.SubscriberRef
-	for field, t := range map[string]guardrail.IdentifierType{"newSimSerial": guardrail.IdentifierICCID, "msisdn": guardrail.IdentifierMSISDN} {
+	for field, t := range map[string]guardrail.IdentifierType{
+		"newSimSerial":      guardrail.IdentifierICCID,
+		"msisdn":            guardrail.IdentifierMSISDN,
+		"portabilityMsisdn": guardrail.IdentifierMSISDN,
+	} {
 		raw, ok := obj[field]
 		if !ok {
 			continue

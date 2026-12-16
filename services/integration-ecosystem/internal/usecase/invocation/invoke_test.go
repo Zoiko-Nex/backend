@@ -432,6 +432,22 @@ func TestInvoke_RateLimitedBeforeDialling(t *testing.T) {
 	}
 }
 
+// A provider that puts the line in the path must not leave a full ICCID or
+// MSISDN in the ledger or the DLQ.
+func TestRedactURLMasksIdentifiersInThePath(t *testing.T) {
+	got := redactURL("https://api.transatel.com/connectivity-management/subscribers/api/subscribers/sim-serial/8944000000000000001/suspend?x=1")
+	if strings.Contains(got, "8944000000000000001") || !strings.Contains(got, "0001/suspend") || !strings.Contains(got, "x=REDACTED") {
+		t.Fatalf("got %s", got)
+	}
+	if got := redactURL("https://api.transatel.com/api/transactions/c1e2fac8"); got != "https://api.transatel.com/api/transactions/c1e2fac8" {
+		t.Fatalf("a path without identifiers must be unchanged: %s", got)
+	}
+	m := maskedParams(map[string]string{"iccid": "8944000000000000001", "codeType": "PAC"})
+	if m["iccid"] == "8944000000000000001" || m["codeType"] != "PAC" {
+		t.Fatalf("params %v", m)
+	}
+}
+
 // Query values are commonly used to carry api keys, so they must not be persisted.
 func TestRedactURL(t *testing.T) {
 	got := redactURL("https://provider.example.com/v1/tax?api_key=sk_live_secret&mode=test")
