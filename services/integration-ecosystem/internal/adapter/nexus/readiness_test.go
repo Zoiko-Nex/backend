@@ -2,6 +2,8 @@ package nexus
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -158,7 +160,7 @@ func TestCompromisedCredentialCitesItsWindow(t *testing.T) {
 // mistaken for a captured provider response, or G1 would unblock itself by
 // having been documented.
 func TestFixtureCountReflectsRealityNotDocumentation(t *testing.T) {
-	if got := Assess("testdata", CredentialsActive, ConnectorState{}).CapturedFixtures; got != 0 {
+	if got := Assess(readmeOnly(t), CredentialsActive, ConnectorState{}).CapturedFixtures; got != 0 {
 		t.Fatalf("want 0 captured fixtures, got %d — the README should not count", got)
 	}
 	if got := Assess("no/such/directory", CredentialsActive, ConnectorState{}).CapturedFixtures; got != 0 {
@@ -169,10 +171,10 @@ func TestFixtureCountReflectsRealityNotDocumentation(t *testing.T) {
 // TestG1UnblocksAsEvidenceArrives: the report is computed, so capturing fixtures
 // and populating the taxonomy must visibly move it.
 func TestG1UnblocksAsEvidenceArrives(t *testing.T) {
-	before := gateByID(t, Assess("testdata", CredentialsActive, ConnectorState{}), "G1")
+	before := gateByID(t, Assess(readmeOnly(t), CredentialsActive, ConnectorState{}), "G1")
 
-	// A directory with files in it stands in for a captured corpus.
-	after := gateByID(t, Assess(".", CredentialsActive, ConnectorState{}), "G1")
+	// The real corpus: answers captured from Nexus.
+	after := gateByID(t, Assess("testdata", CredentialsActive, ConnectorState{}), "G1")
 
 	if len(after.Blockers) >= len(before.Blockers) {
 		t.Errorf("capturing fixtures did not reduce G1's blockers: %d before, %d after",
@@ -342,4 +344,14 @@ func TestRefusedCallbackSourcesBlockG3(t *testing.T) {
 	if !strings.Contains(last, "2 source address") || !strings.Contains(last, "never copy") {
 		t.Fatalf("G3 blocker = %q", last)
 	}
+}
+
+// readmeOnly is a fixture directory holding documentation and nothing captured.
+func readmeOnly(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# nothing captured\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

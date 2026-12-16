@@ -145,7 +145,9 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 		"canonical contract covers " + strconv.Itoa(coverage.WithCanonical) + " operations",
 		"contract-test harness and corpus manifest in place",
 	}}
-	if fixtures == 0 {
+	if fixtures > 0 {
+		g1.Done = append(g1.Done, strconv.Itoa(fixtures)+" provider responses captured and exercised by the contract test")
+	} else {
 		g1.Blockers = append(g1.Blockers,
 			"no provider responses captured — testdata/ is empty, so the contract is unverified "+
 				"(priority 1: GET /result_code/all_result_code_examples, Nexus's own codes beyond 100 and 105)")
