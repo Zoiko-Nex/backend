@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -15,13 +14,10 @@ import (
 // Contract tests for the Nexus anti-corruption layer — certification gate G1,
 // which requires contract tests against version-controlled fixtures.
 //
-// The corpus is empty. See testdata/README.md: Nexus has been observed answering
-// once, and what was recorded was the meaning of that answer rather than its
-// JSON. Writing fixtures from that would be testing the adapter against my own
-// invention, which would pass, look complete, and fail on the first real call.
-//
-// So these tests SKIP with a stated reason rather than pass. A green suite must
-// not be readable as "the contract is verified" when nothing has been verified.
+// Every fixture is an answer Nexus actually sent, captured on 2026-12-16 with
+// identifiers replaced (see testdata/README.md). Entries whose file is missing
+// skip with the reason: most need a call that UAT on production refuses or that
+// changes a live line, so they are captured after go-live or not at all.
 
 // corpus is the manifest: every fixture G1 needs, and the canonical outcome it
 // must produce. Adding a file to testdata is not enough — it has to be named
@@ -97,7 +93,10 @@ func TestContractAgainstCapturedFixtures(t *testing.T) {
 	}
 
 	// Status mappings are registered data; record them here as they are attested.
-	adapter := New(withStatuses(map[string]string{}))
+	// ACTIVE: nexusSubscriberStatus of a line observed active on 2026-12-16 (calls
+	// and SMS confirmed on it). Production still needs this STATUS mapping
+	// registered on each connector, or a live read answers UNKNOWN.
+	adapter := New(withStatuses(map[string]string{"ACTIVE": "ACTIVE"}))
 	for _, entry := range corpus {
 		t.Run(entry.File, func(t *testing.T) {
 			if entry.Op == "" && entry.Assert != nil {
@@ -251,83 +250,44 @@ func assertProvisioningResultIsHonest(t *testing.T, parsed any, err error) {
 }
 
 // assertEveryCodeIsClassified holds the taxonomy fixture to the point of
-// capturing it: once the provider's own list is in the corpus, every code on it
-// must be in the reference result-code registry rather than falling through to UNMAPPED.
+// capturing it: every code Nexus lists must be in the reference result-code
+// registry rather than falling through to UNMAPPED.
+//
+// Nexus's list carries template rows whose message and description are only a
+// placeholder word (154 "fieldName", 159 "detail"). They describe no answer, so
+// they are skipped and counted; a new placeholder fails the test until looked at.
 func assertEveryCodeIsClassified(t *testing.T, _ any, _ error) {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "result_codes_all.json"))
 	if err != nil {
 		t.Skipf("taxonomy not captured: %v", err)
 	}
-
-	// The response shape is unknown, so every string that looks like a numeric
-	// result code is extracted rather than assuming a field name.
-	var raw any
-	if err := json.Unmarshal(body, &raw); err != nil {
-		t.Fatalf("taxonomy fixture is not JSON: %v", err)
+	var listed []struct{ Code, Message, Description string }
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatalf("taxonomy fixture is not the list of {code, message, description} Nexus sends: %v", err)
 	}
-	codes := map[string]bool{}
-	collectNumericStrings(raw, codes)
-
-	if len(codes) == 0 {
-		t.Fatal("no result codes found in the taxonomy fixture — check the shape and update this extraction")
-	}
-
 	known := map[string]bool{}
 	for _, e := range loadReferenceCodes(t) {
 		known[e.Code] = true
 	}
-	var missing []string
-	for code := range codes {
-		if _, ok := known[code]; !ok {
-			missing = append(missing, code)
+	var missing, placeholders []string
+	for _, e := range listed {
+		if e.Message == e.Description && !strings.ContainsAny(strings.TrimSpace(e.Message), " .") {
+			placeholders = append(placeholders, e.Code)
+			continue
 		}
+		if !known[e.Code] {
+			missing = append(missing, e.Code)
+		}
+	}
+	if len(listed) < 50 {
+		t.Fatalf("only %d codes in the taxonomy fixture", len(listed))
+	}
+	if len(placeholders) != 2 {
+		t.Errorf("placeholder rows changed: %v (expected 154 and 159); check them before skipping", placeholders)
 	}
 	if len(missing) > 0 {
-		t.Errorf("%d of %d provider result codes are not in the reference registry and would classify as "+
-			"UNMAPPED: %v — add them to reference-data/nexus/result-codes.json and import it", len(missing), len(codes), missing)
+		t.Errorf("%d listed result codes are not in the reference registry and would classify as "+
+			"UNMAPPED: %v — add them to reference-data/nexus/result-codes.json and import it", len(missing), missing)
 	}
-}
-
-// collectNumericStrings walks arbitrary JSON gathering values that look like
-// result codes, so the extraction does not depend on a field name nobody has
-// confirmed.
-func collectNumericStrings(node any, into map[string]bool) {
-	switch value := node.(type) {
-	case map[string]any:
-		for _, v := range value {
-			collectNumericStrings(v, into)
-		}
-	case []any:
-		for _, v := range value {
-			collectNumericStrings(v, into)
-		}
-	case string:
-		if looksLikeResultCode(value) {
-			into[value] = true
-		}
-	case json.Number:
-		if looksLikeResultCode(value.String()) {
-			into[value.String()] = true
-		}
-	case float64:
-		// encoding/json decodes numbers as float64 by default. Only a
-		// non-negative integer can be a result code.
-		if value == float64(int64(value)) && value >= 0 && value < 100000 {
-			into[strconv.FormatInt(int64(value), 10)] = true
-		}
-	}
-}
-
-func looksLikeResultCode(s string) bool {
-	s = strings.TrimSpace(s)
-	if len(s) == 0 || len(s) > 5 {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }

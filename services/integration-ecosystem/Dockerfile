@@ -15,6 +15,9 @@ RUN apk add --no-cache ca-certificates tzdata wget && \
 WORKDIR /app
 COPY --from=builder /out/server ./server
 COPY services/integration-ecosystem/migrations/ ./migrations/
+# Captured provider answers: the certification readiness report counts them.
+COPY services/integration-ecosystem/internal/adapter/nexus/testdata/ ./internal/adapter/nexus/testdata/
+COPY services/integration-ecosystem/internal/adapter/transatel/testdata/ ./internal/adapter/transatel/testdata/
 
 RUN chown -R appuser:appgroup /app
 USER appuser

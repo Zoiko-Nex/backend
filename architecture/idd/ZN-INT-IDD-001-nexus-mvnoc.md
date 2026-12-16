@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.21.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.22.0` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -602,10 +602,10 @@ leg that reads Nexus state, and the port-SLA check needs the agreed SLA.
 
 | Gate | Status | Blocker |
 |---|---|---|
-| G1 Contract | ◐ | All 57 operations catalogued (2026-12-12 swagger); doubled path confirmed; result codes are a per-connector registry with the GENS table as reference data (§8). Nexus's own codes imported 2026-12-16. Still blocked on captured fixtures |
+| G1 Contract | ◐ | All 57 operations catalogued (2026-12-12 swagger); doubled path confirmed; result codes are a per-connector registry with the GENS table as reference data (§8). Nexus's own codes imported 2026-12-16. Two answers captured and passing (2026-12-16); the failure, device and write fixtures cannot be captured during UAT on production |
 | G2 Security | ◐ | Credentials reported rotated 31 Aug (unverified from here — the readiness report reads recorded credential state rather than asserting either way). Egress IP confirmed whitelisted by MVNOC 2026-12-15 (§5) |
 | G3 Tenancy | ◐ | Outbound resolution ready; callback receiver built (0.11.0) and sub-brand reseller approval recorded and enforced (0.10.0). Blocked on MVNOC's callback source IPs — until allowlisted every callback is refused, now recorded and alerted P1 (0.20.0) — and on a port-out validator (item 15). *(This row read "receiver not built, approval not enforced" until 0.20.0, though both shipped in 0.10–0.11.)* |
-| G4 Canonical | ◐ | Contract, ACL and mapping registry all implemented. Needs the actual T-Mobile plan codes and SOCs entered and attested by a second identity — the registry refuses to resolve through an unregistered mapping, so an activation still cannot resolve a plan until they are |
+| G4 Canonical | ◐ | Contract, ACL and mapping registry all implemented. Needs the actual T-Mobile plan codes and SOCs entered and attested by a second identity — the registry refuses to resolve through an unregistered mapping, so an activation still cannot resolve a plan until they are. As of 2026-12-16 both brands' PLAN and BILLING_CODE mappings are entered but not registered, and no STATUS mapping exists, so a canonical subscriber read answers UNKNOWN |
 | G5 Reliability | ◐ | The live gateway classifies every Nexus answer against the registry; writes are non-retryable (confirmed: no deduplication) and uncertain writes are `OUTCOME_UNKNOWN`. MVNOC's limits (§9) are not yet enforced |
 | G6 Reconciliation | ◐ | All three legs implemented; unresolved writes and unsettled claims surface as P1 exceptions (§11). finance-fabric-ledger now exposes `GET /v1/reconciliation/journal-entries`, and the ledger pairing matches on `correlation_id` since the ledger has never seen an idempotency key. Full coverage requires `LEDGER_URL` and `LEDGER_SERVICE_TOKEN` in the deployment; without them the leg reports unavailable and a run records INCOMPLETE_COVERAGE. `PENDING` writes past their operation's completion deadline are P1 (0.19.0); the deadlines themselves await MVNOC's completion times (item 23) |
 | G7 Operations | ◐ | Runbook §8 written; independent disablement available (kill switch, per-operation revocation); readiness computed from code; UAT-on-production guard enforced (0.10.0). Connector alerts against MVNOC's limits evaluated every 5 min (RUNBOOK §8.6, 0.13.0); incidents and reconciliation exceptions listed over the API, exceptions worked to resolution. incidents worked to resolution (0.14.0) and published as `integration.incident.*.v1` events (0.15.0). No on-call consumer subscribes yet |
@@ -614,7 +614,8 @@ leg that reads Nexus state, and the port-SLA check needs the agreed SLA.
 **Cross-cutting pack (X01–X09):** what ZoikoNex's own side of each X test is
 evidenced by, and what each still needs from MVNOC or ops, is in
 [Appendix B](ZN-INT-IDD-001-appendix-b-x-pack.md). It is code-level evidence,
-not the §7 test records ZN-INT-MVNO-001 requires for certification.
+not the §7 test records ZN-INT-MVNO-001 requires for certification. The §7 records for the operations certified on 2026-12-16 are in
+[Appendix C](ZN-INT-IDD-001-appendix-c-uat-records.md); they still need a reviewer.
 
 **No gate can pass today.** The connector may be registered and may enter
 SANDBOX; it cannot become ACTIVE (migration 000018 enforces this — ACTIVE is
@@ -635,16 +636,18 @@ Nothing in that report can mark a gate PASSED — the strongest value is
 `READY_TO_ASSESS`. Passing a gate means exercising it against the provider and
 recording evidence against the connection.
 
-### G1 contract corpus — empty, deliberately
+### G1 contract corpus — two real answers
 
-`internal/adapter/nexus/testdata/` holds no fixtures, and `nexus_contract_test.go`
-**skips with a stated reason** rather than passing.
+`internal/adapter/nexus/testdata/` holds two answers Nexus sent on 2026-12-16,
+identifiers replaced: the full result-code list and a successful subscriber read.
+Both pass `contract_test.go`. The list has two template rows with no meaning
+(154 "fieldName", 159 "detail"); the test skips exactly those.
 
-Nexus has been observed answering once: `105 — subscriber is not valid` on 27 Aug
-2026. What was recorded was the *meaning* of that answer, not its JSON — no field
-names, no envelope shape. Writing fixtures from that would mean testing the
-adapter against my own invention: the suite would pass, the corpus would look
-complete, and the first real call would fail on a field nobody had seen.
+The other seven manifest entries skip with their reason. The unknown-subscriber
+failure and both device reads are refused before Nexus while the connector is in
+UAT; the write fixtures would change a live line. They are captured after go-live
+or not at all. The duplicate-write question is already answered (Nexus does not
+deduplicate, see Idempotency).
 
 **Envelope, from MVNOC's swagger (Nexus API v1, received 2026-12-12).** Every
 synchronous answer is `{"resultCode": {"code", "message", "description",
@@ -652,17 +655,11 @@ synchronous answer is `{"resultCode": {"code", "message", "description",
 under `result`. The adapter and the interpreter read this shape; earlier
 readings (`resultCode` as a string, a `data` wrapper) are still accepted. Device
 capabilities appear only as undocumented name/value pairs under
-`result.deviceInfo[].deviceGroup[].specification`, so they stay `UNKNOWN`. The
-swagger has no example bodies, so this is a schema, not a fixture: the corpus
-stays empty until real answers are captured.
+`result.deviceInfo[].deviceGroup[].specification`, so they stay `UNKNOWN`. The captured subscriber read confirms this shape.
 
-That directory's README lists exactly what must be captured, in priority order,
-and the corpus manifest in the test file enforces that a captured fixture is
+That directory's README lists what is still missing and the rules for adding a
+fixture. The corpus manifest in the test file enforces that a captured fixture is
 actually exercised and that each operation has both a success and a failure case.
-
-**Priority 1 is one call:** `GET /result_code/all_result_code_examples`. Its
-response turns most of the classifier's UNMAPPED paths into real classifications
-and is the largest single unblock available.
 
 ## 13. Open items, consolidated
 
@@ -763,6 +760,7 @@ not in code — and every UAT call recorded as such.
 | 0.11.1 | 2026-10-21 | Phase 3 review: callback secret redacted from logs; a callback arriving before its invocation is applied when the invocation is written (or on redelivery); a port held for resolution is non-final and replaced by the next notification, a late one recorded `SUPERSEDED`; redelivery is "forever" only for notifications answering our requests and windowed (per endpoint) otherwise; every port-out validation recorded, and an approval that cannot be recorded not given; stored and evented payloads are a per-type allowlist (no SMS text, no port-out account details); explicit rotation; baseline columns and `ON DELETE RESTRICT`. Open items 19–21. |
 | 0.10.0 | 2026-10-21 | Phase 2 (migration 000024): UAT on production confined to registered test subscribers and flagged on the ledger; MVNOC's rate limits enforced as data across replicas; sub-brand carrier authorizations recorded and enforced; a SANDBOX activation opens UAT instead of going live; approvals made independent and final; qualification needs evidence and a recorder other than the maker; one open activation request per environment. |
 | 0.12.0 | 2026-11-30 | Canonical provisioning READS exposed through the provider gateway: `POST /v1/providers/provisioning/subscribers/lookup` and `…/devices/lookup` (no migration). Nexus adapter registered with a per-connector mapping factory (bound per call, tenant-filtered). The §8 warning is closed: the hard-coded one-code classifier is deleted and the adapter reads the invocation gateway's registry classification. Subscriber state comes only from registered STATUS mappings — UNKNOWN until they are recorded and attested (G4 data item). SANDBOX resolved for reads only in `PRODUCTION_TEST_SUBSCRIBERS` UAT; device lookups refused in UAT (IMEI/TAC not allowlist-verifiable). Identifiers masked to last four in responses. No provisioning write exposed. Device lookups also refused in UAT on the raw `/invoke` path (invocation layer, before dispatch). A bare HTTP 4xx with no result code on a canonical read is `UNMAPPED_PROVIDER_ERROR`, not `DECLINED` (open item 22). |
+| 0.22.0 | 2026-12-16 | G1: first fixtures captured from Nexus (result-code list, subscriber read), both passing, and counted by the deployed readiness report. G4 state recorded: mappings entered but unregistered, no STATUS mapping. Timeout 30000 ms (§9) |
 | 0.21.0 | 2026-12-12 | Scope corrected: one TENANT-scoped connector per brand tenant (the PARTNER paragraph predated the 2026-10-21 answer). MVNOC's Nexus API v1 swagger (2026-12-12) folded in, no migration. Answers are read in its envelope (`resultCode` object, data under `result`); before, a refusal on HTTP 200 read as success (#121, #122). 8 new operations catalogued (57); IMEI query, IMEI blacklist and all batch-status reads refused in UAT. |
 | 0.20.0 | 2026-12-06 | G3/G7 (#79), migration 000030. A callback with the endpoint's correct secret from an address not on its allowlist was only logged — until MVNOC's IPs are known that is every callback, so every result was dropped with no alert. Now counted per endpoint and source in `provider_callback_refusals` (no body stored; a wrong secret is still only logged, so outsiders cannot fill the table), raised as a P1 connector alert naming the addresses, listed at `GET /v1/connectors/{id}/callback-refusals`, and reported as a G3 blocker. The addresses are evidence for MVNOC (item 13), never copied into the allowlist. |
 | 0.19.0 | 2026-12-06 | G6 (#79), migration 000029. Reconciliation reported `TIMEOUT` and `OUTCOME_UNKNOWN` writes but never a `PENDING` one, so a write Nexus accepted ("100 INPROGRESS") whose callback never arrived — or was refused at the allowlist — stayed `PENDING` with nobody told. Each operation now carries an optional `completion_deadline_seconds` (`PUT /v1/operations/{id}/completion-deadline`, evented); a `PENDING` invocation not finally completed by then is a P1 `UNRESOLVED_OUTCOME`, holds included. No default: an operation without MVNOC's stated time is not reported, and readiness G6 lists every registered write without one. Open item 23. Partial index on open `PENDING` invocations. |
