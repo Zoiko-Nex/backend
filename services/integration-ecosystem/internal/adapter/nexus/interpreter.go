@@ -241,6 +241,15 @@ func ExtractResults(body []byte) ([]resultcode.Result, bool) {
 	return out, true
 }
 
+// Code 100 has two meanings. In a callback's result list it is success; in a
+// direct answer's resultCode object MVNOC's own list says "Change MSISDN
+// Failed". The registry tells them apart by message, so the direct one always
+// carries that text, even when Nexus sends only the number.
+const (
+	syncChangeNumberFailed = "100"
+	changeNumberFailedText = "Change MSISDN Failed"
+)
+
 // collect reads the result shapes from one object level.
 func collect(obj map[string]any, out *[]resultcode.Result) {
 	// The swagger's resultCode object is read first and always: whatever shape
@@ -253,6 +262,9 @@ func collect(obj map[string]any, out *[]resultcode.Result) {
 			// The answer says it carries a result but not which one. An empty code
 			// classifies as unmapped, never as success.
 			res = resultcode.Result{Message: firstString(rc, "message", "description")}
+		}
+		if res.Code == syncChangeNumberFailed && !strings.EqualFold(res.Message, "Success") && !strings.Contains(strings.ToLower(res.Message), strings.ToLower(changeNumberFailedText)) {
+			res.Message = strings.TrimSpace(changeNumberFailedText + ". " + res.Message)
 		}
 		*out = append(*out, res)
 	}

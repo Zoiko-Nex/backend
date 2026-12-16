@@ -126,6 +126,10 @@ func Interpret(httpStatus int, results []Result, mutates bool, lookup Lookup) In
 		}
 	}
 	worst.WarningCodes = warnings
+	if httpStatus >= 400 && (worst.Class == ClassSuccess || worst.Class == ClassPending) {
+		// An error status with a success code contradicts itself. Never success.
+		worst.Class = ClassUnmapped
+	}
 	return finish(worst, mutates)
 }
 
