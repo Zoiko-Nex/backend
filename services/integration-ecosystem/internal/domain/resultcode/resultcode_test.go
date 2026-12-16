@@ -187,3 +187,15 @@ func TestValidateBatch(t *testing.T) {
 		t.Fatalf("a message-specific row beside the default must be allowed: %v", err)
 	}
 }
+
+func TestErrorStatusIsNeverSuccess(t *testing.T) {
+	ok := func(string) ([]Entry, error) {
+		return []Entry{{Code: "00", Class: ClassSuccess, Severity: SeverityInfo, IsActive: true}}, nil
+	}
+	if got := Interpret(400, []Result{{Code: "00"}}, true, ok); got.Class != ClassUnmapped {
+		t.Fatalf("HTTP 400 with a success code read as %s", got.Class)
+	}
+	if got := Interpret(200, []Result{{Code: "00"}}, true, ok); got.Class != ClassSuccess {
+		t.Fatalf("HTTP 200 with a success code read as %s", got.Class)
+	}
+}

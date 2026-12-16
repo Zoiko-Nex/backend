@@ -375,7 +375,7 @@ func TestSwaggerAnswerWithoutACodeIsNotSuccess(t *testing.T) {
 func TestCarrierStatusDoesNotStandInForNexusStatus(t *testing.T) {
 	a := New(withStatuses(map[string]string{"ACTIVE": "ACTIVE"}))
 	parsed, err := parse(t, a, pc.OpSubscriberGet, 200,
-		`{"resultCode":{"code":"100"},"result":{"msisdn":"12065550100","carrierStatus":"ACTIVE","carrierSubscriberStatus":"ACTIVE"}}`)
+		`{"resultCode":{"code":"00"},"result":{"msisdn":"12065550100","carrierStatus":"ACTIVE","carrierSubscriberStatus":"ACTIVE"}}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestCarrierStatusDoesNotStandInForNexusStatus(t *testing.T) {
 // device under result is read too.
 func TestDeviceAnswerOnlyReportsWhatIsCertain(t *testing.T) {
 	a := New(plans())
-	parsed, err := parse(t, a, pc.OpDeviceGet, 200, `{"resultCode":{"code":"100"},"result":{"deviceInfo":[
+	parsed, err := parse(t, a, pc.OpDeviceGet, 200, `{"resultCode":{"code":"00"},"result":{"deviceInfo":[
 		{"tac":"35693803","imei":"356938035643809","model":"A","manufacturer":"Samsung"},
 		{"tac":"35693803","imei":"356938035643810","model":"B","manufacturer":"Samsung"}]}}`)
 	if err != nil {
@@ -399,7 +399,7 @@ func TestDeviceAnswerOnlyReportsWhatIsCertain(t *testing.T) {
 		t.Errorf("want only the shared fields, got %+v", info)
 	}
 
-	parsed, err = parse(t, a, pc.OpDeviceGet, 200, `{"resultCode":{"code":"100"},"result":{"imei":"356938035643809","model":"X"}}`)
+	parsed, err = parse(t, a, pc.OpDeviceGet, 200, `{"resultCode":{"code":"00"},"result":{"imei":"356938035643809","model":"X"}}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -413,7 +413,7 @@ func TestDeviceAnswerOnlyReportsWhatIsCertain(t *testing.T) {
 func TestSwaggerSubscriberAnswerIsRead(t *testing.T) {
 	a := New(withStatuses(map[string]string{"ACTIVE": "ACTIVE"}))
 	parsed, err := parse(t, a, pc.OpSubscriberGet, 200, `{
-		"resultCode":{"code":"100","message":"Success"},
+		"resultCode":{"code":"00","message":"Success"},
 		"result":{"msisdn":"12065550100","iccid":"8901260123456789012","nexusSubscriberStatus":"ACTIVE",
 			"carrierStatus":"SUSPENDED","planId":"TMO_UNL_50","customerId":42,"embeddedSim":false}
 	}`)
@@ -437,7 +437,7 @@ func TestSwaggerSubscriberAnswerIsRead(t *testing.T) {
 func TestSwaggerWriteAnswerIsRead(t *testing.T) {
 	a := New(plans())
 	parsed, err := parse(t, a, pc.OpSubscriberSuspend, 200,
-		`{"resultCode":{"code":"100","message":"Success","partnerTransactionId":"ZNABCDEFGHIJKLMNOPQRST"},"result":{"msisdn":"12065550100","iccid":"8901260123456789012"}}`)
+		`{"resultCode":{"code":"00","message":"Success","partnerTransactionId":"ZNABCDEFGHIJKLMNOPQRST"},"result":{"msisdn":"12065550100","iccid":"8901260123456789012"}}`)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -740,7 +740,7 @@ func TestForConnectorBindsAFreshMapperPerConnector(t *testing.T) {
 func TestDeviceAnswerIsReadFromTheSwaggerShape(t *testing.T) {
 	a := New(plans())
 	parsed, err := parse(t, a, pc.OpDeviceGet, 200, `{
-		"resultCode":{"code":"100","message":"Success"},
+		"resultCode":{"code":"00","message":"Success"},
 		"result":{"deviceInfo":[{"tac":"35693803","imei":"356938035643809","model":"SM-S921U","manufacturer":"Samsung",
 			"deviceGroup":[{"deviceGroupName":"Capabilities","specification":[{"specificationName":"VoLTE","specificationValue":"Y"}]}]}]}
 	}`)

@@ -460,10 +460,16 @@ The verified table is no longer code. What each code means is a row in
 `integration.provider_result_codes`, imported per connector from the provider's
 own documents (`POST /v1/connectors/{id}/result-codes/import`). The Nexus
 reference document is `services/integration-ecosystem/reference-data/nexus/result-codes.json`:
-`100`, `105`, all 322 T-Mobile GENS codes, and the port reason codes. Code
+Nexus's own codes (`GET /result_code/all_result_code_examples`, 2026-12-16), all 322
+T-Mobile GENS codes, and the port reason codes. Code
 decides how a class is treated; the registry decides which class a code is.
 
-- **`100` is success; `100` with status `INPROGRESS` is `PENDING`** (async spec).
+- **In a direct answer, success is `00` and `100` is "Change MSISDN Failed"**
+  (Nexus's own list). The adapter tells it from a callback's `100` by where the
+  code sits in the answer.
+- **"... Failed" codes give no reason**, so on a write they are
+  `OUTCOME_UNKNOWN`: look up the line before trying again.
+- **In a callback, `100` is success; `100` with status `INPROGRESS` is `PENDING`** (async spec).
   A pending answer is accepted, not applied, and must not be billed against.
 - **One code, several meanings.** `GENS-0322` is an error ("Product cannot be
   added…") and a warning ("SLO is auto added for …"); `GENS-0403` is a timeout
@@ -482,10 +488,9 @@ every Nexus answer against the connector's registry and records
 `PROVIDER_REJECTED`, `PENDING` or `OUTCOME_UNKNOWN` with the provider's code,
 remedy and warnings. `TestNexusOnboardingFlow` guards it.
 
-⛔ **Still open:** Nexus's own codes beyond `100` and `105`, from
-`GET /result_code/all_result_code_examples` (needs a live credential). Until they
-are imported, an unrecognised Nexus code is `UNMAPPED` — `OUTCOME_UNKNOWN` on a
-write — which is loud and safe.
+✅ Nexus's own codes were imported on 2026-12-16. `154` and `159` carry no
+meaning in Nexus's list and stay `UNMAPPED`, like any unknown code:
+`OUTCOME_UNKNOWN` on a write, which is loud and safe.
 
 ✅ Closed in 0.12.0. The adapter's canonical-contract path no longer classifies:
 the provider gateway passes it the invocation gateway's registry classification (`ParseInterpreted`), the legacy `Parse` refuses every answer, and the hard-coded table is deleted.
@@ -597,8 +602,8 @@ leg that reads Nexus state, and the port-SLA check needs the agreed SLA.
 
 | Gate | Status | Blocker |
 |---|---|---|
-| G1 Contract | ◐ | All 57 operations catalogued (2026-12-12 swagger); doubled path confirmed; result codes are a per-connector registry with the GENS table as reference data (§8). Still blocked on captured fixtures and Nexus's own codes beyond 100/105 |
-| G2 Security | ◐ | Credentials reported rotated 31 Aug (unverified from here — the readiness report reads recorded credential state rather than asserting either way). Egress IP still unconfirmed (§5) |
+| G1 Contract | ◐ | All 57 operations catalogued (2026-12-12 swagger); doubled path confirmed; result codes are a per-connector registry with the GENS table as reference data (§8). Nexus's own codes imported 2026-12-16. Still blocked on captured fixtures |
+| G2 Security | ◐ | Credentials reported rotated 31 Aug (unverified from here — the readiness report reads recorded credential state rather than asserting either way). Egress IP confirmed whitelisted by MVNOC 2026-12-15 (§5) |
 | G3 Tenancy | ◐ | Outbound resolution ready; callback receiver built (0.11.0) and sub-brand reseller approval recorded and enforced (0.10.0). Blocked on MVNOC's callback source IPs — until allowlisted every callback is refused, now recorded and alerted P1 (0.20.0) — and on a port-out validator (item 15). *(This row read "receiver not built, approval not enforced" until 0.20.0, though both shipped in 0.10–0.11.)* |
 | G4 Canonical | ◐ | Contract, ACL and mapping registry all implemented. Needs the actual T-Mobile plan codes and SOCs entered and attested by a second identity — the registry refuses to resolve through an unregistered mapping, so an activation still cannot resolve a plan until they are |
 | G5 Reliability | ◐ | The live gateway classifies every Nexus answer against the registry; writes are non-retryable (confirmed: no deduplication) and uncertain writes are `OUTCOME_UNKNOWN`. MVNOC's limits (§9) are not yet enforced |
@@ -712,8 +717,8 @@ and is the largest single unblock available.
     is not reported. ⛔ *(ask MVNOC)*
 
 **Blocking (internal):**
-10. ✅ Result-code taxonomy → registry (§8). Nexus's own codes beyond 100/105
-    still to capture. ◐
+10. ✅ Result-code taxonomy → registry (§8). Nexus's own codes
+    imported 2026-12-16.
 11. Named compliance owner for US portability. ⛔
 
 ## 15. UAT on production
