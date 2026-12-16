@@ -37,7 +37,10 @@ func (f fakeMappings) ResolveReverse(_ context.Context, connectorID string, kind
 
 var mappings = fakeMappings{
 	"conn-uk": {
-		dommap.KindPlan: {"TSL-UK-10GB": "zm-uk-10gb"},
+		// Service profile (provider value) to product; names from the UK
+		// account's Service Profile & Rate Plan Register.
+		dommap.KindPlan:        {"Zoiko 10GB": "zm-uk-10gb"},
+		dommap.KindBillingCode: {"MVNA Wholesale PAYM 7": "transatel.rate_plan"},
 	},
 }
 
@@ -119,7 +122,7 @@ func TestBuildRefuses(t *testing.T) {
 }
 
 func TestParseReadsSpecFields(t *testing.T) {
-	body := []byte(`{"mvnoRef":"Zoiko","simSerial":"8944000000000000001","msisdn":"447700900001","subscriberNumber":"sub-1","status":"Active","ratePlan":"TSL-UK-10GB"}`)
+	body := []byte(`{"mvnoRef":"Zoiko","simSerial":"8944000000000000001","msisdn":"447700900001","subscriberNumber":"sub-1","status":"Active","ratePlan":"MVNA Wholesale PAYM 7","serviceProfile":"Zoiko 10GB"}`)
 	got, err := bound("conn-uk").Parse(context.Background(), pc.OpSubscriberGet, 200, body)
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +177,7 @@ func TestParseNeverGuessesActive(t *testing.T) {
 }
 
 func TestParseDoesNotPassThroughUnmappedPlan(t *testing.T) {
-	got, _ := bound("conn-uk").Parse(context.Background(), pc.OpSubscriberGet, 200, []byte(`{"ratePlan":"TSL-SECRET"}`))
+	got, _ := bound("conn-uk").Parse(context.Background(), pc.OpSubscriberGet, 200, []byte(`{"ratePlan":"MVNA Wholesale PAYM 7","serviceProfile":"Zoiko Secret"}`))
 	if p := got.(*pc.SubscriberGetResponse).PlanReference; p != "" {
 		t.Errorf("unmapped provider plan leaked northbound as %q", p)
 	}

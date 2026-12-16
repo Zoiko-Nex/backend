@@ -9,7 +9,7 @@
 // Transatel publishes an OpenAPI spec per API. Shapes here follow the
 // connectivity-management subscribers spec, version 1.43, retrieved
 // 2026-12-16 from developers.transatel.com (ZN-INT-TSL-001 §04). The spec is
-// public; what our UK account may call, its rate plans and its test SIMs are
+// public; what our UK account may call, its service profiles and its test SIMs are
 // not, and come from the Transatel account.
 //
 // # Scope
@@ -36,8 +36,10 @@
 //     sees a secret.
 //   - Endpoint paths. The adapter names a capability-matrix operation; the
 //     connector's registered operation maps it to a path (RUNBOOK §9.1).
-//   - Rate plans. Each product's rate plan is per account, so it resolves
-//     through the connector's PLAN mappings (INT-ARC-012). Line statuses are a
+//   - Products. The UK account sells by service profile; each product's
+//     profile is per account, so it resolves through the connector's PLAN
+//     mappings, and the account's wholesale rate plan through the reserved
+//     BILLING_CODE setting transatel.rate_plan (INT-ARC-012). Line statuses are a
 //     fixed public list, so they are translated here (lineStates).
 package transatel
 
@@ -205,15 +207,26 @@ func (a *Adapter) buildSubscriberGet(canonical any) (*pc.ProviderCall, error) {
 	return call, nil
 }
 
-// activateBody is the spec's ActivateRequestWithOptions variant, which requires
-// only ratePlan. The other variant, ActivateRequestWithServiceProfile, is not
-// used until the account confirms it sells by service profile (#175). Only the
-// fields ZoikoNex can fill from the canonical request are carried; see
-// buildSIMActivate for what is left out and why.
+// activateBody is the spec's ActivateRequestWithServiceProfile variant. The UK
+// account (MVNA_UK_EEL_ZOIKOTELECOM) sells by service profile: its seven
+// profiles all sit on one wholesale rate plan (Service Profile & Rate Plan
+// Register, 2026-12-16), so the profile, not the rate plan, is what tells one
+// product from another. Only the fields ZoikoNex can fill from the canonical
+// request are carried; see buildSIMActivate for what is left out and why.
 type activateBody struct {
-	RatePlan          string `json:"ratePlan"`
+	ServiceProfile    string `json:"serviceProfile"`
+	RatePlan          string `json:"ratePlan,omitempty"`
 	ExternalReference string `json:"externalReference"`
 }
+
+// settingRatePlan is the reserved BILLING_CODE key holding the account's
+// wholesale rate plan, sent with every activation when registered. Settings sit
+// in the mapping registry, as for BT, so they are versioned and approved like
+// the product mappings. A product reference may not use the prefix.
+const (
+	settingPrefix   = "transatel."
+	settingRatePlan = "transatel.rate_plan"
+)
 
 func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.ProviderCall, error) {
 	req, ok := canonical.(*pc.SIMActivateRequest)
@@ -233,17 +246,29 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 			"transatel activation is addressed by ICCID; the request carries none", "", "")
 	}
 
-	// An unmapped product must not fall through to a default plan: the legacy
-	// integration hard-coded one, which activated every SIM on the same tariff
-	// whatever the customer bought.
+	// An unmapped product must not fall through to a default profile: the
+	// legacy integration sent one fixed tariff, which activated every SIM on the
+	// same product whatever the customer bought.
 	if a.mappings == nil {
 		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			"no plan mapping is configured, so a canonical product cannot be resolved to a transatel rate plan (INT-ARC-012)", "", "")
+			"no plan mapping is configured, so a canonical product cannot be resolved to a transatel service profile (INT-ARC-012)", "", "")
 	}
-	ratePlan, err := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindPlan, req.PlanReference)
-	if err != nil || strings.TrimSpace(ratePlan) == "" {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.PlanReference)), settingPrefix) {
 		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			fmt.Sprintf("no registered transatel rate plan for product %q", req.PlanReference), "", "")
+			fmt.Sprintf("product reference must not start with %q: that prefix is reserved for connector settings", settingPrefix), "", "")
+	}
+	profile, err := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindPlan, req.PlanReference)
+	profile = strings.TrimSpace(profile)
+	if err != nil || profile == "" || strings.ContainsAny(profile, "\r\n") {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("no registered transatel service profile for product %q", req.PlanReference), "", "")
+	}
+	// The rate plan is optional in this variant: sent only when the connector
+	// has one registered.
+	ratePlan, _ := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindBillingCode, settingRatePlan)
+	ratePlan = strings.TrimSpace(ratePlan)
+	if strings.ContainsAny(ratePlan, "\r\n") {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "the registered transatel rate plan contains a line break", "", "")
 	}
 
 	// externalReference carries the idempotency key, so a Transatel transaction
@@ -259,7 +284,7 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 	//   - options (bundle add-ons), group, isCorporate, metadata: no canonical
 	//     concept yet.
 	// PostalCode is ignored: Transatel numbers come with the SIM, not a pool.
-	body, err := json.Marshal(activateBody{RatePlan: strings.TrimSpace(ratePlan), ExternalReference: strings.TrimSpace(req.IdempotencyKey)})
+	body, err := json.Marshal(activateBody{ServiceProfile: profile, RatePlan: ratePlan, ExternalReference: strings.TrimSpace(req.IdempotencyKey)})
 	if err != nil {
 		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "could not encode the transatel activation body", "", err.Error())
 	}
@@ -340,7 +365,7 @@ const (
 	fieldSIMSerial        = "simSerial"
 	fieldMSISDN           = "msisdn"
 	fieldStatus           = "status"
-	fieldRatePlan         = "ratePlan"
+	fieldServiceProfile   = "serviceProfile"
 	fieldSubscriberNumber = "subscriberNumber"
 	fieldTransactionID    = "transactionId"
 )
@@ -374,9 +399,11 @@ func (a *Adapter) parseSubscriber(ctx context.Context, body []byte) *pc.Subscrib
 		State:             canonicalState(fields[fieldStatus]),
 		ProviderReference: fields[fieldSubscriberNumber],
 	}
-	// An unmapped plan code is left empty, which means "not mapped" — never
-	// passed through, so a Transatel code cannot reach a core domain.
-	if plan := fields[fieldRatePlan]; plan != "" && a.mappings != nil {
+	// The product is the service profile: every profile on the account shares
+	// one rate plan, so the rate plan cannot tell products apart. An unmapped
+	// profile is left empty, which means "not mapped" — never passed through,
+	// so a Transatel value cannot reach a core domain.
+	if plan := fields[fieldServiceProfile]; plan != "" && a.mappings != nil {
 		if canonical, err := a.mappings.ResolveReverse(ctx, a.connectorID, dommap.KindPlan, plan); err == nil {
 			resp.PlanReference = canonical
 		}
