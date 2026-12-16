@@ -193,11 +193,12 @@ func TestTenantIsolationMappingCreationVersioningAndEntries(t *testing.T) {
 			if _, err := repo.AddEntries(own.ctx, defs[conn].MappingID, "author", plan("P-"+conn[:8])); err != nil {
 				t.Fatalf("owner add entries: %v", err)
 			}
-			if _, err := repo.Register(own.ctx, defs[conn].MappingID, "checker"); err != nil {
+			if _, err := repo.Register(own.ctx, defs[conn].MappingID, "checker", ""); err != nil {
 				t.Fatalf("owner register: %v", err)
 			}
 		}
 	}
+
 	for _, conn := range b.connectors() {
 		mid := defs[conn].MappingID
 		if d, err := repo.GetDefinition(a.ctx, mid); err != nil || d != nil {
@@ -206,7 +207,7 @@ func TestTenantIsolationMappingCreationVersioningAndEntries(t *testing.T) {
 		if _, err := repo.AddEntries(a.ctx, mid, "intruder", plan("FORGED")); !errors.Is(err, dommap.ErrNoMapping) {
 			t.Fatalf("tenant A added entries to tenant B's mapping: %v", err)
 		}
-		if _, err := repo.Register(a.ctx, mid, "intruder"); !errors.Is(err, dommap.ErrNoMapping) {
+		if _, err := repo.Register(a.ctx, mid, "intruder", ""); !errors.Is(err, dommap.ErrNoMapping) {
 			t.Fatalf("tenant A registered tenant B's mapping: %v", err)
 		}
 		if es, err := repo.ListEntries(a.ctx, mid, ""); err != nil || len(es) != 0 {
@@ -249,6 +250,25 @@ func TestTenantIsolationMappingCreationVersioningAndEntries(t *testing.T) {
 		if len(list) != 2 {
 			t.Fatalf("tenant %s lists %d mappings, want its own 2", own.id, len(list))
 		}
+	}
+
+	// 000035: the author registers their own mapping only with a reason, and
+	// the reason is stored with the registration.
+	solo, err := repo.CreateDefinition(a.ctx, dommap.Definition{ConnectorID: a.nexus, Name: name, Version: "solo", CreatedBy: "author"})
+	if err != nil {
+		t.Fatalf("solo mapping: %v", err)
+	}
+	if _, err := repo.AddEntries(a.ctx, solo.MappingID, "author", []dommap.Entry{{Kind: dommap.KindStatus, CanonicalValue: "ACTIVE", ProviderValue: "SOLO-ACTIVE"}}); err != nil {
+		t.Fatalf("solo entries: %v", err)
+	}
+	if _, err := repo.Register(a.ctx, solo.MappingID, "author", ""); !errors.Is(err, dommap.ErrSelfRegistration) {
+		t.Fatalf("author registered without a reason: %v", err)
+	}
+	if _, err := repo.Register(a.ctx, solo.MappingID, "author", "Only super-admin on the platform today"); err != nil {
+		t.Fatalf("super-admin override refused: %v", err)
+	}
+	if got, err := repo.GetDefinition(a.ctx, solo.MappingID); err != nil || !got.IsRegistered || got.RegistrationOverrideReason != "Only super-admin on the platform today" {
+		t.Fatalf("override not stored: %+v %v", got, err)
 	}
 }
 
