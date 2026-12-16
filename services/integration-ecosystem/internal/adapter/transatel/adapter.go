@@ -207,25 +207,35 @@ func (a *Adapter) buildSubscriberGet(canonical any) (*pc.ProviderCall, error) {
 	return call, nil
 }
 
-// activateBody is the spec's ActivateRequestWithServiceProfile variant. The UK
-// account (MVNA_UK_EEL_ZOIKOTELECOM) sells by service profile: its seven
-// profiles all sit on one wholesale rate plan (Service Profile & Rate Plan
-// Register, 2026-12-16), so the profile, not the rate plan, is what tells one
-// product from another. Only the fields ZoikoNex can fill from the canonical
-// request are carried; see buildSIMActivate for what is left out and why.
+// activateBody is the spec's ActivateRequestWithServiceProfile variant.
+//
+// The UK account (MVNA_UK_EEL_ZOIKOTELECOM) has seven service profiles on one
+// wholesale rate plan (Service Profile & Rate Plan Register, 2026-12-16). Per
+// the founder (2026-12-16): every SIM is activated on the profile "Commercial
+// Zoiko"; the other six carry the data bundles (1GB to Unlimited). So
+// activation sends the account's activation profile, and the customer's
+// bundle is applied afterwards with modify (transatel_subscriber_modify_by_iccid,
+// body {"serviceProfile": <bundle>}) once the activation is confirmed. Only the
+// fields ZoikoNex can fill from the canonical request are carried; see
+// buildSIMActivate for what is left out and why.
 type activateBody struct {
 	ServiceProfile    string `json:"serviceProfile"`
 	RatePlan          string `json:"ratePlan,omitempty"`
 	ExternalReference string `json:"externalReference"`
 }
 
-// settingRatePlan is the reserved BILLING_CODE key holding the account's
-// wholesale rate plan, sent with every activation when registered. Settings sit
-// in the mapping registry, as for BT, so they are versioned and approved like
-// the product mappings. A product reference may not use the prefix.
+// Connector settings, held as BILLING_CODE entries under reserved keys. They
+// sit in the mapping registry, as BT's do, so they are versioned and approved
+// like the product mappings. A product reference may not use the prefix.
+//
+//	transatel.activation_profile  the service profile every SIM is activated on
+//	                              ("Commercial Zoiko"); required
+//	transatel.rate_plan           the account's wholesale rate plan, sent with
+//	                              every activation when registered
 const (
-	settingPrefix   = "transatel."
-	settingRatePlan = "transatel.rate_plan"
+	settingPrefix            = "transatel."
+	settingActivationProfile = "transatel.activation_profile"
+	settingRatePlan          = "transatel.rate_plan"
 )
 
 func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.ProviderCall, error) {
@@ -257,11 +267,20 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
 			fmt.Sprintf("product reference must not start with %q: that prefix is reserved for connector settings", settingPrefix), "", "")
 	}
-	profile, err := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindPlan, req.PlanReference)
+	// The product must map to its bundle profile even though the bundle is not
+	// sent here: an activation for a product that cannot get its bundle would
+	// leave a live line on no product.
+	bundle, err := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindPlan, req.PlanReference)
+	bundle = strings.TrimSpace(bundle)
+	if err != nil || bundle == "" || strings.ContainsAny(bundle, "\r\n") {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("no registered transatel service profile for product %q", req.PlanReference), "", "")
+	}
+	profile, err := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindBillingCode, settingActivationProfile)
 	profile = strings.TrimSpace(profile)
 	if err != nil || profile == "" || strings.ContainsAny(profile, "\r\n") {
 		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			fmt.Sprintf("no registered transatel service profile for product %q", req.PlanReference), "", "")
+			fmt.Sprintf("no activation profile is configured: register the BILLING_CODE setting %q (the profile SIMs are activated on)", settingActivationProfile), "", "")
 	}
 	// The rate plan is optional in this variant: sent only when the connector
 	// has one registered.

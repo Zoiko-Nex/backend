@@ -762,13 +762,15 @@ has its own path prefix on that host), `uat_mode` to `PRODUCTION_TEST_SUBSCRIBER
    is never stored. Cancelling a PAC / STAC is not in the catalogue: the code
    would sit in the URL path. UK porting must not be used for a customer until
    UK Operations has signed off the dates, notifications and switching rules.
-2. Register PLAN mappings (canonical product → Transatel **service profile**,
-   for example `Zoiko 10GB`) and approve them. Without one, an activation for
-   that product is refused with `INVALID_REQUEST`, never sent on a default
-   profile. Register the account's wholesale rate plan as the BILLING_CODE
-   setting `transatel.rate_plan` (provider value `MVNA Wholesale PAYM 7`); it is
-   sent with every activation. Keep the profile names exactly as Transatel
-   spells them. No STATUS mapping is needed: the adapter translates Transatel's
+2. Register PLAN mappings (canonical product → its Transatel **bundle
+   profile**, for example `Zoiko 10GB`) and approve them. Without one, an
+   activation for that product is refused with `INVALID_REQUEST`. Register two
+   BILLING_CODE settings: `transatel.activation_profile` = `Commercial Zoiko`
+   (every SIM is activated on it; required) and `transatel.rate_plan` =
+   `MVNA Wholesale PAYM 7` (the account's wholesale rate plan). Keep the names
+   exactly as Transatel spells them. A new line is activated on Commercial
+   Zoiko, then moved to its bundle with `transatel_subscriber_modify_by_iccid`
+   (`{"serviceProfile": "<bundle>"}`) once the ACTIVATED event confirms it. No STATUS mapping is needed: the adapter translates Transatel's
    status list itself.
 
 ### 9.2 Diagnosing a failure
@@ -788,6 +790,7 @@ code is the body's `title`, the message its `detail`.
 | `state` is `UNKNOWN` | Line is `Available`, `Loaded`, `Pre-Activated` or `TestMode` (not in service), or Transatel sent a status outside its list | Read the raw status in the execution record |
 | `plan_reference` empty on lookups | Service profile not mapped back to a product | 9.1 step 2 |
 | `INVALID_REQUEST` "no registered transatel service profile" | Activation for an unmapped product | 9.1 step 2. Do not map it to "any" profile |
+| `INVALID_REQUEST` "no activation profile is configured" | The `transatel.activation_profile` setting is missing | 9.1 step 2: register it as `Commercial Zoiko` |
 | `INVALID_REQUEST` "addressed by ICCID" | A write carried only an MSISDN | Look the line up first and send its SIM serial |
 | `DECLINED` with `CONFLICT` "Another request is still pending on this SIM card" | An earlier request on the SIM has not finished | Wait for it; do not retry blindly |
 | `DECLINED` on activation | SIM not in an activatable state, or a bad request | Read the subscriber first. Do not retry the activation |

@@ -63,15 +63,23 @@ checked against it by `docs_test.go`.
 ## Activation
 
 Request: the spec's `ActivateRequestWithServiceProfile` variant. The UK
-account `MVNA_UK_EEL_ZOIKOTELECOM` sells by service profile: its seven
-profiles (Commercial Zoiko, Zoiko 1GB, 3GB, 10GB, 30GB, 100GB, Unlimited) all
-sit on one wholesale rate plan, MVNA Wholesale PAYM 7 (Service Profile & Rate
-Plan Register, 2026-12-16). The profile is what tells products apart, so it is
-also what a lookup maps back to a product.
+account `MVNA_UK_EEL_ZOIKOTELECOM` has seven service profiles on one wholesale
+rate plan, MVNA Wholesale PAYM 7 (Service Profile & Rate Plan Register,
+2026-12-16). Per the founder (2026-12-16), every SIM is **activated on
+"Commercial Zoiko"**, and the other six profiles (Zoiko 1GB, 3GB, 10GB, 30GB,
+100GB, Unlimited) carry the data bundles. So a new line is two steps:
+
+1. Activate on the activation profile (below).
+2. Once the activation is confirmed (ACTIVATED event), apply the customer's
+   bundle with `transatel_subscriber_modify_by_iccid`, body
+   `{"serviceProfile": "<bundle>"}`.
+
+A lookup maps the line's current profile back to a product, so it shows the
+bundle once step 2 is done.
 
 | Field | Sent | Source |
 |---|---|---|
-| `serviceProfile` (required in this variant) | yes | the connector's PLAN mapping for the canonical product; unmapped is refused, never defaulted |
+| `serviceProfile` (required in this variant) | yes | the connector's BILLING_CODE setting `transatel.activation_profile` ("Commercial Zoiko"); missing is refused. The product must still have a PLAN mapping to its bundle profile, or the activation is refused, so no line goes live without a bundle to apply |
 | `ratePlan` | when set | the connector's BILLING_CODE setting `transatel.rate_plan` (the account's wholesale rate plan); left out when not registered |
 | `externalReference` | yes | the idempotency key, so an OUTCOME_UNKNOWN can be traced. The spec promises no deduplication on it |
 | `subscriberCountryOfResidence` | no | optional; ISO 3166-1 alpha-2 (`GB`, not `UK`). Not on the canonical request |

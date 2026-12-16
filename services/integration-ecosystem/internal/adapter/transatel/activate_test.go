@@ -35,7 +35,8 @@ func TestBuildActivate(t *testing.T) {
 	if err := json.Unmarshal(call.Body, &body); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"serviceProfile": "Zoiko 10GB", "ratePlan": "MVNA Wholesale PAYM 7", "externalReference": "prov-123-attempt-1"}
+	// Every SIM is activated on the activation profile; the bundle comes after.
+	want := map[string]any{"serviceProfile": "Commercial Zoiko", "ratePlan": "MVNA Wholesale PAYM 7", "externalReference": "prov-123-attempt-1"}
 	if len(body) != len(want) {
 		t.Errorf("body carries unexpected fields: %v", body)
 	}
@@ -49,15 +50,26 @@ func TestBuildActivate(t *testing.T) {
 // The rate plan is optional in the service-profile variant: without the
 // setting it is left out, never guessed.
 func TestBuildActivateWithoutRatePlanSetting(t *testing.T) {
-	noRate := fakeMappings{"conn-uk": {dommap.KindPlan: {"Zoiko 10GB": "zm-uk-10gb"}}}
+	noRate := fakeMappings{"conn-uk": {dommap.KindPlan: {"Zoiko 10GB": "zm-uk-10gb"},
+		dommap.KindBillingCode: {"Commercial Zoiko": "transatel.activation_profile"}}}
 	call, err := New(noRate).ForConnector("conn-uk").Build(context.Background(), pc.OpSIMActivate, activateReq())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var body map[string]any
 	_ = json.Unmarshal(call.Body, &body)
-	if _, ok := body["ratePlan"]; ok || body["serviceProfile"] != "Zoiko 10GB" {
+	if _, ok := body["ratePlan"]; ok || body["serviceProfile"] != "Commercial Zoiko" {
 		t.Errorf("body = %v", body)
+	}
+}
+
+// Without the activation profile setting nothing is sent: a SIM activated on a
+// guessed profile is on the wrong account configuration.
+func TestBuildActivateNeedsTheActivationProfile(t *testing.T) {
+	noProfile := fakeMappings{"conn-uk": {dommap.KindPlan: {"Zoiko 10GB": "zm-uk-10gb"}}}
+	_, err := New(noProfile).ForConnector("conn-uk").Build(context.Background(), pc.OpSIMActivate, activateReq())
+	if e := pcErr(t, err); e.Code != pc.ErrCodeInvalidRequest {
+		t.Errorf("code = %s", e.Code)
 	}
 }
 
