@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
+	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	callbackUC "zoikonex/integration-ecosystem/internal/usecase/callback"
 )
 
@@ -54,6 +55,20 @@ func init() {
 	} {
 		knownEvents[eventPrefix+t] = true
 	}
+}
+
+// completingEvents are the events that report a write of ours as done. Each
+// carries the transactionId the write answered with, so it completes that
+// invocation as SUCCESS. (A failed transaction raises no event: its
+// asyncStatus ERROR is read with transatel_transaction_get.)
+var completingEvents = map[string]bool{
+	eventPrefix + "SUBSCRIBER/ACTIVATED":       true,
+	eventPrefix + "SUBSCRIBER/SUSPENDED":       true,
+	eventPrefix + "SUBSCRIBER/REACTIVATED":     true,
+	eventPrefix + "SUBSCRIBER/TERMINATED":      true,
+	eventPrefix + "SUBSCRIBER/MODIFIED":        true,
+	eventPrefix + "SUBSCRIBER/SIMCARD/SWAPPED": true,
+	eventPrefix + "SUBSCRIBER/MSISDN/SWAPPED":  true,
 }
 
 // keptFields is everything of an event body this integration stores. A field
@@ -137,7 +152,13 @@ func (p CallbackParser) Parse(body []byte) (callbackUC.Parsed, error) {
 	}
 	storedJSON, _ := json.Marshal(stored)
 	txn, _ := e.Body["transactionId"].(string)
+	outcome := ""
+	if completingEvents[e.Header.EventType] && txn != "" {
+		outcome = resultcode.OutcomeSuccess
+	}
 	return callbackUC.Parsed{
+		Outcome:               outcome,
+		OutcomeFinal:          outcome != "",
 		RequestType:           e.Header.EventType,
 		ProviderTransactionID: txn,
 		// The event id is what Transatel redelivers under; kept where the
@@ -208,7 +229,7 @@ func (CallbackParser) Ack(time.Time) (int, []byte) { return http.StatusNoContent
 
 // Transatel sends no synchronous port-out validation: a UK port-out arrives
 // as an event. These exist only to satisfy the receiver.
-func (CallbackParser) PortOutAnswer(string) []byte   { return nil }
+func (CallbackParser) PortOutAnswer(string) []byte  { return nil }
 func (CallbackParser) ValidPortOutCode(string) bool { return false }
 
 var _ callbackUC.Parser = CallbackParser{}

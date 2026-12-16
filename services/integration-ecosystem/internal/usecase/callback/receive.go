@@ -36,6 +36,12 @@ type Parsed struct {
 	EventPayload map[string]any
 	// PortOut is set for a synchronous port-out validation.
 	PortOut *domcb.PortOutRequest
+	// Outcome is set, instead of Results, by a provider whose notifications
+	// state their outcome outright and need no result-code registry
+	// (Transatel: an ACTIVATED event is a done activation). OutcomeFinal says
+	// it is the last word on the request it answers.
+	Outcome      string
+	OutcomeFinal bool
 }
 
 // Parser reads one provider's notifications and builds its replies.
@@ -196,6 +202,9 @@ func (u *Usecase) Receive(ctx context.Context, in Inbound) Reply {
 		})
 		rec.ResultCode, rec.ResultClass = outcome.Code, string(outcome.Class)
 		rec.Outcome, rec.OutcomeFinal = outcome.Outcome, isFinal(outcome, n.Results)
+	} else if n.Outcome != "" {
+		outcome = resultcode.Interpretation{Outcome: n.Outcome}
+		rec.Outcome, rec.OutcomeFinal = n.Outcome, n.OutcomeFinal
 	}
 	answers := n.ProviderTransactionID != "" && rec.Outcome != ""
 

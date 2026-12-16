@@ -725,25 +725,30 @@ it does not yet.
 
 ### 9.1 Onboarding prerequisites (per tenant connection)
 
-There is no catalogue seed for Transatel yet: `POST /v1/connectors/{id}/operations/seed`
-answers `422 NO_CATALOG` (a seed is planned with #176).
+Set the connector's `base_url` to `https://api.transatel.com/connectivity-management/subscribers`,
+`uat_mode` to `PRODUCTION_TEST_SUBSCRIBERS` (Transatel has no separate test host),
+and register the test SIMs.
 
-1. Register each operation with `POST /v1/connectors/{id}/operations`
-   (`operation_name`, `http_method`, `path_template`, `is_retryable`), using exactly
-   these values. `base_url` is `https://api.transatel.com/connectivity-management/subscribers`.
+1. Seed the operations: `POST /v1/connectors/{id}/operations/seed` registers the
+   whole Transatel catalogue (`internal/adapter/transatel/catalog.go`), every row
+   UNCERTIFIED, reads retryable and writes never:
 
    | Operation name | Method | Path template | Canonical operation |
    |---|---|---|---|
    | `transatel_subscriber_get_by_iccid` | GET | `/api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
    | `transatel_subscriber_get_by_msisdn` | GET | `/api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
+   | `transatel_transaction_get` | GET | `/api/transactions/{transactionId}` | (direct invoke) |
    | `transatel_sim_activate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
    | `transatel_subscriber_suspend_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/suspend` | `provisioning.subscriber.suspend` |
    | `transatel_subscriber_reactivate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/reactivate` | `provisioning.subscriber.restore` |
    | `transatel_subscriber_terminate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/terminate` | `provisioning.subscriber.terminate` |
+   | `transatel_subscriber_sim_swap_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/sim-swap` | (direct invoke) |
+   | `transatel_subscriber_msisdn_swap_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/msisdn-swap` | (direct invoke) |
+   | `transatel_subscriber_modify_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/modify` | (direct invoke) |
 
-   `is_retryable` must be **false** on every POST: the spec promises no
-   deduplication. Terminate cannot be undone; register it only when the tenant
-   is ready to test it on a spare SIM.
+   Terminate and SIM swap cannot be undone: test them only on a spare SIM.
+   In UAT the SIM serial or number in the path, and `newSimSerial` / `msisdn`
+   in a swap body, must all be registered test subscribers.
 2. Register PLAN mappings (canonical product → Transatel rate plan) and approve
    them. Without one, an activation for that product is refused with
    `INVALID_REQUEST`, never sent on a default plan. No STATUS mapping is needed:
@@ -817,9 +822,12 @@ body) is acknowledged again but not stored or published twice. France and
 Belgium portability events, and any type we do not know, are stored as
 `UNKNOWN_TYPE` and logged for attention.
 
-Not yet: matching an event to the invocation it answers. Transatel's
-`transactionId` comes back in the 201, not from our request, and the invocation
-ledger does not record it yet (#176).
+Matching: a write's 201 carries Transatel's `transactionId`, which the
+invocation ledger records. The event that reports the write done (ACTIVATED,
+SUSPENDED, REACTIVATED, TERMINATED, MODIFIED, SIMCARD/SWAPPED, MSISDN/SWAPPED)
+carries the same id and completes that invocation as SUCCESS, whichever arrives
+first. A failed transaction raises no event: read it with
+`transatel_transaction_get` (`asyncStatus` ERROR).
 
 ### 9.5 Emergency disablement and rollback
 

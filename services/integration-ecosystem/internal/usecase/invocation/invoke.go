@@ -582,6 +582,9 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 
 		var reading *providerReading
 		if interpreter != nil && err == nil {
+			if r, ok := interpreter.(ResponseTransactionReader); ok && txnID == "" {
+				txnID = r.ResponseTransactionID(status, body)
+			}
 			reading = &providerReading{
 				interpreted: true,
 				interp:      interpreter.Interpret(ctx, conn, op, status, body, writes),

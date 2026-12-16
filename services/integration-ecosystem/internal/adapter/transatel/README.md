@@ -23,9 +23,12 @@ public spec and is not a source for this adapter.
 |---|---|
 | `provisioning.subscriber.get` | Implemented: by SIM serial, or by MSISDN when no SIM serial is given |
 | `provisioning.sim.activate`, `provisioning.subscriber.suspend`, `provisioning.subscriber.restore` (Transatel "reactivate"), `provisioning.subscriber.terminate` | Translation implemented (Build/Parse). **Not callable**: the canonical gateway refuses every provisioning write (`providergateway.dispatch`) |
-| Transaction status, SIM swap, MSISDN swap, modify | In the spec, not built yet: #176 |
+| Transaction status, SIM swap, MSISDN swap, modify | In the catalogue, invoked directly (no canonical operation). In UAT the new SIM or number in a swap must also be a test subscriber |
+| Catalogue and seeding | `catalog.go`: 10 operations; `POST /v1/connectors/{id}/operations/seed` registers them all UNCERTIFIED |
+| Response classification | `interpreter.go`: a write's 201 is PENDING (never SUCCESS), its `transactionId` is recorded; RFC 7807 titles classified; 501 is a refusal, a 5xx on a write OUTCOME_UNKNOWN; writes never retried. A catalogue row is trusted only when name, method and path all match |
+| Test SIMs (UAT) | The SIM serial or number in the path is checked against the registered test subscribers (`PathSubscribers`), like a body field |
 | UK porting (PAC / STAC), eSIM profile | In the spec, not built yet: #177 |
-| Inbound events | Built (#178): `POST /v1/callbacks/transatel/{endpoint_id}/{token}`, signature `X-TSL-Signature-256` required, `204` on receipt. See `callback.go` and RUNBOOK §9.4. Not yet matched to the invocation they answer (#176) |
+| Inbound events | Built (#178): `POST /v1/callbacks/transatel/{endpoint_id}/{token}`, signature `X-TSL-Signature-256` required, `204` on receipt. Completing events (ACTIVATED, SUSPENDED, REACTIVATED, TERMINATED, MODIFIED, swaps) complete the invocation with the same `transactionId`. See `callback.go` and RUNBOOK §9.4 |
 | Authentication | Not in the adapter by design. OAuth2 client credentials at `https://api.transatel.com/authentication/api/token`, handled by the invocation gateway (`repository/oauth2cc`). Same host as the API, as the gateway requires. Not yet exercised: no credentials |
 | Fixtures | `testdata/spec/` holds the spec's published examples; no capture from our account yet. See `testdata/README.md` |
 
@@ -57,8 +60,8 @@ Request: the spec's `ActivateRequestWithOptions` variant.
 Answer: 201 `{simSerial, transactionId, transactionStatus}` where
 `transactionStatus` is `PENDING` or `SUCCESS`. Both describe only the
 synchronous step, so the result is always `PENDING`, unconfirmed. The line is
-live once the transaction's `asyncStatus` is `DONE` or the ACTIVATED event
-arrives (#176, #178).
+live once the ACTIVATED event arrives (it completes the invocation) or
+`transatel_transaction_get` shows `asyncStatus` `DONE`.
 
 ## Suspend, reactivate, terminate
 

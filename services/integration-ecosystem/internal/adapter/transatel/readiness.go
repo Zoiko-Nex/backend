@@ -128,7 +128,7 @@ func Assess(fixtureDir string, s State) Readiness {
 		var out []string
 		for _, op := range ops {
 			if !implemented[op] {
-				out = append(out, "adapter does not implement "+string(op)+" yet (#176)")
+				out = append(out, "adapter does not implement "+string(op)+" yet")
 			}
 		}
 		return out
@@ -144,7 +144,8 @@ func Assess(fixtureDir string, s State) Readiness {
 			Done:     []string{"400/409/422 on a write read as DECLINED with the RFC 7807 title and detail; SUBSCRIBER_NOT_FOUND read as not found; a 404 read as a wrong path"},
 			Blockers: concat(writesBlocker(), []string{"refusals not yet seen from our account"})},
 		{ID: "M03", Name: "plan change + proration",
-			Blockers: []string{"the canonical contract has no plan-change operation", "Transatel's modify call is not built yet (#176)"}},
+			Done:     []string{"Transatel modify is in the catalogue for direct invoke"},
+			Blockers: []string{"the canonical contract has no plan-change operation", "proration is not designed"}},
 		{ID: "M04", Name: "suspend/restore",
 			Done:     []string{"suspend and reactivate translated per the public spec, addressed by SIM serial, answer read as PENDING until confirmed"},
 			Blockers: concat(needOps(pc.OpSubscriberSuspend, pc.OpSubscriberRestore), writesBlocker())},
@@ -171,8 +172,8 @@ func Assess(fixtureDir string, s State) Readiness {
 			Done:     []string{"5xx, timeouts and unreadable 2xx on a write read as OUTCOME_UNKNOWN, never re-sent"},
 			Blockers: writesBlocker()},
 		{ID: "X04", Name: "duplicate/out-of-order callbacks",
-			Done:     []string{"events stored before the 204; a redelivered event is acknowledged but not stored or published again"},
-			Blockers: []string{"events not yet matched to the invocation they answer (#176)", qWebhooks}},
+			Done:     []string{"events stored before the 204; a redelivered event is acknowledged but not stored or published again; a completing event matches its invocation by transactionId, in either order"},
+			Blockers: []string{"no event received from our account yet", qWebhooks}},
 		{ID: "X05", Name: "callback forgery",
 			Done:     []string{"URL secret, source allowlist and X-TSL-Signature-256 (HMAC-SHA256 of the raw body) all required"},
 			Blockers: []string{"no event received from our account yet"}},
