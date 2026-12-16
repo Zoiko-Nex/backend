@@ -276,49 +276,41 @@ func (p *TokenProvider) login(ctx context.Context, req TokenRequest) (string, ti
 		return "", time.Time{}, err
 	}
 
-	form := url.Values{"grant_type": {"client_credentials"}}
-	if scope := strings.TrimSpace(cred.Scope); scope != "" {
-		form.Set("scope", scope)
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL.String(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("%w: building the token request failed", ErrTokenUnavailable)
-	}
 	// RFC 6749 §2.3.1: HTTP Basic is the client authentication every server
-	// must support; id and secret are form-encoded before base64.
-	basic := url.QueryEscape(cred.ClientID) + ":" + url.QueryEscape(cred.ClientSecret)
-	httpReq.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(basic)))
-	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	httpReq.Header.Set("Accept", "application/json")
-
-	requestedAt := p.now()
-	resp, err := p.client.Do(httpReq)
+	// must support; id and secret are form-encoded before base64. Some
+	// providers (Transatel, whose docs and our earlier live integration send
+	// base64(id:secret) as typed) do not decode that form, so an id or secret
+	// with a character the encoding changes (! % @ + / = and others) is
+	// refused as invalid_client. Only then, and only once, the request is
+	// repeated with the values exactly as typed. Nothing changes for a
+	// credential the encoding leaves alone, or for a provider that accepts the
+	// encoded form.
+	encoded := url.QueryEscape(cred.ClientID) + ":" + url.QueryEscape(cred.ClientSecret)
+	asTyped := cred.ClientID + ":" + cred.ClientSecret
+	status, payload, requestedAt, err := p.requestToken(ctx, tokenURL, cred.Scope, encoded)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("%w: %s", ErrTokenUnavailable, transportReason(err))
+		return "", time.Time{}, err
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-		_ = resp.Body.Close()
-	}()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("%w: reading the token response failed", ErrTokenUnavailable)
+	if status == http.StatusUnauthorized && encoded != asTyped && oauthErrorCode(payload) == "invalid_client" {
+		status, payload, requestedAt, err = p.requestToken(ctx, tokenURL, cred.Scope, asTyped)
+		if err != nil {
+			return "", time.Time{}, err
+		}
 	}
-
 	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return "", time.Time{}, fmt.Errorf("%w: HTTP %d (redirects are not followed)", ErrTokenRejected, resp.StatusCode)
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
+	case status >= 200 && status < 300:
+	case status >= 300 && status < 400:
+		return "", time.Time{}, fmt.Errorf("%w: HTTP %d (redirects are not followed)", ErrTokenRejected, status)
+	case status >= 400 && status < 500:
 		// Only the RFC 6749 §5.2 error code is surfaced, and only when it looks
 		// like one. error_description and the rest of the body are free text a
 		// server may fill with the submitted client id.
 		if code := oauthErrorCode(payload); code != "" {
-			return "", time.Time{}, fmt.Errorf("%w: HTTP %d (%s)", ErrTokenRejected, resp.StatusCode, code)
+			return "", time.Time{}, fmt.Errorf("%w: HTTP %d (%s)", ErrTokenRejected, status, code)
 		}
-		return "", time.Time{}, fmt.Errorf("%w: HTTP %d", ErrTokenRejected, resp.StatusCode)
+		return "", time.Time{}, fmt.Errorf("%w: HTTP %d", ErrTokenRejected, status)
 	default:
-		return "", time.Time{}, fmt.Errorf("%w: HTTP %d", ErrTokenUnavailable, resp.StatusCode)
+		return "", time.Time{}, fmt.Errorf("%w: HTTP %d", ErrTokenUnavailable, status)
 	}
 
 	token, lifetime, err := parseTokenResponse(payload)
@@ -335,6 +327,37 @@ func (p *TokenProvider) login(ctx context.Context, req TokenRequest) (string, ti
 		slog.Int64("lifetime_seconds", int64(lifetime/time.Second)),
 		slog.Time("refresh_at", refreshAt))
 	return token, refreshAt, nil
+}
+
+// requestToken sends one token request with the given Basic credentials and
+// returns the status and body. Neither the credentials nor the body are logged.
+func (p *TokenProvider) requestToken(ctx context.Context, tokenURL *url.URL, scope, basic string) (int, []byte, time.Time, error) {
+	form := url.Values{"grant_type": {"client_credentials"}}
+	if s := strings.TrimSpace(scope); s != "" {
+		form.Set("scope", s)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL.String(), strings.NewReader(form.Encode()))
+	if err != nil {
+		return 0, nil, time.Time{}, fmt.Errorf("%w: building the token request failed", ErrTokenUnavailable)
+	}
+	httpReq.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(basic)))
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	httpReq.Header.Set("Accept", "application/json")
+
+	requestedAt := p.now()
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return 0, nil, time.Time{}, fmt.Errorf("%w: %s", ErrTokenUnavailable, transportReason(err))
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		_ = resp.Body.Close()
+	}()
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return 0, nil, time.Time{}, fmt.Errorf("%w: reading the token response failed", ErrTokenUnavailable)
+	}
+	return resp.StatusCode, payload, requestedAt, nil
 }
 
 // usableUntil is when to stop handing out a token: expiry minus the margin,
