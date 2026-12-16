@@ -1151,3 +1151,33 @@ func TestNexusUATAllowsCatalogueWritesOnly(t *testing.T) {
 		t.Fatalf("an untargeted subscriber write ran in UAT: %v", err)
 	}
 }
+
+// Emergency suspend during UAT (#163): the test traffic is real traffic, so the
+// stop must hold for a registered test SIM too, and resuming must not go live.
+func TestSuspendStopsUATCallsAndResumeReturnsToSandbox(t *testing.T) {
+	h, _ := uatHarness(t, []string{`{"result":[{"result":"100","status":"INPROGRESS"}]}`}, nil)
+	call := `{"msisdn":"2065550100","iccid":"8901240180144139000","zip":"98101"}`
+	onConnector := func(f func(*domconn.Connector) (*domconn.ConnectorEvent, error)) string {
+		h.s.connectors.mu.Lock()
+		defer h.s.connectors.mu.Unlock()
+		c := h.s.connectors.byID[h.connectorID]
+		if _, err := f(c); err != nil {
+			t.Fatal(err)
+		}
+		return c.Status
+	}
+
+	onConnector(func(c *domconn.Connector) (*domconn.ConnectorEvent, error) { return c.Suspend("test") })
+	if _, err := h.invoke(context.Background(), call); !errors.Is(err, invocationUC.ErrConnectorInactive) {
+		t.Fatalf("a suspended connector made a call: %v", err)
+	}
+	if h.nexus.logins != 0 || h.nexus.received() != 0 {
+		t.Fatal("a suspended connector reached Nexus")
+	}
+	if got := onConnector((*domconn.Connector).Resume); got != domconn.StatusSandbox {
+		t.Fatalf("resumed to %s, want SANDBOX", got)
+	}
+	if _, err := h.invoke(context.Background(), call); err != nil {
+		t.Fatalf("the call after resuming failed: %v", err)
+	}
+}

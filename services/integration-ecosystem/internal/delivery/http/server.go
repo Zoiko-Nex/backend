@@ -90,6 +90,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// activation flow issues CERTIFIED.
 	mux.Handle("POST /v1/connectors/{id}/activate", scoped("integration:connector:activate", handler.ActivateConnector))
 	mux.Handle("POST /v1/connectors/{id}/suspend", scoped("integration:connector:write", handler.SuspendConnector))
+	// Resuming reopens calls, so it needs the same authority as activating.
+	mux.Handle("POST /v1/connectors/{id}/resume", scoped("integration:connector:activate", handler.ResumeConnector))
+	mux.Handle("PATCH /v1/connectors/{id}/timeout", scoped("integration:connector:write", handler.SetConnectorTimeout))
 	mux.Handle("POST /v1/connectors/{id}/retire", scoped("integration:connector:write", handler.RetireConnector))
 
 	// Capability matrix. Registering an operation is what turns a provider path
@@ -348,7 +351,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		Addr:         cfg.HTTPAddr,
 		Handler:      root,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
+		// Longer than the largest provider time limit (50 s) plus a provider login
+		// (15 s): a shorter value drops the answer of a call that did complete.
+		WriteTimeout: 70 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
 

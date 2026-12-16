@@ -90,7 +90,8 @@ func (r *connectorRepository) GetByID(ctx context.Context, id string) (*connecto
 			COALESCE(funds_flow_mode,''), COALESCE(merchant_or_payee_role,''),
 			COALESCE(regulated_role,''), COALESCE(data_processing_role,''),
 			COALESCE(revenue_presentation,''), COALESCE(arrangement_version,''),
-			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT'), uat_mode
+			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT'), uat_mode,
+			COALESCE(suspended_from,'')
 		FROM integration.connectors
 		WHERE connector_id = $1::uuid AND tenant_id = $2::uuid
 	`, id, GetTenantID(ctx))
@@ -124,7 +125,8 @@ func (r *connectorRepository) ListByTenant(ctx context.Context, tenantID, connTy
 			COALESCE(funds_flow_mode,''), COALESCE(merchant_or_payee_role,''),
 			COALESCE(regulated_role,''), COALESCE(data_processing_role,''),
 			COALESCE(revenue_presentation,''), COALESCE(arrangement_version,''),
-			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT'), uat_mode
+			certified_at, COALESCE(certified_by,''), COALESCE(scope_type,'TENANT'), uat_mode,
+			COALESCE(suspended_from,'')
 		FROM integration.connectors
 		WHERE tenant_id = NULLIF($1,'')::uuid
 	`
@@ -204,6 +206,7 @@ func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector
 			certified_by            = COALESCE(certified_by, NULLIF($26,'')),
 			scope_type              = COALESCE(NULLIF($27,''), scope_type),
 			uat_mode                = COALESCE(NULLIF($28,''), uat_mode),
+			suspended_from          = NULLIF($29,''),
 			version                 = version + 1
 		WHERE connector_id = $11::uuid AND tenant_id = $12::uuid AND version = $13
 	`,
@@ -218,6 +221,7 @@ func (r *connectorRepository) Update(ctx context.Context, c *connector.Connector
 		c.DataProcessingRole, c.RevenuePresentation, c.ArrangementVersion,
 		c.VaultCredentialPath, c.SandboxVaultPath,
 		c.CertifiedAt, c.CertifiedBy, c.ScopeType, c.UATMode,
+		c.SuspendedFrom,
 	)
 	if err != nil {
 		return err
@@ -250,6 +254,7 @@ func scanConnector(s scanner) (*connector.Connector, error) {
 		&c.FundsFlowMode, &c.MerchantOrPayeeRole, &c.RegulatedRole,
 		&c.DataProcessingRole, &c.RevenuePresentation, &c.ArrangementVersion,
 		&c.CertifiedAt, &c.CertifiedBy, &c.ScopeType, &c.UATMode,
+		&c.SuspendedFrom,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

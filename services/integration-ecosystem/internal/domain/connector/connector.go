@@ -18,6 +18,9 @@ var (
 
 	// Callable-configuration errors (see ApplyCallableConfig).
 	ErrInvalidBaseURL     = errors.New("base_url must be an absolute http(s) URL with a host and no embedded credentials")
+	ErrTimeoutOutOfRange  = errors.New("timeout_ms must be between 1000 and 50000")
+	ErrTimeoutUnchanged   = errors.New("the time limit already has this value")
+	ErrResumeFirst        = errors.New("this connector was suspended before it went live; resume it, which returns it to the state it was suspended from")
 	ErrTimeoutTooLarge    = errors.New("timeout_ms must not exceed 120000 (2 minutes)")
 	ErrNegativeRateLimit  = errors.New("rate_limit_per_minute must not be negative")
 	ErrTooManyRetries     = errors.New("retry_policy.max_attempts must not exceed 10")
@@ -384,7 +387,54 @@ func (c *Connector) Activate() (*ConnectorEvent, error) {
 	if c.Status == StatusDraft || c.Status == StatusContracted || c.Status == StatusSandbox {
 		return nil, ErrNotCertified
 	}
-	return c.transition(StatusActive, "ConnectorActivated", StatusCertified, StatusSuspended)
+	// Suspended from UAT or certification: going straight to ACTIVE would skip
+	// the approvals that were still outstanding.
+	if c.Status == StatusSuspended && c.suspendedFrom() != StatusActive {
+		return nil, ErrResumeFirst
+	}
+	event, err := c.transition(StatusActive, "ConnectorActivated", StatusCertified, StatusSuspended)
+	if err == nil {
+		c.SuspendedFrom = ""
+	}
+	return event, err
+}
+
+// suspendedFrom is the state a SUSPENDED connector returns to. Rows suspended
+// before migration 000034 carry no value; only ACTIVE could be suspended then.
+func (c *Connector) suspendedFrom() string {
+	if c.SuspendedFrom == "" {
+		return StatusActive
+	}
+	return c.SuspendedFrom
+}
+
+// Resume ends a suspension by returning the connector to the state it was
+// suspended from, never further along the lifecycle.
+func (c *Connector) Resume() (*ConnectorEvent, error) {
+	event, err := c.transition(c.suspendedFrom(), "ConnectorResumed", StatusSuspended)
+	if err != nil {
+		return nil, err
+	}
+	c.SuspendedFrom = ""
+	return event, nil
+}
+
+// SetTimeout changes how long one provider call may take. The upper bound keeps
+// a call inside the 60 s that the reverse proxy waits for an answer.
+func (c *Connector) SetTimeout(ms int) error {
+	if ms < 1000 || ms > 50000 {
+		return ErrTimeoutOutOfRange
+	}
+	switch c.Status {
+	case StatusDecommissioning, StatusArchived, StatusRetired:
+		return ErrInvalidConnectorState
+	}
+	if ms == c.TimeoutMs {
+		return ErrTimeoutUnchanged
+	}
+	c.TimeoutMs = ms
+	c.UpdatedAt = time.Now().UTC()
+	return nil
 }
 
 // BeginDecommissioning starts INT-LCM-007 wind-down. Traffic stops here; the
@@ -431,14 +481,19 @@ func (c *Connector) transition(to, eventType string, from ...string) (*Connector
 	}, nil
 }
 
-// Suspend transitions an ACTIVE connector to SUSPENDED. INT-LCM-006:
-// suspension preserves configuration, quarantine, audit and reconciliation
-// state — nothing here discards any of it.
+// Suspend stops every call through the connector. INT-LCM-006: suspension
+// preserves configuration, quarantine, audit and reconciliation state — nothing
+// here discards any of it.
+//
+// SANDBOX is included because a provider without a sandbox (uat_mode
+// PRODUCTION_TEST_SUBSCRIBERS) is called for real from that state.
 func (c *Connector) Suspend(reason string) (*ConnectorEvent, error) {
-	event, err := c.transition(StatusSuspended, "ConnectorSuspended", StatusActive)
+	from := c.Status
+	event, err := c.transition(StatusSuspended, "ConnectorSuspended", StatusActive, StatusCertified, StatusSandbox)
 	if err != nil {
 		return nil, err
 	}
+	c.SuspendedFrom = from
 	event.Reason = reason
 	return event, nil
 }

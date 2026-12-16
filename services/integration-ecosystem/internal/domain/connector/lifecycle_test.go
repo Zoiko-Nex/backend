@@ -139,8 +139,49 @@ func TestSuspensionIsReversibleAndDecommissioningIsNot(t *testing.T) {
 	}
 }
 
-func TestSuspendOnlyAppliesToAnActiveConnector(t *testing.T) {
-	for _, status := range []string{StatusDraft, StatusCertified, StatusArchived} {
+func TestSuspendThenResumeReturnsToTheSameState(t *testing.T) {
+	for _, status := range []string{StatusSandbox, StatusCertified, StatusActive} {
+		c := at(status)
+		if _, err := c.Suspend("why"); err != nil || c.Status != StatusSuspended {
+			t.Fatalf("suspending from %s: status %s, err %v", status, c.Status, err)
+		}
+		if _, err := c.Suspend("again"); !errors.Is(err, ErrInvalidConnectorState) {
+			t.Errorf("a second suspend from %s was permitted", status)
+		}
+		if status != StatusActive {
+			if _, err := c.Activate(); !errors.Is(err, ErrResumeFirst) || c.Status != StatusSuspended {
+				t.Fatalf("a connector suspended from %s was activated: status %s, err %v", status, c.Status, err)
+			}
+		}
+		if _, err := c.Resume(); err != nil || c.Status != status || c.SuspendedFrom != "" {
+			t.Fatalf("resume to %s: status %s, from %q, err %v", status, c.Status, c.SuspendedFrom, err)
+		}
+	}
+	if _, err := at(StatusSandbox).Resume(); !errors.Is(err, ErrInvalidConnectorState) {
+		t.Error("a connector that is not suspended was resumed")
+	}
+}
+
+func TestSetTimeoutBounds(t *testing.T) {
+	c := at(StatusSandbox)
+	for _, ms := range []int{0, 999, 50001} {
+		if err := c.SetTimeout(ms); !errors.Is(err, ErrTimeoutOutOfRange) {
+			t.Errorf("%d ms: got %v", ms, err)
+		}
+	}
+	if err := c.SetTimeout(30000); err != nil || c.TimeoutMs != 30000 {
+		t.Fatalf("30000 ms: %v", err)
+	}
+	if err := c.SetTimeout(30000); !errors.Is(err, ErrTimeoutUnchanged) {
+		t.Errorf("same value: got %v", err)
+	}
+	if err := at(StatusArchived).SetTimeout(30000); !errors.Is(err, ErrInvalidConnectorState) {
+		t.Errorf("archived: got %v", err)
+	}
+}
+
+func TestSuspendRefusesOtherStates(t *testing.T) {
+	for _, status := range []string{StatusDraft, StatusContracted, StatusArchived} {
 		if _, err := at(status).Suspend("why"); !errors.Is(err, ErrInvalidConnectorState) {
 			t.Errorf("suspending a %s connector was permitted", status)
 		}
