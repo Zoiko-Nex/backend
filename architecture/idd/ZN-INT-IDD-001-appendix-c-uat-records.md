@@ -13,7 +13,7 @@
 ## What a row means
 
 Each row is the latest successful call of an operation certified on that
-connector on 2026-12-16. Every call is marked UAT in the call history.
+connector on 2026-12-16 (SIM change on DriverX Mobile the same day, after the spare SIM arrived). Every call is marked UAT in the call history.
 
 - **Expected:** Nexus answers HTTP 200 with result code `00`, or for list and
   binary answers (result codes, eSIM QR) HTTP 200 with a body.
@@ -67,6 +67,7 @@ connector on 2026-12-16. Every call is marked UAT in the call history.
 | `subscriber_reactivate` | 2026-12-15 18:40 | `dcec36df` | HTTP 200, code 00 | `ZN4VSDFAVY7YS6CBMYRA3U` | 3.2 s | - | `f57ccbd8-189f-4245-9189-9e75738b5329` | None |
 | `subscriber_restore` | 2026-12-15 18:39 | `dcec36df` | HTTP 200, code 00 | `ZN6TZWKZAMJGGBHR3ZJVM7` | 1.9 s | - | `f0530575-c5b5-4aa4-a283-5e441d1cabb0` | None |
 | `subscriber_sim` | 2026-12-15 18:39 | `dcec36df` | HTTP 200, code 00 | `ZNVBQ5725MZA2KUK4HVGV2` | 1.6 s | - | `1be63d3f-1243-41b2-b0bf-35d7f7535c62` | None |
+| `subscriber_sim_change` | 2026-12-16 14:53 | `7378ba67` | HTTP 200, code 00 | `ZNNVFD5TRPYACSJSQCVGUB` | 2.6 s | - | `a43e1507-1bc2-4a41-8814-a733aa044b6a` | None |
 | `subscriber_suspend` | 2026-12-15 18:39 | `dcec36df` | HTTP 200, code 00 | `ZNWLNZEFIRZUW2G5CABVER` | 1.5 s | - | `ad1ad4c6-ea18-472c-bf7a-e0e93554a8e1` | None |
 | `subscriber_usage` | 2026-12-16 06:37 | `83819281` | HTTP 200, code 00 | `ZNFWLUDA3FUGAGM5TL764G` | 1.4 s | - | `a629ef35-107a-4144-9d0a-cf7580646cc0` | None |
 
@@ -74,7 +75,7 @@ connector on 2026-12-16. Every call is marked UAT in the call history.
 
 | Operation | Why |
 |---|---|
-| SIM change | Needs a spare test SIM |
+| SIM change on Zoiko Mobile USA | Its only test line is kept unchanged; passed on DriverX Mobile. Spare eSIM registered |
 | Number change | Would change a test line's number permanently |
 | Port-in, port-out | Needs a number to port and MVNOC's port-in times |
 | Device lookup by IMEI | Blocked before go-live on purpose |
