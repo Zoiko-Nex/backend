@@ -718,7 +718,7 @@ it is broken, UK customers cannot be activated or looked up.
    `https://api.transatel.com/authentication/api/token` (OAuth2 client
    credentials, same host as the API), which the gateway supports but has not
    yet exercised against Transatel.
-2. Which APIs the account may call, and the rate plan for each product.
+2. Which APIs the account may call, and which product uses which service profile.
 
 Activation also needs the canonical gateway to route provisioning writes, which
 it does not yet.
@@ -762,10 +762,14 @@ has its own path prefix on that host), `uat_mode` to `PRODUCTION_TEST_SUBSCRIBER
    is never stored. Cancelling a PAC / STAC is not in the catalogue: the code
    would sit in the URL path. UK porting must not be used for a customer until
    UK Operations has signed off the dates, notifications and switching rules.
-2. Register PLAN mappings (canonical product → Transatel rate plan) and approve
-   them. Without one, an activation for that product is refused with
-   `INVALID_REQUEST`, never sent on a default plan. No STATUS mapping is needed:
-   the adapter translates Transatel's status list itself.
+2. Register PLAN mappings (canonical product → Transatel **service profile**,
+   for example `Zoiko 10GB`) and approve them. Without one, an activation for
+   that product is refused with `INVALID_REQUEST`, never sent on a default
+   profile. Register the account's wholesale rate plan as the BILLING_CODE
+   setting `transatel.rate_plan` (provider value `MVNA Wholesale PAYM 7`); it is
+   sent with every activation. Keep the profile names exactly as Transatel
+   spells them. No STATUS mapping is needed: the adapter translates Transatel's
+   status list itself.
 
 ### 9.2 Diagnosing a failure
 
@@ -782,8 +786,8 @@ code is the body's `title`, the message its `detail`.
 | `UNMAPPED_PROVIDER_ERROR` on a 404, 405, 406 or 415 | Wrong `path_template`, method or content type: Transatel's 404 means the URL maps to no operation | Check the registered operation against 9.1 |
 | `RESOURCE_NOT_FOUND` with `SUBSCRIBER_NOT_FOUND` | The SIM or number is not on the account | Check the identifier |
 | `state` is `UNKNOWN` | Line is `Available`, `Loaded`, `Pre-Activated` or `TestMode` (not in service), or Transatel sent a status outside its list | Read the raw status in the execution record |
-| `plan_reference` empty on lookups | Rate plan not mapped back to a product | 9.1 step 2 |
-| `INVALID_REQUEST` "no registered transatel rate plan" | Activation for an unmapped product | 9.1 step 2. Do not map it to "any" plan |
+| `plan_reference` empty on lookups | Service profile not mapped back to a product | 9.1 step 2 |
+| `INVALID_REQUEST` "no registered transatel service profile" | Activation for an unmapped product | 9.1 step 2. Do not map it to "any" profile |
 | `INVALID_REQUEST` "addressed by ICCID" | A write carried only an MSISDN | Look the line up first and send its SIM serial |
 | `DECLINED` with `CONFLICT` "Another request is still pending on this SIM card" | An earlier request on the SIM has not finished | Wait for it; do not retry blindly |
 | `DECLINED` on activation | SIM not in an activatable state, or a bad request | Read the subscriber first. Do not retry the activation |

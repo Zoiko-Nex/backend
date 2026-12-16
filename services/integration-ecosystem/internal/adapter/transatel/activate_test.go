@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"testing"
 
+	dommap "zoikonex/integration-ecosystem/internal/domain/mapping"
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 )
 
 // Activation translation tests, on bodies in the shape of the public spec's
-// ActivateRequestWithOptions and ProvisioningResponse.
+// ActivateRequestWithServiceProfile and ProvisioningResponse.
 
 func activateReq() *pc.SIMActivateRequest {
 	return &pc.SIMActivateRequest{
@@ -34,7 +35,7 @@ func TestBuildActivate(t *testing.T) {
 	if err := json.Unmarshal(call.Body, &body); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"ratePlan": "TSL-UK-10GB", "externalReference": "prov-123-attempt-1"}
+	want := map[string]any{"serviceProfile": "Zoiko 10GB", "ratePlan": "MVNA Wholesale PAYM 7", "externalReference": "prov-123-attempt-1"}
 	if len(body) != len(want) {
 		t.Errorf("body carries unexpected fields: %v", body)
 	}
@@ -42,6 +43,30 @@ func TestBuildActivate(t *testing.T) {
 		if body[k] != v {
 			t.Errorf("body[%s] = %v, want %v", k, body[k], v)
 		}
+	}
+}
+
+// The rate plan is optional in the service-profile variant: without the
+// setting it is left out, never guessed.
+func TestBuildActivateWithoutRatePlanSetting(t *testing.T) {
+	noRate := fakeMappings{"conn-uk": {dommap.KindPlan: {"Zoiko 10GB": "zm-uk-10gb"}}}
+	call, err := New(noRate).ForConnector("conn-uk").Build(context.Background(), pc.OpSIMActivate, activateReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(call.Body, &body)
+	if _, ok := body["ratePlan"]; ok || body["serviceProfile"] != "Zoiko 10GB" {
+		t.Errorf("body = %v", body)
+	}
+}
+
+func TestBuildActivateRefusesReservedProductName(t *testing.T) {
+	req := activateReq()
+	req.PlanReference = "transatel.rate_plan"
+	_, err := bound("conn-uk").Build(context.Background(), pc.OpSIMActivate, req)
+	if e := pcErr(t, err); e.Code != pc.ErrCodeInvalidRequest {
+		t.Errorf("a product named like a setting must be refused, got %s", e.Code)
 	}
 }
 

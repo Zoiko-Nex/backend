@@ -13,7 +13,7 @@ and, for eSIM, the **SIM management sims spec, version 1.17**
 Errors follow RFC 7807 (developers.transatel.com/docs/errors).
 
 The public spec settles paths, shapes, statuses and error format. It does not
-say what our UK account may call, which rate plans it has, or give test SIMs:
+say what our UK account may call, or give the login and test SIMs:
 those come from the Transatel account (open questions below).
 
 The old WooCommerce plugin (`transatel-api-manager` v2.0.5) is superseded by the
@@ -62,13 +62,18 @@ checked against it by `docs_test.go`.
 
 ## Activation
 
-Request: the spec's `ActivateRequestWithOptions` variant.
+Request: the spec's `ActivateRequestWithServiceProfile` variant. The UK
+account `MVNA_UK_EEL_ZOIKOTELECOM` sells by service profile: its seven
+profiles (Commercial Zoiko, Zoiko 1GB, 3GB, 10GB, 30GB, 100GB, Unlimited) all
+sit on one wholesale rate plan, MVNA Wholesale PAYM 7 (Service Profile & Rate
+Plan Register, 2026-12-16). The profile is what tells products apart, so it is
+also what a lookup maps back to a product.
 
 | Field | Sent | Source |
 |---|---|---|
-| `ratePlan` (required in this variant) | yes | the connector's PLAN mapping for the canonical product; unmapped is refused, never defaulted |
+| `serviceProfile` (required in this variant) | yes | the connector's PLAN mapping for the canonical product; unmapped is refused, never defaulted |
+| `ratePlan` | when set | the connector's BILLING_CODE setting `transatel.rate_plan` (the account's wholesale rate plan); left out when not registered |
 | `externalReference` | yes | the idempotency key, so an OUTCOME_UNKNOWN can be traced. The spec promises no deduplication on it |
-| `serviceProfile` | no | the other variant; used only if the account sells by service profile (question 2) |
 | `subscriberCountryOfResidence` | no | optional; ISO 3166-1 alpha-2 (`GB`, not `UK`). Not on the canonical request |
 | `options`, `group`, `isCorporate`, `metadata` | no | no canonical concept yet |
 
@@ -126,7 +131,7 @@ A 404 is never read as a missing line: Transatel's gateway answers 404
 ## Open questions (Transatel account and Zoiko)
 
 1. Which APIs is the UK account permitted to use (otherwise 403 `INSUFFICIENT_PERMISSION`)?
-2. Rate plan (or service profile) for each Zoiko Mobile UK product; any required `group` or `options`.
+2. Which Zoiko Mobile UK product uses which service profile (and what "Commercial Zoiko" is for); whether the API values match the display names in the register exactly; any required `group` or `options`.
 3. eSIM: one-time delivery of the activation code / QR, resend and swap rules (#177).
 4. Does Transatel deduplicate on `externalReference`? Rate limits and quota?
 5. Events: retry duration and ordering guarantees (signing is public and built).

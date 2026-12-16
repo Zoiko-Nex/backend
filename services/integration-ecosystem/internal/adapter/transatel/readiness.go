@@ -136,7 +136,7 @@ func Assess(fixtureDir string, s State) Readiness {
 
 	tests := []CertTest{
 		{ID: "M01", Name: "activate pSIM/eSIM",
-			Done: []string{"activation translation per the public spec: SIM serial in the path, ratePlan from the PLAN mapping, idempotency key as externalReference, answer read as PENDING (not ACTIVE)"},
+			Done: []string{"activation translation per the public spec: SIM serial in the path, serviceProfile from the PLAN mapping and the account rate plan setting, idempotency key as externalReference, answer read as PENDING (not ACTIVE)"},
 			Blockers: concat(needOps(pc.OpSIMActivate), writesBlocker(),
 				when(s.PlanMappings == 0, "no registered PLAN mapping: activation refuses every product"),
 				[]string{qESIM})},
