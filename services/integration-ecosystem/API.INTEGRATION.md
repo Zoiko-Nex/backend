@@ -325,10 +325,10 @@ curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
   -d '{"subscriber":{"msisdn":"12065550100"}}'
 ```
 
-- **`state` is `UNKNOWN` unless the connection has a registered STATUS mapping**
-  for the status the provider returned. It is never `ACTIVE` by default. Expect
-  `UNKNOWN` everywhere until operators register (and a second identity attests)
-  the mappings — see RUNBOOK §8.7.
+- **`state` is never `ACTIVE` by default.** Each adapter translates the statuses
+  its provider is known to return (Nexus: `ACTIVE`, `SUSPEND`, `DEACTIVATED`;
+  Transatel: its nine documented values). Any other value is `UNKNOWN` unless the
+  connection has a registered STATUS mapping for it — see RUNBOOK §8.7.
 - **Identifiers come back as last four digits** (`msisdn_last4`, `iccid_last4`,
   `imei_last4`). You already hold the full values you asked about.
 - Body, not URL: subscriber identifiers never appear in a path or query string.

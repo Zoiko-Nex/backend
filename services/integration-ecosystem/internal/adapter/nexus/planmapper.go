@@ -116,12 +116,10 @@ func (m *RegisteredPlanMapper) ToCanonicalFeatures(ctx context.Context, provider
 }
 
 // ToCanonicalStatus resolves a provider status through the connector's
-// registered STATUS mappings.
-//
-// No status mapping ships with the code, so no status string means ACTIVE until
-// someone records the mapping and a second identity registers it. Until then every state is UNKNOWN, which is
-// the honest answer: a wrong ACTIVE is unbilled service or a billed customer with
-// no signal.
+// registered STATUS mappings. The adapter translates the statuses Nexus is known
+// to return itself (knownStates); this covers a value not seen yet. With no
+// registered mapping such a value is UNKNOWN, which is the honest answer: a
+// wrong ACTIVE is unbilled service or a billed customer with no signal.
 func (m *RegisteredPlanMapper) ToCanonicalStatus(ctx context.Context, providerStatus string) pc.ServiceState {
 	providerStatus = strings.TrimSpace(providerStatus)
 	if providerStatus == "" {

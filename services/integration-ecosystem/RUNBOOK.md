@@ -691,11 +691,12 @@ migration):
    you mean to undo it (and fix the JSON instead). Without the
    codes every answer is `UNMAPPED_PROVIDER_ERROR` — the hard-coded Nexus table
    has been removed.
-3. Register STATUS mappings: create a mapping version with `STATUS` entries
-   (provider status → `ACTIVE`/`SUSPENDED`/`DEACTIVATED`/`PENDING`) and have a
-   **second identity** register it. Until then every subscriber `state` is
-   `UNKNOWN`. That is intended: no status mapping ships with the code,
-   and an unverified mapping to `ACTIVE` is the failure this prevents.
+3. Statuses: the adapter translates the three values Nexus has been seen to
+   return (`ACTIVE`, `SUSPEND`, `DEACTIVATED`, on the live test lines
+   2026-12-15/16) itself (#173), so a new Nexus brand needs no STATUS mapping.
+   The swagger gives the field no enum: if Nexus ever returns another value it
+   reads `UNKNOWN` until a STATUS mapping for it is registered (an unverified
+   mapping to `ACTIVE` is the failure this prevents).
 4. UAT only: register the test SIMs with `POST /v1/connectors/{id}/test-subscribers`.
 
 **UAT behaviour.** A SANDBOX connector with `uat_mode=PRODUCTION_TEST_SUBSCRIBERS`
@@ -718,7 +719,7 @@ as ambiguous.
 
 | Symptom | Cause | Action |
 |---|---|---|
-| Every `state` is `UNKNOWN` | No registered STATUS mapping for the status Nexus returns | Capture the status values, record the mapping, have a second identity register it |
+| `state` is `UNKNOWN` | Nexus returned a status other than ACTIVE, SUSPEND or DEACTIVATED | Capture the value, find out its meaning from MVNOC, add it to `knownStates` in the adapter (or register a STATUS mapping for it) |
 | `UNMAPPED_PROVIDER_ERROR` on every lookup | Result-code registry not imported for this connector | Step 2 above |
 | `501` "not registered in the capability matrix" | Catalogue not seeded | Step 1 above |
 | `501` "not invocable on this connection" | Production call to an UNCERTIFIED operation | Certify through the governed flow — not to unblock a caller (8.5) |
