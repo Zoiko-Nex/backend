@@ -40,7 +40,7 @@ var mappings = fakeMappings{
 		// Service profile (provider value) to product; names from the UK
 		// account's Service Profile & Rate Plan Register.
 		dommap.KindPlan:        {"Zoiko 10GB": "zm-uk-10gb"},
-		dommap.KindBillingCode: {"MVNA Wholesale PAYM 7": "transatel.rate_plan"},
+		dommap.KindBillingCode: {"MVNA Wholesale PAYM 7": "transatel.rate_plan", "Commercial Zoiko": "transatel.activation_profile"},
 	},
 }
 
