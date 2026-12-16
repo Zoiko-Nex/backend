@@ -125,6 +125,36 @@ start/end, verification output, and the evidence reference.
 
 ---
 
+### 1.3 Moving the database to another server (#174)
+
+Copying the `integration` schema is not enough on its own: two settings must move
+with it, **unchanged**, or data already stored stops working. Neither may be
+regenerated for the new server.
+
+| Setting | What it protects in the database | If it changes |
+|---|---|---|
+| `SUBSCRIBER_HASH_KEY` | Registered UAT test subscribers (`connector_test_subscribers`), and the keyed hashes of MSISDNs and ICCIDs in stored callbacks and per-subscriber rate limits | No test SIM matches any more: every UAT call is refused as "not a test subscriber" until each SIM is registered again |
+| `WEBHOOK_SECRET_ENC_KEY` (+ `WEBHOOK_SECRET_KEY_ID`) | Sealed signing secrets of outbound webhook subscriptions and of the generic inbound webhook endpoints (`/v1/webhooks/inbound/...`) | Those secrets cannot be opened: outbound deliveries fail as `SECURITY` (7.3) and inbound endpoints refuse every call until their secrets are rotated |
+
+Not affected by either key: provider callback URLs (`/v1/callbacks/{provider}/...`,
+Nexus and Transatel). Their token is stored as a plain SHA-256 and keeps working
+after the move. Provider credentials are not in the database at all: they stay in
+Vault, which must be the same Vault (or migrated with its paths unchanged).
+
+Steps:
+1. Confirm both settings are backed up somewhere other than the VM (a secrets
+   manager), and read them from there for the new server.
+2. Copy the `integration` schema (dump and restore), then run the migrations to
+   the release's version (1.2).
+3. Start the service with the same two settings and the same Vault.
+4. Check: one test-SIM read on each UAT connector succeeds (proves
+   `SUBSCRIBER_HASH_KEY`), and, where outbound webhooks exist, one delivery
+   succeeds (proves `WEBHOOK_SECRET_ENC_KEY`).
+5. Certifications, test records and evidence are copied with the schema: never
+   recreate them, because they record calls that really happened.
+
+No key value is ever written in this repository, an issue or a log.
+
 ## 2. Provision the secrets
 
 ### 2.1 Webhook signing-secret sealing key
@@ -661,11 +691,12 @@ migration):
    you mean to undo it (and fix the JSON instead). Without the
    codes every answer is `UNMAPPED_PROVIDER_ERROR` — the hard-coded Nexus table
    has been removed.
-3. Register STATUS mappings: create a mapping version with `STATUS` entries
-   (provider status → `ACTIVE`/`SUSPENDED`/`DEACTIVATED`/`PENDING`) and have a
-   **second identity** register it. Until then every subscriber `state` is
-   `UNKNOWN`. That is intended: no status mapping ships with the code,
-   and an unverified mapping to `ACTIVE` is the failure this prevents.
+3. Statuses: the adapter translates the three values Nexus has been seen to
+   return (`ACTIVE`, `SUSPEND`, `DEACTIVATED`, on the live test lines
+   2026-12-15/16) itself (#173), so a new Nexus brand needs no STATUS mapping.
+   The swagger gives the field no enum: if Nexus ever returns another value it
+   reads `UNKNOWN` until a STATUS mapping for it is registered (an unverified
+   mapping to `ACTIVE` is the failure this prevents).
 4. UAT only: register the test SIMs with `POST /v1/connectors/{id}/test-subscribers`.
 
 **UAT behaviour.** A SANDBOX connector with `uat_mode=PRODUCTION_TEST_SUBSCRIBERS`
@@ -688,7 +719,7 @@ as ambiguous.
 
 | Symptom | Cause | Action |
 |---|---|---|
-| Every `state` is `UNKNOWN` | No registered STATUS mapping for the status Nexus returns | Capture the status values, record the mapping, have a second identity register it |
+| `state` is `UNKNOWN` | Nexus returned a status other than ACTIVE, SUSPEND or DEACTIVATED | Capture the value, find out its meaning from MVNOC, add it to `knownStates` in the adapter (or register a STATUS mapping for it) |
 | `UNMAPPED_PROVIDER_ERROR` on every lookup | Result-code registry not imported for this connector | Step 2 above |
 | `501` "not registered in the capability matrix" | Catalogue not seeded | Step 1 above |
 | `501` "not invocable on this connection" | Production call to an UNCERTIFIED operation | Certify through the governed flow — not to unblock a caller (8.5) |

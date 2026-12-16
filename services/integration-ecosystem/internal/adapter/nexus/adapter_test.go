@@ -598,9 +598,12 @@ func TestLegacyParseFailsClosed(t *testing.T) {
 // TestUnrecognisedStatusIsNeverActive. A wrong ACTIVE is unbilled service or a
 // billed customer with no signal. With no registered mapping nothing is ACTIVE —
 // not even the literal string "ACTIVE".
+// A status Nexus has not been seen to return, or a near miss of one it has, is
+// never ACTIVE without a registered mapping. (The three known values are
+// translated in code: TestKnownNexusStatusesNeedNoMapping.)
 func TestUnrecognisedStatusIsNeverActive(t *testing.T) {
 	for _, a := range []*Adapter{New(nil), New(plans()), New(withStatuses(map[string]string{"X": "ACTIVE"}))} {
-		for _, status := range []string{"ACTIVE", "active", "A", "WEIRD_NEW_STATE", "", "ACTIVE_PENDING_SOMETHING", "0", "SUCCESS"} {
+		for _, status := range []string{"active", "Active", " ACTIVE_", "A", "WEIRD_NEW_STATE", "", "ACTIVE_PENDING_SOMETHING", "0", "SUCCESS"} {
 			body := `{"msisdn":"12065550100","status":"` + status + `"}`
 			parsed, err := parse(t, a, pc.OpSubscriberGet, 200, body)
 			if err != nil {
@@ -837,4 +840,22 @@ func TestReferenceRegistryHoldsTheObservedCode(t *testing.T) {
 		}
 	}
 	t.Error("105, the one code actually observed, is missing from reference-data/nexus/result-codes.json")
+}
+
+// The statuses Nexus returned on our live test lines are translated without any
+// per-tenant mapping (#173), so a new Nexus brand needs none approved.
+func TestKnownNexusStatusesNeedNoMapping(t *testing.T) {
+	for status, want := range map[string]pc.ServiceState{
+		"ACTIVE": pc.ServiceActive, "SUSPEND": pc.ServiceSuspended, "DEACTIVATED": pc.ServiceDeactivated,
+	} {
+		for _, a := range []*Adapter{New(nil), New(plans())} {
+			parsed, err := parse(t, a, pc.OpSubscriberGet, 200, `{"status":"`+status+`","msisdn":"1"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := parsed.(*pc.SubscriberGetResponse).State; got != want {
+				t.Errorf("%s read as %s, want %s", status, got, want)
+			}
+		}
+	}
 }

@@ -541,9 +541,24 @@ func absorb(dst map[string]string, raw json.RawMessage) {
 // ACTIVE is either unbilled service or a billed customer with no signal. Any
 // status without a registered mapping — and every status when the adapter is
 // unbound or its mapper cannot resolve statuses — is UNKNOWN, never ACTIVE.
+// knownStates are the nexusSubscriberStatus values Nexus returned on our live
+// test lines (ZM USA and DriverX, 2026-12-15/16). Their meaning is Nexus's and
+// the same for every tenant, so they are translated here rather than approved
+// per connector (#173). The swagger gives the field no enum, so a value not
+// seen yet still goes to the connector's registered STATUS mappings, and with
+// none it is UNKNOWN, never guessed.
+var knownStates = map[string]pc.ServiceState{
+	"ACTIVE":      pc.ServiceActive,
+	"SUSPEND":     pc.ServiceSuspended,
+	"DEACTIVATED": pc.ServiceDeactivated,
+}
+
 func (a *Adapter) canonicalState(ctx context.Context, providerStatus string) pc.ServiceState {
 	if strings.TrimSpace(providerStatus) == "" {
 		return pc.ServiceUnknown
+	}
+	if s, ok := knownStates[strings.TrimSpace(providerStatus)]; ok {
+		return s
 	}
 	statuses, ok := a.plans.(StatusMapper)
 	if !ok || statuses == nil {

@@ -157,8 +157,11 @@ func TestSubscriberLookupBindsTheResolvedConnectorAndUsesItsStatusMapping(t *tes
 
 // ─── UNKNOWN, never ACTIVE ───────────────────────────────────────────────────
 
+// A status the Nexus adapter does not know, with no registered mapping for it,
+// is UNKNOWN. (ACTIVE, SUSPEND and DEACTIVATED are translated by the adapter
+// itself, #173.)
 func TestUnmappedSubscriberStatusIsUnknownNeverActive(t *testing.T) {
-	for _, status := range []string{"A", "ACTIVE", "active", "SUCCESS", "", "ZZ"} {
+	for _, status := range []string{"A", "active", "Active", "SUCCESS", "", "ZZ"} {
 		body := `{"result":[{"result":"100"}],"msisdn":"12065550100","status":"` + status + `"}`
 		// A mapping exists — but for a different status string. Nothing applies.
 		h := newProvHarness(t,
