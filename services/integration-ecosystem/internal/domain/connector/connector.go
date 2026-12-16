@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 	"time"
 )
 
@@ -275,6 +276,10 @@ var (
 	ErrInvalidCredentialScope = errors.New("credential_scope must be PLATFORM, TENANT or PROVIDER_SUBACCOUNT")
 	ErrInvalidProcessingRole  = errors.New("data_processing_role must be CONTROLLER, PROCESSOR, SUBPROCESSOR or INDEPENDENT_CONTROLLER")
 	ErrInvalidPayeeRole       = errors.New("merchant_or_payee_role must be TENANT, ZOIKO, PROVIDER or N-A")
+	// ErrTopologyTooLong: the free-text fields are bounded by their columns
+	// (migration 000007). Checked here so a long value is a clear 422, not a
+	// database error reported as 500.
+	ErrTopologyTooLong = errors.New("too long: contracting_entity up to 255 characters, funds_flow_mode 50, regulated_role 120, arrangement_version 120")
 	ErrPooledTenantReceipts   = errors.New("a payment connector may not be ZOIKO_MANAGED with Zoiko as merchant/payee, because tenant payments would be pooled in a Zoiko account; make the tenant or the provider the payee") // ED-2026-08 §4.2
 )
 
@@ -287,6 +292,16 @@ var (
 // a payment-facilitator posture without anyone deciding to.
 func (c *Connector) ApplyTopology(tenancyMode, contractingEntity, credentialScope, fundsFlowMode,
 	merchantOrPayeeRole, regulatedRole, dataProcessingRole, revenuePresentation, arrangementVersion string) error {
+
+	// Checked first, so a refused call changes nothing.
+	for _, f := range []struct {
+		v   string
+		max int
+	}{{contractingEntity, 255}, {fundsFlowMode, 50}, {regulatedRole, 120}, {arrangementVersion, 120}} {
+		if utf8.RuneCountInString(strings.TrimSpace(f.v)) > f.max {
+			return ErrTopologyTooLong
+		}
+	}
 
 	norm := func(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
 
