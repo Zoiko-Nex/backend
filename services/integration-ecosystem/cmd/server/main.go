@@ -251,6 +251,9 @@ func main() {
 					// prose (which may echo a site contact) out of the ledger and DLQ,
 					// and no automatic retry for anything not auto-retry-safe.
 					btadapter.ProviderName: btInterpreter,
+					// Transatel: a 201 on a write is accepted, not applied, and its
+					// transactionId is kept so the confirming event can complete it.
+					transateladapter.ProviderName: transateladapter.NewInterpreter(),
 				},
 				// BT requires a fresh APIGW-Tracking-Header on every request, and
 				// apigw-client-id (from the connector credential) on orders.

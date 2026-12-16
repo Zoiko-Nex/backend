@@ -37,6 +37,16 @@ type RequestInspector interface {
 	Subscribers(body []byte) (refs []guardrail.SubscriberRef, complete bool)
 }
 
+// PathInspector is optionally implemented by a RequestInspector whose provider
+// names subscribers in the URL path (Transatel: /sim-serial/{iccid}). It lists
+// the subscribers in the path parameters it recognises, and which parameter
+// names those were. In UAT a recognised parameter is checked against the test
+// subscribers like a body field; any other subscriber-like parameter is still
+// refused as unreadable.
+type PathInspector interface {
+	PathSubscribers(params map[string]string) (refs []guardrail.SubscriberRef, recognised map[string]bool)
+}
+
 // UATScope is optionally implemented by a provider interpreter that knows which
 // of its operations cannot be confined to registered test subscribers in UAT on
 // production. A device lookup by IMEI or TAC names no MSISDN or ICCID, so the
@@ -79,14 +89,23 @@ type target struct {
 func (g *Guardrails) inspect(inspector RequestInspector, req Request, uat bool) (*target, error) {
 	t := &target{}
 	complete := true
+	var inPath map[string]bool
 	if inspector != nil {
 		t.refs, complete = inspector.Subscribers(req.Body)
+		if pi, ok := inspector.(PathInspector); ok {
+			var refs []guardrail.SubscriberRef
+			refs, inPath = pi.PathSubscribers(req.PathParams)
+			t.refs = append(t.refs, refs...)
+		}
 	}
 	if uat {
 		if !complete || len(req.Query) > 0 {
 			return nil, ErrUATUnreadableRequest
 		}
 		for name := range req.PathParams {
+			if inPath[name] {
+				continue
+			}
 			if strings.Contains(strings.ToLower(name), "msisdn") || strings.Contains(strings.ToLower(name), "iccid") {
 				return nil, ErrUATUnreadableRequest
 			}

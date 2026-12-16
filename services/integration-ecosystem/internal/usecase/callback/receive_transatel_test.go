@@ -97,3 +97,24 @@ func TestUnitUnknownProviderIsNotFound(t *testing.T) {
 		t.Fatalf("status %d, want 404 for a provider with no receiver", r.Status)
 	}
 }
+
+// An ACTIVATED event completes the activation it answers, matched on
+// Transatel's transactionId, and only within the endpoint's tenant.
+func TestUnitTransatelEventCompletesItsInvocation(t *testing.T) {
+	h := newTransatelUnit(t)
+	e := h.addEndpoint(unitToken)
+	other := h.addEndpoint("other-tenant-token")
+	const txn = "139311f7-63c0-4f51-adeb-3c5e36a5e746"
+	h.pending(e, txn)
+	h.pending(other, txn)
+
+	if r := h.sendTransatel(e, sign(unitToken, transatelActivated), transatelActivated); r.Status != http.StatusNoContent {
+		t.Fatalf("status %d", r.Status)
+	}
+	if inv := h.invocation(e, txn); inv.outcome != "SUCCESS" || !inv.final {
+		t.Fatalf("activation not completed: %+v", inv)
+	}
+	if inv := h.invocation(other, txn); inv.outcome != "" {
+		t.Fatalf("another tenant's invocation was completed: %+v", inv)
+	}
+}

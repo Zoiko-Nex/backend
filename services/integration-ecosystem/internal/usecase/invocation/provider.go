@@ -48,6 +48,14 @@ type ResponseInterpreter interface {
 	Mutates(op *capability.Operation) bool
 }
 
+// ResponseTransactionReader is optionally implemented by a ResponseInterpreter
+// whose provider issues its own transaction id in the answer (Transatel), as
+// opposed to taking ours in the request (Nexus, PrepareBody). The id is
+// recorded on the ledger row so the provider's later event can complete it.
+type ResponseTransactionReader interface {
+	ResponseTransactionID(status int, body []byte) string
+}
+
 // RequestDecorator adds provider-specific headers to outbound requests, for a
 // provider whose gateway requires headers that neither the adapter nor the
 // capability matrix can supply.

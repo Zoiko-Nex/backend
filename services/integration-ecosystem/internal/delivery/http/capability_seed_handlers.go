@@ -7,6 +7,7 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/adapter/btwholesale"
 	"zoikonex/integration-ecosystem/internal/adapter/nexus"
+	"zoikonex/integration-ecosystem/internal/adapter/transatel"
 	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 )
 
@@ -30,6 +31,19 @@ func providerCatalogs(provider string) ([]capabilityUC.CatalogOperation, bool) {
 				// disagree about whether the same provider call is safe to repeat.
 				IsRetryable: e.Effect.Retryable(),
 				Description: e.Description,
+			})
+		}
+		return out, true
+	case transatel.ProviderName:
+		// Transatel (#176): the connectivity-management subscribers calls of the
+		// public spec. Only reads are retryable: the spec promises no
+		// deduplication on writes.
+		entries := transatel.Catalog()
+		out := make([]capabilityUC.CatalogOperation, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, capabilityUC.CatalogOperation{
+				Name: e.Name, Method: e.Method, PathTemplate: e.Path,
+				IsRetryable: !e.Mutates, Description: e.Description,
 			})
 		}
 		return out, true
