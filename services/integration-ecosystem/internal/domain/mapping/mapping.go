@@ -85,7 +85,10 @@ type Definition struct {
 	CreatedBy    string     `json:"created_by,omitempty"`
 	RegisteredBy string     `json:"registered_by,omitempty"`
 	RegisteredAt *time.Time `json:"registered_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
+	// RegistrationOverrideReason is set when a super-admin registered their own
+	// mapping. It keeps a solo registration distinguishable from an independent one.
+	RegistrationOverrideReason string    `json:"registration_override_reason,omitempty"`
+	CreatedAt                  time.Time `json:"created_at"`
 
 	// EntryCount is populated on reads so a caller can see whether a mapping
 	// resolves anything without fetching every entry.
@@ -123,8 +126,9 @@ type Repository interface {
 	GetDefinition(ctx context.Context, mappingID string) (*Definition, error)
 	ListDefinitions(ctx context.Context, connectorID string) ([]Definition, error)
 	// Register attests that a mapping is fit for production. It refuses a
-	// self-registration and a mapping with no entries.
-	Register(ctx context.Context, mappingID, registrar string) (*Definition, error)
+	// mapping with no entries, and a self-registration unless overrideReason
+	// is given (a super-admin acting alone; the caller checks the role).
+	Register(ctx context.Context, mappingID, registrar, overrideReason string) (*Definition, error)
 	AddEntries(ctx context.Context, mappingID, actor string, entries []Entry) ([]Entry, error)
 	ListEntries(ctx context.Context, mappingID string, kind Kind) ([]Entry, error)
 	// Deactivate retires an entry. Entries are never deleted: a mapping that was
@@ -142,7 +146,11 @@ type Repository interface {
 //
 // Kept in the domain rather than the repository so the reasons are stated once
 // and the repository is left to persistence.
-func CanRegister(d Definition, registrar string) error {
+//
+// overrideReason lifts the self-registration rule only: a super-admin may attest
+// their own mapping, as they may run an activation alone (migration 000032). The
+// reason is stored with the registration. The caller checks the role.
+func CanRegister(d Definition, registrar, overrideReason string) error {
 	if d.IsRegistered {
 		return ErrAlreadyRegistered
 	}
@@ -153,7 +161,8 @@ func CanRegister(d Definition, registrar string) error {
 	// author does not get to attest their own work. Enforced here and not only by
 	// convention, because the alternative is one person doing both and nobody
 	// noticing until a wrong plan reaches an invoice.
-	if d.CreatedBy != "" && strings.EqualFold(strings.TrimSpace(d.CreatedBy), strings.TrimSpace(registrar)) {
+	if d.CreatedBy != "" && strings.EqualFold(strings.TrimSpace(d.CreatedBy), strings.TrimSpace(registrar)) &&
+		strings.TrimSpace(overrideReason) == "" {
 		return ErrSelfRegistration
 	}
 	if d.EntryCount == 0 {

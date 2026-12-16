@@ -24,16 +24,16 @@ func definition() Definition {
 func TestAuthorCannotRegisterTheirOwnMapping(t *testing.T) {
 	d := definition()
 
-	if err := CanRegister(d, d.CreatedBy); !errors.Is(err, ErrSelfRegistration) {
+	if err := CanRegister(d, d.CreatedBy, ""); !errors.Is(err, ErrSelfRegistration) {
 		t.Fatalf("the author registered their own mapping: %v", err)
 	}
 	// Case and surrounding whitespace must not defeat it.
 	for _, variant := range []string{"OPS.ALICE@ZOIKOGROUP.COM", "  ops.alice@zoikogroup.com  "} {
-		if err := CanRegister(d, variant); !errors.Is(err, ErrSelfRegistration) {
+		if err := CanRegister(d, variant, ""); !errors.Is(err, ErrSelfRegistration) {
 			t.Errorf("%q defeated the self-registration check", variant)
 		}
 	}
-	if err := CanRegister(d, "ops.bob@zoikogroup.com"); err != nil {
+	if err := CanRegister(d, "ops.bob@zoikogroup.com", ""); err != nil {
 		t.Fatalf("a second identity was refused: %v", err)
 	}
 }
@@ -45,7 +45,7 @@ func TestEmptyMappingCannotBeRegistered(t *testing.T) {
 	d := definition()
 	d.EntryCount = 0
 
-	if err := CanRegister(d, "ops.bob@zoikogroup.com"); !errors.Is(err, ErrEmptyMapping) {
+	if err := CanRegister(d, "ops.bob@zoikogroup.com", ""); !errors.Is(err, ErrEmptyMapping) {
 		t.Fatalf("want ErrEmptyMapping, got %v", err)
 	}
 }
@@ -56,7 +56,7 @@ func TestEmptyMappingCannotBeRegistered(t *testing.T) {
 func TestRegistrationMustBeAttributable(t *testing.T) {
 	d := definition()
 	for _, registrar := range []string{"", "   ", "unknown"} {
-		if err := CanRegister(d, registrar); err == nil {
+		if err := CanRegister(d, registrar, ""); err == nil {
 			t.Errorf("registrar %q was accepted", registrar)
 		}
 	}
@@ -69,7 +69,7 @@ func TestAlreadyRegisteredIsRefused(t *testing.T) {
 	d := definition()
 	d.IsRegistered = true
 
-	if err := CanRegister(d, "ops.carol@zoikogroup.com"); !errors.Is(err, ErrAlreadyRegistered) {
+	if err := CanRegister(d, "ops.carol@zoikogroup.com", ""); !errors.Is(err, ErrAlreadyRegistered) {
 		t.Fatalf("want ErrAlreadyRegistered, got %v", err)
 	}
 }
@@ -83,7 +83,7 @@ func TestRegistrationChecksAreOrderedByConsequence(t *testing.T) {
 	d := definition()
 	d.IsRegistered = true
 
-	if err := CanRegister(d, d.CreatedBy); !errors.Is(err, ErrAlreadyRegistered) {
+	if err := CanRegister(d, d.CreatedBy, ""); !errors.Is(err, ErrAlreadyRegistered) {
 		t.Fatalf("want ErrAlreadyRegistered to win over ErrSelfRegistration, got %v", err)
 	}
 }
@@ -120,5 +120,28 @@ func TestEveryKindIsValidatable(t *testing.T) {
 		if err := entry.Validate(); err != nil {
 			t.Errorf("%s is declared but not accepted: %v", kind, err)
 		}
+	}
+}
+
+// TestSuperAdminOverrideLiftsOnlyTheSelfRegistrationRule. A reason lets the
+// author register their own mapping; it does not register an empty one or
+// register twice.
+func TestSuperAdminOverrideLiftsOnlyTheSelfRegistrationRule(t *testing.T) {
+	d := definition()
+	if err := CanRegister(d, d.CreatedBy, "   "); !errors.Is(err, ErrSelfRegistration) {
+		t.Fatalf("a blank reason lifted the rule: %v", err)
+	}
+	if err := CanRegister(d, d.CreatedBy, "Only super-admin on the platform today"); err != nil {
+		t.Fatalf("the override was refused: %v", err)
+	}
+	empty := d
+	empty.EntryCount = 0
+	if err := CanRegister(empty, d.CreatedBy, "Only super-admin on the platform today"); !errors.Is(err, ErrEmptyMapping) {
+		t.Errorf("the override registered an empty mapping: %v", err)
+	}
+	done := d
+	done.IsRegistered = true
+	if err := CanRegister(done, d.CreatedBy, "Only super-admin on the platform today"); !errors.Is(err, ErrAlreadyRegistered) {
+		t.Errorf("the override registered twice: %v", err)
 	}
 }

@@ -340,5 +340,8 @@ services:
     #
     # 000034 adds connectors.suspended_from. Every connector read selects it, so
     # requires_schema moves too.
-    requires_schema: 34
-    ships_schema: 34
+    #
+    # 000035 adds integration_mapping_versions.registration_override_reason.
+    # Every mapping read selects it, so requires_schema moves too.
+    requires_schema: 35
+    ships_schema: 35

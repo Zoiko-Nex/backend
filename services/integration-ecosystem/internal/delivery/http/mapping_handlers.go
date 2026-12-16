@@ -3,10 +3,14 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 
 	dommap "zoikonex/integration-ecosystem/internal/domain/mapping"
+	domonb "zoikonex/integration-ecosystem/internal/domain/onboarding"
 )
 
 // The INT-ARC-012 mapping registry surface.
@@ -129,7 +133,33 @@ func (h *HTTPHandler) RegisterMapping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	registered, err := h.mappings.Register(r.Context(), r.PathValue("id"), ActorFromContext(r.Context()))
+	// Optional body {"override_reason": "..."}: a super-admin registering a
+	// mapping they wrote. Anyone else giving a reason is refused, not ignored.
+	var body struct {
+		OverrideReason string `json:"override_reason"`
+	}
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+			return
+		}
+	}
+	reason := strings.TrimSpace(body.OverrideReason)
+	if reason != "" {
+		if !isSuperAdmin(r) {
+			respondHTTPError(w, r, http.StatusForbidden, "OVERRIDE_NOT_PERMITTED",
+				"Only a super-admin can register a mapping they wrote.")
+			return
+		}
+		if n := utf8.RuneCountInString(reason); n < domonb.MinOverrideReason || n > domonb.MaxOverrideReason {
+			respondHTTPError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR",
+				"An override reason needs 10 to 500 characters.")
+			return
+		}
+		h.logger.WarnContext(r.Context(), "super-admin registered their own mapping",
+			slog.String("actor", ActorFromContext(r.Context())), slog.String("mapping_id", r.PathValue("id")))
+	}
+	registered, err := h.mappings.Register(r.Context(), r.PathValue("id"), ActorFromContext(r.Context()), reason)
 	if err != nil {
 		h.writeMappingError(w, r, "RegisterMapping", err)
 		return

@@ -27,7 +27,7 @@ const definitionColumns = `m.mapping_id, m.tenant_id, COALESCE(m.connector_id::t
 	       m.mapping_name, m.version, COALESCE(m.mapping_spec_url, ''),
 	       COALESCE(m.mapping_spec_hash, ''), m.is_registered, m.is_active,
 	       COALESCE(m.created_by, ''), COALESCE(m.registered_by, ''),
-	       m.registered_at, m.created_at,
+	       m.registered_at, m.created_at, COALESCE(m.registration_override_reason, ''),
 	       (SELECT COUNT(*) FROM integration.integration_mapping_entries e
 	         WHERE e.mapping_id = m.mapping_id AND e.is_active)`
 
@@ -38,7 +38,7 @@ const definitionReturning = `mapping_id, tenant_id, COALESCE(connector_id::text,
 	       mapping_name, version, COALESCE(mapping_spec_url, ''),
 	       COALESCE(mapping_spec_hash, ''), is_registered, is_active,
 	       COALESCE(created_by, ''), COALESCE(registered_by, ''),
-	       registered_at, created_at,
+	       registered_at, created_at, COALESCE(registration_override_reason, ''),
 	       (SELECT COUNT(*) FROM integration.integration_mapping_entries e
 	         WHERE e.mapping_id = integration_mapping_versions.mapping_id AND e.is_active)`
 
@@ -46,7 +46,7 @@ func scanDefinition(row pgx.Row) (*dommap.Definition, error) {
 	var d dommap.Definition
 	err := row.Scan(&d.MappingID, &d.TenantID, &d.ConnectorID, &d.Name, &d.Version,
 		&d.SpecURL, &d.SpecHash, &d.IsRegistered, &d.IsActive,
-		&d.CreatedBy, &d.RegisteredBy, &d.RegisteredAt, &d.CreatedAt, &d.EntryCount)
+		&d.CreatedBy, &d.RegisteredBy, &d.RegisteredAt, &d.CreatedAt, &d.RegistrationOverrideReason, &d.EntryCount)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,7 @@ func (r *MappingRepository) ListDefinitions(ctx context.Context, connectorID str
 // The domain decides whether it may be registered; this performs it in one
 // transaction so a concurrent second registration cannot also succeed and
 // overwrite the first attribution.
-func (r *MappingRepository) Register(ctx context.Context, mappingID, registrar string) (*dommap.Definition, error) {
+func (r *MappingRepository) Register(ctx context.Context, mappingID, registrar, overrideReason string) (*dommap.Definition, error) {
 	existing, err := r.GetDefinition(ctx, mappingID)
 	if err != nil {
 		return nil, err
@@ -191,17 +191,18 @@ func (r *MappingRepository) Register(ctx context.Context, mappingID, registrar s
 	if existing == nil {
 		return nil, dommap.ErrNoMapping
 	}
-	if err := dommap.CanRegister(*existing, registrar); err != nil {
+	if err := dommap.CanRegister(*existing, registrar, overrideReason); err != nil {
 		return nil, err
 	}
 
 	db := GetQueryer(ctx, r.pool)
 	row := db.QueryRow(ctx, `
 		UPDATE integration.integration_mapping_versions
-		   SET is_registered = TRUE, registered_by = $3, registered_at = NOW()
+		   SET is_registered = TRUE, registered_by = $3, registered_at = NOW(),
+		       registration_override_reason = NULLIF(BTRIM($4), '')
 		 WHERE mapping_id = $1::uuid AND tenant_id = $2::uuid AND is_registered = FALSE
 		RETURNING `+definitionReturning,
-		mappingID, GetTenantID(ctx), registrar)
+		mappingID, GetTenantID(ctx), registrar, overrideReason)
 
 	registered, err := scanDefinition(row)
 	if errors.Is(err, pgx.ErrNoRows) {

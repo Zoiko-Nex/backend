@@ -902,7 +902,7 @@ alert. Nothing reopens — a recurrence is a new incident.
 | `GET /v1/connectors/{id}/mappings` | tenant | — | `200 {mappings}` with `entry_count` |
 | `POST /v1/mappings/{id}/entries` | `integration:mapping:write` | `{entries:[{entry_kind, canonical_value, provider_value, notes?}]}` | `201 {entries}` |
 | `GET /v1/mappings/{id}/entries` | tenant | `?entry_kind` | `200 {entries}` |
-| `POST /v1/mappings/{id}/register` | `integration:mapping:approve` | — | `200 {mapping}` |
+| `POST /v1/mappings/{id}/register` | `integration:mapping:approve` | `{override_reason?}` | `200 {mapping}` · `403 OVERRIDE_NOT_PERMITTED` · `409 SELF_REGISTRATION` |
 | `DELETE /v1/mapping-entries/{id}` | `integration:mapping:write` | — | `200` — deactivated, not deleted |
 
 `integration_mapping_versions` has existed since migration 000010 and had **no
@@ -919,6 +919,14 @@ is billed for, which makes it a financial mapping under INT-MON-006 — the auth
 does not attest their own work, and `POST .../register` answers
 `409 SELF_REGISTRATION` if they try. The database carries the same rule as a CHECK
 constraint: `is_registered` cannot be true without a `registered_by`.
+
+**Super-admin override (migration 000035).** A super-admin may register a mapping
+they wrote by sending `{"override_reason": "..."}` (10 to 500 characters), as they
+may run an activation alone (000032). The reason is stored as
+`registration_override_reason` and returned with the mapping, so a solo
+registration is never indistinguishable from an independent one. A reason from
+anyone else is refused with `403 OVERRIDE_NOT_PERMITTED`. The override lifts only
+the separate-person rule: an empty or already registered mapping is still refused.
 
 **Both directions must stay unambiguous.** Two unique indexes, and the reverse one
 is the easy one to omit: if two canonical products both mapped to `TMO_UNL_50`,
