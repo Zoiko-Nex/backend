@@ -7,7 +7,9 @@ Issue: Zoiko-Nex/backend#72 · Handoff: ZN-INT-MVNO-001 v2.0 §5C · Engineering
 Transatel publishes an OpenAPI spec for each API at developers.transatel.com
 (Download button on each API reference page). This adapter follows the
 **connectivity-management subscribers spec, version 1.43**, retrieved
-2026-12-16, served at `https://api.transatel.com/connectivity-management/subscribers/docs/api-docs`.
+2026-12-16, served at `https://api.transatel.com/connectivity-management/subscribers/docs/api-docs`,
+and, for eSIM, the **SIM management sims spec, version 1.17**
+(`https://api.transatel.com/sim-management/sims/docs/api-docs`).
 Errors follow RFC 7807 (developers.transatel.com/docs/errors).
 
 The public spec settles paths, shapes, statuses and error format. It does not
@@ -27,23 +29,36 @@ public spec and is not a source for this adapter.
 | Catalogue and seeding | `catalog.go`: 10 operations; `POST /v1/connectors/{id}/operations/seed` registers them all UNCERTIFIED |
 | Response classification | `interpreter.go`: a write's 201 is PENDING (never SUCCESS), its `transactionId` is recorded; RFC 7807 titles classified; 501 is a refusal, a 5xx on a write OUTCOME_UNKNOWN; writes never retried. A catalogue row is trusted only when name, method and path all match |
 | Test SIMs (UAT) | The SIM serial or number in the path is checked against the registered test subscribers (`PathSubscribers`), like a body field |
-| UK porting (PAC / STAC), eSIM profile | In the spec, not built yet: #177 |
+| UK porting (PAC / STAC) | In the catalogue, invoked directly. Port-in and switch-in events complete their request (DONE as SUCCESS; CANCELED, INVALIDATED, ATTACH/FAILED as refused). The number being ported in must be a test number in UAT. Use for customers waits on UK Operations sign-off (question 6). Cancelling a PAC / STAC is left out: the code would be in the URL |
+| eSIM profile | In the catalogue: state read and release. The release answers with the activation code and QR, returned once and never stored |
 | Inbound events | Built (#178): `POST /v1/callbacks/transatel/{endpoint_id}/{token}`, signature `X-TSL-Signature-256` required, `204` on receipt. Completing events (ACTIVATED, SUSPENDED, REACTIVATED, TERMINATED, MODIFIED, swaps) complete the invocation with the same `transactionId`. See `callback.go` and RUNBOOK §9.4 |
 | Authentication | Not in the adapter by design. OAuth2 client credentials at `https://api.transatel.com/authentication/api/token`, handled by the invocation gateway (`repository/oauth2cc`). Same host as the API, as the gateway requires. Not yet exercised: no credentials |
 | Fixtures | `testdata/spec/` holds the spec's published examples; no capture from our account yet. See `testdata/README.md` |
 
 ## Endpoints used
 
-Base: `https://api.transatel.com/connectivity-management/subscribers`
+Base: `https://api.transatel.com`. The list is `catalog.go`; this table is
+checked against it by `docs_test.go`.
 
 | Operation name (capability matrix) | Method and path | Canonical operation |
 |---|---|---|
-| `transatel_subscriber_get_by_iccid` | `GET /api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
-| `transatel_subscriber_get_by_msisdn` | `GET /api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
-| `transatel_sim_activate_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
-| `transatel_subscriber_suspend_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/suspend` | `provisioning.subscriber.suspend` |
-| `transatel_subscriber_reactivate_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/reactivate` | `provisioning.subscriber.restore` |
-| `transatel_subscriber_terminate_by_iccid` | `POST /api/subscribers/sim-serial/{iccid}/terminate` | `provisioning.subscriber.terminate` |
+| `transatel_subscriber_get_by_iccid` | `GET /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
+| `transatel_subscriber_get_by_msisdn` | `GET /connectivity-management/subscribers/api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
+| `transatel_transaction_get` | `GET /connectivity-management/subscribers/api/transactions/{transactionId}` | (direct invoke) |
+| `transatel_sim_activate_by_iccid` | `POST /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
+| `transatel_subscriber_suspend_by_iccid` | `POST /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/suspend` | `provisioning.subscriber.suspend` |
+| `transatel_subscriber_reactivate_by_iccid` | `POST /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/reactivate` | `provisioning.subscriber.restore` |
+| `transatel_subscriber_terminate_by_iccid` | `POST /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/terminate` | `provisioning.subscriber.terminate` |
+| `transatel_subscriber_sim_swap_by_iccid` | `POST /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/sim-swap` | (direct invoke) |
+| `transatel_subscriber_msisdn_swap_by_iccid` | `POST /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/msisdn-swap` | (direct invoke) |
+| `transatel_subscriber_modify_by_iccid` | `POST /connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/modify` | (direct invoke) |
+| `transatel_uk_portability_get` | `GET /connectivity-management/subscribers/api/portability/uk` | (direct invoke) |
+| `transatel_uk_port_in_request_by_iccid` | `POST /connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/request` | (direct invoke) |
+| `transatel_uk_port_date_change_by_iccid` | `POST /connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/portability-date/update` | (direct invoke) |
+| `transatel_uk_port_cancel_by_iccid` | `POST /connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/cancel` | (direct invoke) |
+| `transatel_uk_switch_code_request_by_iccid` | `POST /connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/{codeType}/request` | (direct invoke) |
+| `transatel_esim_get_by_iccid` | `GET /sim-management/sims/api/esims/sim-serial/{iccid}` | (direct invoke) |
+| `transatel_esim_release_by_iccid` | `PATCH /sim-management/sims/api/esims/sim-serial/{iccid}` | (direct invoke) |
 
 ## Activation
 

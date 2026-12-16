@@ -71,6 +71,21 @@ var completingEvents = map[string]bool{
 	eventPrefix + "SUBSCRIBER/MSISDN/SWAPPED":  true,
 }
 
+// portOutcomes are the UK portability events that end a port-in or switch we
+// requested, with the outcome each reports. VALIDATED and the ATTACH
+// REQUESTED / RECEIVED steps are progress, not an end, and complete nothing.
+var portOutcomes = map[string]string{}
+
+func init() {
+	for _, kind := range []string{"PORT_IN", "SWITCH_IN"} {
+		base := eventPrefix + "PORTABILITY/UK/" + kind + "/"
+		portOutcomes[base+"DONE"] = resultcode.OutcomeSuccess
+		portOutcomes[base+"CANCELED"] = resultcode.OutcomeProviderRejected
+		portOutcomes[base+"INVALIDATED"] = resultcode.OutcomeProviderRejected
+		portOutcomes[base+"ATTACH/FAILED"] = resultcode.OutcomeProviderRejected
+	}
+}
+
 // keptFields is everything of an event body this integration stores. A field
 // not listed is dropped and named in "_omitted", so a new one shows up
 // without its value being kept. Deliberately absent: authorizationCode (a
@@ -153,8 +168,12 @@ func (p CallbackParser) Parse(body []byte) (callbackUC.Parsed, error) {
 	storedJSON, _ := json.Marshal(stored)
 	txn, _ := e.Body["transactionId"].(string)
 	outcome := ""
-	if completingEvents[e.Header.EventType] && txn != "" {
-		outcome = resultcode.OutcomeSuccess
+	if txn != "" {
+		if completingEvents[e.Header.EventType] {
+			outcome = resultcode.OutcomeSuccess
+		} else if o, ok := portOutcomes[e.Header.EventType]; ok {
+			outcome = o
+		}
 	}
 	return callbackUC.Parsed{
 		Outcome:               outcome,

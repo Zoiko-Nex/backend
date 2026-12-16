@@ -79,10 +79,10 @@ type Readiness struct {
 // Answers still open, numbered as in README.md "Open questions".
 const (
 	qPermitted = "which Transatel APIs the UK account may call is unconfirmed (README question 1)"
-	qESIM      = "eSIM profile operations are not in the canonical contract; needs the account's profile delivery rules (README question 3, #177)"
+	qESIM      = "eSIM release is in the catalogue (direct invoke); the account's profile delivery and resend rules are unconfirmed (README question 3)"
 	qIdem      = "the spec promises no deduplication on externalReference; Transatel's answer is pending (README question 4)"
 	qWebhooks  = "event retry and ordering guarantees are unconfirmed (README question 5)"
-	qPorting   = "UK porting endpoints are public; the dates, notifications and PAC/STAC rules need UK Operations sign-off (README question 6, #177)"
+	qPorting   = "UK porting dates, notifications and PAC/STAC rules need UK Operations sign-off before customer use (README question 6)"
 	qSIMSwap   = "SIM-swap authentication rules are a Zoiko decision, not yet made (README question 7)"
 	qUsage     = "usage, roaming and spending-cap sources unconfirmed (README question 8)"
 	qWritesOff = "the canonical gateway routes no provisioning write yet (activate/suspend/restore): a separately approved phase"
@@ -150,10 +150,13 @@ func Assess(fixtureDir string, s State) Readiness {
 			Done:     []string{"suspend and reactivate translated per the public spec, addressed by SIM serial, answer read as PENDING until confirmed"},
 			Blockers: concat(needOps(pc.OpSubscriberSuspend, pc.OpSubscriberRestore), writesBlocker())},
 		{ID: "M05", Name: "port-in reject/success",
+			Done:     []string{"UK port-in, date change and cancel in the catalogue; DONE, CANCELED, INVALIDATED and ATTACH/FAILED events complete the request; the ported number must be a test number in UAT"},
 			Blockers: []string{"the canonical contract has no porting operation", qPorting}},
 		{ID: "M06", Name: "protected port-out",
+			Done:     []string{"PAC / STAC issue in the catalogue, the code returned once and never stored; PORT_OUT/VALIDATED events recorded"},
 			Blockers: []string{"the canonical contract has no porting operation", qPorting}},
 		{ID: "M07", Name: "authenticated SIM swap",
+			Done:     []string{"SIM swap in the catalogue; in UAT both the old and the new SIM must be test SIMs"},
 			Blockers: []string{"the canonical contract has no SIM-swap operation", qSIMSwap}},
 		{ID: "M08", Name: "usage, roaming and caps",
 			Blockers: []string{"no Transatel usage feed or caps operation", qUsage}},

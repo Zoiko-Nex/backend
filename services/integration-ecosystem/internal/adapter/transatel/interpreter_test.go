@@ -2,6 +2,7 @@ package transatel
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"zoikonex/integration-ecosystem/internal/domain/capability"
@@ -13,7 +14,7 @@ func TestCatalogIsValid(t *testing.T) {
 	if err := ValidateCatalog(); err != nil {
 		t.Fatal(err)
 	}
-	if len(Catalog()) != 10 {
+	if len(Catalog()) != 17 {
 		t.Errorf("catalogue has %d entries", len(Catalog()))
 	}
 }
@@ -141,7 +142,58 @@ func TestCompletingEventCarriesOutcome(t *testing.T) {
 		t.Errorf("outcome %q final %v", got.Outcome, got.OutcomeFinal)
 	}
 	port, _ := CallbackParser{}.Parse(specBody(t, "event_uk_port_in_done.json"))
-	if port.Outcome != "" {
-		t.Error("porting events do not complete invocations yet (#177)")
+	if port.Outcome != resultcode.OutcomeSuccess || !port.OutcomeFinal {
+		t.Errorf("a done port-in completes its request: %q", port.Outcome)
+	}
+}
+
+func TestPortEventOutcomes(t *testing.T) {
+	for typ, want := range map[string]string{
+		"PORTABILITY/UK/PORT_IN/DONE":            resultcode.OutcomeSuccess,
+		"PORTABILITY/UK/SWITCH_IN/DONE":          resultcode.OutcomeSuccess,
+		"PORTABILITY/UK/PORT_IN/CANCELED":        resultcode.OutcomeProviderRejected,
+		"PORTABILITY/UK/PORT_IN/INVALIDATED":     resultcode.OutcomeProviderRejected,
+		"PORTABILITY/UK/SWITCH_IN/ATTACH/FAILED": resultcode.OutcomeProviderRejected,
+		"PORTABILITY/UK/PORT_IN/VALIDATED":       "",
+		"PORTABILITY/UK/PORT_IN/ATTACH/RECEIVED": "",
+		"PORTABILITY/UK/PORT_OUT/VALIDATED":      "",
+	} {
+		body := `{"header":{"eventId":"e1","eventType":"` + eventPrefix + typ + `"},"body":{"transactionId":"t1"}}`
+		got, err := CallbackParser{}.Parse([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Outcome != want || got.OutcomeFinal != (want != "") {
+			t.Errorf("%s: outcome %q final %v, want %q", typ, got.Outcome, got.OutcomeFinal, want)
+		}
+	}
+	// Without a transaction id there is nothing to complete.
+	got, _ := CallbackParser{}.Parse([]byte(`{"header":{"eventId":"e1","eventType":"` + eventPrefix + `PORTABILITY/UK/PORT_IN/DONE"},"body":{}}`))
+	if got.Outcome != "" {
+		t.Error("an event without a transactionId must not carry an outcome")
+	}
+}
+
+func TestPortInNumberIsASubscriber(t *testing.T) {
+	refs, ok := NewInterpreter().Subscribers([]byte(`{"authorizationCode":{"type":"PAC","code":"ABC123456"},"portabilityMsisdn":"447700900009"}`))
+	if !ok || len(refs) != 1 || refs[0].Value != "447700900009" {
+		t.Errorf("the number being ported in must be checked in UAT: %+v %v", refs, ok)
+	}
+}
+
+func TestSecretCallsAreWrites(t *testing.T) {
+	n := 0
+	for _, e := range Catalog() {
+		if e.Secret {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d calls answer with a credential, want 2 (PAC/STAC request, eSIM release)", n)
+	}
+	for _, e := range Catalog() {
+		if strings.Contains(e.Path, "{code}") {
+			t.Errorf("%s puts a switching code in the URL", e.Name)
+		}
 	}
 }

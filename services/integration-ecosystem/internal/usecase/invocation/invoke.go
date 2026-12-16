@@ -1077,7 +1077,7 @@ func (u *usecase) enqueueDLQ(ctx context.Context, conn *connector.Connector, op 
 	id := u.newID()
 	payload := fmt.Sprintf(
 		`{"connector_id":%q,"operation":%q,"path_params":%s,"idempotency_key":%q}`,
-		conn.ConnectorID, op.OperationName, jsonMap(req.PathParams), req.IdempotencyKey,
+		conn.ConnectorID, op.OperationName, jsonMap(maskedParams(req.PathParams)), req.IdempotencyKey,
 	)
 	err := u.dlq.EnqueueRecord(ctx, dlqUC.EnqueueRequest{
 		DLQID:               id,
@@ -1098,6 +1098,19 @@ func (u *usecase) enqueueDLQ(ctx context.Context, conn *connector.Connector, op 
 	return id
 }
 
+// maskedParams masks subscriber identifiers in path parameter values before
+// they are stored (a DLQ payload is read by support staff, INT-DPR-006).
+func maskedParams(params map[string]string) map[string]string {
+	if len(params) == 0 {
+		return params
+	}
+	out := make(map[string]string, len(params))
+	for k, v := range params {
+		out[k] = maskIdentifiers(v)
+	}
+	return out
+}
+
 // redactURL strips query values before persisting a URL: providers routinely
 // accept api_key or token as a query parameter.
 func redactURL(raw string) string {
@@ -1113,7 +1126,16 @@ func redactURL(raw string) string {
 		u.RawQuery = q.Encode()
 	}
 	u.User = nil
-	return u.String()
+	// A provider that addresses lines in the path (Transatel's
+	// /sim-serial/{iccid}) would otherwise put a full ICCID or MSISDN in the
+	// ledger. Masked the way provider messages are.
+	path := u.EscapedPath()
+	u.Path, u.RawPath = "", ""
+	out := u.String()
+	if i := strings.Index(out, "?"); i >= 0 {
+		return out[:i] + maskIdentifiers(path) + out[i:]
+	}
+	return out + maskIdentifiers(path)
 }
 
 func redactBaseURL(raw string) string {

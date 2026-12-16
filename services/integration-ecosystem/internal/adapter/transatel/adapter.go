@@ -25,8 +25,8 @@
 // Swaps, modify and the transaction-status read have no canonical operation;
 // they are in the catalogue (catalog.go) and invoked directly. Interpreter
 // (interpreter.go) classifies every answer for the invocation ledger. UK
-// porting and the eSIM profile are #177. Inbound events are read by
-// CallbackParser (callback.go).
+// porting and the eSIM profile are catalogue calls too. Inbound events are
+// read by CallbackParser (callback.go).
 //
 // # What is deliberately NOT here
 //

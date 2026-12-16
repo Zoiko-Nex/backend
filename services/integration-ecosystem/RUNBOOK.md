@@ -725,9 +725,9 @@ it does not yet.
 
 ### 9.1 Onboarding prerequisites (per tenant connection)
 
-Set the connector's `base_url` to `https://api.transatel.com/connectivity-management/subscribers`,
-`uat_mode` to `PRODUCTION_TEST_SUBSCRIBERS` (Transatel has no separate test host),
-and register the test SIMs.
+Set the connector's `base_url` to `https://api.transatel.com` (each Transatel API
+has its own path prefix on that host), `uat_mode` to `PRODUCTION_TEST_SUBSCRIBERS`
+(Transatel has no separate test host), and register the test SIMs.
 
 1. Seed the operations: `POST /v1/connectors/{id}/operations/seed` registers the
    whole Transatel catalogue (`internal/adapter/transatel/catalog.go`), every row
@@ -735,20 +735,33 @@ and register the test SIMs.
 
    | Operation name | Method | Path template | Canonical operation |
    |---|---|---|---|
-   | `transatel_subscriber_get_by_iccid` | GET | `/api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
-   | `transatel_subscriber_get_by_msisdn` | GET | `/api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
-   | `transatel_transaction_get` | GET | `/api/transactions/{transactionId}` | (direct invoke) |
-   | `transatel_sim_activate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
-   | `transatel_subscriber_suspend_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/suspend` | `provisioning.subscriber.suspend` |
-   | `transatel_subscriber_reactivate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/reactivate` | `provisioning.subscriber.restore` |
-   | `transatel_subscriber_terminate_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/terminate` | `provisioning.subscriber.terminate` |
-   | `transatel_subscriber_sim_swap_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/sim-swap` | (direct invoke) |
-   | `transatel_subscriber_msisdn_swap_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/msisdn-swap` | (direct invoke) |
-   | `transatel_subscriber_modify_by_iccid` | POST | `/api/subscribers/sim-serial/{iccid}/modify` | (direct invoke) |
+   | `transatel_subscriber_get_by_iccid` | GET | `/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}` | `provisioning.subscriber.get` |
+   | `transatel_subscriber_get_by_msisdn` | GET | `/connectivity-management/subscribers/api/subscribers/msisdn/{msisdn}` | `provisioning.subscriber.get` |
+   | `transatel_transaction_get` | GET | `/connectivity-management/subscribers/api/transactions/{transactionId}` | (direct invoke) |
+   | `transatel_sim_activate_by_iccid` | POST | `/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/activate` | `provisioning.sim.activate` |
+   | `transatel_subscriber_suspend_by_iccid` | POST | `/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/suspend` | `provisioning.subscriber.suspend` |
+   | `transatel_subscriber_reactivate_by_iccid` | POST | `/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/reactivate` | `provisioning.subscriber.restore` |
+   | `transatel_subscriber_terminate_by_iccid` | POST | `/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/terminate` | `provisioning.subscriber.terminate` |
+   | `transatel_subscriber_sim_swap_by_iccid` | POST | `/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/sim-swap` | (direct invoke) |
+   | `transatel_subscriber_msisdn_swap_by_iccid` | POST | `/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/msisdn-swap` | (direct invoke) |
+   | `transatel_subscriber_modify_by_iccid` | POST | `/connectivity-management/subscribers/api/subscribers/sim-serial/{iccid}/modify` | (direct invoke) |
+   | `transatel_uk_portability_get` | GET | `/connectivity-management/subscribers/api/portability/uk` | (direct invoke) |
+   | `transatel_uk_port_in_request_by_iccid` | POST | `/connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/request` | (direct invoke) |
+   | `transatel_uk_port_date_change_by_iccid` | POST | `/connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/portability-date/update` | (direct invoke) |
+   | `transatel_uk_port_cancel_by_iccid` | POST | `/connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/cancel` | (direct invoke) |
+   | `transatel_uk_switch_code_request_by_iccid` | POST | `/connectivity-management/subscribers/api/portability/uk/sim-serial/{iccid}/{codeType}/request` | (direct invoke) |
+   | `transatel_esim_get_by_iccid` | GET | `/sim-management/sims/api/esims/sim-serial/{iccid}` | (direct invoke) |
+   | `transatel_esim_release_by_iccid` | PATCH | `/sim-management/sims/api/esims/sim-serial/{iccid}` | (direct invoke) |
 
-   Terminate and SIM swap cannot be undone: test them only on a spare SIM.
-   In UAT the SIM serial or number in the path, and `newSimSerial` / `msisdn`
-   in a swap body, must all be registered test subscribers.
+   Terminate, SIM swap and eSIM release cannot be undone: test them only on a
+   spare SIM. In UAT the SIM serial or number in the path, and `newSimSerial`,
+   `msisdn` or `portabilityMsisdn` in a body, must all be registered test
+   subscribers; the UK portability read is refused in UAT (it is addressed by
+   query). The PAC / STAC request and the eSIM release answer with a credential
+   (the code, the activation code and QR): it goes back to the caller once and
+   is never stored. Cancelling a PAC / STAC is not in the catalogue: the code
+   would sit in the URL path. UK porting must not be used for a customer until
+   UK Operations has signed off the dates, notifications and switching rules.
 2. Register PLAN mappings (canonical product → Transatel rate plan) and approve
    them. Without one, an activation for that product is refused with
    `INVALID_REQUEST`, never sent on a default plan. No STATUS mapping is needed:
