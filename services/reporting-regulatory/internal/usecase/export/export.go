@@ -33,14 +33,17 @@ type CreateExportRequest struct {
 }
 
 type exportUsecase struct {
-	repo      export.Repository
+	repo       export.Repository
 	outboxRepo outbox.Repository
-	txManager pgstore.TxManager
+	txManager  pgstore.TxManager
 }
 
 func NewExportUsecase(repo export.Repository, outboxRepo outbox.Repository, txManager pgstore.TxManager) Usecase {
 	return &exportUsecase{repo: repo, outboxRepo: outboxRepo, txManager: txManager}
 }
+
+// NewID returns a new export id.
+func NewID() string { return newID() }
 
 func newID() string {
 	b := make([]byte, 16)

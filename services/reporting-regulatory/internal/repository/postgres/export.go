@@ -58,13 +58,16 @@ func scanExport(row pgx.Row) (*export.RegulatoryExport, error) {
 	return e, nil
 }
 
+// Create inserts an export. A token with no brand is a tenant-level caller,
+// stored as the all-zero brand the column defaults to (an empty string is not
+// a UUID and failed every such insert).
 func (r *ExportRepository) Create(ctx context.Context, e *export.RegulatoryExport) error {
 	qr := GetQueryer(ctx, r.pool)
 	_, err := qr.Exec(ctx, `
 		INSERT INTO reporting.regulatory_exports (
 			export_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
 			export_type, report_period, status, source_ids, correlation_id, created_at, updated_at, version
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		) VALUES ($1,$2,COALESCE(NULLIF($3,'')::uuid,'00000000-0000-0000-0000-000000000000'),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 		e.ExportID, e.TenantID, e.BrandID, e.DataResidencyRegion, e.JurisdictionCode,
 		e.ExportType, e.ReportPeriod, e.Status, e.SourceIDs, e.CorrelationID,
 		e.CreatedAt, e.UpdatedAt, e.Version,

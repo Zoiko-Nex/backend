@@ -30,6 +30,7 @@ The service is configured entirely via environment variables (see `.env.example`
 | `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated list of allowed CORS origins. |
 | `IDENTITY_JWKS_URL` | No | *(empty — dev fallback)* | JWKS endpoint of `identity-tenancy` used to verify inbound JWTs. Must be set explicitly outside local dev. |
 | `KAFKA_BROKERS` | No | *(empty — outbox publishing disabled)* | Comma-separated Kafka broker list for the transactional outbox relay that publishes regulatory export events. |
+| `CUSTOMER_ACCOUNT_URL`, `INTEGRATION_URL`, `FRAUD_RISK_URL` | For the FCC record | *(empty — `POST /v1/fcc/sim-change-metrics` answers 503)* | Where the FCC SIM-change record's figures are read from, with the caller's token. |
 
 ---
 
@@ -87,6 +88,8 @@ All paths are relative to the service's base URL (`http://localhost:8098`).
 | `POST /v1/exports/{id}/submit` | ✅ | – | Transition export status to `SUBMITTED` | `200 OK` |
 | `POST /v1/exports/{id}/acknowledge` | ✅ | – | Transition export status to `ACKNOWLEDGED` (terminal) | `200 OK` |
 | `POST /v1/exports/{id}/fail` | ✅ | – | Transition export status to `FAILED` (terminal) | `200 OK` |
+| `GET /v1/exports/{id}/content` | ✅ | – | The stored content of a generated export, byte for byte; `X-Content-SHA256` carries its hash. `reporting:read` | `200` / `404` |
+| `POST /v1/fcc/sim-change-metrics` | ✅ | `{from, to}` (RFC 3339) | Generate the FCC SIM-change record for the caller's tenant (see below). `reporting:write` | `201 {export, content_sha256, content}` / `502 SOURCE_UNAVAILABLE` / `503 NOT_CONFIGURED` |
 
 ---
 
@@ -167,6 +170,29 @@ curl -X POST http://localhost:8098/v1/exports/e0000000-0000-0000-0000-0000000000
   "version": 2
 }
 ```
+
+## FCC SIM-change record (47 CFR 64.2010(h)(8); D08, backend #196)
+
+`POST /v1/fcc/sim-change-metrics` reads each figure from the domain that owns it,
+with the **caller's own token**, for the caller's tenant:
+
+| Figure | Source |
+|---|---|
+| SIM-change requests received, allowed, denied (by reason) | customer-account `GET /v1/protection-requests/summary` |
+| Carrier outcomes: succeeded, refused by protection, failed, pending | integration-ecosystem `GET /v1/sim-change-outcomes` |
+| Confirmed fraudulent changes, customer complaints, mean remediation time | fraud-risk `GET /v1/fraud-cases/sim-swap-metrics` |
+| Measures in effect in the period, with their dates | customer-account `GET /v1/protection-measures` (SIM_CHANGE or BOTH) |
+
+- The caller therefore needs `reporting:write`, `customer:line-protection:read`,
+  `fraud:read` and tenant access to integration-ecosystem (a tenant admin has all).
+- If any source cannot be read, **no report is made** (`502 SOURCE_UNAVAILABLE`):
+  a partial report would show missing figures as zeros.
+- The report is kept as a `READY` export of type `FCC_SIM_CHANGE_METRICS` with its
+  exact JSON in `reporting.export_contents` and its SHA-256; `source_ids` lists every
+  request, invocation, fraud case and measure counted. Contents are never changed or
+  deleted (the rule asks for at least three years).
+- **Not signed yet**: the platform has no export signing key, so `signature` is empty.
+- Period: requests and calls created, and fraud cases detected, in `[from, to)`.
 
 ## Permissions
 

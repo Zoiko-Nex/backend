@@ -228,8 +228,8 @@ services:
     dir: reporting-regulatory
     table: reporting_schema_migrations
     dsn_var: REPORTING_MIGRATE_DSN
-    requires_schema: 4
-    ships_schema: 4
+    requires_schema: 5
+    ships_schema: 5
 
   # ── Domain 18 ─────────────────────────────────────────────────────────────
   integration:
