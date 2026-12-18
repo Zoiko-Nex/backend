@@ -814,6 +814,11 @@ services:
   # 18 ── Integration Ecosystem ──────────────────────────────────────────────────
   integration-ecosystem:
     <<: *svc-defaults
+    # Longer than the 20s default: on stop the service waits up to 6m30s
+    # (config.ShutdownDrain) for an in-flight provider write to finish and be
+    # recorded. Killed mid-write, the outcome is unknown until reconciled.
+    # Idle, it stops at once.
+    stop_grace_period: 7m
     image: ${IMAGE_REGISTRY}/integration-ecosystem:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-integration-ecosystem
     environment:

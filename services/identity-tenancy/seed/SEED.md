@@ -80,6 +80,17 @@ User IDs:
 | Access policy | `a1111111-1111-4111-8111-111111111111` | allow `*` on `*` for admin user |
 | **Group** | `33333333-3333-4333-8333-333333333333` | `finance_operators` — use this for member-management calls |
 
+### 3d. MVNO tenants (development only)
+
+Zoiko Mobile USA and DriverX Mobile hold separate T-Mobile partner accounts, so
+each is its own tenant. integration-ecosystem seeds one Nexus connector in each
+(see its `SEED.md`). No users or clients are seeded for them.
+
+| Tenant | Tenant ID | Brand ID | Brand code |
+|---|---|---|---|
+| Zoiko Mobile USA (dev) | `a1000000-0000-4000-8000-000000000001` | `b2000000-0000-4000-8000-000000000001` | `zoiko-mobile-usa` |
+| DriverX Mobile (dev) | `a1000000-0000-4000-8000-000000000002` | `b2000000-0000-4000-8000-000000000002` | `driverx-mobile` |
+
 ---
 
 ## 4. Endpoint reference (what the frontend integrates)

@@ -61,13 +61,15 @@ func (s *IdempotencyStore) GetOrLock(ctx context.Context, tenantID, key, fingerp
 		storedFP   string
 		statusCode int
 		result     []byte
+		stale      bool
 	)
 	err = tx.QueryRow(ctx,
-		`SELECT status, fingerprint, status_code, result
+		`SELECT status, fingerprint, status_code, result,
+		        created_at < now() - make_interval(secs => $3)
 		 FROM integration.idempotency_keys
 		 WHERE tenant_id = $1::uuid AND idempotency_key = $2`,
-		tenantID, key,
-	).Scan(&status, &storedFP, &statusCode, &result)
+		tenantID, key, idempotency.StaleLockAfter.Seconds(),
+	).Scan(&status, &storedFP, &statusCode, &result, &stale)
 	if err != nil {
 		return nil, false, err
 	}
@@ -91,6 +93,12 @@ func (s *IdempotencyStore) GetOrLock(ctx context.Context, tenantID, key, fingerp
 			ResultJSON:  json.RawMessage(result),
 		}, true, nil
 	case string(idempotency.StatusLocked):
+		// Locked longer than any request runs: its process stopped before
+		// recording the response, and whether the effect committed is unknown.
+		// Not released and not run again (P1-4); the sweeper reports it.
+		if stale {
+			return nil, false, idempotency.ErrOutcomeUnknown
+		}
 		return nil, false, idempotency.ErrLockConflict
 	default:
 		return nil, false, errors.New("idempotency: unknown status " + status)
@@ -167,3 +175,30 @@ var (
 	_ idempotency.Store  = (*IdempotencyStore)(nil)
 	_ idempotency.Pruner = (*IdempotencyStore)(nil)
 )
+
+// ListStaleLocks returns keys still LOCKED since before lockedBefore: requests
+// interrupted between taking the lock and recording the response
+// (idempotency.StaleLockLister). They are reported, never released.
+func (s *IdempotencyStore) ListStaleLocks(ctx context.Context, lockedBefore time.Time, limit int) ([]idempotency.StaleLock, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT tenant_id::text, idempotency_key, created_at
+		 FROM integration.idempotency_keys
+		 WHERE status = 'LOCKED' AND created_at < $1
+		 ORDER BY created_at
+		 LIMIT $2`,
+		lockedBefore, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []idempotency.StaleLock
+	for rows.Next() {
+		var l idempotency.StaleLock
+		if err := rows.Scan(&l.TenantID, &l.Key, &l.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}

@@ -57,6 +57,12 @@ var (
 	ErrIdempotencyKeyReused = errors.New("this Idempotency-Key was already used for a different request")
 	// ErrIdempotencyInProgress: the first request with the key has not finished.
 	ErrIdempotencyInProgress = errors.New("a request with this Idempotency-Key is still in progress; query its outcome before retrying")
+	// ErrIdempotencyOutcomeUnknown: the first request with the key claimed it
+	// and never settled it, longer ago than any request can run, so its process
+	// stopped. The call may have reached the provider. It is never sent again
+	// under this key; the provider's state must be queried (INT-API-016), and
+	// reconciliation reports the claim.
+	ErrIdempotencyOutcomeUnknown = errors.New("the request with this Idempotency-Key was interrupted and its outcome is unknown; query the provider's state, it will not be sent again")
 	// ErrProviderSuspended: the connector's circuit breaker is open or its
 	// concurrency bulkhead is full. Nothing was sent, so the call may be retried
 	// later, writes included.
@@ -219,6 +225,9 @@ func NewUsecase(
 	if opts.MaxAttempts <= 0 {
 		opts.MaxAttempts = 3
 	}
+	if opts.MaxAttempts > MaxAttemptsCeiling {
+		opts.MaxAttempts = MaxAttemptsCeiling
+	}
 	if client == nil {
 		client = &http.Client{}
 	}
@@ -256,7 +265,7 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 		return nil, err
 	}
 	if existing != nil {
-		return replayClaim(existing, fingerprint)
+		return replayClaim(existing, fingerprint, time.Now())
 	}
 
 	sent := false
@@ -291,12 +300,55 @@ func (u *usecase) Invoke(ctx context.Context, req Request) (*Result, error) {
 	return res, callErr
 }
 
+// MaxAttemptsCeiling caps CONNECTOR_MAX_ATTEMPTS, and MaxAttemptTimeout caps
+// one attempt (the connector ceiling, also applied to operations). Together
+// with the 30 s backoff cap and the 60 s Nexus login limit they bound a call:
+// a read at most 3 × 2 min + 2 × 30 s + 2 logins ≈ 9 min, a write (attempted
+// once, renewed once on a refused token) at most 2 × (2 min + login) ≈ 6 min.
+// StaleClaimAfter relies on that bound; raise neither without revisiting it.
+const (
+	MaxAttemptsCeiling = 3
+	MaxAttemptTimeout  = 2 * time.Minute
+)
+
+// attemptTimeout is one attempt's limit: the operation's, else the
+// connector's, else the default. An operation's limit is not validated where it
+// is registered, so the connector ceiling is applied here: StaleClaimAfter
+// depends on it.
+func attemptTimeout(def time.Duration, connectorMs, operationMs int) time.Duration {
+	timeout := def
+	if connectorMs > 0 {
+		timeout = time.Duration(connectorMs) * time.Millisecond
+	}
+	if operationMs > 0 {
+		timeout = time.Duration(operationMs) * time.Millisecond
+	}
+	if timeout > MaxAttemptTimeout {
+		timeout = MaxAttemptTimeout
+	}
+	return timeout
+}
+
+// StaleClaimAfter is how long an unsettled claim can be held by a request that
+// is still running. It is well past the longest call (see MaxAttemptsCeiling),
+// so an IN_FLIGHT claim older than this was left by a process that stopped
+// between claiming the key and settling it.
+const StaleClaimAfter = 15 * time.Minute
+
 // replayClaim answers a request whose key another request already used.
-func replayClaim(c *invocation.KeyClaim, fingerprint string) (*Result, error) {
+//
+// An unsettled claim is answered "in progress" while its request may still be
+// running, and "outcome unknown" once it cannot be. Neither releases the claim:
+// the first request may have reached the provider, and a write sent again under
+// the same key could apply twice.
+func replayClaim(c *invocation.KeyClaim, fingerprint string, now time.Time) (*Result, error) {
 	if c.Fingerprint != fingerprint {
 		return nil, ErrIdempotencyKeyReused
 	}
 	if c.State != invocation.KeyCompleted {
+		if !c.CreatedAt.IsZero() && now.Sub(c.CreatedAt) > StaleClaimAfter {
+			return nil, ErrIdempotencyOutcomeUnknown
+		}
 		return nil, ErrIdempotencyInProgress
 	}
 	var res Result
@@ -425,13 +477,7 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}
 
-	timeout := u.opts.DefaultTimeout
-	if conn.TimeoutMs > 0 {
-		timeout = time.Duration(conn.TimeoutMs) * time.Millisecond
-	}
-	if op.TimeoutMs > 0 {
-		timeout = time.Duration(op.TimeoutMs) * time.Millisecond
-	}
+	timeout := attemptTimeout(u.opts.DefaultTimeout, conn.TimeoutMs, op.TimeoutMs)
 
 	// A write is attempted once and never dead-lettered for replay, whatever
 	// is_retryable says (INT-API-015).

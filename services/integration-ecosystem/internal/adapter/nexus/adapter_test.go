@@ -179,7 +179,10 @@ func TestReadsDoNotRequireAnIdempotencyKey(t *testing.T) {
 	}
 }
 
-func TestIdempotencyKeyTravelsAsPartnerTransactionID(t *testing.T) {
+// The idempotency key stays on the call, where the gateway claims it, and is
+// never sent as partnerTransactionId: every replay repeats the key, while the
+// transaction id must name one request (the gateway stamps it).
+func TestIdempotencyKeyIsNotSentAsPartnerTransactionID(t *testing.T) {
 	a := New(plans())
 	call, err := a.Build(context.Background(), pc.OpSubscriberSuspend, &pc.ServiceChangeRequest{
 		Subscriber:     ref(),
@@ -192,8 +195,8 @@ func TestIdempotencyKeyTravelsAsPartnerTransactionID(t *testing.T) {
 	if call.IdempotencyKey != "idem-abc" {
 		t.Errorf("key not carried on the call: %q", call.IdempotencyKey)
 	}
-	if got := decodeBody(t, call)["partnerTransactionId"]; got != "idem-abc" {
-		t.Errorf("partnerTransactionId = %v", got)
+	if got, ok := decodeBody(t, call)["partnerTransactionId"]; ok {
+		t.Errorf("the idempotency key reached the body as partnerTransactionId: %v", got)
 	}
 }
 

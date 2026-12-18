@@ -99,12 +99,45 @@ func TestPrepareBodyStampsUniqueTransactionIDs(t *testing.T) {
 	}
 }
 
-func TestPrepareBodyKeepsCallerID(t *testing.T) {
+// A transaction id already in the body is replaced. Keeping it would let an
+// idempotency key (repeated by every replay) or another call's id stand for
+// this request, and a callback is matched on the id.
+func TestPrepareBodyReplacesASuppliedTransactionID(t *testing.T) {
 	in := NewInterpreter(nil, nil)
-	body := []byte(`{"msisdn":"1","partnerTransactionId":"TICKET4471"}`)
-	out, id, err := in.PrepareBody("PUT", body)
-	if err != nil || id != "TICKET4471" || string(out) != string(body) {
-		t.Fatalf("caller-supplied id not kept: id=%q out=%s err=%v", id, out, err)
+	for _, supplied := range []string{"TICKET4471", "order-1-activate", ""} {
+		body := []byte(`{"msisdn":"1","partnerTransactionId":"` + supplied + `"}`)
+		out, id, err := in.PrepareBody("PUT", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id == supplied || !txnIDPattern.MatchString(id) {
+			t.Fatalf("supplied id %q was not replaced by a fresh one: %q", supplied, id)
+		}
+		var sent map[string]string
+		if err := json.Unmarshal(out, &sent); err != nil {
+			t.Fatal(err)
+		}
+		if sent["partnerTransactionId"] != id || sent["msisdn"] != "1" {
+			t.Fatalf("body does not carry the fresh id: %s", out)
+		}
+	}
+}
+
+// The same body prepared twice (a 401 re-send, or an operator re-invoking it)
+// is two requests, each with its own id.
+func TestPrepareBodyNeverRepeatsAnIDForTheSameBody(t *testing.T) {
+	in := NewInterpreter(nil, nil)
+	body := []byte(`{"msisdn":"1","partnerTransactionId":"SAME"}`)
+	_, first, err := in.PrepareBody("PUT", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, second, err := in.PrepareBody("PUT", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatalf("one id stamped on two requests: %q", first)
 	}
 }
 

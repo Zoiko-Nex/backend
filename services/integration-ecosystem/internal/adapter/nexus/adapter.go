@@ -254,17 +254,15 @@ func subscriberKey(ref pc.SubscriberRef) map[string]any {
 
 // jsonCall encodes a Nexus request body.
 //
-// The idempotency key rides as partnerTransactionId, which most Nexus endpoints
-// accept. ZN-INT-IDD-001 §6 records it as unconfirmed whether Nexus actually
-// deduplicates on it or merely echoes it for tracing, and this adapter assumes
-// the weaker of the two: nothing here treats sending it as making an operation
-// safe to repeat. Retryability is decided by the result-code registry and
-// canonical.go, which classify every uncertain write as OUTCOME_UNKNOWN rather
-// than retryable.
+// The idempotency key stays on the call, where the gateway claims it so a
+// replay of the same request returns the first answer instead of reaching
+// Nexus again. It is never sent as partnerTransactionId: every replay repeats
+// the key, and Nexus does not deduplicate on that field (ZN-INT-IDD-001 §6).
+// The gateway's interpreter stamps a fresh id per request, records it on the
+// invocation ledger, and matches callbacks on it. Retryability is decided by
+// the result-code registry and canonical.go, which classify every uncertain
+// write as OUTCOME_UNKNOWN rather than retryable.
 func jsonCall(operationName, idempotencyKey string, body map[string]any) (*pc.ProviderCall, error) {
-	if idempotencyKey != "" {
-		body["partnerTransactionId"] = idempotencyKey
-	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, pc.NewError(pc.ErrCodeInvalidRequest,

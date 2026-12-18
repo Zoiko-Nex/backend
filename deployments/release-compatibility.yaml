@@ -111,8 +111,14 @@ services:
     # product_fulfilment_routes. requires_schema moves with it: the provisioning
     # repository now reads routing_policy_id on every query and writes it on
     # insert, so earlier schemas cannot serve the new code correctly.
-    requires_schema: 6
-    ships_schema: 6
+    #
+    # 7 adds outbox claiming: the PUBLISHING status and claimed_at/available_at
+    # on ordering.outbox. requires_schema moves with it: the relay claims rows by
+    # setting status PUBLISHING (refused by schema 6's status check) and reads
+    # and writes both columns. Code from schema 6 runs unchanged on 7: it reads
+    # only PENDING rows and never sees a claimed one.
+    requires_schema: 7
+    ships_schema: 7
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

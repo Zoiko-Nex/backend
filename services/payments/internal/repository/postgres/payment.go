@@ -163,6 +163,19 @@ func (r *paymentRepository) GetByID(ctx context.Context, tenantID, id string) (*
 	return pi, nil
 }
 
+func (r *paymentRepository) GetByIDForUpdate(ctx context.Context, tenantID, id string) (*payment.PaymentIntent, error) {
+	db := GetQueryer(ctx, r.pool)
+	query := selectIntentColumns + ` WHERE payment_intent_id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`
+	pi, err := scanIntent(db.QueryRow(ctx, query, id, tenantID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return pi, nil
+}
+
 func (r *paymentRepository) FindByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey string) (*payment.PaymentIntent, error) {
 	db := GetQueryer(ctx, r.pool)
 	query := selectIntentColumns + ` WHERE tenant_id = $1::uuid AND idempotency_key = $2`

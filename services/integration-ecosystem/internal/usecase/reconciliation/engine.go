@@ -109,8 +109,10 @@ type LegData struct {
 // There is no single key shared by all three legs, and pretending otherwise is
 // how a comparison quietly matches nothing.
 //
-// Platform and provider meet on Reference: the platform's idempotency key is what
-// travels to the provider as partnerTransactionId and comes back on its event.
+// Platform and provider meet on Reference: the reference the platform sent with
+// the call, which comes back on the provider's event. (Nexus is matched on its
+// own per-request partnerTransactionId, never the idempotency key; its callbacks
+// complete the invocation directly rather than through this comparison.)
 // The ledger has never seen either — a journal entry points at a payment
 // aggregate, which the integration domain does not know about — but both sides
 // carry the correlation id through the call that caused the entry. So the ledger

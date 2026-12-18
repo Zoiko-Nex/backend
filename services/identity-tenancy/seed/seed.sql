@@ -27,6 +27,20 @@ INSERT INTO tenancy.brands (id, tenant_id, name, code_name)
 VALUES ('b1a2b3c4-d5e6-47a8-89c0-d1e2f3a4b5c6', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', 'Acme Mobile', 'acme-mobile')
 ON CONFLICT (id) DO NOTHING;
 
+-- ── 2a. MVNO tenants (development only) ──────────────────────────────────────
+-- Zoiko Mobile USA and DriverX Mobile hold separate T-Mobile partner accounts,
+-- so each is its own tenant; integration-ecosystem seeds one Nexus connector in
+-- each. Neither is the Acme tenant, and neither shares a brand with another.
+INSERT INTO tenancy.tenants (id, name, domain_suffix, status, version)
+VALUES ('a1000000-0000-4000-8000-000000000001', 'Zoiko Mobile USA (dev)', 'zoiko-mobile-usa.dev.zoikonex.com', 'Active', 1),
+       ('a1000000-0000-4000-8000-000000000002', 'DriverX Mobile (dev)', 'driverx-mobile.dev.zoikonex.com', 'Active', 1)
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO tenancy.brands (id, tenant_id, name, code_name)
+VALUES ('b2000000-0000-4000-8000-000000000001', 'a1000000-0000-4000-8000-000000000001', 'Zoiko Mobile USA', 'zoiko-mobile-usa'),
+       ('b2000000-0000-4000-8000-000000000002', 'a1000000-0000-4000-8000-000000000002', 'DriverX Mobile', 'driverx-mobile')
+ON CONFLICT (id) DO NOTHING;
+
 -- ── 3. Users ─────────────────────────────────────────────────────────────────
 -- 3a. Primary login user — logs in directly (NO MFA). Use this for happy-path login.
 INSERT INTO identity.users (id, tenant_id, brand_id, email, full_name, status, version)
