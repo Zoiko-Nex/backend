@@ -102,3 +102,11 @@ type Gateway interface {
 	Capture(ctx context.Context, req CaptureRequest) (CaptureResult, error)
 	Refund(ctx context.Context, req RefundRequest) (RefundResult, error)
 }
+
+// Availability is implemented by a gateway that knows, before any call, that no
+// provider is connected. A refund is not reserved against such a gateway, so a
+// refusal leaves nothing behind and a retry with the same key works once a
+// provider is configured.
+type Availability interface {
+	Configured() bool
+}

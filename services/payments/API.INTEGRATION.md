@@ -21,7 +21,24 @@ Invariants:
   crosses the Integration & Ecosystem adapter. That adapter is not built yet,
   and there is no simulated gateway: until the adapter is configured, authorise,
   capture and refund are refused with `503 PAYMENT_GATEWAY_NOT_CONFIGURED` and
-  no payment state changes. Creating an intent and reading payments still work.
+  no payment state changes. A refused refund stores nothing, so a retry with
+  the same key works once a provider is configured. Creating an intent and
+  reading payments still work.
+- **Refunds are reserved before the provider is called.** The refund is
+  recorded `PENDING` while the payment intent is locked, so its amount counts
+  against what is left to refund and concurrent refunds cannot exceed the
+  captured amount. If the provider call fails (`502 PROVIDER_TIMEOUT`) the
+  provider may still have refunded, so the refund stays `PENDING` and keeps its
+  amount reserved; retry with the **same** `Idempotency-Key` and it is resumed
+  under the same provider idempotency key, never refunded twice. A provider
+  answer that neither accepts nor declines the refund is treated the same way:
+  it is never recorded as `FAILED` automatically.
+- **One provider call per refund at a time.** While one request is sending a
+  refund to the provider, another request for it gets
+  `409 REFUND_IN_PROGRESS` (retryable) and sends nothing; retry with the same
+  key to read the outcome. A refund whose request was cut off by a process stop
+  answers `409 IDEMPOTENCY_OUTCOME_UNKNOWN` on that key and stays `PENDING`
+  until it is reconciled; it is not resent automatically.
 - **Legacy simulated records.** Payments and refunds carry `simulated`
   (boolean). It is `true` only on records created while the (now removed)
   simulated gateway was running, so no real money moved for them. The same
@@ -97,6 +114,10 @@ also require the `payments` scope (or a tenant/platform admin role) — enforced
 | 404 | `NOT_FOUND` | Payment intent / refund / settlement not found |
 | 409 | `STATE_CONFLICT` | Illegal lifecycle transition |
 | 409 | `CONCURRENCY_CONFLICT` | Optimistic lock mismatch (retryable) |
+| 409 | `REFUND_IN_PROGRESS` | Another request is sending this refund to the provider (retryable, same key) |
+| 409 | `IDEMPOTENCY_IN_PROGRESS` | The first request with this `Idempotency-Key` has not finished |
+| 409 | `IDEMPOTENCY_OUTCOME_UNKNOWN` | The first request with this key never finished (its process stopped) and may have taken effect. Read the resource's state before retrying with a new key |
+| 422 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used with a different request |
 | 422 | `UNPROCESSABLE` | Currency mismatch, or refund exceeds captured amount |
 | 502 | `PROVIDER_TIMEOUT` | Provider/adapter unavailable (retryable) |
 | 503 | `PAYMENT_GATEWAY_NOT_CONFIGURED` | No real payment provider is connected; authorise/capture/refund refused (`retryable: false`) |

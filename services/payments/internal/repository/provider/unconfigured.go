@@ -33,3 +33,13 @@ func (UnconfiguredGateway) Capture(context.Context, domain.CaptureRequest) (doma
 func (UnconfiguredGateway) Refund(context.Context, domain.RefundRequest) (domain.RefundResult, error) {
 	return domain.RefundResult{}, domain.ErrGatewayNotConfigured
 }
+
+// Configured reports that no provider is connected (domain.Availability).
+func (UnconfiguredGateway) Configured() bool { return false }
+
+// The refund usecase refuses before reserving only if the wired gateway
+// reports its availability, so this must keep compiling.
+var (
+	_ domain.Gateway      = UnconfiguredGateway{}
+	_ domain.Availability = UnconfiguredGateway{}
+)

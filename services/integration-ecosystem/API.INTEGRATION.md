@@ -62,7 +62,7 @@ This service **verifies** RS256 JWTs issued by identity-tenancy against its JWKS
 |---|---|---|
 | `Authorization: Bearer <token>` | Every route except `/health`, `/swagger*` | JWT from identity-tenancy |
 | `X-Correlation-ID: <uuid>` | Optional | Echoed back; auto-generated if omitted |
-| `Idempotency-Key: <key>` | **Required** on `POST /v1/connectors`, `…/callback-endpoints`, `…/activation-requests`, `…/invoke`, `/v1/providers/payments/*`, `/v1/providers/tax/*`, `/v1/events/publish`, `/v1/dlq/{id}/reprocess` (else `400 MISSING_IDEMPOTENCY_KEY`); ignored elsewhere | Scoped per tenant. A retry with the same key and request replays the recorded `2xx` with `Idempotent-Replay: true`; same key, different request → `422 IDEMPOTENCY_KEY_REUSED`; first request still running → `409 IDEMPOTENCY_IN_PROGRESS`. Invoke goes further — see Gateway. |
+| `Idempotency-Key: <key>` | **Required** on `POST /v1/connectors`, `…/callback-endpoints`, `…/activation-requests`, `…/invoke`, `/v1/providers/payments/*`, `/v1/providers/tax/*`, `/v1/events/publish`, `/v1/dlq/{id}/reprocess` (else `400 MISSING_IDEMPOTENCY_KEY`); ignored elsewhere | Scoped per tenant. A retry with the same key and request replays the recorded `2xx` with `Idempotent-Replay: true`; same key, different request → `422 IDEMPOTENCY_KEY_REUSED`; first request still running → `409 IDEMPOTENCY_IN_PROGRESS`; first request never finished (no answer after 15 minutes) → `409 IDEMPOTENCY_OUTCOME_UNKNOWN`. Invoke goes further — see Gateway. |
 | `X-Tenant-ID: <uuid>`, `X-Brand-ID: <uuid>` | Platform admins only: a `role_platform_admin` or `Platform Owner` role **and** identity-tenancy's `platform_tenant: true` claim in the token. A role name alone is not honoured | Acts for that tenant/brand instead of the token's own. Ignored for anyone else. The super-admin console sends it on every call. A malformed value from a platform admin is refused — see below. |
 
 Missing/invalid token → `401`.
@@ -614,6 +614,7 @@ claims the key (per tenant and connector) before anything is sent:
 |---|---|
 | Same request, first one finished | The first call's recorded result, same status, header `Idempotent-Replay: true`. Nothing is sent and no rate budget is spent. The provider's raw `response` body is not replayed — like the ledger, the claim never stores it. |
 | Same request, first one still running | `409 IDEMPOTENCY_IN_PROGRESS` — query its outcome, do not resend. |
+| Same request, first one never finished (claimed over 15 minutes ago and never settled: the process stopped mid-call) | `409 IDEMPOTENCY_OUTCOME_UNKNOWN` — the call may have reached the provider. Nothing is resent, and the claim is kept and reported by reconciliation. Read the provider's state (RUNBOOK §8.3) before retrying with a new key. |
 | Different operation, parameters, headers or payload | `422 IDEMPOTENCY_KEY_REUSED` |
 | First one was refused before anything was sent (connector not invocable, uncertified, not a UAT test subscriber, rate-limited locally…) | Runs normally: the refusal freed the key, so a retry after fixing the cause is not stuck with the old answer. |
 
@@ -841,8 +842,10 @@ matters operationally is how a run's status must be read:
 | `ENGINE_UNAVAILABLE` | no engine configured for a due profile |
 
 **Three legs, and they do not share one key.** Platform and provider meet on the
-idempotency key, which travels as `partnerTransactionId` and returns on the
-provider's event. The ledger has never seen it — a journal entry points at a
+reference the platform sent, which returns on the provider's event. Nexus is not
+paired this way: each Nexus request carries its own fresh `partnerTransactionId`
+(never the idempotency key), and its callbacks complete the invocation directly.
+The ledger has never seen either reference — a journal entry points at a
 payment aggregate this domain does not know about — so the ledger pairing matches
 on `correlation_id`. Each pairing declares its own key; assuming one shared key
 would produce a full set of false breaks.
@@ -1411,6 +1414,7 @@ call failed with a 500.
 | `404` | `OPERATION_NOT_REGISTERED` | Not in the capability matrix for this connector. |
 | `400` | `MISSING_IDEMPOTENCY_KEY` | A route that requires `Idempotency-Key` was called without one. |
 | `409` | `IDEMPOTENCY_IN_PROGRESS` | The first request with this key has not finished. |
+| `409` | `IDEMPOTENCY_OUTCOME_UNKNOWN` | The first request with this key never finished and may have taken effect. Check its effect before retrying with a new key. |
 | `422` | `IDEMPOTENCY_KEY_REUSED` | The key was first used for a different request. |
 | `409` | `CONNECTOR_NOT_INVOCABLE` | Connector is not ACTIVE, has no `base_url`, or is `OAUTH2_CLIENT_CREDENTIALS` with a non-`https` `base_url`. |
 | `422` | `VALIDATION_ERROR` | Invalid transition or validation failure (e.g. unknown connector_type, missing vault path). |

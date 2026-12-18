@@ -25,6 +25,12 @@ type fakeRefundRepo struct {
 	sumErr    error
 
 	createCalls int
+
+	// dispatching holds the refunds whose dispatch lock is taken; lockBusy
+	// counts refused attempts and lockErr fails every attempt.
+	dispatching map[string]bool
+	lockBusy    int
+	lockErr     error
 }
 
 func newFakeRefundRepo() *fakeRefundRepo {
@@ -108,6 +114,50 @@ func (f *fakeRefundRepo) SumRefundedMinor(_ context.Context, tenantID, paymentIn
 	return sum, nil
 }
 
+// GetByIDForUpdate has no lock to take in memory; it reads like GetByID.
+func (f *fakeRefundRepo) GetByIDForUpdate(ctx context.Context, tenantID, id string) (*domain.Refund, error) {
+	return f.GetByID(ctx, tenantID, id)
+}
+
+func (f *fakeRefundRepo) SumSettledMinor(_ context.Context, tenantID, paymentIntentID string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var sum int64
+	for _, r := range f.byID {
+		if r.TenantID == tenantID && r.PaymentIntentID == paymentIntentID &&
+			(r.Status == domain.StatusProcessing || r.Status == domain.StatusCompleted) {
+			sum += r.RefundAmountMinor
+		}
+	}
+	return sum, nil
+}
+
+// TryLockDispatch stands in for the advisory lock: one holder per refund.
+func (f *fakeRefundRepo) TryLockDispatch(_ context.Context, tenantID, refundID string) (func(), bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lockErr != nil {
+		return nil, false, f.lockErr
+	}
+	key := tenantID + "/" + refundID
+	if f.dispatching == nil {
+		f.dispatching = map[string]bool{}
+	}
+	if f.dispatching[key] {
+		f.lockBusy++
+		return nil, false, nil
+	}
+	f.dispatching[key] = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			delete(f.dispatching, key)
+		})
+	}, true, nil
+}
+
 // ─── fake payment.Repository (only the methods refund usecase needs) ────────
 
 type fakePaymentRepo struct {
@@ -117,7 +167,7 @@ type fakePaymentRepo struct {
 
 	events []paymentDomain.PaymentEvent
 
-	updateErr error
+	updateErr   error
 	updateCalls int
 }
 
@@ -161,6 +211,11 @@ func (f *fakePaymentRepo) GetByID(_ context.Context, tenantID, id string) (*paym
 
 func (f *fakePaymentRepo) FindByIdempotencyKey(_ context.Context, tenantID, idempotencyKey string) (*paymentDomain.PaymentIntent, error) {
 	return nil, nil
+}
+
+// GetByIDForUpdate has no lock to take in memory; it reads like GetByID.
+func (f *fakePaymentRepo) GetByIDForUpdate(ctx context.Context, tenantID, id string) (*paymentDomain.PaymentIntent, error) {
+	return f.GetByID(ctx, tenantID, id)
 }
 
 func (f *fakePaymentRepo) FindByProviderPaymentID(_ context.Context, tenantID, providerName, providerPaymentID string) (*paymentDomain.PaymentIntent, error) {
@@ -237,9 +292,43 @@ func (f *fakeOutbox) count() int {
 // ─── fake provider.Gateway ───────────────────────────────────────────────────
 
 type fakeGateway struct {
+	mu           sync.Mutex
 	refundResult provider.RefundResult
 	refundErr    error
 	refundCalls  int
+	refundReqs   []provider.RefundRequest
+	// unconfigured makes the gateway report that no provider is connected,
+	// as provider.UnconfiguredGateway does.
+	unconfigured bool
+	// release, when set, holds every Refund call until it is closed; each
+	// call first signals on entered (buffered) if there is room.
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *fakeGateway) Configured() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.unconfigured
+}
+
+// set changes what the next refund call answers.
+func (f *fakeGateway) set(res provider.RefundResult, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refundResult, f.refundErr = res, err
+}
+
+func (f *fakeGateway) setConfigured(configured bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unconfigured = !configured
+}
+
+func (f *fakeGateway) requests() []provider.RefundRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]provider.RefundRequest(nil), f.refundReqs...)
 }
 
 func (f *fakeGateway) Authorize(_ context.Context, req provider.AuthorizeRequest) (provider.AuthorizeResult, error) {
@@ -251,8 +340,19 @@ func (f *fakeGateway) Capture(_ context.Context, req provider.CaptureRequest) (p
 }
 
 func (f *fakeGateway) Refund(_ context.Context, req provider.RefundRequest) (provider.RefundResult, error) {
+	f.mu.Lock()
 	f.refundCalls++
-	return f.refundResult, f.refundErr
+	f.refundReqs = append(f.refundReqs, req)
+	res, err, entered, release := f.refundResult, f.refundErr, f.entered, f.release
+	f.mu.Unlock()
+	if release != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+	}
+	return res, err
 }
 
 // ─── fake TxManager (no-op passthrough; refund usecase tests assert via
@@ -261,6 +361,17 @@ func (f *fakeGateway) Refund(_ context.Context, req provider.RefundRequest) (pro
 type fakeTxManager struct{}
 
 func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	return fn(ctx)
+}
+
+// serialTxManager runs one transaction at a time, standing in for the row lock
+// GetByIDForUpdate takes on the payment intent: every refund transaction for an
+// intent locks it first, so transactions on one intent never interleave.
+type serialTxManager struct{ mu sync.Mutex }
+
+func (f *serialTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return fn(ctx)
 }
 

@@ -25,4 +25,8 @@ func TestUnconfiguredGatewayRefusesEverything(t *testing.T) {
 	if !errors.Is(err, domain.ErrGatewayNotConfigured) || ref.Accepted || ref.Pending {
 		t.Errorf("Refund = %+v, %v; want refusal with ErrGatewayNotConfigured", ref, err)
 	}
+	var a domain.Availability = g
+	if a.Configured() {
+		t.Error("the unconfigured gateway must report that no provider is connected")
+	}
 }

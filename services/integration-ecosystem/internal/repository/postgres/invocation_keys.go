@@ -43,10 +43,10 @@ func (s *invocationKeyStore) Claim(ctx context.Context, connectorID, key, finger
 		var c invocation.KeyClaim
 		err = s.pool.QueryRow(ctx, `
 			SELECT request_fingerprint, state, COALESCE(invocation_id::text, ''),
-			       COALESCE(result_json::text, ''), COALESCE(error_message, '')
+			       COALESCE(result_json::text, ''), COALESCE(error_message, ''), created_at
 			FROM integration.invocation_idempotency_keys
 			WHERE tenant_id = $1 AND connector_id = $2 AND idempotency_key = $3`,
-			tenantID, connectorID, key).Scan(&c.Fingerprint, &c.State, &c.InvocationID, &c.ResultJSON, &c.ErrorMessage)
+			tenantID, connectorID, key).Scan(&c.Fingerprint, &c.State, &c.InvocationID, &c.ResultJSON, &c.ErrorMessage, &c.CreatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}

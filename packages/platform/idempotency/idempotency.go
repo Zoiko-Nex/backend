@@ -30,6 +30,40 @@ var ErrLockConflict = errors.New("idempotency: key is locked by a concurrent req
 // ErrKeyExpired is returned when the stored result has expired.
 var ErrKeyExpired = errors.New("idempotency: key has expired")
 
+// ErrOutcomeUnknown is returned for a key still LOCKED long after any request
+// could hold it: the process running the request stopped between taking the
+// lock and recording the response. Whether the request's effect was committed
+// is unknown, so it is neither replayed nor run again. The caller must check
+// the resource's state and, if needed, retry with a new key.
+var ErrOutcomeUnknown = errors.New("idempotency: the request holding this key was interrupted; its outcome is unknown")
+
+// StaleLockAfter is how long a LOCKED key can belong to a request that is
+// still running. HTTP write timeouts are 10–70 s, but a write timeout ends the
+// response, not the handler, so what bounds a live request is the calls it
+// makes. The longest is an integration-ecosystem provider read, bounded in
+// code (invocation.MaxAttemptsCeiling, MaxAttemptTimeout, the 30 s backoff cap
+// and the 60 s Nexus login limit): at most 3 attempts of 2 minutes, 2 backoffs
+// and 2 logins, about 9 minutes; a write, attempted once and renewed once on a
+// refused token, about 6 minutes. CONNECTOR_MAX_ATTEMPTS above 3 is refused at
+// startup. A lock older than this was left by a stopped process. If a
+// request ever did run longer, the answer errs safe: the retry is told the
+// outcome is unknown, never run again.
+const StaleLockAfter = 15 * time.Minute
+
+// StaleLock is a key left LOCKED by an interrupted request.
+type StaleLock struct {
+	TenantID  string
+	Key       string
+	CreatedAt time.Time
+}
+
+// StaleLockLister is implemented by durable stores that can list keys left
+// LOCKED since before a cutoff. The Sweeper reports them; nothing releases
+// them, because the interrupted request's effect may have been committed.
+type StaleLockLister interface {
+	ListStaleLocks(ctx context.Context, lockedBefore time.Time, limit int) ([]StaleLock, error)
+}
+
 // ErrFingerprintMismatch is returned when a key is replayed with a different
 // request payload than the one that originally acquired it (P1-4). The caller
 // must reject this with 422, never return the original response.

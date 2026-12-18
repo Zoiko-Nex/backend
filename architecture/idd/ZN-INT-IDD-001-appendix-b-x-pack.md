@@ -74,7 +74,7 @@ retry after `OUTCOME_UNKNOWN`, `PENDING` or a refusal.
 | A duplicate while the first is with Nexus is told to query | `nexus_flow_test.go` `TestNexusDuplicateWhileTheFirstIsInFlightIsNotSent` | CI (new) |
 | A key is freed only when nothing was sent | `nexus_flow_test.go` `TestNexusKeyIsFreedWhenNothingWasSent` | CI (new) |
 | Writes are never retried, whatever is registered | `nexus_flow_test.go` `TestNexusWriteIsNeverRetriedEvenIfRegisteredRetryable`; `adapter/nexus/catalog_test.go` `TestOnlyReadsAreRetryable` | CI |
-| Writes require a key; it travels as `partnerTransactionId` | `adapter/nexus/adapter_test.go` `TestWritesRequireAnIdempotencyKey`, `TestIdempotencyKeyTravelsAsPartnerTransactionID` | CI |
+| Writes require a key; it is never sent as `partnerTransactionId`, which is fresh per request (corrected 2026-12-17: this row said the key travelled as the id, and cited `TestIdempotencyKeyTravelsAsPartnerTransactionID`, since replaced) | `adapter/nexus/adapter_test.go` `TestWritesRequireAnIdempotencyKey`, `TestIdempotencyKeyIsNotSentAsPartnerTransactionID`; `adapter/nexus/interpreter_test.go` `TestPrepareBodyStampsUniqueTransactionIDs`, `TestPrepareBodyReplacesASuppliedTransactionID`; `usecase/onboarding/nexus_flow_test.go` `TestNexusTransactionIDIsFreshAndNeverTheIdempotencyKey` | CI |
 | HTTP layer replay and key/body mismatch | `delivery/http/idempotency_mounting_test.go` | CI |
 | The SQL claim store, including concurrent claims | `usecase/invocation/idempotency_db_test.go` | DB |
 

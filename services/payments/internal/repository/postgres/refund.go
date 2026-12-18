@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,10 +15,19 @@ import (
 
 type refundRepository struct {
 	pool *pgxpool.Pool
+	// dispatchSlots bounds the connections held by dispatch locks to half the
+	// pool. A lock holder still needs a connection to read and settle the
+	// refund; without the bound, enough concurrent dispatches could hold every
+	// connection and wait on each other for good.
+	dispatchSlots chan struct{}
 }
 
 func NewRefundRepository(pool *pgxpool.Pool) refund.Repository {
-	return &refundRepository{pool: pool}
+	slots := int(pool.Config().MaxConns / 2)
+	if slots < 1 {
+		slots = 1
+	}
+	return &refundRepository{pool: pool, dispatchSlots: make(chan struct{}, slots)}
 }
 
 func (r *refundRepository) Create(ctx context.Context, rf *refund.Refund) error {
@@ -104,6 +114,19 @@ func (r *refundRepository) GetByID(ctx context.Context, tenantID, id string) (*r
 	return rf, nil
 }
 
+func (r *refundRepository) GetByIDForUpdate(ctx context.Context, tenantID, id string) (*refund.Refund, error) {
+	db := GetQueryer(ctx, r.pool)
+	query := selectRefundColumns + ` WHERE refund_id = $1::uuid AND tenant_id = $2::uuid FOR UPDATE`
+	rf, err := scanRefund(db.QueryRow(ctx, query, id, tenantID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return rf, nil
+}
+
 func (r *refundRepository) FindByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey string) (*refund.Refund, error) {
 	db := GetQueryer(ctx, r.pool)
 	query := selectRefundColumns + ` WHERE tenant_id = $1::uuid AND idempotency_key = $2`
@@ -144,6 +167,66 @@ func (r *refundRepository) SumRefundedMinor(ctx context.Context, tenantID, payme
 		 WHERE tenant_id = $1::uuid AND payment_intent_id = $2::uuid AND status <> 'FAILED'`,
 		tenantID, paymentIntentID).Scan(&sum)
 	return sum, err
+}
+
+func (r *refundRepository) SumSettledMinor(ctx context.Context, tenantID, paymentIntentID string) (int64, error) {
+	db := GetQueryer(ctx, r.pool)
+	var sum int64
+	err := db.QueryRow(ctx,
+		`SELECT COALESCE(SUM(refund_amount_minor_units), 0) FROM payments.refunds
+		 WHERE tenant_id = $1::uuid AND payment_intent_id = $2::uuid AND status IN ('PROCESSING','COMPLETED')`,
+		tenantID, paymentIntentID).Scan(&sum)
+	return sum, err
+}
+
+// TryLockDispatch takes a Postgres session advisory lock keyed on the refund,
+// on a connection of its own that is held until unlock. It does not wait: a
+// lock held elsewhere returns ok=false at once. If the connection is lost the
+// server drops the lock with the session, so a crashed replica never leaves a
+// refund locked. When half the pool is already held by dispatch locks it waits
+// for one to be returned, for as long as ctx allows.
+func (r *refundRepository) TryLockDispatch(ctx context.Context, tenantID, refundID string) (func(), bool, error) {
+	select {
+	case r.dispatchSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, false, fmt.Errorf("refund dispatch lock: waiting for a slot: %w", ctx.Err())
+	}
+	freeSlot := func() { <-r.dispatchSlots }
+	conn, err := r.pool.Acquire(ctx)
+	if err != nil {
+		freeSlot()
+		return nil, false, fmt.Errorf("refund dispatch lock: acquire connection: %w", err)
+	}
+	key := "payments.refund_dispatch:" + tenantID + ":" + refundID
+	var ok bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, key).Scan(&ok); err != nil {
+		conn.Release()
+		freeSlot()
+		return nil, false, fmt.Errorf("refund dispatch lock: %w", err)
+	}
+	if !ok {
+		conn.Release()
+		freeSlot()
+		return nil, false, nil
+	}
+	var once sync.Once
+	unlock := func() {
+		once.Do(func() {
+			defer freeSlot()
+			// Unlocked even when the request was cancelled. If the unlock
+			// cannot be confirmed the connection is closed, which ends the
+			// session and its lock, rather than returned to the pool holding it.
+			uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			var released bool
+			if err := conn.QueryRow(uctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, key).Scan(&released); err != nil || !released {
+				_ = conn.Hijack().Close(uctx)
+				return
+			}
+			conn.Release()
+		})
+	}
+	return unlock, true, nil
 }
 
 const selectRefundColumns = `

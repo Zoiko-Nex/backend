@@ -49,6 +49,13 @@ const refreshMargin = 15 * time.Minute
 // re-login on every single call.
 const minTokenLifetime = 2 * time.Minute
 
+// loginTimeout bounds one login. The login runs on behalf of every caller
+// waiting for it, and on the write path under a context that is no longer
+// cancellable, so it needs a deadline of its own: without one a provider that
+// accepts the connection and never answers holds the request — and its
+// idempotency claim — indefinitely. Generous next to the 30 s call limit.
+const loginTimeout = 60 * time.Second
+
 var (
 	// ErrNoCredential means no username/password material was resolved.
 	ErrNoCredential = errors.New("nexus: no JWT_PASSWORD_GRANT credential resolved for this tenant")
@@ -96,6 +103,8 @@ type TokenProvider struct {
 	client   *http.Client
 	logger   *slog.Logger
 	now      func() time.Time
+	// loginTimeout is loginTimeout; a field so a test need not wait a minute.
+	loginTimeout time.Duration
 
 	mu     sync.Mutex
 	tokens map[tokenKey]*cachedToken
@@ -124,12 +133,13 @@ func NewTokenProvider(resolver CredentialResolver, client *http.Client, logger *
 		logger = slog.Default()
 	}
 	return &TokenProvider{
-		resolver: resolver,
-		client:   client,
-		logger:   logger,
-		now:      time.Now,
-		tokens:   make(map[tokenKey]*cachedToken),
-		inflight: make(map[tokenKey]*loginCall),
+		resolver:     resolver,
+		client:       client,
+		logger:       logger,
+		now:          time.Now,
+		loginTimeout: loginTimeout,
+		tokens:       make(map[tokenKey]*cachedToken),
+		inflight:     make(map[tokenKey]*loginCall),
 	}
 }
 
@@ -247,6 +257,8 @@ func (p *TokenProvider) loginOnce(ctx context.Context, key tokenKey, req TokenRe
 
 // login exchanges the stored username and password for a bearer token.
 func (p *TokenProvider) login(ctx context.Context, req TokenRequest) (string, time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.loginTimeout)
+	defer cancel()
 	cred, err := p.resolver.Resolve(ctx, req.VaultPath)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("%w: %v", ErrNoCredential, err)

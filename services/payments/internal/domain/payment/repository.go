@@ -12,6 +12,10 @@ type Repository interface {
 	// Update persists a state transition using optimistic locking on version.
 	Update(ctx context.Context, pi *PaymentIntent) error
 	GetByID(ctx context.Context, tenantID, id string) (*PaymentIntent, error)
+	// GetByIDForUpdate reads the intent and locks its row until the surrounding
+	// transaction ends, so concurrent refunds against one payment are decided
+	// one at a time. Must run inside a transaction.
+	GetByIDForUpdate(ctx context.Context, tenantID, id string) (*PaymentIntent, error)
 	// FindByIdempotencyKey returns an existing intent for replay-safe creation.
 	FindByIdempotencyKey(ctx context.Context, tenantID, idempotencyKey string) (*PaymentIntent, error)
 	// FindByProviderPaymentID resolves the intent a webhook refers to.

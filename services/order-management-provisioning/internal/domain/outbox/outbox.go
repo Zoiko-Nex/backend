@@ -15,8 +15,9 @@ type Outbox struct {
 	CreatedAt     time.Time
 }
 
+// OutboxRepository is the write side of the transactional outbox: Create runs
+// inside the transaction that changes the aggregate. Claiming and publishing
+// belong to the relay (repository/postgres.OutboxRelayStore).
 type OutboxRepository interface {
 	Create(ctx context.Context, msg *Outbox) error
-	GetPending(ctx context.Context, limit int) ([]Outbox, error)
-	MarkProcessed(ctx context.Context, id string) error
 }

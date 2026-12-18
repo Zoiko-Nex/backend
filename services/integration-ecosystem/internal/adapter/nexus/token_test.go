@@ -713,3 +713,32 @@ func TestNoTokenErrorDescribesShapeWithoutValues(t *testing.T) {
 		t.Fatalf("the error carries response values: %v", msg)
 	}
 }
+
+// A login endpoint that accepts the connection and never answers gives up at
+// the login's own deadline. Without one it would hold the call, and its
+// idempotency claim, indefinitely: on the write path the caller's context is
+// no longer cancellable.
+func TestLoginGivesUpAtItsOwnDeadline(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	p := NewTokenProvider(&fakeResolver{loginURL: srv.URL}, srv.Client(), quiet())
+	if p.loginTimeout != loginTimeout {
+		t.Fatalf("default login timeout %v, want %v", p.loginTimeout, loginTimeout)
+	}
+	p.loginTimeout = 100 * time.Millisecond
+
+	start := time.Now()
+	_, err := p.Token(context.WithoutCancel(context.Background()), req(tenantZoiko))
+	if !errors.Is(err, ErrLoginUnavailable) {
+		t.Fatalf("got %v, want ErrLoginUnavailable", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("the login took %v to give up", elapsed)
+	}
+}

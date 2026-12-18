@@ -114,6 +114,11 @@ func (f *fakePaymentRepo) FindByIdempotencyKey(_ context.Context, tenantID, idem
 	return nil, nil
 }
 
+// GetByIDForUpdate has no lock to take in memory; it reads like GetByID.
+func (f *fakePaymentRepo) GetByIDForUpdate(ctx context.Context, tenantID, id string) (*paymentDomain.PaymentIntent, error) {
+	return f.GetByID(ctx, tenantID, id)
+}
+
 func (f *fakePaymentRepo) FindByProviderPaymentID(_ context.Context, tenantID, providerName, providerPaymentID string) (*paymentDomain.PaymentIntent, error) {
 	return nil, nil
 }

@@ -78,6 +78,30 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 > Connector lifecycle: `DRAFT → ACTIVE → SUSPENDED → RETIRED` (SUSPENDED can
 > reactivate to ACTIVE). DLQ: `PENDING → REPROCESSED | WRITTEN_OFF`.
 
+### Nexus (T-Mobile US) — one connector per MVNO tenant
+
+Zoiko Mobile USA and DriverX Mobile hold separate T-Mobile partner accounts, so
+each has its own tenant (seeded by identity-tenancy), Nexus connector and
+`DEDICATED_TENANT` sandbox connection. Nothing is shared between them: the
+credential path is the one the service derives for that tenant and connector,
+and plan, feature and status mappings are registered per connector, so a mapping
+created for one cannot resolve for the other.
+
+| Tenant | Tenant ID | Connector | Connection |
+|---|---|---|---|
+| Zoiko Mobile USA | `a1000000-…0001` | `c1000000-…0005` | `e1000000-…0005` |
+| DriverX Mobile | `a1000000-…0002` | `c1000000-…0006` | `e1000000-…0006` |
+
+Credential path: `zoikonex/tenants/<tenant>/connectors/<connector>/sandbox`.
+No credential rows, mappings or result codes are seeded: submit a credential
+through `POST /v1/connectors/{id}/credentials` and register mappings through the
+mapping API. Nothing here points at a real secret.
+
+Seed rows are inserted with `ON CONFLICT DO NOTHING`, so a development database
+seeded before this split keeps both connectors in the Acme tenant. Recreate the
+development database to pick it up; never apply the seed to a shared or
+production database (the runner refuses unless `APP_ENV` is a dev/test value).
+
 ---
 
 ## 4. Endpoint reference

@@ -2,7 +2,9 @@ package idempotency
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 
@@ -29,6 +31,8 @@ func defaultTenant(r *http.Request) string {
 //   - otherwise runs the handler and caches a successful (2xx) response.
 //
 // Non-2xx responses are not cached so a transient failure can be safely retried.
+// A successful response that cannot be recorded keeps the key locked, so it is
+// never run twice; see ErrOutcomeUnknown.
 // writeErr writes the platform error envelope for the wrapping service.
 func Middleware(store Store, tenant TenantResolver, writeErr func(w http.ResponseWriter, r *http.Request, status int, code, msg string)) func(http.Handler) http.Handler {
 	if tenant == nil {
@@ -65,6 +69,11 @@ func Middleware(store Store, tenant TenantResolver, writeErr func(w http.Respons
 				writeErr(w, r, http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS",
 					"a request with this Idempotency-Key is already being processed")
 				return
+			case errors.Is(err, ErrOutcomeUnknown):
+				// Not run again: the interrupted request may have committed.
+				writeErr(w, r, http.StatusConflict, "IDEMPOTENCY_OUTCOME_UNKNOWN",
+					"the request with this Idempotency-Key was interrupted and its outcome is unknown; check the resource's state before retrying with a new key")
+				return
 			case err != nil:
 				writeErr(w, r, http.StatusInternalServerError, "IDEMPOTENCY_ERROR", "idempotency store unavailable")
 				return
@@ -84,19 +93,24 @@ func Middleware(store Store, tenant TenantResolver, writeErr func(w http.Respons
 			rec := &responseRecorder{ResponseWriter: w, buf: &bytes.Buffer{}, status: http.StatusOK}
 			next.ServeHTTP(rec, r)
 
+			// The handler has finished; recording its outcome must not depend on
+			// the client still being connected, or a disconnect would strand the
+			// key as LOCKED.
+			recordCtx := context.WithoutCancel(r.Context())
 			if rec.status >= 200 && rec.status < 300 {
 				var raw json.RawMessage = rec.buf.Bytes()
 				if len(raw) == 0 {
 					raw = json.RawMessage("{}")
 				}
-				if cerr := store.Complete(r.Context(), tenantID, key, rec.status, raw); cerr != nil {
-					// Response already sent to the client; log via panic-free path is not
-					// possible here, so we release the lock best-effort on failure.
-					_ = store.Release(r.Context(), tenantID, key)
-				}
+				// If the response cannot be recorded the lock is kept, never
+				// released: the handler succeeded, so releasing would let a retry
+				// with this key run the write again. The key answers IN_PROGRESS,
+				// then OUTCOME_UNKNOWN after StaleLockAfter, and the Sweeper
+				// reports it.
+				_ = store.Complete(recordCtx, tenantID, key, rec.status, raw)
 			} else {
 				// Do not cache failures — allow the client to retry the same key.
-				_ = store.Release(r.Context(), tenantID, key)
+				_ = store.Release(recordCtx, tenantID, key)
 			}
 		})
 	}

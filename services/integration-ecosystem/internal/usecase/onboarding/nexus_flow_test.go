@@ -974,6 +974,45 @@ func TestNexusRetryAfterOutcomeUnknownIsReplayedNotResent(t *testing.T) {
 	}
 }
 
+// The idempotency key never becomes the transaction id Nexus sees, even when
+// the body tries to carry it: the gateway stamps a fresh one, the ledger records
+// exactly what was sent (callbacks are matched on it), and a replay of the key
+// returns the first answer with nothing sent.
+func TestNexusTransactionIDIsFreshAndNeverTheIdempotencyKey(t *testing.T) {
+	h := keyedHarness(t, []string{`{"result":[{"result":"100","status":"INPROGRESS"}]}`})
+	const key = "order-7-activate"
+	body := `{"iccid":"8901240180144139000","zip":"98101","partnerTransactionId":"` + key + `"}`
+
+	first, err := h.activateWithKey(key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Outcome != dominv.OutcomePending {
+		t.Fatalf("setup: want PENDING, got %s", first.Outcome)
+	}
+	h.nexus.mu.Lock()
+	sent := append([]string(nil), h.nexus.txnIDs...)
+	h.nexus.mu.Unlock()
+	if len(sent) != 1 || sent[0] == "" || sent[0] == key {
+		t.Fatalf("Nexus must receive a fresh transaction id, not the idempotency key: %v", sent)
+	}
+	recs := h.s.invocations.records
+	if len(recs) != 1 || recs[0].ProviderTransactionID != sent[0] {
+		t.Fatalf("the ledger must record the id that was sent (%s): %+v", sent[0], recs)
+	}
+
+	again, err := h.activateWithKey(key, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.nexus.received(); got != 1 {
+		t.Fatalf("a replay of the key reached Nexus: %d activations sent", got)
+	}
+	if !again.Replayed || again.InvocationID != first.InvocationID {
+		t.Fatalf("the replay must return the first answer: %+v", again)
+	}
+}
+
 func TestNexusKeyReusedForADifferentActivationIsRefused(t *testing.T) {
 	h := keyedHarness(t, []string{`{"result":[{"result":"100","status":"SUCCESS"}]}`})
 	if _, err := h.activateWithKey("order-2-activate", activationBody); err != nil {
@@ -1123,7 +1162,6 @@ func TestNexusActivationIsRecordedWhenTheCallerLeavesMidFlight(t *testing.T) {
 		t.Fatalf("ledger row does not record the applied activation: %+v", last)
 	}
 }
-
 
 // A plan definition names no subscriber and reaches a line only through a later
 // subscriber call, which stays confined to test SIMs: UAT lets it through. Any

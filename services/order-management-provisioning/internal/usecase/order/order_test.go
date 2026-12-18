@@ -149,8 +149,8 @@ func TestOrderUsecase_AddOrderItem(t *testing.T) {
 		if created.TenantID != "tn_1" || itemRepo.items["item_1"].TenantID != "tn_1" {
 			t.Errorf("expected the item to be persisted under the order's tenant tn_1, got %q", itemRepo.items["item_1"].TenantID)
 		}
-		if len(outboxRepo.messages) != 1 || outboxRepo.messages[0].EventType != "OrderItemCreated" {
-			t.Errorf("expected OrderItemCreated outbox event")
+		if len(outboxRepo.messages) != 1 || outboxRepo.messages[0].EventType != orderitem.EventOrderItemCreated {
+			t.Errorf("expected an ordering.order_item.created.v1 outbox event")
 		}
 	})
 

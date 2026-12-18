@@ -6,8 +6,8 @@ package refund
 
 import (
 	"context"
-	"errors"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"time"
 
@@ -56,59 +56,148 @@ func NewRefundUsecase(refundRepo domain.Repository, paymentRepo paymentDomain.Re
 	}
 }
 
+// CreateRefund refunds a captured payment, once per idempotency key.
+//
+// It runs in three steps so concurrent requests cannot over-refund or refund
+// twice, and a provider outcome is never lost:
+//
+//  1. reserve — in one transaction, lock the payment intent's row, re-check the
+//     idempotency key, check the remaining refundable amount (pending
+//     reservations included) and record the refund as PENDING. Requests for the
+//     same payment are decided one at a time behind the row lock, and the unique
+//     (tenant, idempotency key) index admits one refund per key. With no
+//     provider connected the request is refused here and nothing is written.
+//  2. dispatch — holding the refund's dispatch lock, so no two requests send
+//     it at once, call the provider with the refund's id and idempotency key.
+//  3. settle — in a second transaction, move the reservation out of PENDING
+//     exactly once and record the payment event, the full-refund transition and
+//     the integration event.
+//
+// A provider error may hide a refund the provider made, so the reservation
+// stays PENDING and keeps its amount reserved. A retry with the same key resumes it under the same provider
+// idempotency key instead of creating a second refund.
 func (uc *refundUsecase) CreateRefund(ctx context.Context, tenantID string, in CreateInput) (*domain.Refund, error) {
 	if in.IdempotencyKey == "" {
 		return nil, domain.ErrMissingIdempotacy
 	}
-
-	// Idempotent replay.
-	if existing, err := uc.refundRepo.FindByIdempotencyKey(ctx, tenantID, in.IdempotencyKey); err != nil {
+	rf, err := uc.reserve(ctx, tenantID, in)
+	if err != nil {
 		return nil, err
-	} else if existing != nil {
-		return existing, nil
 	}
+	if rf.Status != domain.StatusPending {
+		// Idempotent replay of a refund whose outcome is recorded.
+		return rf, nil
+	}
+	return uc.dispatch(ctx, tenantID, rf)
+}
 
-	pi, err := uc.paymentRepo.GetByID(ctx, tenantID, in.PaymentIntentID)
+// reserve records the refund as PENDING, or returns the refund already recorded
+// under the idempotency key.
+func (uc *refundUsecase) reserve(ctx context.Context, tenantID string, in CreateInput) (*domain.Refund, error) {
+	var out *domain.Refund
+	err := uc.txManager.WithinTransaction(ctx, func(txCtx context.Context) error {
+		pi, err := uc.paymentRepo.GetByIDForUpdate(txCtx, tenantID, in.PaymentIntentID)
+		if err != nil {
+			return err
+		}
+		// Checked under the lock: a concurrent request with this key for this
+		// payment has committed its reservation by the time the lock is ours.
+		existing, err := uc.refundRepo.FindByIdempotencyKey(txCtx, tenantID, in.IdempotencyKey)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			out = existing
+			return nil
+		}
+		if pi == nil {
+			return paymentDomain.ErrNotFound
+		}
+		// Only a captured (or settled) payment can be refunded.
+		if pi.Status != paymentDomain.StatusCaptured && pi.Status != paymentDomain.StatusSettled {
+			return paymentDomain.ErrIllegalTransition
+		}
+		if in.CurrencyCode != "" && in.CurrencyCode != pi.CurrencyCode {
+			return paymentDomain.ErrCurrencyMismatch
+		}
+		// Guard against over-refunding (exact integer math, ZN-ADR-011). Every
+		// refund not FAILED counts, reservations awaiting the provider included.
+		already, err := uc.refundRepo.SumRefundedMinor(txCtx, tenantID, pi.ID)
+		if err != nil {
+			return err
+		}
+		if already+in.RefundAmountMinor > pi.AmountMinorUnits {
+			return paymentDomain.ErrAmountExceeds
+		}
+		// Refused before anything is written when no provider is connected, in
+		// the same place the provider call used to refuse it: nothing is stored,
+		// and a retry with this key works once a provider is configured.
+		if a, ok := uc.gateway.(provider.Availability); ok && !a.Configured() {
+			return provider.ErrGatewayNotConfigured
+		}
+		rf, err := domain.New(domain.NewRefundParams{
+			ID:                  generateUUID(),
+			PaymentIntentID:     pi.ID,
+			TenantID:            tenantID,
+			DataResidencyRegion: pi.DataResidencyRegion,
+			RefundAmountMinor:   in.RefundAmountMinor,
+			CurrencyCode:        pi.CurrencyCode,
+			ReasonCode:          in.ReasonCode,
+			ReasonDescription:   in.ReasonDescription,
+			IdempotencyKey:      in.IdempotencyKey,
+			CorrelationID:       in.CorrelationID,
+		})
+		if err != nil {
+			return err
+		}
+		if err := uc.refundRepo.Create(txCtx, rf); err != nil {
+			return err
+		}
+		out = rf
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// dispatch asks the provider for a PENDING refund and settles the answer.
+//
+// Only one request at a time, across replicas, may send a given refund: the
+// rest get ErrRefundInProgress and retry. The holder re-reads the refund after
+// taking the lock, so a request that saw it PENDING before another request
+// settled it returns the recorded outcome instead of sending it again.
+func (uc *refundUsecase) dispatch(ctx context.Context, tenantID string, rf *domain.Refund) (*domain.Refund, error) {
+	unlock, ok, err := uc.refundRepo.TryLockDispatch(ctx, tenantID, rf.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, domain.ErrRefundInProgress
+	}
+	defer unlock()
+
+	current, err := uc.refundRepo.GetByID(ctx, tenantID, rf.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, domain.ErrNotFound
+	}
+	if current.Status != domain.StatusPending {
+		return current, nil
+	}
+	rf = current
+
+	pi, err := uc.paymentRepo.GetByID(ctx, tenantID, rf.PaymentIntentID)
 	if err != nil {
 		return nil, err
 	}
 	if pi == nil {
 		return nil, paymentDomain.ErrNotFound
 	}
-	// Only a captured (or settled) payment can be refunded.
-	if pi.Status != paymentDomain.StatusCaptured && pi.Status != paymentDomain.StatusSettled {
-		return nil, paymentDomain.ErrIllegalTransition
-	}
-	if in.CurrencyCode != "" && in.CurrencyCode != pi.CurrencyCode {
-		return nil, paymentDomain.ErrCurrencyMismatch
-	}
 
-	// Guard against over-refunding (exact integer math, ZN-ADR-011).
-	already, err := uc.refundRepo.SumRefundedMinor(ctx, tenantID, pi.ID)
-	if err != nil {
-		return nil, err
-	}
-	if already+in.RefundAmountMinor > pi.AmountMinorUnits {
-		return nil, paymentDomain.ErrAmountExceeds
-	}
-
-	rf, err := domain.New(domain.NewRefundParams{
-		ID:                  generateUUID(),
-		PaymentIntentID:     pi.ID,
-		TenantID:            tenantID,
-		DataResidencyRegion: pi.DataResidencyRegion,
-		RefundAmountMinor:   in.RefundAmountMinor,
-		CurrencyCode:        pi.CurrencyCode,
-		ReasonCode:          in.ReasonCode,
-		ReasonDescription:   in.ReasonDescription,
-		IdempotencyKey:      in.IdempotencyKey,
-		CorrelationID:       in.CorrelationID,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// Call the provider via the adapter boundary, then settle the refund state.
 	res, err := uc.gateway.Refund(ctx, provider.RefundRequest{
 		PaymentIntentID:   pi.ID,
 		RefundID:          rf.ID,
@@ -121,39 +210,104 @@ func (uc *refundUsecase) CreateRefund(ctx context.Context, tenantID string, in C
 		CorrelationID:     rf.CorrelationID,
 	})
 	if err != nil {
+		if errors.Is(err, provider.ErrGatewayNotConfigured) {
+			// The provider was removed after this reservation was made. An
+			// earlier attempt may have reached it, so the reservation is not
+			// marked failed: it stays PENDING and resumes once one is back.
+			return nil, err
+		}
+		// The provider may have made the refund. The reservation stays PENDING
+		// and a retry with this key resumes it under the same provider key.
 		return nil, gatewayError(err)
 	}
 
 	now := time.Now().UTC()
-	fullyRefunded := false
-	rf.Simulated = res.Simulated
 	switch {
 	case res.Pending:
-		_ = rf.MarkProcessing(res.ProviderRefundID)
+		return uc.settle(ctx, tenantID, rf.ID, func(r *domain.Refund) error {
+			r.Simulated = res.Simulated
+			return r.MarkProcessing(res.ProviderRefundID)
+		})
 	case res.Accepted:
-		_ = rf.MarkCompleted(res.ProviderRefundID, now)
+		// Evidence first, as before; if it cannot be written the reservation
+		// stays PENDING and a retry completes it.
+		completed := *rf
+		completed.Simulated = res.Simulated
+		if err := completed.MarkCompleted(res.ProviderRefundID, now); err != nil {
+			return nil, err
+		}
 		evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
-			TenantID:            rf.TenantID,
+			TenantID:            completed.TenantID,
 			AggregateType:       "Refund",
-			AggregateID:         rf.ID,
+			AggregateID:         completed.ID,
 			ProducerService:     "payments",
 			OccurredAt:          time.Now().UTC(),
-			DataResidencyRegion: rf.DataResidencyRegion,
-			Payload:             rf,
+			DataResidencyRegion: completed.DataResidencyRegion,
+			Payload:             &completed,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("payments: refund append evidence failed: %w", err)
 		}
-		rf.EvidenceID = evResp.EvidenceID
-		fullyRefunded = already+rf.RefundAmountMinor == pi.AmountMinorUnits
+		return uc.settle(ctx, tenantID, rf.ID, func(r *domain.Refund) error {
+			r.Simulated = res.Simulated
+			if err := r.MarkCompleted(res.ProviderRefundID, now); err != nil {
+				return err
+			}
+			r.EvidenceID = evResp.EvidenceID
+			return nil
+		})
+	case res.FailureReason == "":
+		// Neither accepted, pending nor declined with a reason: the outcome is
+		// unknown, so it is not recorded as FAILED (which would release the
+		// reserved amount). The reservation stays PENDING and a retry with this
+		// key asks again under the same provider key.
+		return nil, gatewayError(errAmbiguousRefundResult)
 	default:
-		_ = rf.MarkFailed(res.FailureReason)
+		return uc.settle(ctx, tenantID, rf.ID, func(r *domain.Refund) error {
+			r.Simulated = res.Simulated
+			return r.MarkFailed(res.FailureReason)
+		})
 	}
+}
 
-	err = uc.txManager.WithinTransaction(ctx, func(txCtx context.Context) error {
-		if err := uc.refundRepo.Create(txCtx, rf); err != nil {
+// settle moves a PENDING refund to its outcome, once. Locks are taken in the
+// order reserve takes them (intent, then refund). A refund no longer PENDING
+// was settled by a concurrent retry and is returned as it stands.
+func (uc *refundUsecase) settle(ctx context.Context, tenantID, refundID string, apply func(*domain.Refund) error) (*domain.Refund, error) {
+	var out *domain.Refund
+	err := uc.txManager.WithinTransaction(ctx, func(txCtx context.Context) error {
+		current, err := uc.refundRepo.GetByID(txCtx, tenantID, refundID)
+		if err != nil {
 			return err
 		}
+		if current == nil {
+			return domain.ErrNotFound
+		}
+		pi, err := uc.paymentRepo.GetByIDForUpdate(txCtx, tenantID, current.PaymentIntentID)
+		if err != nil {
+			return err
+		}
+		if pi == nil {
+			return paymentDomain.ErrNotFound
+		}
+		rf, err := uc.refundRepo.GetByIDForUpdate(txCtx, tenantID, refundID)
+		if err != nil {
+			return err
+		}
+		if rf == nil {
+			return domain.ErrNotFound
+		}
+		if rf.Status != domain.StatusPending {
+			out = rf
+			return nil
+		}
+		if err := apply(rf); err != nil {
+			return err
+		}
+		if err := uc.refundRepo.Update(txCtx, rf); err != nil {
+			return err
+		}
+		out = rf
 		// Append the REFUND event onto the payment intent's audit log.
 		ev := paymentDomain.NewTransitionEvent(pi, paymentDomain.EventRefund, pi.Status, rf.RefundAmountMinor)
 		ev.EvidenceID = rf.EvidenceID
@@ -162,12 +316,18 @@ func (uc *refundUsecase) CreateRefund(ctx context.Context, tenantID string, in C
 			return err
 		}
 		// Full reversal flips the intent to REFUNDED under optimistic locking.
-		if fullyRefunded {
-			if err := pi.MarkRefunded(now); err != nil {
+		if rf.Status == domain.StatusCompleted {
+			settled, err := uc.refundRepo.SumSettledMinor(txCtx, tenantID, pi.ID)
+			if err != nil {
 				return err
 			}
-			if err := uc.paymentRepo.Update(txCtx, pi); err != nil {
-				return err
+			if settled == pi.AmountMinorUnits {
+				if err := pi.MarkRefunded(time.Now().UTC()); err != nil {
+					return err
+				}
+				if err := uc.paymentRepo.Update(txCtx, pi); err != nil {
+					return err
+				}
 			}
 		}
 		// Integration event (payload-complete).
@@ -179,7 +339,7 @@ func (uc *refundUsecase) CreateRefund(ctx context.Context, tenantID string, in C
 	if err != nil {
 		return nil, err
 	}
-	return rf, nil
+	return out, nil
 }
 
 func (uc *refundUsecase) GetRefund(ctx context.Context, tenantID, refundID string) (*domain.Refund, error) {
@@ -247,6 +407,10 @@ func generateUUID() string {
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
+
+// errAmbiguousRefundResult is a provider answer that neither accepts nor
+// declines the refund.
+var errAmbiguousRefundResult = errors.New("provider refund result is neither accepted, pending nor declined")
 
 // gatewayError keeps "no gateway configured" distinct from a provider outage:
 // the first is a configuration refusal, the second is retryable.

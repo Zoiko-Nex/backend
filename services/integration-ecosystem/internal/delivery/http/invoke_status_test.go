@@ -120,6 +120,8 @@ func TestInvokeKeyConflictsAreTheirOwnErrors(t *testing.T) {
 	}{
 		invocationUC.ErrIdempotencyKeyReused:  {http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED"},
 		invocationUC.ErrIdempotencyInProgress: {http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS"},
+		// Not a retry invitation: the first request may have reached the provider.
+		invocationUC.ErrIdempotencyOutcomeUnknown: {http.StatusConflict, "IDEMPOTENCY_OUTCOME_UNKNOWN"},
 		// Not a 502: nothing was sent, so a later retry is safe.
 		invocationUC.ErrProviderSuspended: {http.StatusServiceUnavailable, "PROVIDER_SUSPENDED"},
 	} {
