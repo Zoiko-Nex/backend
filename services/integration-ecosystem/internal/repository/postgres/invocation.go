@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -131,4 +133,38 @@ func warningCodesOrNil(codes []string) any {
 		return nil
 	}
 	return codes
+}
+
+// OutcomesForOperations reads the ledger rows of the given operations created
+// in [from, to), with each row's final outcome: the outcome a provider callback
+// completed it with when that is final, else the recorded one. FCC SIM-change
+// record (backend #196).
+func (r *invocationRepository) OutcomesForOperations(ctx context.Context, tenantID string, ops []invocation.OperationRef, from, to time.Time) ([]invocation.OutcomeRow, error) {
+	connectors := make([]string, len(ops))
+	names := make([]string, len(ops))
+	for i, op := range ops {
+		connectors[i], names[i] = op.ConnectorID, op.OperationName
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT i.invocation_id::text,
+		       CASE WHEN i.completion_final AND i.completed_outcome IS NOT NULL THEN i.completed_outcome ELSE i.outcome END,
+		       COALESCE(i.error_summary, '')
+		FROM integration.connector_invocations i
+		JOIN unnest($2::uuid[], $3::text[]) AS o(connector_id, operation_name)
+		  ON o.connector_id = i.connector_id AND o.operation_name = i.operation_name
+		WHERE i.tenant_id = $1::uuid AND i.created_at >= $4 AND i.created_at < $5
+		ORDER BY i.created_at`, tenantID, connectors, names, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("sim change outcomes: %w", err)
+	}
+	defer rows.Close()
+	var out []invocation.OutcomeRow
+	for rows.Next() {
+		var row invocation.OutcomeRow
+		if err := rows.Scan(&row.InvocationID, &row.Outcome, &row.ErrorSummary); err != nil {
+			return nil, fmt.Errorf("sim change outcomes scan: %w", err)
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }

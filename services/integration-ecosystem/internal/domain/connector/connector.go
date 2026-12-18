@@ -6,8 +6,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"unicode/utf8"
 	"time"
+	"unicode/utf8"
 )
 
 // Domain errors
@@ -279,8 +279,8 @@ var (
 	// ErrTopologyTooLong: the free-text fields are bounded by their columns
 	// (migration 000007). Checked here so a long value is a clear 422, not a
 	// database error reported as 500.
-	ErrTopologyTooLong = errors.New("too long: contracting_entity up to 255 characters, funds_flow_mode 50, regulated_role 120, arrangement_version 120")
-	ErrPooledTenantReceipts   = errors.New("a payment connector may not be ZOIKO_MANAGED with Zoiko as merchant/payee, because tenant payments would be pooled in a Zoiko account; make the tenant or the provider the payee") // ED-2026-08 §4.2
+	ErrTopologyTooLong      = errors.New("too long: contracting_entity up to 255 characters, funds_flow_mode 50, regulated_role 120, arrangement_version 120")
+	ErrPooledTenantReceipts = errors.New("a payment connector may not be ZOIKO_MANAGED with Zoiko as merchant/payee, because tenant payments would be pooled in a Zoiko account; make the tenant or the provider the payee") // ED-2026-08 §4.2
 )
 
 // ApplyTopology sets the §4.1 commercial and regulatory attributes.

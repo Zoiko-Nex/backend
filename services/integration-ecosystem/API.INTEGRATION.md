@@ -560,6 +560,7 @@ operation yet — prefer the canonical routes above where one exists.
 |---|---|---|---|
 | `POST /v1/connectors/{id}/invoke` | `integration:connector:invoke` | `{operation, path_params?, query?, headers?, payload?}`; `Idempotency-Key` required | `200` · `202` · `403` · `409` · `422` · `429` · `502` — see the outcome table (`403 CANONICAL_GATEWAY_ONLY`: an operation reserved for the canonical gateway, such as a broadband write); every one carries the invocation once it reached the ledger |
 | `GET /v1/invocations` | tenant | `?connector_id&limit` | `200 {invocations}` |
+| `GET /v1/sim-change-outcomes` | tenant | `?from&to` (RFC 3339) | `200 {attempts, succeeded, refused_by_protection, failed, pending, by_outcome, invocation_ids}`: carrier outcomes of SIM changes created in the period, final outcome from the provider callback where it completed the call. FCC SIM-change record (#196) |
 
 ```bash
 curl -X POST "$BASE/v1/connectors/$CONNECTOR_ID/invoke" \

@@ -163,3 +163,17 @@ type KeyStore interface {
 	// Release gives up a claim whose request never reached the provider.
 	Release(ctx context.Context, connectorID, key string) error
 }
+
+// OperationRef names one registered operation of one connector.
+type OperationRef struct {
+	ConnectorID   string
+	OperationName string
+}
+
+// OutcomeRow is one ledger row's final outcome: the outcome a provider
+// callback completed it with when that is final, else the recorded one.
+type OutcomeRow struct {
+	InvocationID string
+	Outcome      string
+	ErrorSummary string
+}

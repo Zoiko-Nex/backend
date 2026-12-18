@@ -42,10 +42,10 @@ const (
 // provider's whole surface — ZN-INT-IDD-001 catalogues around forty-six
 // operations, registered and certified individually in the capability matrix.
 var provisioningOperations = map[Operation]bool{
-	OpSubscriberGet:     true,
-	OpDeviceGet:         true,
-	OpSIMActivate:       true,
-	OpSubscriberSuspend: true,
+	OpSubscriberGet:       true,
+	OpDeviceGet:           true,
+	OpSIMActivate:         true,
+	OpSubscriberSuspend:   true,
 	OpSubscriberRestore:   true,
 	OpSubscriberTerminate: true,
 }

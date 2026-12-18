@@ -7,12 +7,14 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
+	"zoikonex/integration-ecosystem/internal/repository/postgres"
 )
 
 // simInterp is a provider whose "swap_sim" operation changes a line's SIM and
@@ -112,5 +114,57 @@ func TestUnitSIMChangeIsCheckedBeforeAnythingIsSent(t *testing.T) {
 				t.Fatalf("asked %v", c.checker.asked)
 			}
 		})
+	}
+}
+
+type opsRepo struct {
+	fakeOperationRepo
+	ops []capability.Operation
+}
+
+func (o *opsRepo) ListByConnector(context.Context, string) ([]capability.Operation, error) {
+	return o.ops, nil
+}
+
+type outcomeLedger struct {
+	fakeLedger
+	rows  []invocation.OutcomeRow
+	asked []invocation.OperationRef
+}
+
+func (l *outcomeLedger) OutcomesForOperations(_ context.Context, _ string, ops []invocation.OperationRef, _, _ time.Time) ([]invocation.OutcomeRow, error) {
+	l.asked = ops
+	return l.rows, nil
+}
+
+func TestUnitSIMChangeOutcomesCountsOnlySIMChangeOperations(t *testing.T) {
+	conn := activeConnector("http://unused")
+	conn.ProviderName = "simprov"
+	ledger := &outcomeLedger{rows: []invocation.OutcomeRow{
+		{InvocationID: "i1", Outcome: invocation.OutcomeSuccess},
+		{InvocationID: "i2", Outcome: invocation.OutcomeRejected, ErrorSummary: ErrSIMChangeDenied.Error() + " (SIM_CHANGE_LOCKED)"},
+		{InvocationID: "i3", Outcome: invocation.OutcomeRejected, ErrorSummary: "operation not certified"},
+		{InvocationID: "i4", Outcome: invocation.OutcomeProviderError},
+		{InvocationID: "i5", Outcome: invocation.OutcomeOutcomeUnknown},
+	}}
+	ops := &opsRepo{ops: []capability.Operation{{OperationName: "swap_sim"}, {OperationName: "plan_change"}}}
+	uc := NewUsecase(&fakeConnectorRepo{conn: conn}, ops, ledger, &fakeResolver{}, &fakeDLQ{}, NewRateLimiter(), &http.Client{},
+		nil, Options{Interpreters: map[string]ResponseInterpreter{"simprov": simInterp{}}}, func() string { return "x" })
+	ctx := context.WithValue(context.Background(), postgres.TenantIDKey, conn.TenantID)
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	if _, err := uc.(OutcomeReporter).SIMChangeOutcomes(ctx, from, from); !errors.Is(err, ErrInvalidPeriod) {
+		t.Fatalf("empty period: %v", err)
+	}
+	out, err := uc.(OutcomeReporter).SIMChangeOutcomes(ctx, from, from.AddDate(0, 1, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger.asked) != 1 || ledger.asked[0].OperationName != "swap_sim" || ledger.asked[0].ConnectorID != conn.ConnectorID {
+		t.Fatalf("asked for %+v", ledger.asked)
+	}
+	if out.Attempts != 5 || out.Succeeded != 1 || out.RefusedByProtection != 1 || out.Failed != 2 || out.Pending != 1 ||
+		len(out.InvocationIDs) != 5 || out.ByOutcome[invocation.OutcomeRejected] != 2 {
+		t.Fatalf("%+v", out)
 	}
 }
