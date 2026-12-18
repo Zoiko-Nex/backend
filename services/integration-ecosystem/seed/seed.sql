@@ -2,12 +2,19 @@
 -- integration-ecosystem — deterministic seed
 --
 -- Seeds one tenant (Acme Telecom) with a connector registry across provider
--- types and a few DLQ records in different states. All IDs are FIXED.
+-- types and a few DLQ records in different states, and one Nexus connector for
+-- each of the two MVNO tenants. All IDs are FIXED.
 --
 -- Tenant/brand match the identity-tenancy admin token so a real token resolves
 -- to this data:
 --   tenant_id : 1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d  (Acme Telecom)
 --   brand_id  : 9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c
+--
+-- Zoiko Mobile USA and DriverX Mobile are separate tenants (identity-tenancy
+-- seed) with their own Nexus connector, connection and credential path, so no
+-- credential, configuration or provider mapping is shared between them:
+--   a1000000-0000-4000-8000-000000000001  Zoiko Mobile USA  (brand b2000000-0000-4000-8000-000000000001)
+--   a1000000-0000-4000-8000-000000000002  DriverX Mobile    (brand b2000000-0000-4000-8000-000000000002)
 --
 -- Credentials are Vault PATHS only (never secrets) — AI Build Contract.
 -- Idempotent: every INSERT is ON CONFLICT DO NOTHING, safe to re-run.
@@ -36,16 +43,42 @@ VALUES
     ('c1000000-0000-4000-8000-000000000004',
      '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', 'us-east-1',
      'Partner ILD Carrier (Tier-1)', 'ILD_CARRIER', 'partner-ild.example.com', 'SUSPENDED',
-     'MTLS', 'secret/integration/ild-carrier/mtls-cert', 10000, 1),
-    ('c1000000-0000-4000-8000-000000000005',
-     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', 'us-east-1',
-     'Nexus MVNO Platform (T-Mobile US)', 'MVNE_PLATFORM', 'nexus', 'SANDBOX',
-     'JWT_PASSWORD_GRANT', 'secret/integration/nexus/jwt-pass', 8000, 1),
-    ('c1000000-0000-4000-8000-000000000006',
-     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', 'us-east-1',
-     'DriverX Mobile — Nexus Carrier Hub', 'MVNE_PLATFORM', 'nexus', 'SANDBOX',
-     'JWT_PASSWORD_GRANT', 'secret/integration/nexus-driverx/jwt-pass', 8000, 1)
+     'MTLS', 'secret/integration/ild-carrier/mtls-cert', 10000, 1)
 ON CONFLICT (connector_id) DO NOTHING;
+
+-- ── Nexus (T-Mobile US): one connector per MVNO tenant ──────────────────────
+-- Each tenant holds its own T-Mobile partner account, so each connector lives in
+-- that tenant and its credential path is the one the service derives for it
+-- (<mount>/tenants/<tenant>/connectors/<connector>/<environment>). Plan, feature
+-- and status mappings are registered per connector, so they cannot be shared.
+-- No credential rows are seeded: a credential is submitted through
+-- POST /v1/connectors/{id}/credentials, and only paths live here.
+INSERT INTO integration.connectors
+    (connector_id, tenant_id, brand_id, data_residency_region, connector_name,
+     connector_type, provider_name, status, auth_type, vault_credential_path,
+     timeout_ms, version, scope_type)
+VALUES
+    ('c1000000-0000-4000-8000-000000000005',
+     'a1000000-0000-4000-8000-000000000001', 'b2000000-0000-4000-8000-000000000001', 'us-east-1',
+     'Zoiko Mobile USA — Nexus MVNO Platform (T-Mobile US)', 'MVNE_PLATFORM', 'nexus', 'SANDBOX',
+     'JWT_PASSWORD_GRANT', 'zoikonex/tenants/a1000000-0000-4000-8000-000000000001/connectors/c1000000-0000-4000-8000-000000000005/sandbox', 8000, 1, 'TENANT'),
+    ('c1000000-0000-4000-8000-000000000006',
+     'a1000000-0000-4000-8000-000000000002', 'b2000000-0000-4000-8000-000000000002', 'us-east-1',
+     'DriverX Mobile — Nexus Carrier Hub', 'MVNE_PLATFORM', 'nexus', 'SANDBOX',
+     'JWT_PASSWORD_GRANT', 'zoikonex/tenants/a1000000-0000-4000-8000-000000000002/connectors/c1000000-0000-4000-8000-000000000006/sandbox', 8000, 1, 'TENANT')
+ON CONFLICT (connector_id) DO NOTHING;
+
+INSERT INTO integration.integration_connections
+    (connection_id, connector_id, tenant_id, connection_name, environment,
+     connection_mode, status, region)
+VALUES
+    ('e1000000-0000-4000-8000-000000000005', 'c1000000-0000-4000-8000-000000000005',
+     'a1000000-0000-4000-8000-000000000001', 'Zoiko Mobile USA — Nexus sandbox', 'SANDBOX',
+     'DEDICATED_TENANT', 'ACTIVE', 'us-east-1'),
+    ('e1000000-0000-4000-8000-000000000006', 'c1000000-0000-4000-8000-000000000006',
+     'a1000000-0000-4000-8000-000000000002', 'DriverX Mobile — Nexus sandbox', 'SANDBOX',
+     'DEDICATED_TENANT', 'ACTIVE', 'us-east-1')
+ON CONFLICT (connection_id) DO NOTHING;
 
 -- ── DLQ records ─────────────────────────────────────────────────────────────
 INSERT INTO integration.dlq_records
@@ -77,3 +110,6 @@ COMMIT;
 SELECT 'connectors' AS entity, count(*) FROM integration.connectors WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL
 SELECT 'dlq_records', count(*) FROM integration.dlq_records WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+\echo 'Nexus connectors, one per tenant:'
+SELECT tenant_id, connector_id, connector_name, vault_credential_path
+  FROM integration.connectors WHERE provider_name = 'nexus' ORDER BY connector_id;

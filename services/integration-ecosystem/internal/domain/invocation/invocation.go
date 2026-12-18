@@ -146,6 +146,10 @@ type KeyClaim struct {
 	InvocationID string
 	ResultJSON   []byte
 	ErrorMessage string
+	// CreatedAt is when the key was claimed. A claim still IN_FLIGHT long after
+	// any request could still be running was left by a stopped process; zero
+	// means unknown and is treated as still in progress.
+	CreatedAt time.Time
 }
 
 // KeyStore makes one provider call per Idempotency-Key, across replicas.

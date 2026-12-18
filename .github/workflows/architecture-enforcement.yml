@@ -289,7 +289,7 @@ jobs:
             echo "FAILED: an integration test skipped instead of running against PostgreSQL."
             exit 1
           fi
-          required="TestIntegrationProductRoutePolicy TestIntegrationRoutedProvisioningIsCreatedOncePerOrderProduct TestIntegrationOrderActivationWaitsForProductFulfilment TestIntegrationActivationFirstBlocksOrderItemAddition TestIntegrationOrderItemAdditionFirstBlocksActivation TestIntegrationOrderItemAdditionStatusRule"
+          required="TestIntegrationProductRoutePolicy TestIntegrationRoutedProvisioningIsCreatedOncePerOrderProduct TestIntegrationOrderActivationWaitsForProductFulfilment TestIntegrationActivationFirstBlocksOrderItemAddition TestIntegrationOrderItemAdditionFirstBlocksActivation TestIntegrationOrderItemAdditionStatusRule TestIntegrationOutboxStoresCanonicalEventNames TestIntegrationOutboxConcurrentRelaysClaimDisjointRows TestIntegrationOutboxStaleClaimIsReclaimed TestIntegrationOutboxFailedPublishIsRetriedThenParked TestIntegrationOutboxLongErrorIsCutOnACharacter TestIntegrationOutboxProcessedOnlyFromAClaim TestIntegrationIdempotencyStaleLockIsOutcomeUnknown TestIntegrationIdempotencyRecovery"
           for t in $required; do
             if ! grep -q -- "--- PASS: ${t} " integration.log; then
               echo "FAILED: ${t} did not run and pass."
@@ -382,7 +382,174 @@ jobs:
             echo "FAILED: a database test skipped instead of running against PostgreSQL."
             exit 1
           fi
-          required="TestTenantIsolationConnectorLookupListingAndUpdate TestTenantIsolationMappingCreationVersioningAndEntries TestTenantIsolationExternalIdentifiers TestTenantIsolationIdempotencyKeys TestTenantIsolationInvocationRecords TestTenantIsolationCredentialsAndVaultPaths TestTenantIsolationCredentialLastUsed TestTenantIsolationDLQ TestTenantIsolationInboundWebhookResolutionAndDocumentedDedup TestTenantIsolationDocumentationProposals TestOneTenantsTokenCannotAuthenticateAtAnotherTenantsEndpoint TestACallbackIsMatchedListedAndDeduplicatedOnlyWithinItsEndpointsTenant TestEveryQueryPreparesAgainstTheMigratedSchema"
+          required="TestTenantIsolationConnectorLookupListingAndUpdate TestTenantIsolationMappingCreationVersioningAndEntries TestTenantIsolationExternalIdentifiers TestTenantIsolationIdempotencyKeys TestTenantIsolationInvocationRecords TestTenantIsolationCredentialsAndVaultPaths TestTenantIsolationCredentialLastUsed TestTenantIsolationDLQ TestTenantIsolationInboundWebhookResolutionAndDocumentedDedup TestTenantIsolationDocumentationProposals TestOneTenantsTokenCannotAuthenticateAtAnotherTenantsEndpoint TestACallbackIsMatchedListedAndDeduplicatedOnlyWithinItsEndpointsTenant TestEveryQueryPreparesAgainstTheMigratedSchema TestIdempotencyStaleLockIsOutcomeUnknown TestInvokeStaleClaimIsOutcomeUnknownAndNeverResent TestIntegrationIdempotencyRecovery"
+          for t in $required; do
+            if ! grep -q -- "--- PASS: ${t} " integration.log; then
+              echo "FAILED: ${t} did not run and pass."
+              exit 1
+            fi
+          done
+          echo "PASSED: integration tests ran against PostgreSQL."
+
+  # ─── Job 9: Payments PostgreSQL Integration Tests ────────────────────────────
+  # The payments database tests read INTEGRATION_TEST_DSN and skip without it.
+  # Among them are the refund concurrency tests, which only prove anything
+  # against PostgreSQL's row lock on the payment intent. Same shape as Job 8:
+  # migrations applied as production applies them, the newest down migration
+  # exercised, and a FAIL if any test skips or a required test is missing.
+  payments-postgres-integration:
+    name: "Payments · PostgreSQL Integration Tests"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Same major version as deployments/docker-compose.production.yml.
+        image: postgres:16-alpine
+        env:
+          # Ephemeral CI-only container credentials; not a deployment secret.
+          POSTGRES_USER: pay_it
+          POSTGRES_PASSWORD: pay_it_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pay_it -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PG_ADMIN_DSN: postgres://pay_it:pay_it_ci_only@localhost:5432/postgres?sslmode=disable
+      INTEGRATION_TEST_DSN: postgres://pay_it:pay_it_ci_only@localhost:5432/payments_integration?sslmode=disable
+      MIGRATIONS_DIR: services/payments/migrations
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.0"
+          cache: true
+          cache-dependency-path: services/payments/go.sum
+
+      - name: Create the test database
+        run: psql "$PG_ADMIN_DSN" -v ON_ERROR_STOP=1 -c "CREATE DATABASE payments_integration"
+
+      - name: Apply Payments migrations in order (golang-migrate)
+        run: |
+          set -euo pipefail
+          migrate() {
+            local db="${INTEGRATION_TEST_DSN}&x-migrations-table=payments_schema_migrations"
+            docker run --rm --network host -v "$GITHUB_WORKSPACE/$MIGRATIONS_DIR:/migrations:ro" migrate/migrate:v4.18.1 -path=/migrations -database "$db" "$@"
+          }
+          migrate up
+          # Exercise the newest migration's down script, then re-apply it.
+          migrate down 1
+          migrate up
+
+      - name: Verify the schema is at the newest migration
+        run: |
+          set -euo pipefail
+          expected=$(ls "$MIGRATIONS_DIR"/*.up.sql | xargs -n1 basename | cut -d_ -f1 | sed "s/^0*//" | sort -n | tail -1)
+          actual=$(psql "$INTEGRATION_TEST_DSN" -v ON_ERROR_STOP=1 -tAc "SELECT version FROM payments_schema_migrations WHERE NOT dirty")
+          echo "expected schema ${expected}, database at ${actual:-<none>}"
+          [ "$actual" = "$expected" ]
+
+      - name: Run PostgreSQL integration tests (fail on skip)
+        working-directory: services/payments
+        run: |
+          set -euo pipefail
+          # Every package whose tests read INTEGRATION_TEST_DSN; -p 1 so the
+          # packages do not run against the shared database at the same time.
+          go test -count=1 -p 1 -v -timeout 600s \
+            ./internal/repository/postgres/ \
+            ./internal/usecase/refund/ 2>&1 | tee integration.log
+          if grep -q -- '--- SKIP' integration.log; then
+            echo "FAILED: a database test skipped instead of running against PostgreSQL."
+            exit 1
+          fi
+          required="TestSimulatedFlagRoundTrip TestIdempotencyStaleLockIsOutcomeUnknown TestRefundDBConcurrentRefundsCannotOverRefund TestRefundDBConcurrentSameKeyCreatesOneRefund TestRefundDBPendingReservationIsResumed TestRefundDBDispatchLockAcrossReplicas TestRefundDBDispatchLocksLeaveConnectionsToSettle TestIntegrationIdempotencyRecovery"
+          for t in $required; do
+            if ! grep -q -- "--- PASS: ${t} " integration.log; then
+              echo "FAILED: ${t} did not run and pass."
+              exit 1
+            fi
+          done
+          echo "PASSED: integration tests ran against PostgreSQL."
+
+  # ─── Job 10: Billing & Invoice PostgreSQL Integration Tests ─────────────────────
+  # The billing-invoice database tests read INTEGRATION_TEST_DSN and skip
+  # without it. Among them is the idempotency recovery test for its store: an
+  # interrupted request's key must answer IDEMPOTENCY_OUTCOME_UNKNOWN, never stay
+  # IDEMPOTENCY_IN_PROGRESS, and never be released or replayed. Same shape as
+  # Job 9.
+  billing-postgres-integration:
+    name: "Billing & Invoice · PostgreSQL Integration Tests"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Same major version as deployments/docker-compose.production.yml.
+        image: postgres:16-alpine
+        env:
+          # Ephemeral CI-only container credentials; not a deployment secret.
+          POSTGRES_USER: bill_it
+          POSTGRES_PASSWORD: bill_it_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bill_it -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PG_ADMIN_DSN: postgres://bill_it:bill_it_ci_only@localhost:5432/postgres?sslmode=disable
+      INTEGRATION_TEST_DSN: postgres://bill_it:bill_it_ci_only@localhost:5432/billing_integration?sslmode=disable
+      MIGRATIONS_DIR: services/billing-invoice/migrations
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.0"
+          cache: true
+          cache-dependency-path: services/billing-invoice/go.sum
+
+      - name: Create the test database
+        run: psql "$PG_ADMIN_DSN" -v ON_ERROR_STOP=1 -c "CREATE DATABASE billing_integration"
+
+      - name: Apply Billing & Invoice migrations in order (golang-migrate)
+        run: |
+          set -euo pipefail
+          migrate() {
+            local db="${INTEGRATION_TEST_DSN}&x-migrations-table=billing_schema_migrations"
+            docker run --rm --network host -v "$GITHUB_WORKSPACE/$MIGRATIONS_DIR:/migrations:ro" migrate/migrate:v4.18.1 -path=/migrations -database "$db" "$@"
+          }
+          migrate up
+          # Exercise the newest migration's down script, then re-apply it.
+          migrate down 1
+          migrate up
+
+      - name: Verify the schema is at the newest migration
+        run: |
+          set -euo pipefail
+          expected=$(ls "$MIGRATIONS_DIR"/*.up.sql | xargs -n1 basename | cut -d_ -f1 | sed "s/^0*//" | sort -n | tail -1)
+          actual=$(psql "$INTEGRATION_TEST_DSN" -v ON_ERROR_STOP=1 -tAc "SELECT version FROM billing_schema_migrations WHERE NOT dirty")
+          echo "expected schema ${expected}, database at ${actual:-<none>}"
+          [ "$actual" = "$expected" ]
+
+      - name: Run PostgreSQL integration tests (fail on skip)
+        working-directory: services/billing-invoice
+        run: |
+          set -euo pipefail
+          # Every package whose tests read INTEGRATION_TEST_DSN; -p 1 so the
+          # packages do not run against the shared database at the same time.
+          go test -count=1 -p 1 -v -timeout 600s \
+            ./internal/repository/postgres/ 2>&1 | tee integration.log
+          if grep -q -- '--- SKIP' integration.log; then
+            echo "FAILED: a database test skipped instead of running against PostgreSQL."
+            exit 1
+          fi
+          required="TestInvoiceApprovalRecordRoundTrips TestIntegrationIdempotencyRecovery"
           for t in $required; do
             if ! grep -q -- "--- PASS: ${t} " integration.log; then
               echo "FAILED: ${t} did not run and pass."

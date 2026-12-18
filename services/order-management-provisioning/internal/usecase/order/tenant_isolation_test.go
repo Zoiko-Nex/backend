@@ -134,7 +134,7 @@ func TestSameTenantOrderItemWorkflowStillWorks(t *testing.T) {
 		t.Fatalf("item not stored under tenant A")
 	}
 	if len(outbox.messages) != 1 {
-		t.Fatalf("expected one OrderItemCreated event, got %d", len(outbox.messages))
+		t.Fatalf("expected one ordering.order_item.created.v1 event, got %d", len(outbox.messages))
 	}
 
 	got, err := uc.ListOrderItems(context.Background(), tenantA, "ord_a")

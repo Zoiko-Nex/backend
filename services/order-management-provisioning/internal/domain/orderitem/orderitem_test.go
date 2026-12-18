@@ -22,7 +22,7 @@ func TestOrderItem_Create(t *testing.T) {
 		if i.AmountMinorUnits != 5000 {
 			t.Errorf("expected amount 5000, got %d", i.AmountMinorUnits)
 		}
-		if event.EventType != "OrderItemCreated" {
+		if event.EventType != EventOrderItemCreated {
 			t.Errorf("unexpected event type %s", event.EventType)
 		}
 	})

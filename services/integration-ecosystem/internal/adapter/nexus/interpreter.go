@@ -45,8 +45,13 @@ const transactionIDField = "partnerTransactionId"
 // MVNOC confirmed (2026-10-21) the id is not deduplicated and recommended one
 // per request. It is how an asynchronous callback is matched to the call that
 // caused it, so a request without one would produce callbacks nothing can
-// claim. An id the caller already supplied is kept: an operator correlating
-// with a ticket may have a reason to set it.
+// claim.
+//
+// An id already in the body is replaced, never kept. A kept id could be the
+// caller's idempotency key, which every replay of the request repeats, or the
+// id of another call, and a callback is matched on (connector, id): two calls
+// sharing one would let one activation's result complete the other. Only an id
+// minted here, for this one request, identifies it.
 func (i *Interpreter) PrepareBody(_ string, body []byte) ([]byte, string, error) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -65,16 +70,7 @@ func (i *Interpreter) PrepareBody(_ string, body []byte) ([]byte, string, error)
 		// reason.
 		return nil, "", fmt.Errorf("request body is not a valid JSON object: %w", err)
 	}
-	id := ""
-	if raw, ok := fields[transactionIDField]; ok {
-		var existing string
-		if json.Unmarshal(raw, &existing) == nil {
-			id = strings.TrimSpace(existing)
-		}
-	}
-	if id == "" {
-		id = i.newTxnID()
-	}
+	id := i.newTxnID()
 	encoded, err := json.Marshal(id)
 	if err != nil {
 		return nil, "", err

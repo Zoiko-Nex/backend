@@ -79,6 +79,9 @@ func main() {
 	checks := []struct{ label, query string }{
 		{"connectors", `SELECT count(*) FROM integration.connectors WHERE tenant_id = '` + tenant + `'`},
 		{"dlq_records", `SELECT count(*) FROM integration.dlq_records WHERE tenant_id = '` + tenant + `'`},
+		// One Nexus connector and connection in each MVNO tenant, none in Acme.
+		{"nexus/zoiko-usa", `SELECT count(*) FROM integration.integration_connections WHERE tenant_id = 'a1000000-0000-4000-8000-000000000001'`},
+		{"nexus/driverx", `SELECT count(*) FROM integration.integration_connections WHERE tenant_id = 'a1000000-0000-4000-8000-000000000002'`},
 	}
 	for _, c := range checks {
 		var n int

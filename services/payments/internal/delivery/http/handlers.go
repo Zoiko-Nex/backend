@@ -435,6 +435,9 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 		errors.Is(err, paymentDomain.ErrImmutable):
 		writeError(w, http.StatusConflict, "STATE_CONFLICT", err.Error(), false)
 
+	case errors.Is(err, refundDomain.ErrRefundInProgress):
+		writeError(w, http.StatusConflict, "REFUND_IN_PROGRESS", err.Error(), true)
+
 	case errors.Is(err, pgstore.ErrConcurrencyConflict):
 		writeError(w, http.StatusConflict, "CONCURRENCY_CONFLICT", err.Error(), true)
 

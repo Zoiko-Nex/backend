@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -176,5 +177,47 @@ func TestInvokeConcurrentRequestsWithOneKeySendOnce(t *testing.T) {
 	}
 	if h.hits.Load() != 1 {
 		t.Fatalf("provider reached %d times", h.hits.Load())
+	}
+}
+
+// A claim left IN_FLIGHT by a process that stopped mid-call is answered
+// "outcome unknown" once no request could still hold it, and "in progress"
+// before that. Either way nothing is sent and the claim is kept: the first
+// request may have reached the provider.
+func TestInvokeStaleClaimIsOutcomeUnknownAndNeverResent(t *testing.T) {
+	h := newKeyHarness(t)
+	uc := h.gateway(h.conn)
+	body := `{"amount":"1.00"}`
+	fingerprint := requestFingerprint(Request{Operation: "calculate_tax", Body: []byte(body)})
+
+	claim := func(key string, age time.Duration) {
+		t.Helper()
+		if _, err := h.pool.Exec(h.ctx, `
+			INSERT INTO integration.invocation_idempotency_keys
+			    (tenant_id, connector_id, idempotency_key, request_fingerprint, state, created_at)
+			VALUES ($1, $2, $3, $4, 'IN_FLIGHT', NOW() - make_interval(secs => $5))`,
+			h.conn.TenantID, h.conn.ConnectorID, key, fingerprint, age.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fresh, stale := uuid.NewString(), uuid.NewString()
+	claim(fresh, time.Minute)
+	claim(stale, time.Hour)
+
+	if _, err := h.invoke(uc, fresh, body); !errors.Is(err, ErrIdempotencyInProgress) {
+		t.Errorf("a claim its request may still hold: %v, want ErrIdempotencyInProgress", err)
+	}
+	if _, err := h.invoke(uc, stale, body); !errors.Is(err, ErrIdempotencyOutcomeUnknown) {
+		t.Errorf("a claim left by a stopped process: %v, want ErrIdempotencyOutcomeUnknown", err)
+	}
+	if got := h.hits.Load(); got != 0 {
+		t.Fatalf("an unsettled claim's request was sent again: %d calls", got)
+	}
+	var state string
+	if err := h.pool.QueryRow(h.ctx, `SELECT state FROM integration.invocation_idempotency_keys
+		WHERE tenant_id = $1 AND connector_id = $2 AND idempotency_key = $3`,
+		h.conn.TenantID, h.conn.ConnectorID, stale).Scan(&state); err != nil || state != "IN_FLIGHT" {
+		t.Fatalf("the stale claim must stay IN_FLIGHT for reconciliation: %q %v", state, err)
 	}
 }

@@ -111,6 +111,11 @@ func (f *fakeRepo) FindByIdempotencyKey(_ context.Context, tenantID, idempotency
 	return &cp, nil
 }
 
+// GetByIDForUpdate has no lock to take in memory; it reads like GetByID.
+func (f *fakeRepo) GetByIDForUpdate(ctx context.Context, tenantID, id string) (*domain.PaymentIntent, error) {
+	return f.GetByID(ctx, tenantID, id)
+}
+
 func (f *fakeRepo) FindByProviderPaymentID(_ context.Context, tenantID, providerName, providerPaymentID string) (*domain.PaymentIntent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -177,8 +182,8 @@ func (f *fakeRepo) CountByStatus(_ context.Context, tenantID string) (map[string
 // ─── fake outbox.Repository ──────────────────────────────────────────────────
 
 type fakeOutbox struct {
-	mu       sync.Mutex
-	messages []outbox.Outbox
+	mu        sync.Mutex
+	messages  []outbox.Outbox
 	createErr error
 }
 

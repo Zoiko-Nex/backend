@@ -20,7 +20,6 @@ import (
 	grpcDelivery "zoikonex/order-management-provisioning/internal/delivery/grpc"
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/order-management-provisioning/internal/delivery/http"
-	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	"zoikonex/order-management-provisioning/internal/evidence"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
@@ -249,7 +248,11 @@ func main() {
 	}
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
-	relayAdapter := &outboxRelayAdapter{repo: outboxRepo, pool: pool}
+	// The relay claims rows in a transaction (FOR UPDATE SKIP LOCKED, then
+	// PUBLISHING), so replicas never publish the same row concurrently; a failed
+	// publish is retried with backoff, and a claim left by a stopped process is
+	// taken again after the lease (at-least-once; consumers dedupe on event_id).
+	relayAdapter := &outboxRelayAdapter{store: pgstore.NewOutboxRelayStore(pool, 0, 0)}
 	relay := outboxrelay.New(relayAdapter, cfg.KafkaBrokers, nil, logger)
 	relay.SetPollInterval(cfg.OutboxPollInterval)
 	relay.SetBatchSize(cfg.OutboxBatchSize)
@@ -300,14 +303,15 @@ func main() {
 	logger.Info("order-management-provisioning service stopped gracefully")
 }
 
-// outboxRelayAdapter adapts the service's outbox repository to the platform outbox relay.
+// outboxRelayAdapter adapts the service's outbox relay store to the platform outbox relay.
 type outboxRelayAdapter struct {
-	repo outbox.OutboxRepository
-	pool *pgxpool.Pool
+	store *pgstore.OutboxRelayStore
 }
 
+// GetPending claims the next batch: rows returned here are PUBLISHING and no
+// other relay receives them until this one records an outcome or its lease ends.
 func (a *outboxRelayAdapter) GetPending(ctx context.Context, limit int) ([]outboxrelay.OutboxMessage, error) {
-	msgs, err := a.repo.GetPending(ctx, limit)
+	msgs, err := a.store.ClaimPending(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -325,10 +329,9 @@ func (a *outboxRelayAdapter) GetPending(ctx context.Context, limit int) ([]outbo
 }
 
 func (a *outboxRelayAdapter) MarkProcessed(ctx context.Context, id string) error {
-	return a.repo.MarkProcessed(ctx, id)
+	return a.store.MarkProcessed(ctx, id)
 }
 
 func (a *outboxRelayAdapter) MarkFailed(ctx context.Context, id string, reason string) error {
-	_, err := a.pool.Exec(ctx, `UPDATE ordering.outbox SET status = 'FAILED' WHERE outbox_id = $1::uuid`, id)
-	return err
+	return a.store.MarkFailed(ctx, id, reason)
 }

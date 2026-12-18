@@ -39,6 +39,11 @@ type OrderItem struct {
 	UpdatedAt        time.Time
 }
 
+// EventOrderItemCreated is the canonical name of the event written when an
+// item is added to an order. (It was "OrderItemCreated", which the outbox
+// published as ordering.unknown.OrderItemCreated.v1.)
+const EventOrderItemCreated = "ordering.order_item.created.v1"
+
 type OrderItemEvent struct {
 	OrderItemID string    `json:"order_item_id"`
 	OrderID     string    `json:"order_id"`
@@ -91,6 +96,6 @@ func (i *OrderItem) Create(
 	}
 	return &OrderItemEvent{
 		OrderItemID: i.OrderItemID, OrderID: i.OrderID,
-		ProductID: i.ProductID, EventType: "OrderItemCreated", Timestamp: i.CreatedAt,
+		ProductID: i.ProductID, EventType: EventOrderItemCreated, Timestamp: i.CreatedAt,
 	}, nil
 }

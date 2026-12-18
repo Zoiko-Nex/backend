@@ -545,6 +545,12 @@ func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Err
 		// The deployment cannot track this write's key. Nothing was sent.
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"not attempted: this operation requires a tracked idempotency key, and the gateway cannot track one; nothing was sent", "", err.Error())
+	case errors.Is(err, invocationUC.ErrIdempotencyOutcomeUnknown):
+		// An earlier request with this key was interrupted after claiming it and
+		// may have reached the provider. Not retryable: the provider's state is
+		// queried instead (INT-API-016).
+		return pc.NewError(pc.ErrCodeOutcomeUnknown,
+			"an earlier request with this idempotency key was interrupted; its outcome is unknown and it will not be sent again", "", err.Error())
 	case errors.Is(err, invocationUC.ErrUnsupportedAuth):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the connector's authentication method is not yet supported by the gateway", "", err.Error())

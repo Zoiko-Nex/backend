@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | **IDD reference** | `ZN-INT-IDD-001` |
-| **IDD version** | `0.22.0` (DRAFT — not certified, not activatable) |
+| **IDD version** | `0.22.1` (DRAFT — not certified, not activatable) |
 | **Provider** | MVNOC — `support@mvnoc.ai` |
 | **Platform** | Nexus, the MVNO enablement layer over T-Mobile US |
 | **Base URL** | `https://api.nexus.mvnoc.ai` |
@@ -291,8 +291,11 @@ bad an accidental duplicate is:
 
 Most endpoints accept an optional `partnerTransactionId`. **It is mandatory in
 this integration, not optional**, for every state-changing operation
-(INT-API-009). It carries the ZoikoNex idempotency key, so a retry is attributable
-on both sides of the boundary.
+(INT-API-009). It identifies one request and is never the ZoikoNex idempotency
+key, which a replay reuses; the key is recorded beside it on the invocation
+ledger, so a retry is still attributable on both sides of the boundary
+(corrected 2026-12-17: this sentence said the id carried the key, which
+contradicted the implementation note below).
 
 ✅ **Answered (2026-10-21):** Nexus does not deduplicate. The same id may be sent
 on several requests, and Nexus generates one if none is sent; MVNOC recommends a
@@ -688,7 +691,14 @@ actually exercised and that each operation has both a success and a failure case
 15. ✅ Nexus callback receiver (0.11.0). ⛔ Port-out validator in customer-account — product decision: ZoikoNex holds no port-out account number/PIN today.
 16. ✅ Enforce the §9 limits and the §15 UAT guard (0.10.0). Register Zoiko's UAT SIMs and apply the rate-policy file per connector. ◐ (data)
 17. ✅ Record and enforce T-Mobile reseller approval for sub-brands (0.10.0). Record each approval as it is granted. ◐ (data)
-18. Confirm the `partnerTransactionId` pattern and length on the first live call (§6). ⚠
+18. ✅ Confirm the `partnerTransactionId` pattern and length on the first live call (§6).
+    Confirmed 2026-12-16: `ZN` + 20 base32 characters (`A`–`Z`, `2`–`7`),
+    22 plain alphanumeric characters, fresh per request. Nexus accepted and
+    echoed the format across 32 certified UAT calls on 15–16 December 2026;
+    [Appendix C](ZN-INT-IDD-001-appendix-c-uat-records.md) lists the latest call
+    per operation and every id it shows matches `^ZN[A-Z2-7]{20}$`. The format is
+    pinned by `adapter/nexus/interpreter_test.go`
+    `TestPrepareBodyStampsUniqueTransactionIDs`.
 19. MVNOC's callback redelivery behaviour (retry on non-200? how often, for how
     long, ordering) — sets the default `redelivery_window_seconds` (900 s until
     answered). ⛔ *(ask MVNOC)*
@@ -760,6 +770,7 @@ not in code — and every UAT call recorded as such.
 | 0.11.1 | 2026-10-21 | Phase 3 review: callback secret redacted from logs; a callback arriving before its invocation is applied when the invocation is written (or on redelivery); a port held for resolution is non-final and replaced by the next notification, a late one recorded `SUPERSEDED`; redelivery is "forever" only for notifications answering our requests and windowed (per endpoint) otherwise; every port-out validation recorded, and an approval that cannot be recorded not given; stored and evented payloads are a per-type allowlist (no SMS text, no port-out account details); explicit rotation; baseline columns and `ON DELETE RESTRICT`. Open items 19–21. |
 | 0.10.0 | 2026-10-21 | Phase 2 (migration 000024): UAT on production confined to registered test subscribers and flagged on the ledger; MVNOC's rate limits enforced as data across replicas; sub-brand carrier authorizations recorded and enforced; a SANDBOX activation opens UAT instead of going live; approvals made independent and final; qualification needs evidence and a recorder other than the maker; one open activation request per environment. |
 | 0.12.0 | 2026-11-30 | Canonical provisioning READS exposed through the provider gateway: `POST /v1/providers/provisioning/subscribers/lookup` and `…/devices/lookup` (no migration). Nexus adapter registered with a per-connector mapping factory (bound per call, tenant-filtered). The §8 warning is closed: the hard-coded one-code classifier is deleted and the adapter reads the invocation gateway's registry classification. Subscriber state comes only from registered STATUS mappings — UNKNOWN until they are recorded and attested (G4 data item). SANDBOX resolved for reads only in `PRODUCTION_TEST_SUBSCRIBERS` UAT; device lookups refused in UAT (IMEI/TAC not allowlist-verifiable). Identifiers masked to last four in responses. No provisioning write exposed. Device lookups also refused in UAT on the raw `/invoke` path (invocation layer, before dispatch). A bare HTTP 4xx with no result code on a canonical read is `UNMAPPED_PROVIDER_ERROR`, not `DECLINED` (open item 22). |
+| 0.22.1 | 2026-12-17 | Corrections, no migration. §6 said `partnerTransactionId` carried the ZoikoNex idempotency key; it never should, and the adapter no longer puts the key in the body: every request gets a fresh id and the key stays on the ledger beside it. Open item 18 closed: the id is `ZN` + 20 base32 characters (22, plain alphanumeric), accepted and echoed by Nexus across the certified UAT calls of 15–16 December 2026 (Appendix C, introduced in 0.22.0 and unchanged). Appendix B X02 row cites the current tests. Provider call bounds enforced in code: `CONNECTOR_MAX_ATTEMPTS` at most 3, 2 min per attempt, 60 s Nexus login, so a write ends within about 6 min and a read within about 9, inside the 15-minute stale-claim threshold; the service drains in-flight writes for up to 6 min 30 s on stop, with production `stop_grace_period` 7 min (§9, G8) |
 | 0.22.0 | 2026-12-16 | G1: first fixtures captured from Nexus (result-code list, subscriber read), both passing, and counted by the deployed readiness report. G4 state recorded: mappings entered but unregistered, no STATUS mapping. Timeout 30000 ms (§9) |
 | 0.21.0 | 2026-12-12 | Scope corrected: one TENANT-scoped connector per brand tenant (the PARTNER paragraph predated the 2026-10-21 answer). MVNOC's Nexus API v1 swagger (2026-12-12) folded in, no migration. Answers are read in its envelope (`resultCode` object, data under `result`); before, a refusal on HTTP 200 read as success (#121, #122). 8 new operations catalogued (57); IMEI query, IMEI blacklist and all batch-status reads refused in UAT. |
 | 0.20.0 | 2026-12-06 | G3/G7 (#79), migration 000030. A callback with the endpoint's correct secret from an address not on its allowlist was only logged — until MVNOC's IPs are known that is every callback, so every result was dropped with no alert. Now counted per endpoint and source in `provider_callback_refusals` (no body stored; a wrong secret is still only logged, so outsiders cannot fill the table), raised as a P1 connector alert naming the addresses, listed at `GET /v1/connectors/{id}/callback-refusals`, and reported as a G3 blocker. The addresses are evidence for MVNOC (item 13), never copied into the allowlist. |

@@ -16,6 +16,9 @@ var (
 	ErrNonPositiveAmount = errors.New("refund_amount_minor_units must be greater than zero")
 	ErrNotFound          = errors.New("refund not found")
 	ErrIllegalTransition = errors.New("illegal refund state transition")
+	// ErrRefundInProgress means another request is calling the provider for
+	// this refund right now. The caller retries with the same idempotency key.
+	ErrRefundInProgress = errors.New("refund is being sent to the provider by another request")
 )
 
 const (

@@ -1,8 +1,13 @@
 package config
 
 import (
+	"os"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"zoikonex/integration-ecosystem/internal/usecase/invocation"
 )
 
 // A trusted proxy range decides whose X-Forwarded-For the callback allowlist
@@ -62,5 +67,67 @@ func TestDevEscapeHatchesRefusedInProduction(t *testing.T) {
 		if err := c.Validate(); err != nil {
 			t.Errorf("development: %s refused: %v", name, err)
 		}
+	}
+}
+
+// CONNECTOR_MAX_ATTEMPTS above the ceiling refuses to start: the idempotency
+// stale thresholds assume a call ends well within them. Unset or zero keeps
+// meaning the default.
+func TestConnectorMaxAttemptsIsCapped(t *testing.T) {
+	t.Setenv("ALLOW_INSECURE_DB", "true")
+	base := Config{PostgresDSN: "postgres://u@localhost:5432/db?sslmode=disable"}
+	for _, ok := range []int{0, 1, MaxConnectorAttempts} {
+		c := base
+		c.ConnectorMaxAttempts = ok
+		if err := c.Validate(); err != nil {
+			t.Errorf("CONNECTOR_MAX_ATTEMPTS=%d refused: %v", ok, err)
+		}
+	}
+	c := base
+	c.ConnectorMaxAttempts = MaxConnectorAttempts + 1
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "CONNECTOR_MAX_ATTEMPTS") {
+		t.Errorf("CONNECTOR_MAX_ATTEMPTS=%d accepted: %v", c.ConnectorMaxAttempts, err)
+	}
+	if MaxConnectorAttempts != invocation.MaxAttemptsCeiling {
+		t.Errorf("config allows %d attempts but the gateway caps at %d", MaxConnectorAttempts, invocation.MaxAttemptsCeiling)
+	}
+}
+
+// A stopping process waits long enough for the longest provider write to
+// finish and be recorded, and the production container is given longer
+// still, so Docker does not kill it mid-write.
+func TestShutdownDrainOutlastsTheLongestWrite(t *testing.T) {
+	const nexusLogin = 60 * time.Second // nexus.loginTimeout
+	longestWrite := 2 * (invocation.MaxAttemptTimeout + nexusLogin)
+	if ShutdownDrain < longestWrite+30*time.Second {
+		t.Fatalf("drain %v is shorter than the longest write (%v) plus recording", ShutdownDrain, longestWrite)
+	}
+	if got := Load().GracefulShutdownTimeout; got != ShutdownDrain {
+		t.Errorf("GracefulShutdownTimeout = %v, want %v", got, ShutdownDrain)
+	}
+
+	raw, err := os.ReadFile("../../../../deployments/docker-compose.production.yml")
+	if err != nil {
+		t.Skipf("production compose not available: %v", err)
+	}
+	compose := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	start := strings.Index(compose, "\n  integration-ecosystem:\n")
+	if start < 0 {
+		t.Fatal("integration-ecosystem service not found in the production compose")
+	}
+	block := compose[start+1:]
+	if end := regexp.MustCompile(`\n  [a-z][a-z0-9-]*:\n`).FindStringIndex(block); end != nil {
+		block = block[:end[0]]
+	}
+	m := regexp.MustCompile(`(?m)^    stop_grace_period: (\S+)`).FindStringSubmatch(block)
+	if m == nil {
+		t.Fatal("integration-ecosystem sets no stop_grace_period of its own")
+	}
+	grace, err := time.ParseDuration(m[1])
+	if err != nil {
+		t.Fatalf("stop_grace_period %q: %v", m[1], err)
+	}
+	if grace <= ShutdownDrain {
+		t.Errorf("stop_grace_period %v must exceed the drain %v", grace, ShutdownDrain)
 	}
 }

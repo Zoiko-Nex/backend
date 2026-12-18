@@ -171,6 +171,7 @@ see §6.1.
 | 422 | `PRODUCT_NOT_ON_ORDER` | Enrolled brand: `product_id` is not an item of the order (§6.3) |
 | 422 | `FULFILMENT_ROUTE_CONFLICT` | Enrolled brand: the request's `fulfilment_route` or `supplier_code` differs from the product's registered route (§6.3) |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used with a different request |
+| 409 | `IDEMPOTENCY_OUTCOME_UNKNOWN` | The first request with this `Idempotency-Key` never finished (its process stopped) and may have taken effect. Read the order's state before retrying with a new key |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) |
 | 503 | `EVIDENCE_UNAVAILABLE` | Manual completion could not be recorded in the Evidence Ledger. Nothing changed; retry (`retryable:true`) |
 | 502 | `API_FULFILMENT_FAILED` | `START` of a policy-routed API record: the provider gateway returned an error or no usable confirmation. The record is unchanged (§6.3) |
@@ -546,6 +547,16 @@ state change emits a domain event via the transactional outbox; the Temporal
 on failure (no orphaned SIM, no phantom charge). The Temporal worker is not yet
 wired into the server process. The manual fulfilment queue (§6.2) does not
 depend on the saga: it drives the order and provisioning transitions itself.
+
+**Outbox relay.** Events are published under the name the domain gives them
+(`domain.entity.action.vN`, e.g. `ordering.order_item.created.v1`); an event
+whose name is not in that form is refused when it is written, so the state
+change it belongs to is rolled back rather than published under a guessed name.
+A relay claims a batch (`PUBLISHING`) in its own transaction, so concurrent
+relays never take the same event; a claim not settled within 5 minutes (the
+relay stopped) is taken again. A failed publish is retried with exponential
+backoff (capped at 5 minutes) and parked as `FAILED` after 20 attempts.
+Delivery is at least once: consumers dedupe on `event_id`.
 
 ## 8. Gotchas
 

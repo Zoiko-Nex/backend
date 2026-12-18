@@ -389,6 +389,8 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED", err.Error())
 	case errors.Is(err, invocationUC.ErrIdempotencyInProgress):
 		respondHTTPError(w, r, http.StatusConflict, "IDEMPOTENCY_IN_PROGRESS", err.Error())
+	case errors.Is(err, invocationUC.ErrIdempotencyOutcomeUnknown):
+		respondHTTPError(w, r, http.StatusConflict, "IDEMPOTENCY_OUTCOME_UNKNOWN", err.Error())
 	case errors.Is(err, invocationUC.ErrOperationNotFound):
 		respondHTTPError(w, r, http.StatusNotFound, "OPERATION_NOT_REGISTERED", err.Error())
 	case errors.Is(err, invocationUC.ErrConnectorInactive), errors.Is(err, invocationUC.ErrNoBaseURL),

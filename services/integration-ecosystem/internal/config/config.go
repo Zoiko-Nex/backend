@@ -99,6 +99,19 @@ type Config struct {
 	EgressBlockedCIDRs []string
 }
 
+// MaxConnectorAttempts is the most CONNECTOR_MAX_ATTEMPTS may be; it equals
+// invocation.MaxAttemptsCeiling.
+const MaxConnectorAttempts = 3
+
+// ShutdownDrain is how long a stopping process waits for requests in flight.
+// A provider write cut off mid-call leaves its outcome unknown until someone
+// reconciles it, so the drain covers the longest write: one attempt of at most
+// 2 minutes, renewed once on a refused token, each with a Nexus login of at
+// most 60 s, plus 30 s to record the result. A read still running at the end
+// is abandoned, which changes nothing. Idle, the process stops at once. The
+// container's stop_grace_period must exceed this.
+const ShutdownDrain = 2*(2*time.Minute+60*time.Second) + 30*time.Second
+
 // Load reads Config from environment variables, applying defaults where needed.
 func Load() Config {
 	brokersVal := os.Getenv("KAFKA_BROKERS")
@@ -119,7 +132,7 @@ func Load() Config {
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,
-		GracefulShutdownTimeout: 15 * time.Second,
+		GracefulShutdownTimeout: ShutdownDrain,
 
 		VaultAddr:                 os.Getenv("VAULT_ADDR"),
 		LedgerURL:                 os.Getenv("LEDGER_URL"),
@@ -225,6 +238,12 @@ func (c Config) Validate() error {
 	}
 	if c.SubscriberHashKey != "" && len(c.SubscriberHashKey) < 32 {
 		return errors.New("SUBSCRIBER_HASH_KEY must be at least 32 bytes")
+	}
+	// The idempotency stale thresholds (15 min) assume a call ends well within
+	// them; more attempts would let a live call be taken for an interrupted one.
+	// Zero or less keeps meaning "the default" (3).
+	if c.ConnectorMaxAttempts > MaxConnectorAttempts {
+		return fmt.Errorf("CONNECTOR_MAX_ATTEMPTS must be at most %d, got %d", MaxConnectorAttempts, c.ConnectorMaxAttempts)
 	}
 	// Dev-only escape hatches are refused in production. "Production" is
 	// anything not explicitly a dev/test APP_ENV (IntegrationEnvironment), so
