@@ -79,6 +79,10 @@ type CatalogEntry struct {
 	// operation. Empty means the path is registered and callable, but only
 	// through a raw invocation — no canonical contract exists for it yet.
 	CanonicalOp pc.Operation
+	// ChangesSIM marks an operation that changes the SIM of an existing line.
+	// Such a call is sent only after the line's SIM-change lock is checked
+	// (D08, backend #196).
+	ChangesSIM bool
 	// PathUnverified marks a path taken from the source document that has not
 	// been confirmed against the live spec. See subscriberSIMBatchStatus.
 	PathUnverified bool
@@ -256,6 +260,7 @@ var catalog = []CatalogEntry{
 	{
 		Name: "nexus_subscriber_sim_change", Method: "PUT", Path: "/subscriber/sim_change",
 		Effect:      EffectIrreversible,
+		ChangesSIM:  true,
 		Description: "Swap the current SIM for a new one. The previous ICCID stops working immediately.",
 	},
 	{
@@ -319,7 +324,7 @@ var catalog = []CatalogEntry{
 		Name: "nexus_plan_create", Method: "PUT", Path: "/plan/plan_code/{plan_code}",
 		Effect:         EffectCommercial,
 		CatalogueLevel: true,
-		Description: "Create a main or top-up plan with SOC and threshold configuration. Catalogue-level: affects every subscriber later placed on it.",
+		Description:    "Create a main or top-up plan with SOC and threshold configuration. Catalogue-level: affects every subscriber later placed on it.",
 	},
 	{
 		Name: "nexus_billing_code_change", Method: "PUT", Path: "/billing/billing_code",

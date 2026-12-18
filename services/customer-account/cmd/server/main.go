@@ -9,7 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-	portoutUC "zoikonex/customer-account/internal/usecase/portout"
+	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -104,7 +104,7 @@ func main() {
 	}
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
 	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo)
-	portOutUsecase := portoutUC.New(pgstore.NewPortOutRepository(pool), accountRepo, outboxRepo, txManager)
+	lineProtectionUsecase := lpUC.New(pgstore.NewLineProtectionRepository(pool), accountRepo, outboxRepo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -113,7 +113,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	httpHandler := httpDelivery.NewHTTPHandler(logger, partyUsecase, customerUsecase, accountUsecase, portOutUsecase)
+	httpHandler := httpDelivery.NewHTTPHandler(logger, partyUsecase, customerUsecase, accountUsecase, lineProtectionUsecase)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("customer-account").

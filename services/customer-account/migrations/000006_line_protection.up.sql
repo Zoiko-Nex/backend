@@ -1,19 +1,19 @@
--- Port-out protection (D08, backend #196). When another carrier asks for one of
--- our numbers, the MVNO-C host asks ZoikoNex to validate the request. The answer
--- is decided here, from the account that owns the line.
+-- Line protection (D08, backend #196): the FCC SIM-change and port-out
+-- protections for US wireless lines.
 --
--- port_out_protections: one active row per line (tenant + MSISDN). The transfer
--- PIN is stored only as a bcrypt hash. The port-out lock is a separate control
--- the customer chooses; it is never set for everyone.
+-- line_protections: one active row per line (tenant + MSISDN). Two independent
+-- locks the customer chooses (never set for everyone): the port-out lock and
+-- the SIM-change lock, each with who changed it, when and why. The transfer PIN
+-- used to validate port-outs is stored only as a bcrypt hash.
 --
--- port_out_validations: every validation asked and the code answered. A request
--- for a number ZoikoNex does not hold, or a line with no PIN yet, is held (6H)
--- and stays OPEN until an agent resolves it. The PIN and account number given by
--- the gaining carrier are never stored.
+-- protection_requests: every port-out validation and SIM-change check asked,
+-- and the answer. A request ZoikoNex cannot decide safely (a number it does not
+-- hold, a line with no PIN yet) is held and stays OPEN until an agent resolves
+-- it. The PIN and account number given by a gaining carrier are never stored.
 --
 -- Data class B (operational truth): state-controlled, soft delete only.
 
-CREATE TABLE IF NOT EXISTS customer.port_out_protections (
+CREATE TABLE IF NOT EXISTS customer.line_protections (
     protection_id          UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id              UUID         NOT NULL,
     brand_id               UUID         NOT NULL,
@@ -22,9 +22,13 @@ CREATE TABLE IF NOT EXISTS customer.port_out_protections (
     pin_hash               TEXT,
     pin_set_at             TIMESTAMP WITH TIME ZONE,
     port_out_locked        BOOLEAN      NOT NULL DEFAULT FALSE,
-    lock_changed_at        TIMESTAMP WITH TIME ZONE,
-    lock_changed_by        VARCHAR(255),
-    lock_reason            VARCHAR(500),
+    port_lock_changed_at   TIMESTAMP WITH TIME ZONE,
+    port_lock_changed_by   VARCHAR(255),
+    port_lock_reason       VARCHAR(500),
+    sim_change_locked      BOOLEAN      NOT NULL DEFAULT FALSE,
+    sim_lock_changed_at    TIMESTAMP WITH TIME ZONE,
+    sim_lock_changed_by    VARCHAR(255),
+    sim_lock_reason        VARCHAR(500),
     country_code           CHAR(2)      NOT NULL DEFAULT 'US',
     jurisdiction_code      VARCHAR(50)  NOT NULL DEFAULT 'US',
     data_residency_region  VARCHAR(50)  NOT NULL DEFAULT 'us-east-1',
@@ -41,25 +45,26 @@ CREATE TABLE IF NOT EXISTS customer.port_out_protections (
     source_system          VARCHAR(100),
     trace_id               VARCHAR(255),
     evidence_id            VARCHAR(255),
-    CONSTRAINT chk_port_out_protection_status CHECK (status IN ('ACTIVE','RETIRED')),
-    CONSTRAINT chk_port_out_protection_msisdn CHECK (msisdn ~ '^[0-9]{10,15}$')
+    CONSTRAINT chk_line_protection_status CHECK (status IN ('ACTIVE','RETIRED')),
+    CONSTRAINT chk_line_protection_msisdn CHECK (msisdn ~ '^[0-9]{10,15}$')
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_port_out_protections_line
-    ON customer.port_out_protections (tenant_id, msisdn)
+CREATE UNIQUE INDEX IF NOT EXISTS idx_line_protections_line
+    ON customer.line_protections (tenant_id, msisdn)
     WHERE status = 'ACTIVE' AND deleted_at IS NULL;
 
-CREATE INDEX IF NOT EXISTS idx_port_out_protections_account
-    ON customer.port_out_protections (tenant_id, account_id);
+CREATE INDEX IF NOT EXISTS idx_line_protections_account
+    ON customer.line_protections (tenant_id, account_id);
 
-CREATE TABLE IF NOT EXISTS customer.port_out_validations (
-    validation_id          UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+CREATE TABLE IF NOT EXISTS customer.protection_requests (
+    request_id             UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id              UUID         NOT NULL,
     brand_id               UUID,
-    protection_id          UUID         REFERENCES customer.port_out_protections(protection_id) ON DELETE RESTRICT,
+    protection_id          UUID         REFERENCES customer.line_protections(protection_id) ON DELETE RESTRICT,
+    request_type           VARCHAR(20)  NOT NULL,
     msisdn                 VARCHAR(15)  NOT NULL,
     connector_id           UUID,
-    answered_code          VARCHAR(4)   NOT NULL,
+    answered_code          VARCHAR(20)  NOT NULL,
     reason                 VARCHAR(50)  NOT NULL,
     review_status          VARCHAR(20)  NOT NULL DEFAULT 'NONE',
     resolved_at            TIMESTAMP WITH TIME ZONE,
@@ -81,18 +86,19 @@ CREATE TABLE IF NOT EXISTS customer.port_out_validations (
     source_system          VARCHAR(100),
     trace_id               VARCHAR(255),
     evidence_id            VARCHAR(255),
-    CONSTRAINT chk_port_out_validation_review CHECK (review_status IN ('NONE','OPEN','RESOLVED')),
-    CONSTRAINT chk_port_out_validation_status CHECK (status IN ('ANSWERED'))
+    CONSTRAINT chk_protection_request_type   CHECK (request_type IN ('PORT_OUT','SIM_CHANGE')),
+    CONSTRAINT chk_protection_request_review CHECK (review_status IN ('NONE','OPEN','RESOLVED')),
+    CONSTRAINT chk_protection_request_status CHECK (status IN ('ANSWERED'))
 );
 
-CREATE INDEX IF NOT EXISTS idx_port_out_validations_line
-    ON customer.port_out_validations (tenant_id, msisdn, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_protection_requests_line
+    ON customer.protection_requests (tenant_id, msisdn, request_type, created_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_port_out_validations_open
-    ON customer.port_out_validations (tenant_id, created_at)
+CREATE INDEX IF NOT EXISTS idx_protection_requests_open
+    ON customer.protection_requests (tenant_id, created_at)
     WHERE review_status = 'OPEN';
 
-COMMENT ON TABLE customer.port_out_protections IS
+COMMENT ON TABLE customer.line_protections IS
     'owner:customer-account | class:B | data_residency:required';
-COMMENT ON TABLE customer.port_out_validations IS
+COMMENT ON TABLE customer.protection_requests IS
     'owner:customer-account | class:B | data_residency:required';

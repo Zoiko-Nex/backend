@@ -1213,6 +1213,12 @@ Receiving:
   published, including a carrier asking again; an approval that cannot be
   recorded is not given (the fallback is answered instead). The account
   password is passed to the validator and never stored, logged or evented.
+- **A SIM change is sent only after the line's SIM-change lock is checked**
+  (D08). `POST /v1/connectors/{id}/invoke` with a SIM-change operation asks
+  customer-account first, for the `msisdn` in the body. Refusals, with nothing
+  sent: `403 SIM_CHANGE_LOCKED` (lock on, or line not registered),
+  `400 SIM_CHANGE_UNVERIFIABLE` (no `msisdn`), `503 SIM_CHANGE_CHECK_UNAVAILABLE`
+  (customer-account not configured or not answering). RUNBOOK §8.8.
 
 ### Connector lifecycle — §11
 

@@ -165,6 +165,9 @@ type Options struct {
 	// Guardrails are the per-connector pre-dispatch checks. Nil disables them,
 	// except that UAT then refuses to run at all.
 	Guardrails *Guardrails
+	// SIMChanges is asked before any call that changes a line's SIM (D08). Nil
+	// refuses every such call: SIM-change protection fails closed.
+	SIMChanges SIMChangeChecker
 	// VaultMount is the mount credential paths are derived under. When set, a
 	// JWT_PASSWORD_GRANT login only uses the path derived for this connector and
 	// tenant, so a connector cannot be pointed at another tenant's login.
@@ -462,6 +465,9 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 	}
 	callTarget, err := u.opts.Guardrails.check(ctx, conn, inspector, req, writes, uat, catalogueWrite)
 	if err != nil {
+		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
+	}
+	if err := u.checkSIMChange(ctx, conn, interpreter, inspector, op, req); err != nil {
 		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}
 

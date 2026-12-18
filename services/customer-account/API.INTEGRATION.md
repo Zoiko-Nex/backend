@@ -174,13 +174,14 @@ in bodies must be **UUIDs**.
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 422 |
-| `POST /v1/accounts/{id}/port-out-protections` | `{msisdn, pin?, port_out_locked?, lock_reason?}` | 201 / 404 account / 409 number already protected. Scope `customer:port-out:manage` |
-| `GET /v1/accounts/{id}/port-out-protections` | – | 200 `{data:[…]}`. Scope `customer:port-out:read` |
-| `GET /v1/port-out-protections/{id}` | – | 200 / 404. Scope `customer:port-out:read` |
-| `PATCH /v1/port-out-protections/{id}` | `{version, pin?, port_out_locked?, lock_reason?}` | 200 / 409 stale version. Scope `customer:port-out:manage` |
-| `GET /v1/port-out-validations?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out requests waiting for an agent. Scope `customer:port-out:read` |
-| `POST /v1/port-out-validations/{id}/resolve` | `{note}` | 200 / 409 not open. Scope `customer:port-out:manage` |
-| `POST /v1/port-out-validations` | `{connector_id?, msisdn, account_number, pin, zip, name}` | 200 `{code, reason, review_status}`. **Service only**: a platform machine token with scope `platform:port-out:validate` and `X-Tenant-ID`; see "Port-out protection" below |
+| `POST /v1/accounts/{id}/line-protections` | `{msisdn, pin?, port_out_lock?: {locked, reason}, sim_change_lock?: {locked, reason}}` | 201 / 404 account / 409 number already protected. Scope `customer:line-protection:manage` |
+| `GET /v1/accounts/{id}/line-protections` | – | 200 `{data:[…]}`. Scope `customer:line-protection:read` |
+| `GET /v1/line-protections/{id}` | – | 200 / 404. Scope `customer:line-protection:read` |
+| `PATCH /v1/line-protections/{id}` | `{version, pin?, port_out_lock?, sim_change_lock?}` | 200 / 409 stale version. Scope `customer:line-protection:manage` |
+| `GET /v1/protection-requests?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out and SIM-change requests waiting for an agent. Scope `customer:line-protection:read` |
+| `POST /v1/protection-requests/{id}/resolve` | `{note}` | 200 / 409 not open. Scope `customer:line-protection:manage` |
+| `POST /v1/port-out-validations` | `{connector_id?, msisdn, account_number, pin, zip, name}` | 200 `{code, reason, review_status}`. **Service only**: platform machine token with scope `platform:port-out:validate` and `X-Tenant-ID` |
+| `POST /v1/sim-change-checks` | `{connector_id?, msisdn}` | 200 `{code: ALLOWED|DENIED, reason, review_status}`. **Service only**: scope `platform:sim-change:check` and `X-Tenant-ID` |
 
 ### Allowed enum values
 - `party_type`: `INDIVIDUAL`, `BUSINESS`, `GOVERNMENT`, `PARTNER`, `RESELLER`
@@ -244,35 +245,55 @@ Seeded data to read immediately: customer `cc000001-0000-4000-8000-000000000001`
 
 Every account has a `jurisdiction_code`, and billing taxes invoices by it. When `POST /v1/accounts` omits `jurisdiction_code` or `data_residency_region`, the account inherits them from the customer's party (where they are captured at onboarding), then from the customer record. If no jurisdiction is found the request is refused with `422 JURISDICTION_REQUIRED`; it is never assumed. Account responses include `jurisdiction_code` and `data_residency_region`.
 
-## Port-out protection (D08, backend #196)
+## Line protection (D08, backend #196)
+
+Each US wireless line can have one line protection: the transfer PIN (stored only
+as a bcrypt hash, never returned), the **port-out lock** and the **SIM-change lock**.
+The two locks are independent and free; the customer chooses them, they are never
+set for everyone. Changing either lock needs a `reason`; who and when are recorded.
+
+### Port-out validation
 
 When another carrier asks for one of our numbers, the MVNO-C host asks
-integration-ecosystem, which asks `POST /v1/port-out-validations` here. The
-answer is decided from the line's port-out protection and its account:
+integration-ecosystem, which asks `POST /v1/port-out-validations` here:
 
 | Situation | Code | Agent queue |
 |---|---|---|
-| Number has no protection here (for example a line still in BeQuick) | `6H` hold, the carrier retries | OPEN |
+| Number has no line protection here (for example a line still in BeQuick) | `6H` hold, the carrier retries | OPEN |
 | Line has no transfer PIN yet | `6H` hold | OPEN |
 | 5 refused credential checks for the number in 24 h | `6H` hold | OPEN |
 | Account closed | `6D` | – |
-| Customer's port-out lock is on (wins over correct details) | `6P` | – |
+| Port-out lock on (wins over correct details) | `6P` | – |
 | Account number wrong or missing | `8A` | – |
 | PIN wrong or missing | `8C` | – |
 | We hold a ZIP and the carrier's differs or is missing (first 5 digits) | `8D` | – |
 | Everything matches | `7A` released | – |
 
-- The ZIP is the account holder's primary BILLING address, else any primary address.
-- Every validation is recorded. A held one publishes `customer.port_out_validation.held.v1`
-  (the agent alert); others publish `customer.port_out_validation.answered.v1`.
-  Events carry only the last four digits of the number, never the PIN or account number.
-- If the answer cannot be recorded, the route fails and integration-ecosystem answers
-  its fallback code, so a released number always leaves a record.
-- The PIN is stored only as a bcrypt hash and is never returned. PINs are 4 to 15
-  digits, not one digit repeated. Changing the lock needs a `lock_reason`.
-- An agent works the OPEN queue: check the customer, register or fix the line's
-  protection (PIN, lock), then resolve the request with a note. The carrier's next
-  retry is answered from the protection.
-- The customer-facing lock journey, alerts on every request and step-up checks are
-  the rest of #196 and not built here.
+The ZIP is the account holder's primary BILLING address, else any primary address.
 
+### SIM-change check
+
+Before integration-ecosystem sends a SIM change to a carrier it asks
+`POST /v1/sim-change-checks`. Only `ALLOWED` lets it through:
+
+| Situation | Code | Agent queue |
+|---|---|---|
+| SIM-change lock off | `ALLOWED` | – |
+| SIM-change lock on | `DENIED` (`SIM_CHANGE_LOCKED`) | – |
+| Account closed | `DENIED` | – |
+| Number has no line protection here | `DENIED` (`LINE_NOT_REGISTERED`): it cannot be shown to be unlocked | OPEN |
+
+### Both
+
+- Every request is recorded in `protection_requests`. A held one publishes
+  `customer.protection_request.held.v1` (the agent alert); others publish
+  `customer.protection_request.answered.v1`. Events carry only the last four digits
+  of the number, never the PIN or account number.
+- If the answer cannot be recorded the route fails, and the caller holds the
+  port-out or refuses the SIM change: nothing is released or changed without a record.
+- An agent works the OPEN queue: verify the customer, register or fix the line's
+  protection, then resolve the request with a note. A held port-out is answered from
+  the protection on the carrier's next retry; a refused SIM change must be sent again.
+- PINs are 4 to 15 digits, not one digit repeated.
+- Not built here (rest of #196): customer self-service journeys with step-up checks,
+  alerts to the customer on every request, Safe Connections route, fraud metrics.

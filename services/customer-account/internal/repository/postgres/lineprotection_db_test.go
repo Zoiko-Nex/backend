@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"zoikonex/customer-account/internal/domain/portout"
+	"zoikonex/customer-account/internal/domain/lineprotection"
 )
 
-// Database test for port-out protection (backend #196, migration 000006).
+// Database test for line protection (backend #196, migration 000006).
 // Needs INTEGRATION_TEST_DSN pointing at a database with the customer-account
 // migrations applied; skips without it.
 
@@ -59,8 +59,8 @@ func seedAccount(t *testing.T, pool *pgxpool.Pool, tenant, brand, accountNumber,
 	}
 	t.Cleanup(func() {
 		c := context.Background()
-		_, _ = pool.Exec(c, `DELETE FROM customer.port_out_validations WHERE tenant_id = $1`, tenant)
-		_, _ = pool.Exec(c, `DELETE FROM customer.port_out_protections WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.protection_requests WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.line_protections WHERE tenant_id = $1`, tenant)
 		_, _ = pool.Exec(c, `DELETE FROM customer.accounts WHERE account_id = $1`, acct)
 		_, _ = pool.Exec(c, `DELETE FROM customer.customers WHERE customer_id = $1`, customer)
 		_, _ = pool.Exec(c, `DELETE FROM customer.addresses WHERE party_id = $1`, party)
@@ -69,26 +69,26 @@ func seedAccount(t *testing.T, pool *pgxpool.Pool, tenant, brand, accountNumber,
 	return acct
 }
 
-func TestPortOutProtectionAndValidationRoundTrip(t *testing.T) {
+func TestLineProtectionAndRequestsRoundTrip(t *testing.T) {
 	pool := testPool(t)
-	repo := NewPortOutRepository(pool)
+	repo := NewLineProtectionRepository(pool)
 	ctx := context.Background()
 	tenant, brand, other := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	acct := seedAccount(t, pool, tenant, brand, "ZM-DBTEST-1", "10001-2233")
 	_ = seedAccount(t, pool, other, brand, "ZM-DBTEST-2", "20002")
 
 	now := time.Now().UTC()
-	p := &portout.Protection{TenantID: tenant, BrandID: brand, AccountID: acct, MSISDN: "6465550100",
+	p := &lineprotection.Protection{TenantID: tenant, BrandID: brand, AccountID: acct, MSISDN: "6465550100",
 		PINHash: "hash", PINSetAt: &now, CreatedBy: "agent"}
 	if err := repo.CreateProtection(ctx, p); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	dup := *p
-	if err := repo.CreateProtection(ctx, &dup); !errors.Is(err, portout.ErrLineTaken) {
+	if err := repo.CreateProtection(ctx, &dup); !errors.Is(err, lineprotection.ErrLineTaken) {
 		t.Fatalf("second active protection for the line: %v", err)
 	}
 
-	line, err := repo.LineForValidation(ctx, tenant, "6465550100")
+	line, err := repo.ActiveLine(ctx, tenant, "6465550100")
 	if err != nil || line == nil {
 		t.Fatalf("line: %v, %v", line, err)
 	}
@@ -96,14 +96,14 @@ func TestPortOutProtectionAndValidationRoundTrip(t *testing.T) {
 		line.Protection.PINHash != "hash" {
 		t.Fatalf("line %+v (billing postal code must win)", line)
 	}
-	if l, _ := repo.LineForValidation(ctx, other, "6465550100"); l != nil {
+	if l, _ := repo.ActiveLine(ctx, other, "6465550100"); l != nil {
 		t.Fatal("another tenant sees the line")
 	}
 
-	for _, reason := range []string{portout.ReasonPINMismatch, portout.ReasonZIPMismatch, portout.ReasonLocked} {
-		v := &portout.Validation{TenantID: tenant, BrandID: brand, ProtectionID: p.ProtectionID, MSISDN: "6465550100",
-			AnsweredCode: "8C", Reason: reason, ReviewStatus: portout.ReviewNone}
-		if err := repo.RecordValidation(ctx, v); err != nil || v.ValidationID == "" {
+	for _, reason := range []string{lineprotection.ReasonPINMismatch, lineprotection.ReasonZIPMismatch, lineprotection.ReasonLocked} {
+		v := &lineprotection.RequestRecord{RequestType: lineprotection.TypePortOut, TenantID: tenant, BrandID: brand, ProtectionID: p.ProtectionID, MSISDN: "6465550100",
+			AnsweredCode: "8C", Reason: reason, ReviewStatus: lineprotection.ReviewNone}
+		if err := repo.RecordRequest(ctx, v); err != nil || v.RequestID == "" {
 			t.Fatalf("record: %v", err)
 		}
 	}
@@ -111,38 +111,38 @@ func TestPortOutProtectionAndValidationRoundTrip(t *testing.T) {
 		t.Fatalf("failures %d, %v (a lock refusal is not a failure)", n, err)
 	}
 
-	held := &portout.Validation{TenantID: tenant, MSISDN: "2125550199", AnsweredCode: "6H",
-		Reason: portout.ReasonUnknownNumber, ReviewStatus: portout.ReviewOpen}
-	if err := repo.RecordValidation(ctx, held); err != nil {
+	held := &lineprotection.RequestRecord{RequestType: lineprotection.TypeSIMChange, TenantID: tenant, MSISDN: "2125550199", AnsweredCode: "DENIED",
+		Reason: lineprotection.ReasonNotRegistered, ReviewStatus: lineprotection.ReviewOpen}
+	if err := repo.RecordRequest(ctx, held); err != nil {
 		t.Fatalf("record held: %v", err)
 	}
-	open, err := repo.ListOpenValidations(ctx, tenant, 10)
-	if err != nil || len(open) != 1 || open[0].ValidationID != held.ValidationID || open[0].ProtectionID != "" {
+	open, err := repo.ListOpenRequests(ctx, tenant, 10)
+	if err != nil || len(open) != 1 || open[0].RequestID != held.RequestID || open[0].RequestType != lineprotection.TypeSIMChange || open[0].ProtectionID != "" {
 		t.Fatalf("open %+v, %v", open, err)
 	}
-	if o, _ := repo.ListOpenValidations(ctx, other, 10); len(o) != 0 {
+	if o, _ := repo.ListOpenRequests(ctx, other, 10); len(o) != 0 {
 		t.Fatal("another tenant sees the queue")
 	}
 	at := time.Now().UTC()
 	held.ResolvedAt, held.ResolvedBy, held.ResolutionNote = &at, "agent", "checked"
-	if err := repo.ResolveValidation(ctx, held); err != nil {
+	if err := repo.ResolveRequest(ctx, held); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if err := repo.ResolveValidation(ctx, held); !errors.Is(err, portout.ErrNotOpen) {
+	if err := repo.ResolveRequest(ctx, held); !errors.Is(err, lineprotection.ErrNotOpen) {
 		t.Fatalf("resolve twice: %v", err)
 	}
 
-	p.Locked, p.LockChangedAt, p.LockChangedBy, p.LockReason, p.UpdatedBy = true, &at, "agent", "customer asked", "agent"
+	p.SIMChangeLocked, p.SIMLockChangedAt, p.SIMLockChangedBy, p.SIMLockReason, p.UpdatedBy = true, &at, "agent", "customer asked", "agent"
 	if err := repo.UpdateProtection(ctx, p); err != nil || p.Version != 2 {
 		t.Fatalf("update: %v, version %d", err, p.Version)
 	}
 	stale := *p
 	stale.Version = 1
-	if err := repo.UpdateProtection(ctx, &stale); !errors.Is(err, portout.ErrVersionConflict) {
+	if err := repo.UpdateProtection(ctx, &stale); !errors.Is(err, lineprotection.ErrVersionConflict) {
 		t.Fatalf("stale update: %v", err)
 	}
 	got, err := repo.GetProtection(ctx, tenant, p.ProtectionID)
-	if err != nil || !got.Locked || got.LockReason != "customer asked" || got.PINHash != "hash" {
+	if err != nil || !got.SIMChangeLocked || got.PortOutLocked || got.SIMLockReason != "customer asked" || got.PINHash != "hash" {
 		t.Fatalf("get %+v, %v", got, err)
 	}
 	list, err := repo.ListProtectionsByAccount(ctx, tenant, acct)

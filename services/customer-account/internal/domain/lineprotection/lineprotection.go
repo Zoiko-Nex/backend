@@ -1,13 +1,18 @@
-// Package portout decides port-out validations and holds each line's port-out
-// protection: its transfer PIN (stored only as a hash) and the customer's
-// port-out lock (D08, backend #196).
+// Package lineprotection holds each US wireless line's FCC protections
+// (D08, backend #196): the customer's port-out lock and SIM-change lock, two
+// independent controls, and the transfer PIN used to validate port-outs
+// (stored only as a hash). It decides the two kinds of protected request:
 //
-// When another carrier asks for one of our numbers, the MVNO-C host asks
-// ZoikoNex to validate the request and expects a response code. Only 7A
-// releases the number. A number ZoikoNex does not hold, or a line with no
-// transfer PIN yet, is held with 6H (the gaining carrier retries) and opened
-// for an agent, so a customer is neither released unchecked nor wrongly refused.
-package portout
+//   - Port-out validation: when another carrier asks for one of our numbers,
+//     the MVNO-C host asks ZoikoNex and expects a response code. Only 7A
+//     releases the number. A number ZoikoNex does not hold, or a line with no
+//     transfer PIN yet, is held with 6H (the gaining carrier retries) and opened
+//     for an agent, so a customer is neither released unchecked nor wrongly
+//     refused.
+//   - SIM-change check: before ZoikoNex sends a SIM change to a carrier. A
+//     locked line is refused; a line ZoikoNex does not hold cannot be shown to
+//     be unlocked, so it is refused too and opened for an agent.
+package lineprotection
 
 import (
 	"errors"
@@ -27,6 +32,18 @@ const (
 	CodeZIP           = "8D" // ZIP_CODE_REQ_OR_INCORRECT
 )
 
+// SIM-change answers.
+const (
+	SIMChangeAllowed = "ALLOWED"
+	SIMChangeDenied  = "DENIED"
+)
+
+// Request types recorded.
+const (
+	TypePortOut   = "PORT_OUT"
+	TypeSIMChange = "SIM_CHANGE"
+)
+
 // Reasons recorded with each answer.
 const (
 	ReasonApproved        = "APPROVED"
@@ -35,6 +52,8 @@ const (
 	ReasonTooManyFailures = "TOO_MANY_FAILED_ATTEMPTS"
 	ReasonAccountClosed   = "ACCOUNT_CLOSED"
 	ReasonLocked          = "PORT_OUT_LOCKED"
+	ReasonSIMLocked       = "SIM_CHANGE_LOCKED"
+	ReasonNotRegistered   = "LINE_NOT_REGISTERED"
 	ReasonAccountMismatch = "ACCOUNT_NUMBER_MISMATCH"
 	ReasonPINMismatch     = "PIN_MISMATCH"
 	ReasonZIPMismatch     = "ZIP_MISMATCH"
@@ -106,24 +125,28 @@ func ValidatePIN(pin string) error {
 
 // Protection is one line's port-out protection.
 type Protection struct {
-	ProtectionID  string
-	TenantID      string
-	BrandID       string
-	AccountID     string
-	MSISDN        string
-	PINHash       string
-	PINSetAt      *time.Time
-	Locked        bool
-	LockChangedAt *time.Time
-	LockChangedBy string
-	LockReason    string
-	Status        string
-	Version       int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	CreatedBy     string
-	UpdatedBy     string
-	CorrelationID string
+	ProtectionID      string
+	TenantID          string
+	BrandID           string
+	AccountID         string
+	MSISDN            string
+	PINHash           string
+	PINSetAt          *time.Time
+	PortOutLocked     bool
+	PortLockChangedAt *time.Time
+	PortLockChangedBy string
+	PortLockReason    string
+	SIMChangeLocked   bool
+	SIMLockChangedAt  *time.Time
+	SIMLockChangedBy  string
+	SIMLockReason     string
+	Status            string
+	Version           int
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	CreatedBy         string
+	UpdatedBy         string
+	CorrelationID     string
 }
 
 // Line is what a validation is decided against: the protection plus the facts
@@ -135,9 +158,9 @@ type Line struct {
 	PostalCode    string // the account holder's billing (else primary) postal code; may be empty
 }
 
-// Request is a port-out validation as the host asks it. PIN and AccountNumber
+// PortOutRequest is a port-out validation as the host asks it. PIN and AccountNumber
 // are customer secrets: compared, never stored or logged.
-type Request struct {
+type PortOutRequest struct {
 	TenantID      string
 	ConnectorID   string
 	MSISDN        string
@@ -157,13 +180,13 @@ type Decision struct {
 // PINMatcher compares a PIN with its stored hash.
 type PINMatcher func(hash, pin string) bool
 
-// Decide answers a validation. line is nil when ZoikoNex holds no active
+// DecidePortOut answers a validation. line is nil when ZoikoNex holds no active
 // protection for the number. recentFailures counts refused credential checks
 // for the number within FailureWindow.
 //
 // Order matters: a lock wins over correct credentials (a PIN never overrides a
 // lock), and the failure limit is checked before the PIN is compared.
-func Decide(req Request, line *Line, recentFailures int, match PINMatcher) Decision {
+func DecidePortOut(req PortOutRequest, line *Line, recentFailures int, match PINMatcher) Decision {
 	hold := func(reason string) Decision { return Decision{Code: CodeHold, Reason: reason, Review: ReviewOpen} }
 	refuse := func(code, reason string) Decision { return Decision{Code: code, Reason: reason, Review: ReviewNone} }
 
@@ -173,7 +196,7 @@ func Decide(req Request, line *Line, recentFailures int, match PINMatcher) Decis
 	if line.AccountStatus == "CLOSED" {
 		return refuse(CodeNotActive, ReasonAccountClosed)
 	}
-	if line.Protection.Locked {
+	if line.Protection.PortOutLocked {
 		return refuse(CodePortProtected, ReasonLocked)
 	}
 	if recentFailures >= MaxFailedAttempts {
@@ -224,9 +247,10 @@ func zip5(s string) string {
 	return ""
 }
 
-// Validation is one recorded validation and its answer.
-type Validation struct {
-	ValidationID   string
+// RequestRecord is one recorded protected request and its answer.
+type RequestRecord struct {
+	RequestID      string
+	RequestType    string
 	TenantID       string
 	BrandID        string
 	ProtectionID   string
@@ -240,6 +264,22 @@ type Validation struct {
 	ResolutionNote string
 	CreatedAt      time.Time
 	CorrelationID  string
+}
+
+// DecideSIMChange answers whether a SIM change may be sent to the carrier for
+// a line. line is nil when ZoikoNex holds no active protection for the number:
+// then the lock state cannot be shown, so the change is refused and held for
+// an agent rather than allowed.
+func DecideSIMChange(line *Line) Decision {
+	switch {
+	case line == nil:
+		return Decision{Code: SIMChangeDenied, Reason: ReasonNotRegistered, Review: ReviewOpen}
+	case line.AccountStatus == "CLOSED":
+		return Decision{Code: SIMChangeDenied, Reason: ReasonAccountClosed, Review: ReviewNone}
+	case line.Protection.SIMChangeLocked:
+		return Decision{Code: SIMChangeDenied, Reason: ReasonSIMLocked, Review: ReviewNone}
+	}
+	return Decision{Code: SIMChangeAllowed, Reason: ReasonApproved, Review: ReviewNone}
 }
 
 // MaskMSISDN shows only the last four digits.

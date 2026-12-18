@@ -43,12 +43,19 @@ func (f *fakeServices) server(t *testing.T) *httptest.Server {
 		w.WriteHeader(f.answer)
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code})
 	})
+	mux.HandleFunc("POST /v1/sim-change-checks", func(w http.ResponseWriter, r *http.Request) {
+		f.asks.Add(1)
+		f.lastAuth, f.tenant = r.Header.Get("Authorization"), r.Header.Get("X-Tenant-ID")
+		_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
+		w.WriteHeader(f.answer)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code, "reason": "SIM_CHANGE_LOCKED"})
+	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)
 	return s
 }
 
-func validator(s *httptest.Server) *PortOutValidator {
+func validator(s *httptest.Server) *Client {
 	return New(Config{BaseURL: s.URL + "/", TokenURL: s.URL + "/oauth/v1/token", ClientID: "svc", ClientSecret: "s3cret"}, s.Client())
 }
 
@@ -113,5 +120,31 @@ func TestUnitConfigComplete(t *testing.T) {
 	}
 	if !(Config{BaseURL: "x", TokenURL: "y", ClientID: "z", ClientSecret: "s"}).Complete() {
 		t.Fatal("complete config")
+	}
+}
+
+func TestUnitSIMChangeCheckOnlyAnExplicitAllowAllows(t *testing.T) {
+	cases := map[string]struct {
+		answer  int
+		code    string
+		allowed bool
+		err     bool
+	}{
+		"allowed":           {http.StatusOK, "ALLOWED", true, false},
+		"denied":            {http.StatusOK, "DENIED", false, false},
+		"unexpected answer": {http.StatusOK, "MAYBE", false, true},
+		"server error":      {http.StatusInternalServerError, "ALLOWED", false, true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeServices{answer: c.answer, code: c.code}
+			got, err := validator(f.server(t)).CheckSIMChange(context.Background(), "t-1", "c-1", "6465550100")
+			if (err != nil) != c.err || got.Allowed != c.allowed {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			if !c.err && (f.tenant != "t-1" || f.lastBody["msisdn"] != "6465550100" || f.lastBody["connector_id"] != "c-1") {
+				t.Fatalf("tenant %q body %v", f.tenant, f.lastBody)
+			}
+		})
 	}
 }

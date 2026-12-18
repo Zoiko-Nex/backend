@@ -78,18 +78,21 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/accounts/{id}", authed(http.HandlerFunc(handler.GetAccount)))
 	mux.Handle("PATCH /v1/accounts/{id}", authed(http.HandlerFunc(handler.UpdateAccount)))
 
-	// ─── Port-out protection (D08) ───────────────────────────────────────────
-	// The validation is asked only by integration-ecosystem's platform service
-	// account, for the tenant named in X-Tenant-ID. Agents read the held queue
-	// and manage PINs and locks with separate scopes.
-	mux.Handle("POST /v1/port-out-validations", standard(AuthMiddleware(verifier)(
-		RequirePlatformService(ScopePortOutValidate)(http.HandlerFunc(handler.ValidatePortOut)))))
-	mux.Handle("GET /v1/port-out-validations", authedScope("customer:port-out:read", http.HandlerFunc(handler.ListOpenPortOutValidations)))
-	mux.Handle("POST /v1/port-out-validations/{id}/resolve", authedScope("customer:port-out:manage", http.HandlerFunc(handler.ResolvePortOutValidation)))
-	mux.Handle("POST /v1/accounts/{id}/port-out-protections", authedScope("customer:port-out:manage", http.HandlerFunc(handler.CreatePortOutProtection)))
-	mux.Handle("GET /v1/accounts/{id}/port-out-protections", authedScope("customer:port-out:read", http.HandlerFunc(handler.ListPortOutProtections)))
-	mux.Handle("GET /v1/port-out-protections/{id}", authedScope("customer:port-out:read", http.HandlerFunc(handler.GetPortOutProtection)))
-	mux.Handle("PATCH /v1/port-out-protections/{id}", authedScope("customer:port-out:manage", http.HandlerFunc(handler.ChangePortOutProtection)))
+	// ─── Line protection (D08) ───────────────────────────────────────────────
+	// The two decisions are asked only by integration-ecosystem's platform
+	// service account, for the tenant named in X-Tenant-ID. Agents read the held
+	// queue and manage PINs and locks with separate scopes.
+	service := func(scope string, h http.HandlerFunc) http.Handler {
+		return standard(AuthMiddleware(verifier)(RequirePlatformService(scope)(h)))
+	}
+	mux.Handle("POST /v1/port-out-validations", service(ScopePortOutValidate, handler.ValidatePortOut))
+	mux.Handle("POST /v1/sim-change-checks", service(ScopeSIMChangeCheck, handler.CheckSIMChange))
+	mux.Handle("GET /v1/protection-requests", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListOpenProtectionRequests)))
+	mux.Handle("POST /v1/protection-requests/{id}/resolve", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.ResolveProtectionRequest)))
+	mux.Handle("POST /v1/accounts/{id}/line-protections", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.CreateLineProtection)))
+	mux.Handle("GET /v1/accounts/{id}/line-protections", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListLineProtections)))
+	mux.Handle("GET /v1/line-protections/{id}", authedScope("customer:line-protection:read", http.HandlerFunc(handler.GetLineProtection)))
+	mux.Handle("PATCH /v1/line-protections/{id}", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.ChangeLineProtection)))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,

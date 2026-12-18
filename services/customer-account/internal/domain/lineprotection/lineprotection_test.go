@@ -1,4 +1,4 @@
-package portout
+package lineprotection
 
 import "testing"
 
@@ -13,14 +13,14 @@ func line() *Line {
 	}
 }
 
-func goodRequest() Request {
-	return Request{MSISDN: "6465550100", AccountNumber: "zm-100045", PIN: "482913", ZIP: "10001"}
+func goodRequest() PortOutRequest {
+	return PortOutRequest{MSISDN: "6465550100", AccountNumber: "zm-100045", PIN: "482913", ZIP: "10001"}
 }
 
-func TestUnitDecide(t *testing.T) {
+func TestUnitDecidePortOut(t *testing.T) {
 	cases := []struct {
 		name     string
-		req      func(*Request)
+		req      func(*PortOutRequest)
 		line     func(*Line) *Line
 		failures int
 		code     string
@@ -32,28 +32,28 @@ func TestUnitDecide(t *testing.T) {
 			code: CodeHold, reason: ReasonUnknownNumber, review: ReviewOpen},
 		{name: "line with no PIN is held, never released", line: func(l *Line) *Line { l.Protection.PINHash = ""; return l },
 			code: CodeHold, reason: ReasonNoPIN, review: ReviewOpen},
-		{name: "lock wins over correct details", line: func(l *Line) *Line { l.Protection.Locked = true; return l },
+		{name: "lock wins over correct details", line: func(l *Line) *Line { l.Protection.PortOutLocked = true; return l },
 			code: CodePortProtected, reason: ReasonLocked, review: ReviewNone},
 		{name: "closed account", line: func(l *Line) *Line { l.AccountStatus = "CLOSED"; return l },
 			code: CodeNotActive, reason: ReasonAccountClosed, review: ReviewNone},
-		{name: "wrong account number", req: func(r *Request) { r.AccountNumber = "ZM-1" },
+		{name: "wrong account number", req: func(r *PortOutRequest) { r.AccountNumber = "ZM-1" },
 			code: CodeAccountNumber, reason: ReasonAccountMismatch, review: ReviewNone},
-		{name: "wrong PIN", req: func(r *Request) { r.PIN = "111222" },
+		{name: "wrong PIN", req: func(r *PortOutRequest) { r.PIN = "111222" },
 			code: CodePIN, reason: ReasonPINMismatch, review: ReviewNone},
-		{name: "missing PIN", req: func(r *Request) { r.PIN = "" },
+		{name: "missing PIN", req: func(r *PortOutRequest) { r.PIN = "" },
 			code: CodePIN, reason: ReasonPINMismatch, review: ReviewNone},
-		{name: "wrong ZIP", req: func(r *Request) { r.ZIP = "94105" },
+		{name: "wrong ZIP", req: func(r *PortOutRequest) { r.ZIP = "94105" },
 			code: CodeZIP, reason: ReasonZIPMismatch, review: ReviewNone},
-		{name: "missing ZIP when we hold one", req: func(r *Request) { r.ZIP = "" },
+		{name: "missing ZIP when we hold one", req: func(r *PortOutRequest) { r.ZIP = "" },
 			code: CodeZIP, reason: ReasonZIPMismatch, review: ReviewNone},
-		{name: "ZIP+4 from the carrier matches", req: func(r *Request) { r.ZIP = "10001-9999" },
+		{name: "ZIP+4 from the carrier matches", req: func(r *PortOutRequest) { r.ZIP = "10001-9999" },
 			code: CodeApproved, reason: ReasonApproved, review: ReviewNone},
 		{name: "no ZIP on file is not checked", line: func(l *Line) *Line { l.PostalCode = ""; return l },
-			req: func(r *Request) { r.ZIP = "" }, code: CodeApproved, reason: ReasonApproved, review: ReviewNone},
+			req: func(r *PortOutRequest) { r.ZIP = "" }, code: CodeApproved, reason: ReasonApproved, review: ReviewNone},
 		{name: "too many failures holds even with correct details", failures: MaxFailedAttempts,
 			code: CodeHold, reason: ReasonTooManyFailures, review: ReviewOpen},
 		{name: "lock checked before failure limit", failures: MaxFailedAttempts,
-			line: func(l *Line) *Line { l.Protection.Locked = true; return l },
+			line: func(l *Line) *Line { l.Protection.PortOutLocked = true; return l },
 			code: CodePortProtected, reason: ReasonLocked, review: ReviewNone},
 	}
 	for _, c := range cases {
@@ -65,7 +65,7 @@ func TestUnitDecide(t *testing.T) {
 			if c.line != nil {
 				l = c.line(l)
 			}
-			d := Decide(req, l, c.failures, plainMatch)
+			d := DecidePortOut(req, l, c.failures, plainMatch)
 			if d.Code != c.code || d.Reason != c.reason || d.Review != c.review {
 				t.Fatalf("got %+v, want %s/%s/%s", d, c.code, c.reason, c.review)
 			}
@@ -116,5 +116,45 @@ func TestUnitOnlyCredentialRefusalsCountAsFailures(t *testing.T) {
 		if IsCredentialFailure(r) {
 			t.Fatal(r)
 		}
+	}
+}
+
+func TestUnitDecideSIMChange(t *testing.T) {
+	cases := []struct {
+		name   string
+		line   func(*Line) *Line
+		code   string
+		reason string
+		review string
+	}{
+		{"unlocked line", nil, SIMChangeAllowed, ReasonApproved, ReviewNone},
+		{"port-out lock alone does not block a SIM change", func(l *Line) *Line { l.Protection.PortOutLocked = true; return l },
+			SIMChangeAllowed, ReasonApproved, ReviewNone},
+		{"SIM-change lock", func(l *Line) *Line { l.Protection.SIMChangeLocked = true; return l },
+			SIMChangeDenied, ReasonSIMLocked, ReviewNone},
+		{"closed account", func(l *Line) *Line { l.AccountStatus = "CLOSED"; return l },
+			SIMChangeDenied, ReasonAccountClosed, ReviewNone},
+		{"line not held cannot be shown unlocked", func(*Line) *Line { return nil },
+			SIMChangeDenied, ReasonNotRegistered, ReviewOpen},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l := line()
+			if c.line != nil {
+				l = c.line(l)
+			}
+			d := DecideSIMChange(l)
+			if d.Code != c.code || d.Reason != c.reason || d.Review != c.review {
+				t.Fatalf("got %+v", d)
+			}
+		})
+	}
+}
+
+func TestUnitSIMChangeLockDoesNotBlockAPortOut(t *testing.T) {
+	l := line()
+	l.Protection.SIMChangeLocked = true
+	if d := DecidePortOut(goodRequest(), l, 0, plainMatch); d.Code != CodeApproved {
+		t.Fatalf("got %+v", d)
 	}
 }

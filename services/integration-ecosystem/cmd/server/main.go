@@ -208,17 +208,19 @@ func main() {
 		logger.Warn("SUBSCRIBER_HASH_KEY not set: UAT test subscribers and per-subscriber rate limits cannot be checked, so calls that need them are refused and callbacks keep only last four digits")
 	}
 
-	// Provider callbacks (ZN-INT-IDD-001 §7). Port-out validation is decided by
-	// customer-account (D08, backend #196). Without its settings every
+	// Line protection (D08, backend #196): customer-account decides port-out
+	// validations and SIM-change checks. Without its settings every port-out
 	// validation is answered with the endpoint's fallback code (never 7A) and
-	// logged as an error.
+	// every SIM change is refused.
 	var portOutValidator domcallback.PortOutValidator
-	portOutCfg := customeraccount.Config{BaseURL: cfg.CustomerAccountURL, TokenURL: cfg.IdentityTokenURL,
-		ClientID: cfg.PortOutValidatorClientID, ClientSecret: cfg.PortOutValidatorClientSecret}
-	if portOutCfg.Complete() {
-		portOutValidator = customeraccount.New(portOutCfg, nil)
+	var simChanges invocationUC.SIMChangeChecker
+	lineProtectionCfg := customeraccount.Config{BaseURL: cfg.CustomerAccountURL, TokenURL: cfg.IdentityTokenURL,
+		ClientID: cfg.LineProtectionClientID, ClientSecret: cfg.LineProtectionClientSecret}
+	if lineProtectionCfg.Complete() {
+		client := customeraccount.New(lineProtectionCfg, nil)
+		portOutValidator, simChanges = client, client
 	} else {
-		logger.Warn("port-out validator DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, PORT_OUT_VALIDATOR_CLIENT_ID and PORT_OUT_VALIDATOR_CLIENT_SECRET; until then every port-out is held")
+		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change is refused")
 	}
 	callbackUsecase := callbackUC.New(pgstore.NewCallbackRepository(pool), resultCodeRepo, nexusadapter.CallbackParser{Hasher: subscriberHasher},
 		portOutValidator, outboxRepo, txManager, logger).
@@ -284,6 +286,7 @@ func main() {
 				Completions: callbackUsecase,
 				Keys:        pgstore.NewInvocationKeyStore(pool),
 				Breakers:    providerBreakers,
+				SIMChanges:  simChanges,
 				Guardrails: &invocationUC.Guardrails{
 					TestSubscribers:     guardrails.TestSubscribers(),
 					RatePolicies:        guardrails.RatePolicies(),

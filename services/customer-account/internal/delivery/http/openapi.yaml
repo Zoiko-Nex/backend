@@ -22,6 +22,12 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    LockChange:
+      type: object
+      required: [locked, reason]
+      properties:
+        locked: { type: boolean }
+        reason: { type: string, description: Why the lock is turned on or off }
     ErrorResponse:
       type: object
       properties:
@@ -235,10 +241,10 @@ paths:
         "200": { description: Account updated }
         "422": { description: Invalid state transition }
 
-  /v1/accounts/{id}/port-out-protections:
+  /v1/accounts/{id}/line-protections:
     post:
-      summary: Register a line's port-out protection (scope customer:port-out:manage)
-      tags: [PortOut]
+      summary: Register a line's protection (scope customer:line-protection:manage)
+      tags: [LineProtection]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -251,33 +257,33 @@ paths:
               properties:
                 msisdn: { type: string, description: 10-digit US number; a leading 1 is accepted }
                 pin: { type: string, description: 4 to 15 digits; stored only as a hash }
-                port_out_locked: { type: boolean }
-                lock_reason: { type: string, description: Required when port_out_locked is true }
+                port_out_lock: { $ref: "#/components/schemas/LockChange" }
+                sim_change_lock: { $ref: "#/components/schemas/LockChange" }
       responses:
         "201": { description: Protection created. The PIN is never returned, only pin_set. }
         "400": { description: Invalid number, PIN or missing lock reason }
         "404": { description: Account not found }
         "409": { description: The number already has an active protection }
     get:
-      summary: List an account's port-out protections (scope customer:port-out:read)
-      tags: [PortOut]
+      summary: List an account's line protections (scope customer:line-protection:read)
+      tags: [LineProtection]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200": { description: "{data: [protection]}" }
 
-  /v1/port-out-protections/{id}:
+  /v1/line-protections/{id}:
     get:
-      summary: Get a port-out protection (scope customer:port-out:read)
-      tags: [PortOut]
+      summary: Get a line protection (scope customer:line-protection:read)
+      tags: [LineProtection]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200": { description: Protection }
         "404": { description: Not found }
     patch:
-      summary: Set a new PIN and/or turn the port-out lock on or off (scope customer:port-out:manage)
-      tags: [PortOut]
+      summary: Set a new PIN and/or turn either lock on or off (scope customer:line-protection:manage)
+      tags: [LineProtection]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -290,8 +296,8 @@ paths:
               properties:
                 version: { type: integer, description: The version you read }
                 pin: { type: string }
-                port_out_locked: { type: boolean }
-                lock_reason: { type: string, description: Required when the lock changes }
+                port_out_lock: { $ref: "#/components/schemas/LockChange" }
+                sim_change_lock: { $ref: "#/components/schemas/LockChange" }
       responses:
         "200": { description: Protection updated }
         "400": { description: Invalid PIN or missing lock reason }
@@ -305,7 +311,7 @@ paths:
         Asked by integration-ecosystem when the MVNO-C host validates a port-out.
         Requires a platform-tenant machine token holding exactly the scope
         platform:port-out:validate, and X-Tenant-ID naming the tenant.
-      tags: [PortOut]
+      tags: [LineProtection]
       parameters:
         - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -327,19 +333,47 @@ paths:
         "400": { description: No usable number, or no X-Tenant-ID }
         "403": { description: Not the platform service identity }
         "500": { description: Could not be recorded; the caller answers its fallback code }
+
+  /v1/sim-change-checks:
+    post:
+      summary: Whether a SIM change may be sent for a line (service only)
+      description: >-
+        Asked by integration-ecosystem before it sends a SIM change to a carrier.
+        Requires a platform-tenant machine token holding exactly the scope
+        platform:sim-change:check, and X-Tenant-ID naming the tenant.
+      tags: [LineProtection]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                connector_id: { type: string, format: uuid }
+                msisdn: { type: string }
+      responses:
+        "200": { description: "{code: ALLOWED or DENIED, reason, review_status}" }
+        "400": { description: No usable number, or no X-Tenant-ID }
+        "403": { description: Not the platform service identity }
+        "500": { description: Could not be recorded; the caller refuses the change }
+
+  /v1/protection-requests:
     get:
-      summary: List held port-out requests waiting for an agent (scope customer:port-out:read)
-      tags: [PortOut]
+      summary: List held port-out and SIM-change requests waiting for an agent (scope customer:line-protection:read)
+      tags: [LineProtection]
       parameters:
         - { name: review_status, in: query, schema: { type: string, enum: [OPEN] } }
         - { name: page_size, in: query, schema: { type: integer, maximum: 200 } }
       responses:
-        "200": { description: "{data: [validation]}" }
+        "200": { description: "{data: [request]}" }
 
-  /v1/port-out-validations/{id}/resolve:
+  /v1/protection-requests/{id}/resolve:
     post:
-      summary: Resolve a held port-out request (scope customer:port-out:manage)
-      tags: [PortOut]
+      summary: Resolve a held request (scope customer:line-protection:manage)
+      tags: [LineProtection]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -356,4 +390,3 @@ paths:
         "400": { description: Note missing }
         "404": { description: Not found }
         "409": { description: Not open }
-
