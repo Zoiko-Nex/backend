@@ -52,8 +52,15 @@ type Policy struct {
 	FulfilmentRoute string // provisioning.RouteAPI or provisioning.RouteManual
 	SupplierCode    string // required for MANUAL; optional for API
 	ManualTaskType  string // MANUAL only: the manual queue task type to open
-	Status          string
-	Version         int
+	// PlanReference and BillingReference are the canonical references an
+	// API-routed mobile product activates on (migration 000008). The
+	// Integration Ecosystem maps them to the provider's codes from its
+	// registered mappings. Empty: the product cannot be activated through the
+	// retail order activation flow.
+	PlanReference    string
+	BillingReference string
+	Status           string
+	Version          int
 }
 
 // Repository reads the policy. Every method is tenant-scoped: another tenant's

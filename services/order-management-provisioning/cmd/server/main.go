@@ -21,7 +21,9 @@ import (
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/order-management-provisioning/internal/delivery/http"
 	"zoikonex/order-management-provisioning/internal/evidence"
+	"zoikonex/order-management-provisioning/internal/integration/ieclient"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
+	activationUC "zoikonex/order-management-provisioning/internal/usecase/activation"
 	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
 	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
@@ -154,7 +156,36 @@ func main() {
 		os.Exit(1)
 	}
 
-	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase)
+	// ─── Retail order activation (approved 2026-12-18) ───────────────────────
+	// The saga owns the provider call (Integration Ecosystem canonical SIM
+	// activation, as each brand's own machine identity) and its confirmation
+	// on provider evidence. Without the gateway configuration it refuses every
+	// submission before creating anything.
+	var creds []ieclient.Credential
+	if cfg.ProviderCredentialsFile != "" {
+		c, err := ieclient.LoadCredentials(cfg.ProviderCredentialsFile)
+		if err != nil {
+			logger.Error("invalid provider gateway credentials", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		creds = c
+	}
+	if cfg.IntegrationEcosystemURL == "" || cfg.IdentityTokenURL == "" || len(creds) == 0 {
+		logger.Warn("retail order activation: the provider gateway is not configured (ORDERING_INTEGRATION_ECOSYSTEM_URL, ORDERING_IDENTITY_TOKEN_URL, ORDERING_PROVIDER_CREDENTIALS_FILE); submissions are refused")
+	}
+	recorder, ok := provUC.AsAPIFulfilmentRecorder(provUsecase)
+	if !ok {
+		logger.Error("provisioning usecase cannot record API fulfilment")
+		os.Exit(1)
+	}
+	activationUsecase := activationUC.New(activationUC.Deps{
+		Repo: pgstore.NewActivationRepository(pool), Orders: orderUsecase, Provisioning: provUsecase,
+		Recorder: recorder, Routes: pgstore.NewFulfilmentRouteRepository(pool), Outbox: outboxRepo, Tx: txManager,
+		Gateway: ieclient.New(cfg.IntegrationEcosystemURL, cfg.IdentityTokenURL, creds, nil),
+		Logger:  logger,
+	})
+
+	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).WithActivations(activationUsecase)
 
 	// ─── Idempotency store (P1-4) ─────────────────────────────────────────────
 	idemStore := pgstore.NewIdempotencyStore(pool)
@@ -265,6 +296,25 @@ func main() {
 	// table does not grow unbounded (the retry window is far shorter than 72h).
 	idemSweeper := idempotency.NewSweeper(idemStore, 72*time.Hour, time.Hour, logger)
 	go idemSweeper.Run(outboxCtx)
+
+	// Activation confirmation worker: resumes every unresolved activation from
+	// its record — sends what never reached the provider, reads the status of
+	// what did, and applies the outcome only on provider evidence. Safe on
+	// every replica (claims are SKIP LOCKED with a lease).
+	go func() {
+		ticker := time.NewTicker(cfg.ActivationWorkerInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-outboxCtx.Done():
+				return
+			case <-ticker.C:
+				if _, err := activationUsecase.ProcessDue(outboxCtx, 50); err != nil {
+					logger.Error("activation worker tick failed", slog.String("error", err.Error()))
+				}
+			}
+		}
+	}()
 
 	// ─── Net Listener ────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
