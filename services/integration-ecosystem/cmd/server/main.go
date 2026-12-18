@@ -346,7 +346,11 @@ func main() {
 		providerGateway = providergatewayUC.NewUsecase(connectorRepo, adapterRegistry, invocationUsecase, logger,
 			// Brand routing (issue #66): a sub-brand reaches a connector it is
 			// authorised on, by the same records the write guardrail enforces.
-			providergatewayUC.WithBrandAuthorizations(guardrails.BrandAuthorizations()))
+			providergatewayUC.WithBrandAuthorizations(guardrails.BrandAuthorizations()),
+			// SIM activation status: what was recorded of an activation by its
+			// key, and the provider notification that completed it, tied to the
+			// SIM by the ICCID's keyed HMAC.
+			providergatewayUC.WithActivationTracking(pgstore.NewInvocationOperationReader(pool), subscriberHasher))
 	}
 
 	var webhookUsecase webhookUC.SubscriptionUsecase

@@ -92,6 +92,24 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("PATCH /v1/sims/{id}", idempotent(handler.UpdateSIM))
 	mux.Handle("GET /v1/customers/{id}/sims", tenant(http.HandlerFunc(handler.ListSIMsByCustomer)))
 
+	// Retail order activation (approved 2026-12-18). A brand's retail website
+	// calls these with its own machine credential (scope "order"); tenant and
+	// brand come from that token. The website never reaches a carrier: the
+	// activation goes through the Integration Ecosystem's canonical gateway.
+	mux.Handle("POST /v1/order-activations", idempotent(handler.SubmitOrderActivation))
+	mux.Handle("GET /v1/order-activations", tenant(http.HandlerFunc(handler.FindOrderActivation)))
+	mux.Handle("GET /v1/order-activations/{id}", tenant(http.HandlerFunc(handler.GetOrderActivation)))
+
+	// SIM inventory for retail activation: staging an approved MVNO-C export
+	// and recording each ICCID's carrier verification. A separate scope, so a
+	// retail ordering credential cannot add or verify stock.
+	inventory := func(h http.Handler) http.Handler {
+		return standard(AuthMiddleware(verifier)(RequireScope("order:sim-inventory")(RequireTenantID(h))))
+	}
+	mux.Handle("POST /v1/sim-inventory/imports", inventory(idemMW(http.HandlerFunc(handler.ImportSIMs))))
+	mux.Handle("POST /v1/sim-inventory/verifications", inventory(idemMW(http.HandlerFunc(handler.RecordSIMVerifications))))
+	mux.Handle("GET /v1/sim-inventory/summary", inventory(http.HandlerFunc(handler.GetSIMInventorySummary)))
+
 	// Manual fulfilment queue (issue #68). Internal staff only: the chain
 	// requires the EXACT orders:fulfil_manual permission on a human token
 	// (RequirePermission) instead of the "order" scope, so neither a role whose

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"zoikonex/order-management-provisioning/internal/delivery/http/mapper"
+	ucactivation "zoikonex/order-management-provisioning/internal/usecase/activation"
 	ucmanual "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -20,6 +21,9 @@ type HTTPHandler struct {
 	// manualUC is the manual fulfilment queue (issue #68), attached with
 	// WithManualTasks.
 	manualUC ucmanual.Usecase
+	// activationUC is the retail order activation saga, attached with
+	// WithActivations.
+	activationUC *ucactivation.Usecase
 }
 
 func NewHTTPHandler(orderUC ucorder.OrderUsecase, provUC ucprov.ProvisioningUsecase) *HTTPHandler {

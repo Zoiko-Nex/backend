@@ -30,6 +30,15 @@ type Config struct {
 	// platform NoOpClient when no ledger address is configured. Local
 	// development only: the NoOpClient records nothing.
 	AllowNoopEvidence bool
+
+	// Retail order activation (approved 2026-12-18). The Integration
+	// Ecosystem's base URL, identity-tenancy's token endpoint, and the file
+	// (a mounted secret) holding each brand's machine credential. With any of
+	// them unset, activation is refused (503) and nothing is created.
+	IntegrationEcosystemURL  string
+	IdentityTokenURL         string
+	ProviderCredentialsFile  string
+	ActivationWorkerInterval time.Duration
 }
 
 func Load() Config {
@@ -51,15 +60,26 @@ func Load() Config {
 		CustomerAccountURL: envOrDefault("CUSTOMER_ACCOUNT_URL", "http://customer-account:8081"),
 		// Temporal connection. Optional in dev: if unreachable the service still
 		// serves HTTP/gRPC and only the saga worker is disabled.
-		TemporalHostPort:        envOrDefault("TEMPORAL_HOSTPORT", "temporal:7233"),
-		TemporalTaskQueue:       envOrDefault("TEMPORAL_TASK_QUEUE", "ORDER_TASK_QUEUE"),
-		KafkaBrokers:            brokers,
-		OutboxPollInterval:      5 * time.Second,
-		OutboxBatchSize:         100,
-		GracefulShutdownTimeout: 15 * time.Second,
-		EvidenceLedgerGRPCAddr:  os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
-		AllowNoopEvidence:       os.Getenv("ORDERING_ALLOW_NOOP_EVIDENCE") == "true",
+		TemporalHostPort:         envOrDefault("TEMPORAL_HOSTPORT", "temporal:7233"),
+		TemporalTaskQueue:        envOrDefault("TEMPORAL_TASK_QUEUE", "ORDER_TASK_QUEUE"),
+		KafkaBrokers:             brokers,
+		OutboxPollInterval:       5 * time.Second,
+		OutboxBatchSize:          100,
+		GracefulShutdownTimeout:  15 * time.Second,
+		EvidenceLedgerGRPCAddr:   os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
+		AllowNoopEvidence:        os.Getenv("ORDERING_ALLOW_NOOP_EVIDENCE") == "true",
+		IntegrationEcosystemURL:  os.Getenv("ORDERING_INTEGRATION_ECOSYSTEM_URL"),
+		IdentityTokenURL:         os.Getenv("ORDERING_IDENTITY_TOKEN_URL"),
+		ProviderCredentialsFile:  os.Getenv("ORDERING_PROVIDER_CREDENTIALS_FILE"),
+		ActivationWorkerInterval: durationOrDefault("ORDERING_ACTIVATION_WORKER_INTERVAL", 15*time.Second),
 	}
+}
+
+func durationOrDefault(key string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(os.Getenv(key)); err == nil && d > 0 {
+		return d
+	}
+	return def
 }
 
 func envOrDefault(key, def string) string {

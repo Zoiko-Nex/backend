@@ -33,6 +33,19 @@ type fakeProviderGateway struct {
 	gotTenant string
 	gotSub    *pc.SubscriberGetRequest
 	gotDevice *pc.DeviceGetRequest
+	// SIM activation (activation_handlers_test.go).
+	gotActivate *pc.SIMActivateRequest
+	gotStatus   *pc.ActivationStatusRequest
+	status      *pc.ActivationStatus
+}
+
+func (f *fakeProviderGateway) ActivateSIM(ctx context.Context, req *pc.SIMActivateRequest) (*providergatewayUC.Result, error) {
+	f.gotTenant, f.gotActivate = postgres.GetTenantID(ctx), req
+	return f.result, f.err
+}
+func (f *fakeProviderGateway) ActivationStatus(ctx context.Context, req *pc.ActivationStatusRequest) (*pc.ActivationStatus, error) {
+	f.gotTenant, f.gotStatus = postgres.GetTenantID(ctx), req
+	return f.status, f.err
 }
 
 func (f *fakeProviderGateway) Authorize(context.Context, *pc.PaymentAuthorizeRequest) (*providergatewayUC.Result, error) {

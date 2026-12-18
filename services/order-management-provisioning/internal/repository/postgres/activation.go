@@ -1,0 +1,384 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"zoikonex/order-management-provisioning/internal/domain/activation"
+)
+
+type activationRepository struct {
+	pool *pgxpool.Pool
+}
+
+// NewActivationRepository persists retail order activations and the SIM
+// inventory operations they need (migration 000008).
+func NewActivationRepository(pool *pgxpool.Pool) activation.Repository {
+	return &activationRepository{pool: pool}
+}
+
+const activationColumns = `
+	a.activation_id::text, a.tenant_id::text, a.brand_id::text, a.external_order_reference, a.request_fingerprint,
+	a.order_id::text, a.provisioning_id::text, COALESCE(a.sim_id::text, ''), COALESCE(s.iccid, ''),
+	a.customer_id::text, a.account_id::text, a.product_id::text, a.sim_type,
+	a.plan_reference, a.billing_reference, a.postal_code, a.emergency_address,
+	a.payment_provider, a.payment_authorization_ref, a.payment_amount_minor, a.payment_currency,
+	a.status, a.provider_status, a.provider_transaction_id, a.provider_result_code, a.confirmed_by,
+	a.msisdn, a.failure_code, a.failure_reason, a.checks, a.next_check_at, a.deadline_at,
+	a.submitted_at, a.confirmed_at,
+	a.country_code, a.jurisdiction_code, a.data_residency_region, a.version, a.correlation_id, a.trace_id,
+	COALESCE(a.created_by, ''), COALESCE(a.updated_by, ''), a.created_at, a.updated_at`
+
+const activationFrom = `
+	FROM ordering.order_activations a
+	LEFT JOIN ordering.sim_records s ON s.tenant_id = a.tenant_id AND s.sim_id = a.sim_id`
+
+func scanActivation(row pgx.Row) (*activation.Activation, error) {
+	var a activation.Activation
+	var address []byte
+	err := row.Scan(
+		&a.ActivationID, &a.TenantID, &a.BrandID, &a.ExternalOrderReference, &a.RequestFingerprint,
+		&a.OrderID, &a.ProvisioningID, &a.SIMID, &a.ICCID,
+		&a.CustomerID, &a.AccountID, &a.ProductID, &a.SIMType,
+		&a.PlanReference, &a.BillingReference, &a.PostalCode, &address,
+		&a.PaymentProvider, &a.PaymentAuthorizationRef, &a.PaymentAmountMinor, &a.PaymentCurrency,
+		&a.Status, &a.ProviderStatus, &a.ProviderTransactionID, &a.ProviderResultCode, &a.ConfirmedBy,
+		&a.MSISDN, &a.FailureCode, &a.FailureReason, &a.Checks, &a.NextCheckAt, &a.DeadlineAt,
+		&a.SubmittedAt, &a.ConfirmedAt,
+		&a.CountryCode, &a.JurisdictionCode, &a.DataResidencyRegion, &a.Version, &a.CorrelationID, &a.TraceID,
+		&a.CreatedBy, &a.UpdatedBy, &a.CreatedAt, &a.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read order activation: %w", err)
+	}
+	if len(address) > 0 && string(address) != "null" {
+		var ea activation.EmergencyAddress
+		if err := json.Unmarshal(address, &ea); err != nil {
+			return nil, fmt.Errorf("read emergency address: %w", err)
+		}
+		a.EmergencyAddress = &ea
+	}
+	return &a, nil
+}
+
+func (r *activationRepository) Create(ctx context.Context, a *activation.Activation) error {
+	var address any
+	if a.EmergencyAddress != nil {
+		b, err := json.Marshal(a.EmergencyAddress)
+		if err != nil {
+			return err
+		}
+		address = string(b)
+	}
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `
+		INSERT INTO ordering.order_activations (
+			activation_id, tenant_id, brand_id, external_order_reference, request_fingerprint,
+			order_id, provisioning_id, sim_id, customer_id, account_id, product_id, sim_type,
+			plan_reference, billing_reference, postal_code, emergency_address,
+			payment_provider, payment_authorization_ref, payment_amount_minor, payment_currency,
+			status, next_check_at, deadline_at,
+			country_code, jurisdiction_code, data_residency_region,
+			correlation_id, trace_id, created_by, updated_by, source_system
+		) VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4, $5,
+			$6::uuid, $7::uuid, NULLIF($8,'')::uuid, $9::uuid, $10::uuid, $11::uuid, $12,
+			$13, $14, $15, $16::jsonb,
+			$17, $18, $19, $20,
+			$21, $22, $23,
+			$24, $25, $26,
+			$27, $28, $29, $29, 'RETAIL_ORDER_ACTIVATION'
+		) RETURNING version, created_at, updated_at`,
+		a.ActivationID, a.TenantID, a.BrandID, a.ExternalOrderReference, a.RequestFingerprint,
+		a.OrderID, a.ProvisioningID, a.SIMID, a.CustomerID, a.AccountID, a.ProductID, a.SIMType,
+		a.PlanReference, a.BillingReference, a.PostalCode, address,
+		a.PaymentProvider, a.PaymentAuthorizationRef, a.PaymentAmountMinor, a.PaymentCurrency,
+		a.Status, a.NextCheckAt, a.DeadlineAt,
+		a.CountryCode, a.JurisdictionCode, a.DataResidencyRegion,
+		a.CorrelationID, a.TraceID, a.CreatedBy,
+	).Scan(&a.Version, &a.CreatedAt, &a.UpdatedAt)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_order_activation_payment_authorization" {
+		return activation.ErrPaymentReferenceReused
+	}
+	if err != nil {
+		return fmt.Errorf("create order activation: %w", err)
+	}
+	return nil
+}
+
+func (r *activationRepository) Get(ctx context.Context, tenantID, activationID string) (*activation.Activation, error) {
+	return scanActivation(GetQueryer(ctx, r.pool).QueryRow(ctx,
+		`SELECT `+activationColumns+activationFrom+`
+		 WHERE a.tenant_id = $1::uuid AND a.activation_id = $2::uuid`, tenantID, activationID))
+}
+
+func (r *activationRepository) GetByExternalReference(ctx context.Context, tenantID, brandID, ref string) (*activation.Activation, error) {
+	return scanActivation(GetQueryer(ctx, r.pool).QueryRow(ctx,
+		`SELECT `+activationColumns+activationFrom+`
+		 WHERE a.tenant_id = $1::uuid AND a.brand_id = $2::uuid AND a.external_order_reference = $3`,
+		tenantID, brandID, ref))
+}
+
+func (r *activationRepository) GetForUpdate(ctx context.Context, tenantID, activationID string) (*activation.Activation, error) {
+	return scanActivation(GetQueryer(ctx, r.pool).QueryRow(ctx,
+		`SELECT `+activationColumns+activationFrom+`
+		 WHERE a.tenant_id = $1::uuid AND a.activation_id = $2::uuid
+		 FOR UPDATE OF a`, tenantID, activationID))
+}
+
+func (r *activationRepository) Update(ctx context.Context, a *activation.Activation) error {
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `
+		UPDATE ordering.order_activations SET
+			status = $3, provider_status = $4, provider_transaction_id = $5, provider_result_code = $6,
+			confirmed_by = $7, msisdn = $8, failure_code = $9, failure_reason = $10,
+			checks = $11, next_check_at = $12, submitted_at = $13, confirmed_at = $14,
+			sim_id = NULLIF($15,'')::uuid,
+			updated_by = $16, updated_at = NOW(), version = version + 1
+		WHERE tenant_id = $1::uuid AND activation_id = $2::uuid AND version = $17
+		RETURNING version, updated_at`,
+		a.TenantID, a.ActivationID,
+		a.Status, a.ProviderStatus, a.ProviderTransactionID, a.ProviderResultCode,
+		a.ConfirmedBy, a.MSISDN, a.FailureCode, a.FailureReason,
+		a.Checks, a.NextCheckAt, a.SubmittedAt, a.ConfirmedAt,
+		a.SIMID, a.UpdatedBy, a.Version,
+	).Scan(&a.Version, &a.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return activation.ErrVersionConflict
+	}
+	if err != nil {
+		return fmt.Errorf("update order activation: %w", err)
+	}
+	return nil
+}
+
+// ClaimDue is the confirmation worker's only cross-tenant read: it returns
+// (tenant_id, activation_id) pairs, and every later read and write of each
+// record is scoped to that record's own tenant.
+func (r *activationRepository) ClaimDue(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]*activation.Activation, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
+		WITH due AS (
+			SELECT activation_id
+			  FROM ordering.order_activations
+			 WHERE status IN ('SIM_RESERVED','SUBMITTED','REQUIRES_ATTENTION')
+			   AND next_check_at <= $1
+			 ORDER BY next_check_at
+			 LIMIT $3
+			   FOR UPDATE SKIP LOCKED
+		)
+		UPDATE ordering.order_activations a
+		   SET next_check_at = $1 + make_interval(secs => $2)
+		  FROM due
+		 WHERE a.activation_id = due.activation_id
+		RETURNING a.tenant_id::text, a.activation_id::text`,
+		now, lease.Seconds(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("claim due activations: %w", err)
+	}
+	type ref struct{ tenant, id string }
+	var refs []ref
+	for rows.Next() {
+		var x ref
+		if err := rows.Scan(&x.tenant, &x.id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		refs = append(refs, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]*activation.Activation, 0, len(refs))
+	for _, x := range refs {
+		a, err := r.Get(ctx, x.tenant, x.id)
+		if err != nil {
+			return nil, err
+		}
+		if a != nil {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (r *activationRepository) ReserveSIM(ctx context.Context, res activation.SIMReservation) (*activation.ReservedSIM, error) {
+	var out activation.ReservedSIM
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `
+		UPDATE ordering.sim_records s
+		   SET status = 'ASSIGNED', order_id = $5::uuid, provisioning_id = $6::uuid,
+		       assigned_customer_id = $7::uuid, assigned_account_id = $8::uuid,
+		       reserved_at = NOW(), updated_at = NOW(), updated_by = $9, version = s.version + 1
+		 WHERE s.tenant_id = $1::uuid
+		   AND s.sim_id = (
+		       SELECT sim_id FROM ordering.sim_records
+		        WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND sim_type = $3
+		          AND status = 'INVENTORY' AND provider_verification = 'VERIFIED'
+		          AND deleted_at IS NULL
+		          -- A SIM still tied to a customer, subscriber, order or number is
+		          -- not free stock, whatever its status says.
+		          AND assigned_customer_id IS NULL AND assigned_account_id IS NULL
+		          AND assigned_subscriber_id IS NULL AND order_id IS NULL
+		          AND provisioning_id IS NULL AND msisdn = ''
+		          AND ($4 = '' OR iccid = $4)
+		        ORDER BY created_at, sim_id
+		        LIMIT 1
+		          FOR UPDATE SKIP LOCKED)
+		RETURNING s.sim_id::text, s.iccid`,
+		res.TenantID, res.BrandID, res.SIMType, res.ICCID,
+		res.OrderID, res.ProvisioningID, res.CustomerID, res.AccountID, res.Actor,
+	).Scan(&out.SIMID, &out.ICCID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if res.ICCID != "" {
+			return nil, activation.ErrSIMNotAvailable
+		}
+		return nil, activation.ErrNoSIMAvailable
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reserve SIM: %w", err)
+	}
+	return &out, nil
+}
+
+func (r *activationRepository) ActivateSIM(ctx context.Context, tenantID, simID, msisdn, evidenceRef, actor string) error {
+	tag, err := GetQueryer(ctx, r.pool).Exec(ctx, `
+		UPDATE ordering.sim_records
+		   SET status = 'ACTIVATED', msisdn = $3, evidence_id = $4,
+		       updated_at = NOW(), updated_by = $5, version = version + 1
+		 WHERE tenant_id = $1::uuid AND sim_id = $2::uuid AND status = 'ASSIGNED'`,
+		tenantID, simID, msisdn, evidenceRef, actor)
+	if err != nil {
+		return fmt.Errorf("activate SIM: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("activate SIM: the SIM is not reserved")
+	}
+	return nil
+}
+
+func (r *activationRepository) ReleaseSIM(ctx context.Context, tenantID, simID string, keepVerified bool, actor string) error {
+	tag, err := GetQueryer(ctx, r.pool).Exec(ctx, `
+		UPDATE ordering.sim_records
+		   SET status = 'INVENTORY', order_id = NULL, provisioning_id = NULL,
+		       assigned_customer_id = NULL, assigned_account_id = NULL, reserved_at = NULL,
+		       provider_verification = CASE WHEN $3 THEN provider_verification ELSE 'UNVERIFIED' END,
+		       provider_verified_at = CASE WHEN $3 THEN provider_verified_at ELSE NULL END,
+		       updated_at = NOW(), updated_by = $4, version = version + 1
+		 WHERE tenant_id = $1::uuid AND sim_id = $2::uuid AND status = 'ASSIGNED'`,
+		tenantID, simID, keepVerified, actor)
+	if err != nil {
+		return fmt.Errorf("release SIM: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("release SIM: the SIM is not reserved")
+	}
+	return nil
+}
+
+func (r *activationRepository) ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, jurisdiction, actor string,
+	sims []activation.InventorySIM) (int, []string, error) {
+	db := GetQueryer(ctx, r.pool)
+	added := 0
+	var existing []string
+	for _, s := range sims {
+		var id string
+		err := db.QueryRow(ctx, `
+			INSERT INTO ordering.sim_records (
+				tenant_id, brand_id, iccid, eid, sim_type, status, jurisdiction_code,
+				provider_verification, import_batch_ref, source_system, created_by, updated_by
+			) VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'INVENTORY', $6, 'UNVERIFIED', $7, 'SIM_IMPORT', $8, $8)
+			ON CONFLICT (tenant_id, iccid) DO NOTHING
+			RETURNING sim_id::text`,
+			tenantID, brandID, s.ICCID, s.EID, s.SIMType, jurisdiction, batchRef, actor).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			existing = append(existing, s.ICCID)
+			continue
+		}
+		if err != nil {
+			return 0, nil, fmt.Errorf("stage SIM: %w", err)
+		}
+		added++
+	}
+	return added, existing, nil
+}
+
+// LockICCIDs takes a transaction-scoped lock per ICCID, in a fixed order, so
+// two imports of one ICCID (by any tenants) run one after the other: the
+// second sees the first's row and refuses it. ICCIDs are unique per tenant
+// only, so without it both could check, both find nothing, and both insert.
+func (r *activationRepository) LockICCIDs(ctx context.Context, iccids []string) error {
+	_, err := GetQueryer(ctx, r.pool).Exec(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended('ordering.sim_records.iccid:' || x, 0))
+		  FROM (SELECT DISTINCT x FROM unnest($1::text[]) AS x ORDER BY x) ordered`, iccids)
+	if err != nil {
+		return fmt.Errorf("lock ICCIDs: %w", err)
+	}
+	return nil
+}
+
+// HeldByAnotherTenant reports which of the ICCIDs another tenant already
+// holds. It discloses only that, never which tenant: one physical SIM must
+// not be stock for two brands.
+func (r *activationRepository) HeldByAnotherTenant(ctx context.Context, tenantID string, iccids []string) ([]string, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
+		SELECT DISTINCT iccid FROM ordering.sim_records
+		 WHERE tenant_id <> $1::uuid AND iccid = ANY($2)`, tenantID, iccids)
+	if err != nil {
+		return nil, fmt.Errorf("check SIM ownership: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *activationRepository) VerifySIM(ctx context.Context, tenantID, brandID string, v activation.SIMVerification, actor string) (bool, error) {
+	tag, err := GetQueryer(ctx, r.pool).Exec(ctx, `
+		UPDATE ordering.sim_records
+		   SET provider_verification = $4, provider_verified_at = NOW(), provider_verified_by = $6,
+		       provider_verification_ref = $5, updated_at = NOW(), updated_by = $6, version = version + 1
+		 WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND iccid = $3
+		   AND status = 'INVENTORY' AND deleted_at IS NULL`,
+		tenantID, brandID, v.ICCID, v.Result, v.Reference, actor)
+	if err != nil {
+		return false, fmt.Errorf("record SIM verification: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (r *activationRepository) InventorySummary(ctx context.Context, tenantID, brandID string) ([]activation.InventorySummary, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
+		SELECT status, provider_verification, sim_type, COUNT(*)
+		  FROM ordering.sim_records
+		 WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND deleted_at IS NULL
+		 GROUP BY status, provider_verification, sim_type
+		 ORDER BY status, provider_verification, sim_type`, tenantID, brandID)
+	if err != nil {
+		return nil, fmt.Errorf("SIM inventory summary: %w", err)
+	}
+	defer rows.Close()
+	out := []activation.InventorySummary{}
+	for rows.Next() {
+		var s activation.InventorySummary
+		if err := rows.Scan(&s.Status, &s.Verification, &s.SIMType, &s.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
