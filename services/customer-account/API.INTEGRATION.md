@@ -179,6 +179,10 @@ in bodies must be **UUIDs**.
 | `GET /v1/line-protections/{id}` | – | 200 / 404. Scope `customer:line-protection:read` |
 | `PATCH /v1/line-protections/{id}` | `{version, pin?, port_out_lock?, sim_change_lock?}` | 200 / 409 stale version. Scope `customer:line-protection:manage` |
 | `GET /v1/protection-requests?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out and SIM-change requests waiting for an agent. Scope `customer:line-protection:read` |
+| `GET /v1/protection-requests/summary?type=SIM_CHANGE|PORT_OUT&from=&to=` | – | 200 `{request_type, received, by_code, by_reason, request_ids}` for requests recorded in `[from, to)` (RFC 3339). Scope `customer:line-protection:read` |
+| `POST /v1/protection-measures` | `{name, description, applies_to: SIM_CHANGE|PORT_OUT|BOTH, deployed_at, brand_id?}` | 201. Scope `customer:line-protection:manage` |
+| `GET /v1/protection-measures[?from=&to=]` | – | 200 `{data:[…]}`: measures in effect at any time in the period, or all. Scope `customer:line-protection:read` |
+| `POST /v1/protection-measures/{id}/retire` | `{version, retired_at, reason}` | 200 / 409 already retired or stale version. Scope `customer:line-protection:manage` |
 | `POST /v1/protection-requests/{id}/resolve` | `{note}` | 200 / 409 not open. Scope `customer:line-protection:manage` |
 | `POST /v1/port-out-validations` | `{connector_id?, msisdn, account_number, pin, zip, name}` | 200 `{code, reason, review_status}`. **Service only**: platform machine token with scope `platform:port-out:validate` and `X-Tenant-ID` |
 | `POST /v1/sim-change-checks` | `{connector_id?, msisdn}` | 200 `{code: ALLOWED|DENIED, reason, review_status}`. **Service only**: scope `platform:sim-change:check` and `X-Tenant-ID` |
@@ -295,5 +299,14 @@ Before integration-ecosystem sends a SIM change to a carrier it asks
   protection, then resolve the request with a note. A held port-out is answered from
   the protection on the carrier's next retry; a refused SIM change must be sent again.
 - PINs are 4 to 15 digits, not one digit repeated.
+### FCC SIM-change record (47 CFR 64.2010(h)(8))
+
+- `GET /v1/protection-requests/summary` gives the requests received and how each was
+  answered, with the ids counted. Carrier outcomes come from integration-ecosystem
+  and fraud figures from fraud-risk; reporting-regulatory puts them together.
+- `protection-measures` is the history of measures deployed and the dates they
+  changed. It holds only what an authorised person records: nothing is pre-filled.
+  A measure is retired with a date and reason, never edited or deleted.
+
 - Not built here (rest of #196): customer self-service journeys with step-up checks,
   alerts to the customer on every request, Safe Connections route, fraud metrics.

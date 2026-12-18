@@ -18,6 +18,17 @@ type Repository interface {
 	ListOpenRequests(ctx context.Context, tenantID string, limit int) ([]RequestRecord, error)
 	GetRequest(ctx context.Context, tenantID, requestID string) (*RequestRecord, error)
 	ResolveRequest(ctx context.Context, r *RequestRecord) error
+	// SummariseRequests counts requests of one type recorded in [from, to).
+	SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*RequestSummary, error)
+
+	CreateMeasure(ctx context.Context, m *Measure) error
+	GetMeasure(ctx context.Context, tenantID, measureID string) (*Measure, error)
+	// ListMeasures lists the measures in effect at any time in [from, to);
+	// zero times list them all.
+	ListMeasures(ctx context.Context, tenantID string, from, to time.Time) ([]Measure, error)
+	// RetireMeasure records m's retirement when the stored version still
+	// equals m.Version. ErrVersionConflict otherwise.
+	RetireMeasure(ctx context.Context, m *Measure) error
 
 	CreateProtection(ctx context.Context, p *Protection) error
 	GetProtection(ctx context.Context, tenantID, protectionID string) (*Protection, error)

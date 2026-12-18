@@ -256,14 +256,106 @@ func (h *HTTPHandler) ChangeLineProtection(w http.ResponseWriter, r *http.Reques
 	h.respondJSON(w, http.StatusOK, protectionResponse(p))
 }
 
+// period reads from and to (RFC 3339) from the query.
+func period(r *http.Request) (time.Time, time.Time, bool) {
+	from, err1 := time.Parse(time.RFC3339, r.URL.Query().Get("from"))
+	to, err2 := time.Parse(time.RFC3339, r.URL.Query().Get("to"))
+	return from, to, err1 == nil && err2 == nil
+}
+
+// SummariseProtectionRequests answers GET /v1/protection-requests/summary?type=&from=&to=.
+func (h *HTTPHandler) SummariseProtectionRequests(w http.ResponseWriter, r *http.Request) {
+	from, to, ok := period(r)
+	if !ok {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "from and to are required, as RFC 3339 times.")
+		return
+	}
+	sum, err := h.lineProtectionUC.SummariseRequests(r.Context(), GetTenantID(r.Context()), r.URL.Query().Get("type"), from, to)
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, sum)
+}
+
+// RecordProtectionMeasure answers POST /v1/protection-measures.
+func (h *HTTPHandler) RecordProtectionMeasure(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BrandID     string    `json:"brand_id"`
+		Name        string    `json:"name"`
+		Description string    `json:"description"`
+		AppliesTo   string    `json:"applies_to"`
+		DeployedAt  time.Time `json:"deployed_at"`
+	}
+	if !decodeBody(w, r, &req) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON; deployed_at is an RFC 3339 time.")
+		return
+	}
+	if req.BrandID != "" && !uuidPattern.MatchString(req.BrandID) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "brand_id must be a UUID.")
+		return
+	}
+	m := &dom.Measure{TenantID: GetTenantID(r.Context()), BrandID: req.BrandID, Name: req.Name,
+		Description: req.Description, AppliesTo: req.AppliesTo, DeployedAt: req.DeployedAt.UTC(), CreatedBy: actorOf(r.Context())}
+	if err := h.lineProtectionUC.RecordMeasure(r.Context(), m); err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusCreated, m)
+}
+
+// ListProtectionMeasures answers GET /v1/protection-measures[?from=&to=]: the
+// measures in effect at any time in the period, or all of them.
+func (h *HTTPHandler) ListProtectionMeasures(w http.ResponseWriter, r *http.Request) {
+	var from, to time.Time
+	if r.URL.Query().Get("from") != "" || r.URL.Query().Get("to") != "" {
+		var ok bool
+		if from, to, ok = period(r); !ok {
+			h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "from and to must both be RFC 3339 times.")
+			return
+		}
+	}
+	list, err := h.lineProtectionUC.ListMeasures(r.Context(), GetTenantID(r.Context()), from, to)
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+// RetireProtectionMeasure answers POST /v1/protection-measures/{id}/retire.
+func (h *HTTPHandler) RetireProtectionMeasure(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Version   int       `json:"version"`
+		RetiredAt time.Time `json:"retired_at"`
+		Reason    string    `json:"reason"`
+	}
+	if !decodeBody(w, r, &req) || req.Version <= 0 || req.RetiredAt.IsZero() {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with version, retired_at (RFC 3339) and reason.")
+		return
+	}
+	m, err := h.lineProtectionUC.RetireMeasure(r.Context(), lpUC.RetireMeasureInput{
+		TenantID: GetTenantID(r.Context()), MeasureID: r.PathValue("id"), Version: req.Version,
+		RetiredAt: req.RetiredAt, Reason: req.Reason, Actor: actorOf(r.Context()),
+	})
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, m)
+}
+
 func (h *HTTPHandler) lineProtectionError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, dom.ErrInvalidMSISDN), errors.Is(err, dom.ErrInvalidPIN),
-		errors.Is(err, dom.ErrInvalidReason), errors.Is(err, dom.ErrNoteRequired):
+		errors.Is(err, dom.ErrInvalidReason), errors.Is(err, dom.ErrNoteRequired),
+		errors.Is(err, dom.ErrInvalidPeriod), errors.Is(err, dom.ErrInvalidType),
+		errors.Is(err, dom.ErrInvalidMeasure), errors.Is(err, dom.ErrRetiredBefore):
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 	case errors.Is(err, dom.ErrNotFound), errors.Is(err, dom.ErrAccountNotFound):
 		h.respondError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
-	case errors.Is(err, dom.ErrLineTaken), errors.Is(err, dom.ErrNotOpen), errors.Is(err, dom.ErrVersionConflict):
+	case errors.Is(err, dom.ErrLineTaken), errors.Is(err, dom.ErrNotOpen), errors.Is(err, dom.ErrVersionConflict),
+		errors.Is(err, dom.ErrAlreadyRetired):
 		h.respondError(w, http.StatusConflict, "CONFLICT", err.Error())
 	default:
 		h.logger.Error("line protection request failed", "error", err.Error())

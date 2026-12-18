@@ -262,3 +262,118 @@ func (r *lineProtectionRepository) UpdateProtection(ctx context.Context, p *line
 	}
 	return nil
 }
+
+func (r *lineProtectionRepository) SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*lineprotection.RequestSummary, error) {
+	db := GetQueryer(ctx, r.pool)
+	rows, err := db.Query(ctx, `SELECT request_id::text, answered_code, reason
+		FROM customer.protection_requests
+		WHERE tenant_id = $1::uuid AND request_type = $2 AND created_at >= $3 AND created_at < $4
+		  AND deleted_at IS NULL
+		ORDER BY created_at`, tenantID, requestType, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("protection request summary: %w", err)
+	}
+	defer rows.Close()
+	sum := &lineprotection.RequestSummary{RequestType: requestType, ByCode: map[string]int{},
+		ByReason: map[string]int{}, RequestIDs: []string{}}
+	for rows.Next() {
+		var id, code, reason string
+		if err := rows.Scan(&id, &code, &reason); err != nil {
+			return nil, fmt.Errorf("protection request summary scan: %w", err)
+		}
+		sum.Received++
+		sum.ByCode[code]++
+		sum.ByReason[reason]++
+		sum.RequestIDs = append(sum.RequestIDs, id)
+	}
+	return sum, rows.Err()
+}
+
+const measureColumns = `measure_id, tenant_id, COALESCE(brand_id::text,''), name, description, applies_to,
+	deployed_at, retired_at, COALESCE(retirement_reason,''), status, version, created_at,
+	COALESCE(created_by,''), COALESCE(updated_by,'')`
+
+func scanMeasure(row pgx.Row) (*lineprotection.Measure, error) {
+	var m lineprotection.Measure
+	err := row.Scan(&m.MeasureID, &m.TenantID, &m.BrandID, &m.Name, &m.Description, &m.AppliesTo,
+		&m.DeployedAt, &m.RetiredAt, &m.RetirementReason, &m.Status, &m.Version, &m.CreatedAt,
+		&m.CreatedBy, &m.UpdatedBy)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (r *lineProtectionRepository) CreateMeasure(ctx context.Context, m *lineprotection.Measure) error {
+	db := GetQueryer(ctx, r.pool)
+	err := db.QueryRow(ctx, `INSERT INTO customer.protection_measures
+		(tenant_id, brand_id, name, description, applies_to, deployed_at, created_by, updated_by, correlation_id, source_system)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $7, $8, 'customer-account')
+		RETURNING measure_id, status, version, created_at`,
+		m.TenantID, nullStr(m.BrandID), m.Name, m.Description, m.AppliesTo, m.DeployedAt, nullStr(m.CreatedBy),
+		nullStr(GetCorrelationID(ctx)),
+	).Scan(&m.MeasureID, &m.Status, &m.Version, &m.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("protection measure create: %w", err)
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) GetMeasure(ctx context.Context, tenantID, measureID string) (*lineprotection.Measure, error) {
+	db := GetQueryer(ctx, r.pool)
+	m, err := scanMeasure(db.QueryRow(ctx, `SELECT `+measureColumns+`
+		FROM customer.protection_measures
+		WHERE measure_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL`, measureID, tenantID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("protection measure get: %w", err)
+	}
+	return m, nil
+}
+
+func (r *lineProtectionRepository) ListMeasures(ctx context.Context, tenantID string, from, to time.Time) ([]lineprotection.Measure, error) {
+	db := GetQueryer(ctx, r.pool)
+	query := `SELECT ` + measureColumns + `
+		FROM customer.protection_measures
+		WHERE tenant_id = $1::uuid AND deleted_at IS NULL`
+	args := []any{tenantID}
+	if !from.IsZero() && !to.IsZero() {
+		query += ` AND deployed_at < $3 AND (retired_at IS NULL OR retired_at >= $2)`
+		args = append(args, from, to)
+	}
+	rows, err := db.Query(ctx, query+` ORDER BY deployed_at`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("protection measures list: %w", err)
+	}
+	defer rows.Close()
+	out := []lineprotection.Measure{}
+	for rows.Next() {
+		m, err := scanMeasure(rows)
+		if err != nil {
+			return nil, fmt.Errorf("protection measures scan: %w", err)
+		}
+		out = append(out, *m)
+	}
+	return out, rows.Err()
+}
+
+func (r *lineProtectionRepository) RetireMeasure(ctx context.Context, m *lineprotection.Measure) error {
+	db := GetQueryer(ctx, r.pool)
+	err := db.QueryRow(ctx, `UPDATE customer.protection_measures
+		SET retired_at = $4, retirement_reason = $5, status = 'RETIRED', updated_by = $6,
+		    updated_at = NOW(), version = version + 1
+		WHERE measure_id = $1::uuid AND tenant_id = $2::uuid AND version = $3 AND retired_at IS NULL
+		  AND deleted_at IS NULL
+		RETURNING version`,
+		m.MeasureID, m.TenantID, m.Version, m.RetiredAt, m.RetirementReason, nullStr(m.UpdatedBy),
+	).Scan(&m.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lineprotection.ErrVersionConflict
+	}
+	if err != nil {
+		return fmt.Errorf("protection measure retire: %w", err)
+	}
+	return nil
+}

@@ -85,6 +85,11 @@ var (
 	ErrNotOpen         = errors.New("only an open (held) validation can be resolved")
 	ErrVersionConflict = errors.New("the protection was changed by someone else; read it again")
 	ErrNoteRequired    = errors.New("a resolution note is required")
+	ErrInvalidPeriod   = errors.New("the period's end must be after its start")
+	ErrInvalidType     = errors.New("type must be SIM_CHANGE or PORT_OUT")
+	ErrInvalidMeasure  = errors.New("a measure needs a name, a description, applies_to (SIM_CHANGE, PORT_OUT or BOTH) and deployed_at")
+	ErrAlreadyRetired  = errors.New("the measure is already retired")
+	ErrRetiredBefore   = errors.New("retired_at cannot be before deployed_at")
 )
 
 // NormalizeMSISDN reduces a US number to its 10 digits.
@@ -288,4 +293,62 @@ func MaskMSISDN(msisdn string) string {
 		return msisdn
 	}
 	return strings.Repeat("*", len(msisdn)-4) + msisdn[len(msisdn)-4:]
+}
+
+// RequestSummary counts the protected requests of one type recorded in a
+// period, by answer and by reason. RequestIDs lists every request counted, so
+// a report can show its sources.
+type RequestSummary struct {
+	RequestType string         `json:"request_type"`
+	Received    int            `json:"received"`
+	ByCode      map[string]int `json:"by_code"`
+	ByReason    map[string]int `json:"by_reason"`
+	RequestIDs  []string       `json:"request_ids"`
+}
+
+// ValidRequestType reports whether t is a recorded request type.
+func ValidRequestType(t string) bool { return t == TypeSIMChange || t == TypePortOut }
+
+// Measure is one SIM-change or port-out protection measure a provider has
+// deployed, with the dates it took effect and was retired.
+type Measure struct {
+	MeasureID        string     `json:"measure_id"`
+	TenantID         string     `json:"-"`
+	BrandID          string     `json:"brand_id,omitempty"`
+	Name             string     `json:"name"`
+	Description      string     `json:"description"`
+	AppliesTo        string     `json:"applies_to"`
+	DeployedAt       time.Time  `json:"deployed_at"`
+	RetiredAt        *time.Time `json:"retired_at"`
+	RetirementReason string     `json:"retirement_reason,omitempty"`
+	Status           string     `json:"status"`
+	Version          int        `json:"version"`
+	CreatedAt        time.Time  `json:"created_at"`
+	CreatedBy        string     `json:"created_by"`
+	UpdatedBy        string     `json:"updated_by,omitempty"`
+}
+
+// Validate checks a measure before it is recorded.
+func (m *Measure) Validate() error {
+	m.Name, m.Description = strings.TrimSpace(m.Name), strings.TrimSpace(m.Description)
+	if m.Name == "" || m.Description == "" || m.DeployedAt.IsZero() ||
+		(m.AppliesTo != TypeSIMChange && m.AppliesTo != TypePortOut && m.AppliesTo != "BOTH") {
+		return ErrInvalidMeasure
+	}
+	return nil
+}
+
+// Retire ends a measure at a time, with a reason.
+func (m *Measure) Retire(at time.Time, reason, by string) error {
+	if m.RetiredAt != nil {
+		return ErrAlreadyRetired
+	}
+	if strings.TrimSpace(reason) == "" {
+		return ErrInvalidReason
+	}
+	if at.Before(m.DeployedAt) {
+		return ErrRetiredBefore
+	}
+	m.RetiredAt, m.RetirementReason, m.Status, m.UpdatedBy = &at, strings.TrimSpace(reason), "RETIRED", by
+	return nil
 }

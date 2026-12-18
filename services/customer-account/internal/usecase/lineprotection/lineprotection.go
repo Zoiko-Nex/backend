@@ -33,6 +33,22 @@ type Usecase interface {
 	GetProtection(ctx context.Context, tenantID, protectionID string) (*dom.Protection, error)
 	ListProtections(ctx context.Context, tenantID, accountID string) ([]dom.Protection, error)
 	ChangeProtection(ctx context.Context, in ChangeProtectionInput) (*dom.Protection, error)
+
+	// SummariseRequests counts requests of one type recorded in [from, to).
+	SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*dom.RequestSummary, error)
+	RecordMeasure(ctx context.Context, m *dom.Measure) error
+	ListMeasures(ctx context.Context, tenantID string, from, to time.Time) ([]dom.Measure, error)
+	RetireMeasure(ctx context.Context, in RetireMeasureInput) (*dom.Measure, error)
+}
+
+// RetireMeasureInput ends a measure. Version is the version the caller read.
+type RetireMeasureInput struct {
+	TenantID  string
+	MeasureID string
+	Version   int
+	RetiredAt time.Time
+	Reason    string
+	Actor     string
 }
 
 // SIMChangeCheck asks whether a SIM change may be sent for a line.
@@ -375,6 +391,69 @@ func protectionEvent(p *dom.Protection, c changeSet) map[string]any {
 		"port_out_locked": p.PortOutLocked, "port_lock_changed": c.portOut, "port_lock_reason": p.PortLockReason,
 		"sim_change_locked": p.SIMChangeLocked, "sim_lock_changed": c.simChange, "sim_lock_reason": p.SIMLockReason,
 		"actor": p.UpdatedBy, "version": p.Version,
+	}
+}
+
+func (u *usecase) SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*dom.RequestSummary, error) {
+	if !dom.ValidRequestType(requestType) {
+		return nil, dom.ErrInvalidType
+	}
+	if !to.After(from) {
+		return nil, dom.ErrInvalidPeriod
+	}
+	return u.repo.SummariseRequests(ctx, tenantID, requestType, from, to)
+}
+
+// RecordMeasure records a deployed measure and publishes it.
+func (u *usecase) RecordMeasure(ctx context.Context, m *dom.Measure) error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
+	return u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		if err := u.repo.CreateMeasure(ctx, m); err != nil {
+			return err
+		}
+		return u.publish(ctx, "ProtectionMeasure", m.MeasureID, "customer.protection_measure.deployed.v1", measureEvent(m))
+	})
+}
+
+func (u *usecase) ListMeasures(ctx context.Context, tenantID string, from, to time.Time) ([]dom.Measure, error) {
+	if !from.IsZero() && !to.After(from) {
+		return nil, dom.ErrInvalidPeriod
+	}
+	return u.repo.ListMeasures(ctx, tenantID, from, to)
+}
+
+func (u *usecase) RetireMeasure(ctx context.Context, in RetireMeasureInput) (*dom.Measure, error) {
+	var out *dom.Measure
+	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		m, err := u.repo.GetMeasure(ctx, in.TenantID, in.MeasureID)
+		if err != nil {
+			return err
+		}
+		if m == nil {
+			return dom.ErrNotFound
+		}
+		if m.Version != in.Version {
+			return dom.ErrVersionConflict
+		}
+		if err := m.Retire(in.RetiredAt.UTC(), in.Reason, in.Actor); err != nil {
+			return err
+		}
+		if err := u.repo.RetireMeasure(ctx, m); err != nil {
+			return err
+		}
+		out = m
+		return u.publish(ctx, "ProtectionMeasure", m.MeasureID, "customer.protection_measure.retired.v1", measureEvent(m))
+	})
+	return out, err
+}
+
+func measureEvent(m *dom.Measure) map[string]any {
+	return map[string]any{
+		"measure_id": m.MeasureID, "tenant_id": m.TenantID, "brand_id": m.BrandID, "name": m.Name,
+		"applies_to": m.AppliesTo, "deployed_at": m.DeployedAt, "retired_at": m.RetiredAt,
+		"retirement_reason": m.RetirementReason, "actor": m.CreatedBy, "version": m.Version,
 	}
 }
 

@@ -36,6 +36,7 @@ func (f fakeAccounts) GetByID(context.Context, string, string) (*account.Account
 }
 
 type fakeRepo struct {
+	measures    map[string]*dom.Measure
 	line        *dom.Line
 	failures    int
 	recorded    []dom.RequestRecord
@@ -99,6 +100,31 @@ func (f *fakeRepo) UpdateProtection(_ context.Context, p *dom.Protection) error 
 	p.Version++
 	c := *p
 	f.protections[p.ProtectionID] = &c
+	return nil
+}
+
+func (f *fakeRepo) SummariseRequests(context.Context, string, string, time.Time, time.Time) (*dom.RequestSummary, error) {
+	return &dom.RequestSummary{}, nil
+}
+func (f *fakeRepo) CreateMeasure(_ context.Context, m *dom.Measure) error {
+	m.MeasureID, m.Version, m.Status = "m1", 1, "ACTIVE"
+	f.measures = map[string]*dom.Measure{"m1": m}
+	return nil
+}
+func (f *fakeRepo) GetMeasure(_ context.Context, _, id string) (*dom.Measure, error) {
+	if m, ok := f.measures[id]; ok {
+		c := *m
+		return &c, nil
+	}
+	return nil, nil
+}
+func (f *fakeRepo) ListMeasures(context.Context, string, time.Time, time.Time) ([]dom.Measure, error) {
+	return nil, nil
+}
+func (f *fakeRepo) RetireMeasure(_ context.Context, m *dom.Measure) error {
+	m.Version++
+	c := *m
+	f.measures[m.MeasureID] = &c
 	return nil
 }
 
@@ -253,6 +279,49 @@ func TestUnitResolveNeedsANoteAndAnOpenRequest(t *testing.T) {
 		t.Fatalf("%+v, %v", v, err)
 	}
 	if _, err := u.ResolveRequest(context.Background(), tenant, "v1", "again", "agent"); !errors.Is(err, dom.ErrNotOpen) {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitMeasuresAreRecordedAndRetiredNeverRewritten(t *testing.T) {
+	repo, ob := &fakeRepo{}, &fakeOutbox{}
+	u := newUC(repo, ob)
+	deployed := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	if err := u.RecordMeasure(context.Background(), &dom.Measure{TenantID: tenant, Name: "SIM-change lock",
+		AppliesTo: "SIM_CHANGE", DeployedAt: deployed}); !errors.Is(err, dom.ErrInvalidMeasure) {
+		t.Fatalf("no description: %v", err)
+	}
+	m := &dom.Measure{TenantID: tenant, Name: "SIM-change lock", Description: "Customer can lock SIM changes.",
+		AppliesTo: "SIM_CHANGE", DeployedAt: deployed, CreatedBy: "compliance@x"}
+	if err := u.RecordMeasure(context.Background(), m); err != nil || ob.events[0].EventType != "customer.protection_measure.deployed.v1" {
+		t.Fatalf("%v %+v", err, ob.events)
+	}
+	if _, err := u.RetireMeasure(context.Background(), RetireMeasureInput{TenantID: tenant, MeasureID: "m1", Version: 1,
+		RetiredAt: deployed.Add(-time.Hour), Reason: "replaced"}); !errors.Is(err, dom.ErrRetiredBefore) {
+		t.Fatalf("retired before deployed: %v", err)
+	}
+	if _, err := u.RetireMeasure(context.Background(), RetireMeasureInput{TenantID: tenant, MeasureID: "m1", Version: 1,
+		RetiredAt: deployed.Add(time.Hour)}); !errors.Is(err, dom.ErrInvalidReason) {
+		t.Fatalf("no reason: %v", err)
+	}
+	got, err := u.RetireMeasure(context.Background(), RetireMeasureInput{TenantID: tenant, MeasureID: "m1", Version: 1,
+		RetiredAt: deployed.Add(time.Hour), Reason: "replaced by passkeys", Actor: "compliance@x"})
+	if err != nil || got.RetiredAt == nil || got.Status != "RETIRED" || got.Version != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := u.RetireMeasure(context.Background(), RetireMeasureInput{TenantID: tenant, MeasureID: "m1", Version: 2,
+		RetiredAt: deployed.Add(2 * time.Hour), Reason: "again"}); !errors.Is(err, dom.ErrAlreadyRetired) {
+		t.Fatalf("retire twice: %v", err)
+	}
+}
+
+func TestUnitSummaryNeedsATypeAndAPeriod(t *testing.T) {
+	u := newUC(&fakeRepo{}, &fakeOutbox{})
+	now := time.Now()
+	if _, err := u.SummariseRequests(context.Background(), tenant, "OTHER", now, now.Add(time.Hour)); !errors.Is(err, dom.ErrInvalidType) {
+		t.Fatal(err)
+	}
+	if _, err := u.SummariseRequests(context.Background(), tenant, dom.TypeSIMChange, now, now); !errors.Is(err, dom.ErrInvalidPeriod) {
 		t.Fatal(err)
 	}
 }

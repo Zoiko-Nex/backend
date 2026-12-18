@@ -98,7 +98,48 @@ CREATE INDEX IF NOT EXISTS idx_protection_requests_open
     ON customer.protection_requests (tenant_id, created_at)
     WHERE review_status = 'OPEN';
 
+-- protection_measures: the SIM-change and port-out protection measures a
+-- provider has deployed, with the dates they took effect and were retired
+-- (47 CFR 64.2010(h)(8) keeps "measures deployed and the dates they changed").
+-- Entered by an authorised person; never inferred. A measure is retired, not
+-- deleted, so the history stays whole.
+CREATE TABLE IF NOT EXISTS customer.protection_measures (
+    measure_id             UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id              UUID         NOT NULL,
+    brand_id               UUID,
+    name                   VARCHAR(200) NOT NULL,
+    description            VARCHAR(2000) NOT NULL,
+    applies_to             VARCHAR(20)  NOT NULL,
+    deployed_at            TIMESTAMP WITH TIME ZONE NOT NULL,
+    retired_at             TIMESTAMP WITH TIME ZONE,
+    retirement_reason      VARCHAR(1000),
+    country_code           CHAR(2)      NOT NULL DEFAULT 'US',
+    jurisdiction_code      VARCHAR(50)  NOT NULL DEFAULT 'US',
+    data_residency_region  VARCHAR(50)  NOT NULL DEFAULT 'us-east-1',
+    status                 VARCHAR(20)  NOT NULL DEFAULT 'ACTIVE',
+    version                INT          NOT NULL DEFAULT 1,
+    created_at             TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by             VARCHAR(255),
+    updated_at             TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_by             VARCHAR(255),
+    deleted_at             TIMESTAMP WITH TIME ZONE,
+    deleted_by             VARCHAR(255),
+    correlation_id         VARCHAR(255),
+    causation_id           VARCHAR(255),
+    source_system          VARCHAR(100),
+    trace_id               VARCHAR(255),
+    evidence_id            VARCHAR(255),
+    CONSTRAINT chk_protection_measure_applies CHECK (applies_to IN ('SIM_CHANGE','PORT_OUT','BOTH')),
+    CONSTRAINT chk_protection_measure_status  CHECK (status IN ('ACTIVE','RETIRED')),
+    CONSTRAINT chk_protection_measure_dates   CHECK (retired_at IS NULL OR retired_at >= deployed_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_protection_measures_tenant
+    ON customer.protection_measures (tenant_id, deployed_at);
+
 COMMENT ON TABLE customer.line_protections IS
     'owner:customer-account | class:B | data_residency:required';
 COMMENT ON TABLE customer.protection_requests IS
+    'owner:customer-account | class:B | data_residency:required';
+COMMENT ON TABLE customer.protection_measures IS
     'owner:customer-account | class:B | data_residency:required';

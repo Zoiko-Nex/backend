@@ -60,6 +60,7 @@ func seedAccount(t *testing.T, pool *pgxpool.Pool, tenant, brand, accountNumber,
 	t.Cleanup(func() {
 		c := context.Background()
 		_, _ = pool.Exec(c, `DELETE FROM customer.protection_requests WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.protection_measures WHERE tenant_id = $1`, tenant)
 		_, _ = pool.Exec(c, `DELETE FROM customer.line_protections WHERE tenant_id = $1`, tenant)
 		_, _ = pool.Exec(c, `DELETE FROM customer.accounts WHERE account_id = $1`, acct)
 		_, _ = pool.Exec(c, `DELETE FROM customer.customers WHERE customer_id = $1`, customer)
@@ -148,5 +149,74 @@ func TestLineProtectionAndRequestsRoundTrip(t *testing.T) {
 	list, err := repo.ListProtectionsByAccount(ctx, tenant, acct)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list %+v, %v", list, err)
+	}
+}
+
+func TestProtectionRequestSummaryAndMeasures(t *testing.T) {
+	pool := testPool(t)
+	repo := NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant, other, brand := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	_ = seedAccount(t, pool, tenant, brand, "ZM-DBTEST-3", "10001")
+	_ = seedAccount(t, pool, other, brand, "ZM-DBTEST-4", "10002")
+
+	rec := func(tenantID, typ, code, reason string) string {
+		r := &lineprotection.RequestRecord{RequestType: typ, TenantID: tenantID, MSISDN: "6465550100",
+			AnsweredCode: code, Reason: reason, ReviewStatus: lineprotection.ReviewNone}
+		if err := repo.RecordRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		return r.RequestID
+	}
+	a := rec(tenant, lineprotection.TypeSIMChange, "ALLOWED", lineprotection.ReasonApproved)
+	b := rec(tenant, lineprotection.TypeSIMChange, "DENIED", lineprotection.ReasonSIMLocked)
+	c := rec(tenant, lineprotection.TypeSIMChange, "DENIED", lineprotection.ReasonNotRegistered)
+	rec(tenant, lineprotection.TypePortOut, "7A", lineprotection.ReasonApproved)
+	rec(other, lineprotection.TypeSIMChange, "ALLOWED", lineprotection.ReasonApproved)
+
+	now := time.Now().UTC()
+	sum, err := repo.SummariseRequests(ctx, tenant, lineprotection.TypeSIMChange, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil || sum.Received != 3 || sum.ByCode["ALLOWED"] != 1 || sum.ByCode["DENIED"] != 2 ||
+		sum.ByReason[lineprotection.ReasonSIMLocked] != 1 || len(sum.RequestIDs) != 3 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	ids := map[string]bool{a: true, b: true, c: true}
+	for _, id := range sum.RequestIDs {
+		if !ids[id] {
+			t.Fatalf("unexpected request %s", id)
+		}
+	}
+	if s, _ := repo.SummariseRequests(ctx, tenant, lineprotection.TypeSIMChange, now.Add(time.Hour), now.Add(2*time.Hour)); s.Received != 0 {
+		t.Fatalf("future period %+v", s)
+	}
+
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
+	early := &lineprotection.Measure{TenantID: tenant, Name: "SMS one-time code", Description: "Code to the line.",
+		AppliesTo: "SIM_CHANGE", DeployedAt: day(1), CreatedBy: "c"}
+	late := &lineprotection.Measure{TenantID: tenant, Name: "SIM-change lock", Description: "Customer lock.",
+		AppliesTo: "SIM_CHANGE", DeployedAt: day(17), CreatedBy: "c"}
+	for _, m := range []*lineprotection.Measure{early, late} {
+		if err := repo.CreateMeasure(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retired := day(10)
+	early.RetiredAt, early.RetirementReason, early.UpdatedBy = &retired, "not enough on its own", "c"
+	if err := repo.RetireMeasure(ctx, early); err != nil || early.Version != 2 {
+		t.Fatalf("retire %v %d", err, early.Version)
+	}
+	if err := repo.RetireMeasure(ctx, early); !errors.Is(err, lineprotection.ErrVersionConflict) {
+		t.Fatalf("retire again: %v", err)
+	}
+	inFirstWeek, _ := repo.ListMeasures(ctx, tenant, day(1), day(8))
+	inLastWeek, _ := repo.ListMeasures(ctx, tenant, day(18), day(25))
+	spanning, _ := repo.ListMeasures(ctx, tenant, day(5), day(20))
+	all, _ := repo.ListMeasures(ctx, tenant, time.Time{}, time.Time{})
+	if len(inFirstWeek) != 1 || inFirstWeek[0].MeasureID != early.MeasureID ||
+		len(inLastWeek) != 1 || inLastWeek[0].MeasureID != late.MeasureID || len(spanning) != 2 || len(all) != 2 {
+		t.Fatalf("first %d last %d spanning %d all %d", len(inFirstWeek), len(inLastWeek), len(spanning), len(all))
+	}
+	if o, _ := repo.ListMeasures(ctx, other, time.Time{}, time.Time{}); len(o) != 0 {
+		t.Fatal("another tenant sees the measures")
 	}
 }

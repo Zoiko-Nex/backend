@@ -390,3 +390,68 @@ paths:
         "400": { description: Note missing }
         "404": { description: Not found }
         "409": { description: Not open }
+
+  /v1/protection-requests/summary:
+    get:
+      summary: Count protected requests of one type in a period (scope customer:line-protection:read)
+      tags: [LineProtection]
+      parameters:
+        - { name: type, in: query, required: true, schema: { type: string, enum: [SIM_CHANGE, PORT_OUT] } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: "{request_type, received, by_code, by_reason, request_ids}" }
+        "400": { description: Bad type or period }
+
+  /v1/protection-measures:
+    post:
+      summary: Record a deployed protection measure (scope customer:line-protection:manage)
+      tags: [LineProtection]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, description, applies_to, deployed_at]
+              properties:
+                brand_id: { type: string, format: uuid }
+                name: { type: string }
+                description: { type: string }
+                applies_to: { type: string, enum: [SIM_CHANGE, PORT_OUT, BOTH] }
+                deployed_at: { type: string, format: date-time }
+      responses:
+        "201": { description: Measure recorded }
+        "400": { description: Missing field }
+    get:
+      summary: List measures in effect in a period, or all (scope customer:line-protection:read)
+      tags: [LineProtection]
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: "{data: [measure]}" }
+
+  /v1/protection-measures/{id}/retire:
+    post:
+      summary: Retire a measure with a date and reason (scope customer:line-protection:manage)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, retired_at, reason]
+              properties:
+                version: { type: integer }
+                retired_at: { type: string, format: date-time }
+                reason: { type: string }
+      responses:
+        "200": { description: Retired }
+        "400": { description: Missing field, or retired_at before deployed_at }
+        "404": { description: Not found }
+        "409": { description: Already retired or stale version }
+
