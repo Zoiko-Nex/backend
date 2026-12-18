@@ -36,6 +36,8 @@ func MapToFraudCaseResponse(fc *fraudcase.FraudCase) *dto.FraudCaseResponse {
 	if fc.AssignedTo != "" {
 		res.AssignedTo = &fc.AssignedTo
 	}
+	res.ReportChannel = fc.ReportChannel
+	res.FraudConfirmed = fc.FraudConfirmed
 	if fc.ResolutionNotes != "" {
 		res.ResolutionNotes = &fc.ResolutionNotes
 	}

@@ -17,6 +17,9 @@ var (
 	ErrImmutableCaseID      = errors.New("fraud case ID is strictly immutable")
 	ErrResolvedCaseReadOnly = errors.New("resolved cases cannot be modified except to close")
 	ErrDeletedCase          = errors.New("operation not permitted on a deleted case")
+	ErrInvalidReportChannel = errors.New("report_channel must be one of CUSTOMER_REPORT, AGENT, RULE_ENGINE, AI_MODEL, CARRIER, OTHER")
+	ErrReportChannelNeeded  = errors.New("report_channel is required for a SIM_SWAP_FRAUD case")
+	ErrConfirmationNeeded   = errors.New("fraud_confirmed (true or false) is required to resolve a SIM_SWAP_FRAUD case")
 )
 
 // ─── Case Type Constants ────────────────────────────────────────────────────
@@ -31,6 +34,21 @@ const (
 	CaseTypeSIMSwapFraud      = "SIM_SWAP_FRAUD"
 	CaseTypeSubscriptionFraud = "SUBSCRIPTION_FRAUD"
 )
+
+// Report channels: how a case came in (FCC complaint count, D08).
+const (
+	ReportChannelCustomer   = "CUSTOMER_REPORT"
+	ReportChannelAgent      = "AGENT"
+	ReportChannelRuleEngine = "RULE_ENGINE"
+	ReportChannelAIModel    = "AI_MODEL"
+	ReportChannelCarrier    = "CARRIER"
+	ReportChannelOther      = "OTHER"
+)
+
+var validReportChannels = map[string]bool{
+	ReportChannelCustomer: true, ReportChannelAgent: true, ReportChannelRuleEngine: true,
+	ReportChannelAIModel: true, ReportChannelCarrier: true, ReportChannelOther: true,
+}
 
 // ValidCaseTypes is the set of allowed case type values.
 var ValidCaseTypes = map[string]bool{
@@ -122,6 +140,12 @@ func (fc *FraudCase) Validate() error {
 	if fc.RiskScore < 0 || fc.RiskScore > 100 {
 		return ErrInvalidRiskScore
 	}
+	if fc.ReportChannel != "" && !validReportChannels[fc.ReportChannel] {
+		return ErrInvalidReportChannel
+	}
+	if fc.CaseType == CaseTypeSIMSwapFraud && fc.ReportChannel == "" {
+		return ErrReportChannelNeeded
+	}
 	return nil
 }
 
@@ -176,8 +200,9 @@ func canTransition(from, to string) bool {
 // ─── State Machine Transitions ──────────────────────────────────────────────
 
 // Open initialises a new fraud case in the OPEN state.
-func (fc *FraudCase) Open(id, tenantID, brandID, caseType, description string, riskScore int, customerID, subscriberID, accountID string) (*CaseEvent, error) {
+func (fc *FraudCase) Open(id, tenantID, brandID, caseType, description string, riskScore int, customerID, subscriberID, accountID, reportChannel string) (*CaseEvent, error) {
 	fc.ID = id
+	fc.ReportChannel = reportChannel
 	fc.TenantID = tenantID
 	fc.BrandID = brandID
 	fc.CaseType = caseType
@@ -199,15 +224,15 @@ func (fc *FraudCase) Open(id, tenantID, brandID, caseType, description string, r
 	}
 
 	return &CaseEvent{
-		CaseID:    fc.ID,
-		TenantID:  fc.TenantID,
-		EventType: "CaseOpened",
-		NewState:  StatusOpen,
-		CaseType:  fc.CaseType,
-		RiskScore: fc.RiskScore,
-		RiskLevel: fc.RiskLevel,
+		CaseID:     fc.ID,
+		TenantID:   fc.TenantID,
+		EventType:  "CaseOpened",
+		NewState:   StatusOpen,
+		CaseType:   fc.CaseType,
+		RiskScore:  fc.RiskScore,
+		RiskLevel:  fc.RiskLevel,
 		CustomerID: fc.CustomerID,
-		Timestamp: fc.CreatedAt,
+		Timestamp:  fc.CreatedAt,
 	}, nil
 }
 
@@ -269,12 +294,19 @@ func (fc *FraudCase) Escalate(reason, updatedBy string) (*CaseEvent, error) {
 }
 
 // Resolve transitions the case to RESOLVED.
-func (fc *FraudCase) Resolve(resolutionNotes, recommendedAction, updatedBy string) (*CaseEvent, error) {
+func (fc *FraudCase) Resolve(resolutionNotes, recommendedAction, updatedBy string, fraudConfirmed *bool) (*CaseEvent, error) {
 	if fc.DeletedAt != nil {
 		return nil, ErrDeletedCase
 	}
 	if !canTransition(fc.Status, StatusResolved) {
 		return nil, ErrInvalidCaseState
+	}
+	if fc.CaseType == CaseTypeSIMSwapFraud && fraudConfirmed == nil {
+		return nil, ErrConfirmationNeeded
+	}
+	if fraudConfirmed != nil {
+		v := *fraudConfirmed
+		fc.FraudConfirmed = &v
 	}
 
 	previousState := fc.Status
@@ -313,6 +345,8 @@ func (fc *FraudCase) MarkFalsePositive(reason, updatedBy string) (*CaseEvent, er
 	previousState := fc.Status
 	fc.Status = StatusFalsePositive
 	fc.ResolutionNotes = reason
+	notFraud := false
+	fc.FraudConfirmed = &notFraud
 	fc.UpdatedBy = updatedBy
 	now := time.Now().UTC()
 	fc.UpdatedAt = now

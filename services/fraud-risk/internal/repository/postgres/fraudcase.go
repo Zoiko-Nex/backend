@@ -51,7 +51,8 @@ func (r *fraudCaseRepository) Create(ctx context.Context, fc *fraudcase.FraudCas
 			case_type, status, risk_score, risk_level, priority,
 			description, evidence_summary, recommended_action, assigned_to,
 			correlation_id, causation_id, source_system, trace_id, evidence_id,
-			version, detected_at, created_at, created_by, updated_at, updated_by
+			version, detected_at, created_at, created_by, updated_at, updated_by,
+			report_channel
 		)
 		VALUES (
 			COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()),
@@ -60,41 +61,43 @@ func (r *fraudCaseRepository) Create(ctx context.Context, fc *fraudcase.FraudCas
 			$10, $11, $12, $13, $14,
 			$15, $16::jsonb, $17, $18,
 			$19, $20, $21, $22, $23,
-			$24, $25, $26, $27, $28, $29
+			$24, $25, $26, $27, $28, $29,
+			NULLIF($30, '')
 		)
 		RETURNING fraud_case_id, created_at, updated_at
 	`
 
 	err := db.QueryRow(ctx, query,
-		fc.ID,                   // $1
-		fc.TenantID,             // $2
-		fc.BrandID,              // $3
-		fc.CountryCode,          // $4
-		fc.JurisdictionCode,     // $5
-		fc.DataResidencyRegion,  // $6
-		fc.CustomerID,           // $7
-		fc.SubscriberID,         // $8
-		fc.AccountID,            // $9
-		fc.CaseType,             // $10
-		fc.Status,               // $11
-		fc.RiskScore,            // $12
-		fc.RiskLevel,            // $13
-		fc.Priority,             // $14
-		fc.Description,          // $15
+		fc.ID,                             // $1
+		fc.TenantID,                       // $2
+		fc.BrandID,                        // $3
+		fc.CountryCode,                    // $4
+		fc.JurisdictionCode,               // $5
+		fc.DataResidencyRegion,            // $6
+		fc.CustomerID,                     // $7
+		fc.SubscriberID,                   // $8
+		fc.AccountID,                      // $9
+		fc.CaseType,                       // $10
+		fc.Status,                         // $11
+		fc.RiskScore,                      // $12
+		fc.RiskLevel,                      // $13
+		fc.Priority,                       // $14
+		fc.Description,                    // $15
 		nullableJSONB(fc.EvidenceSummary), // $16
-		fc.RecommendedAction,    // $17
-		fc.AssignedTo,           // $18
-		fc.CorrelationID,        // $19
-		fc.CausationID,          // $20
-		fc.SourceSystem,         // $21
-		fc.TraceID,              // $22
-		fc.EvidenceID,           // $23
-		fc.Version,              // $24
-		fc.DetectedAt,           // $25
-		fc.CreatedAt,            // $26
-		fc.CreatedBy,            // $27
-		fc.UpdatedAt,            // $28
-		fc.UpdatedBy,            // $29
+		fc.RecommendedAction,              // $17
+		fc.AssignedTo,                     // $18
+		fc.CorrelationID,                  // $19
+		fc.CausationID,                    // $20
+		fc.SourceSystem,                   // $21
+		fc.TraceID,                        // $22
+		fc.EvidenceID,                     // $23
+		fc.Version,                        // $24
+		fc.DetectedAt,                     // $25
+		fc.CreatedAt,                      // $26
+		fc.CreatedBy,                      // $27
+		fc.UpdatedAt,                      // $28
+		fc.UpdatedBy,                      // $29
+		fc.ReportChannel,                  // $30
 	).Scan(&fc.ID, &fc.CreatedAt, &fc.UpdatedAt)
 
 	if err != nil {
@@ -114,7 +117,8 @@ func (r *fraudCaseRepository) GetByID(ctx context.Context, tenantID, id string) 
 		       description, evidence_summary, recommended_action, assigned_to,
 		       resolution_notes, correlation_id, causation_id, source_system,
 		       trace_id, evidence_id, version, detected_at, resolved_at,
-		       created_at, created_by, updated_at, updated_by, deleted_at, deleted_by
+		       created_at, created_by, updated_at, updated_by, deleted_at, deleted_by,
+		       COALESCE(report_channel, ''), fraud_confirmed
 		FROM fraud.cases
 		WHERE fraud_case_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL
 	`
@@ -133,6 +137,7 @@ func (r *fraudCaseRepository) GetByID(ctx context.Context, tenantID, id string) 
 		&resolutionNotes, &correlationID, &causationID, &sourceSystem,
 		&traceID, &evidenceID, &fc.Version, &fc.DetectedAt, &fc.ResolvedAt,
 		&fc.CreatedAt, &createdBy, &fc.UpdatedAt, &updatedBy, &fc.DeletedAt, &deletedBy,
+		&fc.ReportChannel, &fc.FraudConfirmed,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -174,7 +179,8 @@ func (r *fraudCaseRepository) Update(ctx context.Context, fc *fraudcase.FraudCas
 		    description = $5, evidence_summary = $6::jsonb, recommended_action = $7,
 		    assigned_to = $8, resolution_notes = $9,
 		    correlation_id = $10, causation_id = $11, trace_id = $12, evidence_id = $13,
-		    version = $14, resolved_at = $15, updated_at = $16, updated_by = $17
+		    version = $14, resolved_at = $15, updated_at = $16, updated_by = $17,
+		    fraud_confirmed = $21
 		WHERE fraud_case_id = $18::uuid AND tenant_id = $19::uuid AND version = $20
 		      AND deleted_at IS NULL
 	`
@@ -185,7 +191,7 @@ func (r *fraudCaseRepository) Update(ctx context.Context, fc *fraudcase.FraudCas
 		fc.RiskLevel,                      // $3
 		fc.Priority,                       // $4
 		fc.Description,                    // $5
-		nullableJSONB(fc.EvidenceSummary),  // $6
+		nullableJSONB(fc.EvidenceSummary), // $6
 		fc.RecommendedAction,              // $7
 		fc.AssignedTo,                     // $8
 		fc.ResolutionNotes,                // $9
@@ -200,6 +206,7 @@ func (r *fraudCaseRepository) Update(ctx context.Context, fc *fraudcase.FraudCas
 		fc.ID,                             // $18
 		fc.TenantID,                       // $19
 		currentVersion,                    // $20
+		fc.FraudConfirmed,                 // $21
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update fraud case: %w", err)
@@ -336,6 +343,57 @@ func (r *fraudCaseRepository) ListByCustomer(ctx context.Context, tenantID, cust
 	}
 
 	return cases, nil
+}
+
+// SIMSwapMetrics reads the SIM_SWAP_FRAUD cases detected in [from, to) and
+// summarises them for the FCC SIM-change record.
+func (r *fraudCaseRepository) SIMSwapMetrics(ctx context.Context, tenantID string, from, to time.Time) (*fraudcase.SIMSwapMetrics, error) {
+	db := GetQueryer(ctx, r.pool)
+	rows, err := db.Query(ctx, `
+		SELECT fraud_case_id::text, COALESCE(report_channel, ''), fraud_confirmed, detected_at, resolved_at, status
+		FROM fraud.cases
+		WHERE tenant_id = $1::uuid AND case_type = 'SIM_SWAP_FRAUD'
+		  AND detected_at >= $2 AND detected_at < $3 AND deleted_at IS NULL
+		ORDER BY detected_at`, tenantID, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("sim swap metrics: %w", err)
+	}
+	defer rows.Close()
+	m := &fraudcase.SIMSwapMetrics{CaseIDs: []string{}}
+	var total time.Duration
+	var resolved int64
+	for rows.Next() {
+		var id, channel, status string
+		var confirmed *bool
+		var detected time.Time
+		var resolvedAt *time.Time
+		if err := rows.Scan(&id, &channel, &confirmed, &detected, &resolvedAt, &status); err != nil {
+			return nil, fmt.Errorf("sim swap metrics scan: %w", err)
+		}
+		m.CasesOpened++
+		m.CaseIDs = append(m.CaseIDs, id)
+		if channel == fraudcase.ReportChannelCustomer {
+			m.Complaints++
+		}
+		switch {
+		case confirmed == nil:
+			m.Undecided++
+		case *confirmed:
+			m.ConfirmedFraudulent++
+			if resolvedAt != nil {
+				total += resolvedAt.Sub(detected)
+				resolved++
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if resolved > 0 {
+		mean := int64(total.Seconds()) / resolved
+		m.MeanRemediationSeconds = &mean
+	}
+	return m, nil
 }
 
 func (r *fraudCaseRepository) CountByStatus(ctx context.Context, tenantID string) (map[string]int, error) {

@@ -29,6 +29,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/fraud-cases", requireAction("fraud:write", handler.OpenCase))
 	mux.Handle("GET /v1/fraud-cases", requireAction("fraud:read", handler.ListCases))
 	mux.Handle("GET /v1/fraud-cases/dashboard", requireAction("fraud:read", handler.GetDashboard))
+	mux.Handle("GET /v1/fraud-cases/sim-swap-metrics", requireAction("fraud:read", handler.GetSIMSwapMetrics))
 	mux.Handle("GET /v1/fraud-cases/{id}", requireAction("fraud:read", handler.GetCase))
 	mux.Handle("POST /v1/fraud-cases/{id}/investigate", requireAction("fraud:write", handler.InvestigateCase))
 	mux.Handle("POST /v1/fraud-cases/{id}/escalate", requireAction("fraud:write", handler.EscalateCase))

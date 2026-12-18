@@ -5,21 +5,23 @@ import "time"
 // ─── Fraud Case DTOs ────────────────────────────────────────────────────────
 
 type FraudCaseResponse struct {
-	ID                  string     `json:"id"`
-	CountryCode         string     `json:"country_code"`
-	JurisdictionCode    string     `json:"jurisdiction_code"`
-	CaseType            string     `json:"case_type"`
-	Status              string     `json:"status"`
-	RiskLevel           string     `json:"risk_level"`
-	Priority            string     `json:"priority"`
-	Description         *string    `json:"description,omitempty"`
-	AssignedTo          *string    `json:"assigned_to,omitempty"`
-	ResolutionNotes     *string    `json:"resolution_notes,omitempty"`
-	
+	ID               string  `json:"id"`
+	CountryCode      string  `json:"country_code"`
+	JurisdictionCode string  `json:"jurisdiction_code"`
+	CaseType         string  `json:"case_type"`
+	Status           string  `json:"status"`
+	RiskLevel        string  `json:"risk_level"`
+	Priority         string  `json:"priority"`
+	Description      *string `json:"description,omitempty"`
+	AssignedTo       *string `json:"assigned_to,omitempty"`
+	ResolutionNotes  *string `json:"resolution_notes,omitempty"`
+	ReportChannel    string  `json:"report_channel,omitempty"`
+	FraudConfirmed   *bool   `json:"fraud_confirmed,omitempty"`
+
 	// Subject References
-	CustomerID   *string    `json:"customer_id,omitempty"`
-	SubscriberID *string    `json:"subscriber_id,omitempty"`
-	AccountID    *string    `json:"account_id,omitempty"`
+	CustomerID   *string `json:"customer_id,omitempty"`
+	SubscriberID *string `json:"subscriber_id,omitempty"`
+	AccountID    *string `json:"account_id,omitempty"`
 
 	// Lifecycle
 	Version    int        `json:"version"`
@@ -28,7 +30,7 @@ type FraudCaseResponse struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
 
-	// Note: Internal Scores, AI logic, and Class A IDs (Correlation, etc.) 
+	// Note: Internal Scores, AI logic, and Class A IDs (Correlation, etc.)
 	// are physically redlined from this public DTO.
 }
 
@@ -50,7 +52,7 @@ type RiskSignalResponse struct {
 
 	// AI telemetry (Conditional - hidden by default unless scoped)
 	ModelConfidence *float64 `json:"model_confidence,omitempty"`
-	
+
 	// Note: SignalScore and RawSignal are redlined (Class A internal).
 }
 
@@ -65,6 +67,6 @@ type FraudRuleResponse struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 
-	// Note: ConfigJSON is redlined. Clients see the rule's active status 
+	// Note: ConfigJSON is redlined. Clients see the rule's active status
 	// and name, but not the specific thresholds or detection logic.
 }

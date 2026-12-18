@@ -13,24 +13,24 @@ import (
 
 // Domain Errors
 var (
-	ErrInvalidRuleState    = errors.New("invalid fraud rule state transition")
-	ErrRuleNotFound        = errors.New("fraud rule not found")
-	ErrInvalidRuleType     = errors.New("invalid fraud rule type")
-	ErrMissingRuleName     = errors.New("rule name is required")
-	ErrMissingTenantID     = errors.New("tenant ID is required")
-	ErrMissingRuleConfig   = errors.New("rule configuration is required")
-	ErrRuleNotEditable     = errors.New("rule can only be edited when in DRAFT or DISABLED state")
-	ErrImmutableRuleID     = errors.New("fraud rule ID is strictly immutable")
+	ErrInvalidRuleState  = errors.New("invalid fraud rule state transition")
+	ErrRuleNotFound      = errors.New("fraud rule not found")
+	ErrInvalidRuleType   = errors.New("invalid fraud rule type")
+	ErrMissingRuleName   = errors.New("rule name is required")
+	ErrMissingTenantID   = errors.New("tenant ID is required")
+	ErrMissingRuleConfig = errors.New("rule configuration is required")
+	ErrRuleNotEditable   = errors.New("rule can only be edited when in DRAFT or DISABLED state")
+	ErrImmutableRuleID   = errors.New("fraud rule ID is strictly immutable")
 )
 
 // ─── Rule Type Constants ────────────────────────────────────────────────────
 
 const (
-	RuleTypeVelocity  = "VELOCITY"   // Detects rapid repetitive actions
-	RuleTypeThreshold = "THRESHOLD"  // Detects values exceeding limits
-	RuleTypePattern   = "PATTERN"    // Detects known fraud patterns
-	RuleTypeGeofence  = "GEOFENCE"   // Detects geographic anomalies
-	RuleTypeBlacklist = "BLACKLIST"  // Matches against known bad actors
+	RuleTypeVelocity  = "VELOCITY"  // Detects rapid repetitive actions
+	RuleTypeThreshold = "THRESHOLD" // Detects values exceeding limits
+	RuleTypePattern   = "PATTERN"   // Detects known fraud patterns
+	RuleTypeGeofence  = "GEOFENCE"  // Detects geographic anomalies
+	RuleTypeBlacklist = "BLACKLIST" // Matches against known bad actors
 )
 
 // ValidRuleTypes is the set of allowed rule type values.
@@ -69,10 +69,10 @@ var allowedRuleTransitions = map[string][]string{
 
 // FraudRule represents a configurable detection rule within a tenant.
 type FraudRule struct {
-	ID                  string    `json:"id"`
-	TenantID            string    `json:"tenant_id"`
-	BrandID             string    `json:"brand_id"`
-	DataResidencyRegion string    `json:"data_residency_region"`
+	ID                  string `json:"id"`
+	TenantID            string `json:"tenant_id"`
+	BrandID             string `json:"brand_id"`
+	DataResidencyRegion string `json:"data_residency_region"`
 
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`

@@ -9,7 +9,7 @@ import (
 func TestFraudCase_Open(t *testing.T) {
 	t.Run("opens a valid case in OPEN state", func(t *testing.T) {
 		fc := &FraudCase{}
-		event, err := fc.Open("case_1", "tn_1", "brand_1", CaseTypeUsageAbuse, "desc", 50, "cust_1", "sub_1", "acc_1")
+		event, err := fc.Open("case_1", "tn_1", "brand_1", CaseTypeUsageAbuse, "desc", 50, "cust_1", "sub_1", "acc_1", "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -35,7 +35,7 @@ func TestFraudCase_Open(t *testing.T) {
 
 	t.Run("rejects missing tenant ID", func(t *testing.T) {
 		fc := &FraudCase{}
-		_, err := fc.Open("case_1", "", "brand_1", CaseTypeUsageAbuse, "desc", 50, "cust_1", "sub_1", "acc_1")
+		_, err := fc.Open("case_1", "", "brand_1", CaseTypeUsageAbuse, "desc", 50, "cust_1", "sub_1", "acc_1", "")
 		if !errors.Is(err, ErrMissingTenantID) {
 			t.Fatalf("expected ErrMissingTenantID, got %v", err)
 		}
@@ -43,7 +43,7 @@ func TestFraudCase_Open(t *testing.T) {
 
 	t.Run("rejects missing case type", func(t *testing.T) {
 		fc := &FraudCase{}
-		_, err := fc.Open("case_1", "tn_1", "brand_1", "", "desc", 50, "cust_1", "sub_1", "acc_1")
+		_, err := fc.Open("case_1", "tn_1", "brand_1", "", "desc", 50, "cust_1", "sub_1", "acc_1", "")
 		if !errors.Is(err, ErrMissingCaseType) {
 			t.Fatalf("expected ErrMissingCaseType, got %v", err)
 		}
@@ -51,7 +51,7 @@ func TestFraudCase_Open(t *testing.T) {
 
 	t.Run("rejects invalid case type", func(t *testing.T) {
 		fc := &FraudCase{}
-		_, err := fc.Open("case_1", "tn_1", "brand_1", "NOT_A_TYPE", "desc", 50, "cust_1", "sub_1", "acc_1")
+		_, err := fc.Open("case_1", "tn_1", "brand_1", "NOT_A_TYPE", "desc", 50, "cust_1", "sub_1", "acc_1", "")
 		if !errors.Is(err, ErrInvalidCaseType) {
 			t.Fatalf("expected ErrInvalidCaseType, got %v", err)
 		}
@@ -59,7 +59,7 @@ func TestFraudCase_Open(t *testing.T) {
 
 	t.Run("rejects risk score above 100", func(t *testing.T) {
 		fc := &FraudCase{}
-		_, err := fc.Open("case_1", "tn_1", "brand_1", CaseTypeUsageAbuse, "desc", 101, "cust_1", "sub_1", "acc_1")
+		_, err := fc.Open("case_1", "tn_1", "brand_1", CaseTypeUsageAbuse, "desc", 101, "cust_1", "sub_1", "acc_1", "")
 		if !errors.Is(err, ErrInvalidRiskScore) {
 			t.Fatalf("expected ErrInvalidRiskScore, got %v", err)
 		}
@@ -67,7 +67,7 @@ func TestFraudCase_Open(t *testing.T) {
 
 	t.Run("rejects negative risk score", func(t *testing.T) {
 		fc := &FraudCase{}
-		_, err := fc.Open("case_1", "tn_1", "brand_1", CaseTypeUsageAbuse, "desc", -1, "cust_1", "sub_1", "acc_1")
+		_, err := fc.Open("case_1", "tn_1", "brand_1", CaseTypeUsageAbuse, "desc", -1, "cust_1", "sub_1", "acc_1", "")
 		if !errors.Is(err, ErrInvalidRiskScore) {
 			t.Fatalf("expected ErrInvalidRiskScore, got %v", err)
 		}
@@ -219,7 +219,7 @@ func TestFraudCase_Resolve(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.from, func(t *testing.T) {
 			fc := &FraudCase{Status: tt.from}
-			event, err := fc.Resolve("notes", "no action", "user_1")
+			event, err := fc.Resolve("notes", "no action", "user_1", nil)
 			if tt.wantErr {
 				if !errors.Is(err, ErrInvalidCaseState) {
 					t.Fatalf("expected ErrInvalidCaseState, got %v", err)
@@ -442,4 +442,52 @@ func TestFraudCase_Validate(t *testing.T) {
 			t.Fatalf("expected ErrInvalidRiskScore")
 		}
 	})
+}
+
+func TestSIMSwapFraudNeedsAChannelAndAFinding(t *testing.T) {
+	fc := &FraudCase{}
+	if _, err := fc.Open("c", "tn_1", "b", CaseTypeSIMSwapFraud, "d", 50, "", "", "", ""); err != ErrReportChannelNeeded {
+		t.Fatalf("no channel: %v", err)
+	}
+	if _, err := (&FraudCase{}).Open("c", "tn_1", "b", CaseTypeUsageAbuse, "d", 50, "", "", "", "EMAIL"); err != ErrInvalidReportChannel {
+		t.Fatalf("bad channel: %v", err)
+	}
+	if _, err := fc.Open("c", "tn_1", "b", CaseTypeSIMSwapFraud, "d", 50, "", "", "", ReportChannelCustomer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fc.Investigate("agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fc.Resolve("notes", "", "agent", nil); err != ErrConfirmationNeeded {
+		t.Fatalf("resolve without a finding: %v", err)
+	}
+	yes := true
+	if _, err := fc.Resolve("notes", "", "agent", &yes); err != nil || fc.FraudConfirmed == nil || !*fc.FraudConfirmed {
+		t.Fatalf("resolve: %v %+v", err, fc.FraudConfirmed)
+	}
+	yes = false // the stored finding is a copy
+	if !*fc.FraudConfirmed {
+		t.Fatal("finding aliased the caller's variable")
+	}
+}
+
+func TestFalsePositiveRecordsNotFraud(t *testing.T) {
+	fc := &FraudCase{}
+	if _, err := fc.Open("c", "tn_1", "b", CaseTypeSIMSwapFraud, "d", 50, "", "", "", ReportChannelAgent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fc.MarkFalsePositive("not fraud", "agent"); err != nil || fc.FraudConfirmed == nil || *fc.FraudConfirmed {
+		t.Fatalf("%v %+v", err, fc.FraudConfirmed)
+	}
+}
+
+func TestOtherCaseTypesNeedNoChannelOrFinding(t *testing.T) {
+	fc := &FraudCase{}
+	if _, err := fc.Open("c", "tn_1", "b", CaseTypeUsageAbuse, "d", 50, "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fc.Investigate("a", "a")
+	if _, err := fc.Resolve("n", "", "a", nil); err != nil || fc.FraudConfirmed != nil {
+		t.Fatalf("%v %+v", err, fc.FraudConfirmed)
+	}
 }

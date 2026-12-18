@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"zoikonex/fraud-risk/internal/domain/fraudcase"
 	"zoikonex/fraud-risk/internal/repository/postgres"
@@ -13,17 +14,19 @@ import (
 // Every state-changing operation uses a transactional boundary to atomically
 // persist the state change and the outbox event (P0-4 compliance).
 type FraudCaseUsecase interface {
-	OpenCase(ctx context.Context, tenantID, brandID, caseType, description string, riskScore int, customerID, subscriberID, accountID string) (*fraudcase.FraudCase, error)
+	OpenCase(ctx context.Context, tenantID, brandID, caseType, description string, riskScore int, customerID, subscriberID, accountID, reportChannel string) (*fraudcase.FraudCase, error)
 	GetCase(ctx context.Context, tenantID, caseID string) (*fraudcase.FraudCase, error)
 	InvestigateCase(ctx context.Context, tenantID, caseID, assignedTo, updatedBy string) error
 	EscalateCase(ctx context.Context, tenantID, caseID, reason, updatedBy string) error
-	ResolveCase(ctx context.Context, tenantID, caseID, resolutionNotes, recommendedAction, updatedBy string) error
+	ResolveCase(ctx context.Context, tenantID, caseID, resolutionNotes, recommendedAction, updatedBy string, fraudConfirmed *bool) error
 	MarkFalsePositive(ctx context.Context, tenantID, caseID, reason, updatedBy string) error
 	CloseCase(ctx context.Context, tenantID, caseID, updatedBy string) error
 	UpdateRiskScore(ctx context.Context, tenantID, caseID string, newScore int, updatedBy string) error
 	ListCases(ctx context.Context, tenantID, status, caseType, riskLevel string, limit int, cursor string) ([]fraudcase.FraudCase, string, error)
 	ListByCustomer(ctx context.Context, tenantID, customerID string, limit int) ([]fraudcase.FraudCase, error)
 	GetDashboard(ctx context.Context, tenantID string) (map[string]int, error)
+	// SIMSwapMetrics summarises SIM_SWAP_FRAUD cases detected in [from, to).
+	SIMSwapMetrics(ctx context.Context, tenantID string, from, to time.Time) (*fraudcase.SIMSwapMetrics, error)
 }
 
 type fraudCaseUsecase struct {
@@ -44,12 +47,12 @@ func NewFraudCaseUsecase(
 	}
 }
 
-func (u *fraudCaseUsecase) OpenCase(ctx context.Context, tenantID, brandID, caseType, description string, riskScore int, customerID, subscriberID, accountID string) (*fraudcase.FraudCase, error) {
+func (u *fraudCaseUsecase) OpenCase(ctx context.Context, tenantID, brandID, caseType, description string, riskScore int, customerID, subscriberID, accountID, reportChannel string) (*fraudcase.FraudCase, error) {
 	var created *fraudcase.FraudCase
 
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		fc := &fraudcase.FraudCase{}
-		event, err := fc.Open("", tenantID, brandID, caseType, description, riskScore, customerID, subscriberID, accountID)
+		event, err := fc.Open("", tenantID, brandID, caseType, description, riskScore, customerID, subscriberID, accountID, reportChannel)
 		if err != nil {
 			return err
 		}
@@ -139,7 +142,7 @@ func (u *fraudCaseUsecase) EscalateCase(ctx context.Context, tenantID, caseID, r
 	})
 }
 
-func (u *fraudCaseUsecase) ResolveCase(ctx context.Context, tenantID, caseID, resolutionNotes, recommendedAction, updatedBy string) error {
+func (u *fraudCaseUsecase) ResolveCase(ctx context.Context, tenantID, caseID, resolutionNotes, recommendedAction, updatedBy string, fraudConfirmed *bool) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		fc, err := u.repo.GetByID(ctx, tenantID, caseID)
 		if err != nil {
@@ -149,7 +152,7 @@ func (u *fraudCaseUsecase) ResolveCase(ctx context.Context, tenantID, caseID, re
 			return fraudcase.ErrCaseNotFound
 		}
 
-		event, err := fc.Resolve(resolutionNotes, recommendedAction, updatedBy)
+		event, err := fc.Resolve(resolutionNotes, recommendedAction, updatedBy, fraudConfirmed)
 		if err != nil {
 			return err
 		}
@@ -269,4 +272,14 @@ func (u *fraudCaseUsecase) publishEvent(ctx context.Context, aggregateType, aggr
 	}
 
 	return u.outboxRepo.Create(ctx, outboxMsg)
+}
+
+// ErrInvalidPeriod refuses a metrics period whose end is not after its start.
+var ErrInvalidPeriod = errors.New("the period's end must be after its start")
+
+func (u *fraudCaseUsecase) SIMSwapMetrics(ctx context.Context, tenantID string, from, to time.Time) (*fraudcase.SIMSwapMetrics, error) {
+	if !to.After(from) {
+		return nil, ErrInvalidPeriod
+	}
+	return u.repo.SIMSwapMetrics(ctx, tenantID, from, to)
 }

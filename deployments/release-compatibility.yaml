@@ -219,9 +219,9 @@ services:
     dir: fraud-risk
     table: fraud_schema_migrations
     dsn_var: FRAUD_MIGRATE_DSN
-    # requires 2: signals insert/select scoring_status (000002)
-    requires_schema: 2
-    ships_schema: 2
+    # requires 3: cases read and write report_channel and fraud_confirmed (000003)
+    requires_schema: 3
+    ships_schema: 3
 
   # ── Domain 17 ─────────────────────────────────────────────────────────────
   reporting:

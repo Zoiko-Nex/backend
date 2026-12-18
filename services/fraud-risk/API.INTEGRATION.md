@@ -99,9 +99,15 @@ Open a new fraud case.
   "risk_score": 88,
   "customer_id": "uuid (optional)",
   "subscriber_id": "uuid (optional)",
-  "account_id": "uuid (optional)"
+  "account_id": "uuid (optional)",
+  "report_channel": "CUSTOMER_REPORT"
 }
 ```
+`report_channel` (how the case came in): `CUSTOMER_REPORT` · `AGENT` · `RULE_ENGINE` · `AI_MODEL` · `CARRIER` · `OTHER`.
+**Required for `SIM_SWAP_FRAUD`** (400 otherwise); optional for other types. A
+`SIM_SWAP_FRAUD` case opened from `CUSTOMER_REPORT` counts as a customer complaint
+in the FCC SIM-change record.
+
 `case_type`: `USAGE_ABUSE` · `IDENTITY_FRAUD` · `PAYMENT_FRAUD` · `ROAMING_FRAUD` · `INTERNAL` · `ACCOUNT_TAKEOVER` · `SIM_SWAP_FRAUD` · `SUBSCRIPTION_FRAUD`
 
 Returns **201** with the created fraud case object.
@@ -114,6 +120,18 @@ Returns `{ data: [...], next_cursor: "..." }`.
 
 #### `GET /v1/fraud-cases/dashboard`
 Returns `{ status_counts: { OPEN: n, INVESTIGATING: n, ... } }`.
+
+#### `GET /v1/fraud-cases/sim-swap-metrics?from=&to=`
+FCC SIM-change record figures (47 CFR 64.2010(h)(8); D08, backend #196) for
+`SIM_SWAP_FRAUD` cases **detected** in `[from, to)` (RFC 3339). Scope `fraud:read`.
+```json
+{
+  "cases_opened": 4, "complaints": 2, "confirmed_fraudulent": 2, "undecided": 1,
+  "mean_remediation_seconds": 10800, "case_ids": ["uuid", "..."]
+}
+```
+`complaints`: opened from `CUSTOMER_REPORT`. `mean_remediation_seconds`: detection
+to resolution over confirmed cases that are resolved; `null` when there are none.
 
 #### `GET /v1/fraud-cases/{id}`
 Returns the fraud case. **404** if not found.
@@ -140,9 +158,13 @@ Transition `INVESTIGATING` or `ESCALATED → RESOLVED`.
 ```json
 {
   "resolution_notes": "Confirmed SIM swap. Account suspended.",
-  "recommended_action": "Blacklist IMEI"
+  "recommended_action": "Blacklist IMEI",
+  "fraud_confirmed": true
 }
 ```
+> `fraud_confirmed` is the investigator's finding. **Required to resolve a
+> `SIM_SWAP_FRAUD` case** (400 otherwise). Only `true` counts as a successful
+> fraudulent SIM change in the FCC record. A false positive records `false`.
 > `recommended_action` is advisory only — it records the AI/analyst suggestion.
 > Governed workflow must execute the actual account action.
 
