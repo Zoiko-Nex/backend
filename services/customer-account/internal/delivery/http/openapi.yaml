@@ -234,3 +234,126 @@ paths:
       responses:
         "200": { description: Account updated }
         "422": { description: Invalid state transition }
+
+  /v1/accounts/{id}/port-out-protections:
+    post:
+      summary: Register a line's port-out protection (scope customer:port-out:manage)
+      tags: [PortOut]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                msisdn: { type: string, description: 10-digit US number; a leading 1 is accepted }
+                pin: { type: string, description: 4 to 15 digits; stored only as a hash }
+                port_out_locked: { type: boolean }
+                lock_reason: { type: string, description: Required when port_out_locked is true }
+      responses:
+        "201": { description: Protection created. The PIN is never returned, only pin_set. }
+        "400": { description: Invalid number, PIN or missing lock reason }
+        "404": { description: Account not found }
+        "409": { description: The number already has an active protection }
+    get:
+      summary: List an account's port-out protections (scope customer:port-out:read)
+      tags: [PortOut]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{data: [protection]}" }
+
+  /v1/port-out-protections/{id}:
+    get:
+      summary: Get a port-out protection (scope customer:port-out:read)
+      tags: [PortOut]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Protection }
+        "404": { description: Not found }
+    patch:
+      summary: Set a new PIN and/or turn the port-out lock on or off (scope customer:port-out:manage)
+      tags: [PortOut]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, description: The version you read }
+                pin: { type: string }
+                port_out_locked: { type: boolean }
+                lock_reason: { type: string, description: Required when the lock changes }
+      responses:
+        "200": { description: Protection updated }
+        "400": { description: Invalid PIN or missing lock reason }
+        "404": { description: Not found }
+        "409": { description: Stale version }
+
+  /v1/port-out-validations:
+    post:
+      summary: Decide a port-out validation (service only)
+      description: >-
+        Asked by integration-ecosystem when the MVNO-C host validates a port-out.
+        Requires a platform-tenant machine token holding exactly the scope
+        platform:port-out:validate, and X-Tenant-ID naming the tenant.
+      tags: [PortOut]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                connector_id: { type: string, format: uuid }
+                msisdn: { type: string }
+                account_number: { type: string }
+                pin: { type: string }
+                zip: { type: string }
+                name: { type: string }
+      responses:
+        "200": { description: "{code, reason, review_status}. code is the MVNO-C response code to answer (7A releases)." }
+        "400": { description: No usable number, or no X-Tenant-ID }
+        "403": { description: Not the platform service identity }
+        "500": { description: Could not be recorded; the caller answers its fallback code }
+    get:
+      summary: List held port-out requests waiting for an agent (scope customer:port-out:read)
+      tags: [PortOut]
+      parameters:
+        - { name: review_status, in: query, schema: { type: string, enum: [OPEN] } }
+        - { name: page_size, in: query, schema: { type: integer, maximum: 200 } }
+      responses:
+        "200": { description: "{data: [validation]}" }
+
+  /v1/port-out-validations/{id}/resolve:
+    post:
+      summary: Resolve a held port-out request (scope customer:port-out:manage)
+      tags: [PortOut]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string }
+      responses:
+        "200": { description: Resolved }
+        "400": { description: Note missing }
+        "404": { description: Not found }
+        "409": { description: Not open }
+

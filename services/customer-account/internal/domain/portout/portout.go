@@ -1,0 +1,251 @@
+// Package portout decides port-out validations and holds each line's port-out
+// protection: its transfer PIN (stored only as a hash) and the customer's
+// port-out lock (D08, backend #196).
+//
+// When another carrier asks for one of our numbers, the MVNO-C host asks
+// ZoikoNex to validate the request and expects a response code. Only 7A
+// releases the number. A number ZoikoNex does not hold, or a line with no
+// transfer PIN yet, is held with 6H (the gaining carrier retries) and opened
+// for an agent, so a customer is neither released unchecked nor wrongly refused.
+package portout
+
+import (
+	"errors"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// Response codes (MVNO-C async spec, Appendix A, port-out validation).
+const (
+	CodeApproved      = "7A" // MDN_OK
+	CodeHold          = "6H" // SYSTEM_OUTAGES: a delay, the gaining carrier retries
+	CodeNotActive     = "6D" // MDN_NOT_ACTIVE
+	CodePortProtected = "6P" // MDN_HAS_SRV_PROV_PORT_PROTECT
+	CodeAccountNumber = "8A" // ACCOUNT_NUM_REQ_OR_INCORRECT
+	CodePIN           = "8C" // PASS_PIN_REQ_OR_INCORRECT
+	CodeZIP           = "8D" // ZIP_CODE_REQ_OR_INCORRECT
+)
+
+// Reasons recorded with each answer.
+const (
+	ReasonApproved        = "APPROVED"
+	ReasonUnknownNumber   = "UNKNOWN_NUMBER"
+	ReasonNoPIN           = "NO_PIN_SET"
+	ReasonTooManyFailures = "TOO_MANY_FAILED_ATTEMPTS"
+	ReasonAccountClosed   = "ACCOUNT_CLOSED"
+	ReasonLocked          = "PORT_OUT_LOCKED"
+	ReasonAccountMismatch = "ACCOUNT_NUMBER_MISMATCH"
+	ReasonPINMismatch     = "PIN_MISMATCH"
+	ReasonZIPMismatch     = "ZIP_MISMATCH"
+)
+
+// Review states of a validation. A held validation is OPEN until an agent
+// resolves it; every other answer needs no review.
+const (
+	ReviewNone     = "NONE"
+	ReviewOpen     = "OPEN"
+	ReviewResolved = "RESOLVED"
+)
+
+// MaxFailedAttempts is how many refused credential checks a line takes within
+// FailureWindow before further requests are held for an agent instead of
+// answered: the PIN must not be guessable by repeated asking.
+const (
+	MaxFailedAttempts = 5
+	FailureWindow     = 24 * time.Hour
+)
+
+var (
+	ErrInvalidMSISDN   = errors.New("msisdn must be a 10-digit US number (a leading 1 is accepted)")
+	ErrInvalidPIN      = errors.New("pin must be 4 to 15 digits and not one digit repeated")
+	ErrInvalidReason   = errors.New("reason is required to change a port-out lock")
+	ErrNotFound        = errors.New("port-out protection not found")
+	ErrLineTaken       = errors.New("this number already has an active port-out protection")
+	ErrAccountNotFound = errors.New("account not found")
+	ErrNotOpen         = errors.New("only an open (held) validation can be resolved")
+	ErrVersionConflict = errors.New("the protection was changed by someone else; read it again")
+	ErrNoteRequired    = errors.New("a resolution note is required")
+)
+
+// NormalizeMSISDN reduces a US number to its 10 digits.
+func NormalizeMSISDN(raw string) (string, error) {
+	var b strings.Builder
+	for _, r := range raw {
+		if unicode.IsDigit(r) {
+			b.WriteRune(r)
+		} else if !strings.ContainsRune(" +-().", r) {
+			return "", ErrInvalidMSISDN
+		}
+	}
+	d := b.String()
+	if len(d) == 11 && d[0] == '1' {
+		d = d[1:]
+	}
+	if len(d) != 10 {
+		return "", ErrInvalidMSISDN
+	}
+	return d, nil
+}
+
+// ValidatePIN checks a transfer PIN before it is hashed.
+func ValidatePIN(pin string) error {
+	if len(pin) < 4 || len(pin) > 15 {
+		return ErrInvalidPIN
+	}
+	for _, r := range pin {
+		if r < '0' || r > '9' {
+			return ErrInvalidPIN
+		}
+	}
+	if strings.Count(pin, pin[:1]) == len(pin) {
+		return ErrInvalidPIN
+	}
+	return nil
+}
+
+// Protection is one line's port-out protection.
+type Protection struct {
+	ProtectionID  string
+	TenantID      string
+	BrandID       string
+	AccountID     string
+	MSISDN        string
+	PINHash       string
+	PINSetAt      *time.Time
+	Locked        bool
+	LockChangedAt *time.Time
+	LockChangedBy string
+	LockReason    string
+	Status        string
+	Version       int
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	CreatedBy     string
+	UpdatedBy     string
+	CorrelationID string
+}
+
+// Line is what a validation is decided against: the protection plus the facts
+// of the account that owns it.
+type Line struct {
+	Protection    Protection
+	AccountNumber string
+	AccountStatus string
+	PostalCode    string // the account holder's billing (else primary) postal code; may be empty
+}
+
+// Request is a port-out validation as the host asks it. PIN and AccountNumber
+// are customer secrets: compared, never stored or logged.
+type Request struct {
+	TenantID      string
+	ConnectorID   string
+	MSISDN        string
+	AccountNumber string
+	PIN           string
+	ZIP           string
+	Name          string
+}
+
+// Decision is the answer and why.
+type Decision struct {
+	Code   string
+	Reason string
+	Review string
+}
+
+// PINMatcher compares a PIN with its stored hash.
+type PINMatcher func(hash, pin string) bool
+
+// Decide answers a validation. line is nil when ZoikoNex holds no active
+// protection for the number. recentFailures counts refused credential checks
+// for the number within FailureWindow.
+//
+// Order matters: a lock wins over correct credentials (a PIN never overrides a
+// lock), and the failure limit is checked before the PIN is compared.
+func Decide(req Request, line *Line, recentFailures int, match PINMatcher) Decision {
+	hold := func(reason string) Decision { return Decision{Code: CodeHold, Reason: reason, Review: ReviewOpen} }
+	refuse := func(code, reason string) Decision { return Decision{Code: code, Reason: reason, Review: ReviewNone} }
+
+	if line == nil {
+		return hold(ReasonUnknownNumber)
+	}
+	if line.AccountStatus == "CLOSED" {
+		return refuse(CodeNotActive, ReasonAccountClosed)
+	}
+	if line.Protection.Locked {
+		return refuse(CodePortProtected, ReasonLocked)
+	}
+	if recentFailures >= MaxFailedAttempts {
+		return hold(ReasonTooManyFailures)
+	}
+	if line.Protection.PINHash == "" {
+		return hold(ReasonNoPIN)
+	}
+	if !strings.EqualFold(strings.TrimSpace(req.AccountNumber), strings.TrimSpace(line.AccountNumber)) {
+		return refuse(CodeAccountNumber, ReasonAccountMismatch)
+	}
+	if strings.TrimSpace(req.PIN) == "" || !match(line.Protection.PINHash, strings.TrimSpace(req.PIN)) {
+		return refuse(CodePIN, ReasonPINMismatch)
+	}
+	if want := zip5(line.PostalCode); want != "" && zip5(req.ZIP) != want {
+		return refuse(CodeZIP, ReasonZIPMismatch)
+	}
+	return Decision{Code: CodeApproved, Reason: ReasonApproved, Review: ReviewNone}
+}
+
+// CredentialFailureReasons are the refusals that count toward the failure limit.
+var CredentialFailureReasons = []string{ReasonAccountMismatch, ReasonPINMismatch, ReasonZIPMismatch}
+
+// IsCredentialFailure reports whether a reason counts toward the failure limit.
+func IsCredentialFailure(reason string) bool {
+	for _, r := range CredentialFailureReasons {
+		if r == reason {
+			return true
+		}
+	}
+	return false
+}
+
+// zip5 is the five-digit US ZIP of a postal code ("94105-1234" -> "94105"),
+// or "" when it has none.
+func zip5(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+			if b.Len() == 5 {
+				return b.String()
+			}
+		} else if b.Len() > 0 {
+			break
+		}
+	}
+	return ""
+}
+
+// Validation is one recorded validation and its answer.
+type Validation struct {
+	ValidationID   string
+	TenantID       string
+	BrandID        string
+	ProtectionID   string
+	MSISDN         string
+	ConnectorID    string
+	AnsweredCode   string
+	Reason         string
+	ReviewStatus   string
+	ResolvedAt     *time.Time
+	ResolvedBy     string
+	ResolutionNote string
+	CreatedAt      time.Time
+	CorrelationID  string
+}
+
+// MaskMSISDN shows only the last four digits.
+func MaskMSISDN(msisdn string) string {
+	if len(msisdn) <= 4 {
+		return msisdn
+	}
+	return strings.Repeat("*", len(msisdn)-4) + msisdn[len(msisdn)-4:]
+}

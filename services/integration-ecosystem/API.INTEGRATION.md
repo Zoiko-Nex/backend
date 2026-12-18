@@ -1203,8 +1203,9 @@ Receiving:
   only `<field>Last4`. A consumer that needs the number itself must get it from
   the domain that owns the subscriber, not from this event.
 - **Port-out validation is answered synchronously and never approved blindly.**
-  Only a port-out validator (owned by customer-account) can answer `7A`; with no
-  validator, a validator error, or an unlisted answer, the reply is the
+  Only the port-out validator in customer-account (`POST /v1/port-out-validations`,
+  RUNBOOK §8.8) can answer `7A`; with it unconfigured, unreachable, or with
+  an unlisted answer, the reply is the
   endpoint's `port_out_unavailable_code`. Every validation is stored and
   published, including a carrier asking again; an approval that cannot be
   recorded is not given (the fallback is answered instead). The account

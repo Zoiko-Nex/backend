@@ -1,0 +1,217 @@
+package portout
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"zoikonex/customer-account/internal/domain/account"
+	"zoikonex/customer-account/internal/domain/outbox"
+	dom "zoikonex/customer-account/internal/domain/portout"
+)
+
+const tenant = "11111111-1111-1111-1111-111111111111"
+
+type fakeTx struct{}
+
+func (fakeTx) WithinTransaction(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+
+type fakeOutbox struct{ events []outbox.Outbox }
+
+func (f *fakeOutbox) Create(_ context.Context, m *outbox.Outbox) error {
+	f.events = append(f.events, *m)
+	return nil
+}
+func (f *fakeOutbox) GetPending(context.Context, int) ([]outbox.Outbox, error) { return nil, nil }
+func (f *fakeOutbox) MarkProcessed(context.Context, string) error              { return nil }
+
+type fakeAccounts struct{ a *account.Account }
+
+func (f fakeAccounts) GetByID(context.Context, string, string) (*account.Account, error) { return f.a, nil }
+
+type fakeRepo struct {
+	line        *dom.Line
+	failures    int
+	recorded    []dom.Validation
+	recordErr   error
+	protections map[string]*dom.Protection
+}
+
+func (f *fakeRepo) LineForValidation(context.Context, string, string) (*dom.Line, error) {
+	return f.line, nil
+}
+func (f *fakeRepo) CountFailures(context.Context, string, string, time.Time) (int, error) {
+	return f.failures, nil
+}
+func (f *fakeRepo) RecordValidation(_ context.Context, v *dom.Validation) error {
+	if f.recordErr != nil {
+		return f.recordErr
+	}
+	v.ValidationID = "v1"
+	f.recorded = append(f.recorded, *v)
+	return nil
+}
+func (f *fakeRepo) ListOpenValidations(context.Context, string, int) ([]dom.Validation, error) {
+	return nil, nil
+}
+func (f *fakeRepo) GetValidation(_ context.Context, _, id string) (*dom.Validation, error) {
+	for i := range f.recorded {
+		if f.recorded[i].ValidationID == id {
+			v := f.recorded[i]
+			return &v, nil
+		}
+	}
+	return nil, nil
+}
+func (f *fakeRepo) ResolveValidation(_ context.Context, v *dom.Validation) error {
+	for i := range f.recorded {
+		if f.recorded[i].ValidationID == v.ValidationID {
+			if f.recorded[i].ReviewStatus != dom.ReviewOpen {
+				return dom.ErrNotOpen
+			}
+			f.recorded[i].ReviewStatus = dom.ReviewResolved
+		}
+	}
+	return nil
+}
+func (f *fakeRepo) CreateProtection(_ context.Context, p *dom.Protection) error {
+	p.ProtectionID, p.Version, p.Status = "p1", 1, "ACTIVE"
+	f.protections = map[string]*dom.Protection{"p1": p}
+	return nil
+}
+func (f *fakeRepo) GetProtection(_ context.Context, _, id string) (*dom.Protection, error) {
+	if p, ok := f.protections[id]; ok {
+		c := *p
+		return &c, nil
+	}
+	return nil, nil
+}
+func (f *fakeRepo) ListProtectionsByAccount(context.Context, string, string) ([]dom.Protection, error) {
+	return nil, nil
+}
+func (f *fakeRepo) UpdateProtection(_ context.Context, p *dom.Protection) error {
+	p.Version++
+	c := *p
+	f.protections[p.ProtectionID] = &c
+	return nil
+}
+
+func newUC(repo *fakeRepo, ob *fakeOutbox) *usecase {
+	u := New(repo, fakeAccounts{a: &account.Account{AccountID: "a1", BrandID: "b1"}}, ob, fakeTx{}).(*usecase)
+	u.hash = func(pin string) (string, error) { return "hash:" + pin, nil }
+	u.match = func(h, pin string) bool { return h == "hash:"+pin }
+	return u
+}
+
+func TestUnitValidateUnknownNumberIsHeldRecordedAndAlerted(t *testing.T) {
+	repo, ob := &fakeRepo{}, &fakeOutbox{}
+	d, err := newUC(repo, ob).Validate(context.Background(),
+		dom.Request{TenantID: tenant, MSISDN: "+1 646 555 0100", AccountNumber: "X", PIN: "9999"})
+	if err != nil || d.Code != dom.CodeHold || d.Review != dom.ReviewOpen {
+		t.Fatalf("got %+v, %v", d, err)
+	}
+	if len(repo.recorded) != 1 || repo.recorded[0].MSISDN != "6465550100" || repo.recorded[0].ReviewStatus != dom.ReviewOpen {
+		t.Fatalf("recorded %+v", repo.recorded)
+	}
+	if len(ob.events) != 1 || ob.events[0].EventType != "customer.port_out_validation.held.v1" {
+		t.Fatalf("events %+v", ob.events)
+	}
+}
+
+func TestUnitValidateNeverLeaksSecretsIntoEvents(t *testing.T) {
+	repo := &fakeRepo{line: &dom.Line{Protection: dom.Protection{ProtectionID: "p1", PINHash: "hash:482913"},
+		AccountNumber: "ZM-100045", AccountStatus: "ACTIVE"}}
+	ob := &fakeOutbox{}
+	d, err := newUC(repo, ob).Validate(context.Background(),
+		dom.Request{TenantID: tenant, MSISDN: "6465550100", AccountNumber: "ZM-100045", PIN: "482913"})
+	if err != nil || d.Code != dom.CodeApproved {
+		t.Fatalf("got %+v, %v", d, err)
+	}
+	payload := ob.events[0].PayloadJSON
+	for _, secret := range []string{"482913", "ZM-100045", "6465550100"} {
+		if strings.Contains(payload, secret) {
+			t.Fatalf("event payload carries %q: %s", secret, payload)
+		}
+	}
+	if ob.events[0].EventType != "customer.port_out_validation.answered.v1" {
+		t.Fatal(ob.events[0].EventType)
+	}
+}
+
+func TestUnitValidateUsesRecentFailures(t *testing.T) {
+	repo := &fakeRepo{failures: dom.MaxFailedAttempts, line: &dom.Line{
+		Protection: dom.Protection{PINHash: "hash:482913"}, AccountNumber: "A", AccountStatus: "ACTIVE"}}
+	d, _ := newUC(repo, &fakeOutbox{}).Validate(context.Background(),
+		dom.Request{TenantID: tenant, MSISDN: "6465550100", AccountNumber: "A", PIN: "482913"})
+	if d.Code != dom.CodeHold || d.Reason != dom.ReasonTooManyFailures {
+		t.Fatalf("got %+v", d)
+	}
+}
+
+func TestUnitValidateFailsWhenItCannotRecord(t *testing.T) {
+	repo := &fakeRepo{recordErr: errors.New("db down"), line: &dom.Line{
+		Protection: dom.Protection{PINHash: "hash:482913"}, AccountNumber: "A", AccountStatus: "ACTIVE"}}
+	if _, err := newUC(repo, &fakeOutbox{}).Validate(context.Background(),
+		dom.Request{TenantID: tenant, MSISDN: "6465550100", AccountNumber: "A", PIN: "482913"}); err == nil {
+		t.Fatal("an unrecorded answer must not be returned")
+	}
+}
+
+func TestUnitValidateRejectsARequestWithNoNumber(t *testing.T) {
+	if _, err := newUC(&fakeRepo{}, &fakeOutbox{}).Validate(context.Background(),
+		dom.Request{TenantID: tenant, MSISDN: "n/a"}); !errors.Is(err, dom.ErrInvalidMSISDN) {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitProtectionStoresOnlyAPINHashAndNeedsALockReason(t *testing.T) {
+	repo, ob := &fakeRepo{}, &fakeOutbox{}
+	u := newUC(repo, ob)
+	if _, err := u.CreateProtection(context.Background(), CreateProtectionInput{
+		TenantID: tenant, AccountID: "a1", MSISDN: "6465550100", Locked: true}); !errors.Is(err, dom.ErrInvalidReason) {
+		t.Fatalf("lock without reason: %v", err)
+	}
+	p, err := u.CreateProtection(context.Background(), CreateProtectionInput{
+		TenantID: tenant, AccountID: "a1", MSISDN: "6465550100", PIN: "482913", Actor: "agent@x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PINHash != "hash:482913" || p.BrandID != "b1" || p.PINSetAt == nil {
+		t.Fatalf("%+v", p)
+	}
+	if strings.Contains(ob.events[0].PayloadJSON, "482913") {
+		t.Fatal("PIN in event")
+	}
+
+	locked := true
+	if _, err := u.ChangeProtection(context.Background(), ChangeProtectionInput{
+		TenantID: tenant, ProtectionID: "p1", Version: 7, Locked: &locked, LockReason: "customer asked"}); !errors.Is(err, dom.ErrVersionConflict) {
+		t.Fatalf("stale version: %v", err)
+	}
+	p, err = u.ChangeProtection(context.Background(), ChangeProtectionInput{
+		TenantID: tenant, ProtectionID: "p1", Version: 1, Locked: &locked, LockReason: "customer asked", Actor: "agent@x"})
+	if err != nil || !p.Locked || p.Version != 2 || p.LockChangedBy != "agent@x" {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	if ob.events[len(ob.events)-1].EventType != "customer.port_out_protection.changed.v1" {
+		t.Fatal(ob.events[len(ob.events)-1].EventType)
+	}
+}
+
+func TestUnitResolveNeedsANoteAndAnOpenValidation(t *testing.T) {
+	repo, ob := &fakeRepo{}, &fakeOutbox{}
+	u := newUC(repo, ob)
+	_, _ = u.Validate(context.Background(), dom.Request{TenantID: tenant, MSISDN: "6465550100"})
+	if _, err := u.ResolveValidation(context.Background(), tenant, "v1", " ", "agent"); !errors.Is(err, dom.ErrNoteRequired) {
+		t.Fatal(err)
+	}
+	v, err := u.ResolveValidation(context.Background(), tenant, "v1", "line adopted, PIN set with customer", "agent")
+	if err != nil || v.ReviewStatus != dom.ReviewResolved {
+		t.Fatalf("%+v, %v", v, err)
+	}
+	if _, err := u.ResolveValidation(context.Background(), tenant, "v1", "again", "agent"); !errors.Is(err, dom.ErrNotOpen) {
+		t.Fatal(err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+	portoutUC "zoikonex/customer-account/internal/usecase/portout"
 
 	"zoikonex/customer-account/internal/delivery/http/mapper"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
@@ -28,6 +29,7 @@ type HTTPHandler struct {
 	partyUC    partyUC.PartyUsecase
 	customerUC customerUC.CustomerUsecase
 	accountUC  accountUC.AccountUsecase
+	portOutUC  portoutUC.Usecase
 }
 
 func NewHTTPHandler(
@@ -35,12 +37,14 @@ func NewHTTPHandler(
 	partyUC partyUC.PartyUsecase,
 	customerUC customerUC.CustomerUsecase,
 	accountUC accountUC.AccountUsecase,
+	portOutUC portoutUC.Usecase,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		logger:     logger,
 		partyUC:    partyUC,
 		customerUC: customerUC,
 		accountUC:  accountUC,
+		portOutUC:  portOutUC,
 	}
 }
 

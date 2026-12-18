@@ -1,0 +1,120 @@
+package portout
+
+import "testing"
+
+func plainMatch(hash, pin string) bool { return hash == "hash:"+pin }
+
+func line() *Line {
+	return &Line{
+		Protection:    Protection{ProtectionID: "p1", PINHash: "hash:482913"},
+		AccountNumber: "ZM-100045",
+		AccountStatus: "ACTIVE",
+		PostalCode:    "10001-2233",
+	}
+}
+
+func goodRequest() Request {
+	return Request{MSISDN: "6465550100", AccountNumber: "zm-100045", PIN: "482913", ZIP: "10001"}
+}
+
+func TestUnitDecide(t *testing.T) {
+	cases := []struct {
+		name     string
+		req      func(*Request)
+		line     func(*Line) *Line
+		failures int
+		code     string
+		reason   string
+		review   string
+	}{
+		{name: "all details match", code: CodeApproved, reason: ReasonApproved, review: ReviewNone},
+		{name: "number not held is held for an agent", line: func(*Line) *Line { return nil },
+			code: CodeHold, reason: ReasonUnknownNumber, review: ReviewOpen},
+		{name: "line with no PIN is held, never released", line: func(l *Line) *Line { l.Protection.PINHash = ""; return l },
+			code: CodeHold, reason: ReasonNoPIN, review: ReviewOpen},
+		{name: "lock wins over correct details", line: func(l *Line) *Line { l.Protection.Locked = true; return l },
+			code: CodePortProtected, reason: ReasonLocked, review: ReviewNone},
+		{name: "closed account", line: func(l *Line) *Line { l.AccountStatus = "CLOSED"; return l },
+			code: CodeNotActive, reason: ReasonAccountClosed, review: ReviewNone},
+		{name: "wrong account number", req: func(r *Request) { r.AccountNumber = "ZM-1" },
+			code: CodeAccountNumber, reason: ReasonAccountMismatch, review: ReviewNone},
+		{name: "wrong PIN", req: func(r *Request) { r.PIN = "111222" },
+			code: CodePIN, reason: ReasonPINMismatch, review: ReviewNone},
+		{name: "missing PIN", req: func(r *Request) { r.PIN = "" },
+			code: CodePIN, reason: ReasonPINMismatch, review: ReviewNone},
+		{name: "wrong ZIP", req: func(r *Request) { r.ZIP = "94105" },
+			code: CodeZIP, reason: ReasonZIPMismatch, review: ReviewNone},
+		{name: "missing ZIP when we hold one", req: func(r *Request) { r.ZIP = "" },
+			code: CodeZIP, reason: ReasonZIPMismatch, review: ReviewNone},
+		{name: "ZIP+4 from the carrier matches", req: func(r *Request) { r.ZIP = "10001-9999" },
+			code: CodeApproved, reason: ReasonApproved, review: ReviewNone},
+		{name: "no ZIP on file is not checked", line: func(l *Line) *Line { l.PostalCode = ""; return l },
+			req: func(r *Request) { r.ZIP = "" }, code: CodeApproved, reason: ReasonApproved, review: ReviewNone},
+		{name: "too many failures holds even with correct details", failures: MaxFailedAttempts,
+			code: CodeHold, reason: ReasonTooManyFailures, review: ReviewOpen},
+		{name: "lock checked before failure limit", failures: MaxFailedAttempts,
+			line: func(l *Line) *Line { l.Protection.Locked = true; return l },
+			code: CodePortProtected, reason: ReasonLocked, review: ReviewNone},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req, l := goodRequest(), line()
+			if c.req != nil {
+				c.req(&req)
+			}
+			if c.line != nil {
+				l = c.line(l)
+			}
+			d := Decide(req, l, c.failures, plainMatch)
+			if d.Code != c.code || d.Reason != c.reason || d.Review != c.review {
+				t.Fatalf("got %+v, want %s/%s/%s", d, c.code, c.reason, c.review)
+			}
+		})
+	}
+}
+
+func TestUnitNormalizeMSISDN(t *testing.T) {
+	ok := map[string]string{"6465550100": "6465550100", "+1 (646) 555-0100": "6465550100", "16465550100": "6465550100"}
+	for in, want := range ok {
+		if got, err := NormalizeMSISDN(in); err != nil || got != want {
+			t.Fatalf("%q: got %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"", "555-0100", "26465550100", "646555010x"} {
+		if _, err := NormalizeMSISDN(in); err == nil {
+			t.Fatalf("%q: want error", in)
+		}
+	}
+}
+
+func TestUnitValidatePIN(t *testing.T) {
+	for _, ok := range []string{"4829", "482913", "123456789012345"} {
+		if err := ValidatePIN(ok); err != nil {
+			t.Fatalf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "123", "0000", "12a4", "1234567890123456"} {
+		if ValidatePIN(bad) == nil {
+			t.Fatalf("%q: want error", bad)
+		}
+	}
+}
+
+func TestUnitMaskMSISDN(t *testing.T) {
+	if got := MaskMSISDN("6465550100"); got != "******0100" {
+		t.Fatal(got)
+	}
+}
+
+func TestUnitOnlyCredentialRefusalsCountAsFailures(t *testing.T) {
+	for _, r := range []string{ReasonAccountMismatch, ReasonPINMismatch, ReasonZIPMismatch} {
+		if !IsCredentialFailure(r) {
+			t.Fatal(r)
+		}
+	}
+	for _, r := range []string{ReasonApproved, ReasonLocked, ReasonUnknownNumber, ReasonNoPIN} {
+		if IsCredentialFailure(r) {
+			t.Fatal(r)
+		}
+	}
+}

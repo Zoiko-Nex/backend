@@ -42,6 +42,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return standard(auth(scope(RequireTenantID(h))))
 	}
 
+	// authedScope is authed with a narrower scope (tenant admins pass too).
+	authedScope := func(scope string, h http.Handler) http.Handler {
+		return standard(AuthMiddleware(verifier)(RequireScope(scope)(RequireTenantID(h))))
+	}
+
 	// ─── Documentation ────────────────────────────────────────────────────────
 	mux.Handle("GET /swagger/openapi.yaml", standard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-yaml")
@@ -72,6 +77,19 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/accounts", authed(http.HandlerFunc(handler.CreateAccount)))
 	mux.Handle("GET /v1/accounts/{id}", authed(http.HandlerFunc(handler.GetAccount)))
 	mux.Handle("PATCH /v1/accounts/{id}", authed(http.HandlerFunc(handler.UpdateAccount)))
+
+	// ─── Port-out protection (D08) ───────────────────────────────────────────
+	// The validation is asked only by integration-ecosystem's platform service
+	// account, for the tenant named in X-Tenant-ID. Agents read the held queue
+	// and manage PINs and locks with separate scopes.
+	mux.Handle("POST /v1/port-out-validations", standard(AuthMiddleware(verifier)(
+		RequirePlatformService(ScopePortOutValidate)(http.HandlerFunc(handler.ValidatePortOut)))))
+	mux.Handle("GET /v1/port-out-validations", authedScope("customer:port-out:read", http.HandlerFunc(handler.ListOpenPortOutValidations)))
+	mux.Handle("POST /v1/port-out-validations/{id}/resolve", authedScope("customer:port-out:manage", http.HandlerFunc(handler.ResolvePortOutValidation)))
+	mux.Handle("POST /v1/accounts/{id}/port-out-protections", authedScope("customer:port-out:manage", http.HandlerFunc(handler.CreatePortOutProtection)))
+	mux.Handle("GET /v1/accounts/{id}/port-out-protections", authedScope("customer:port-out:read", http.HandlerFunc(handler.ListPortOutProtections)))
+	mux.Handle("GET /v1/port-out-protections/{id}", authedScope("customer:port-out:read", http.HandlerFunc(handler.GetPortOutProtection)))
+	mux.Handle("PATCH /v1/port-out-protections/{id}", authedScope("customer:port-out:manage", http.HandlerFunc(handler.ChangePortOutProtection)))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,

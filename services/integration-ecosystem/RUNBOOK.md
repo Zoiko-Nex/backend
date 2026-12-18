@@ -734,6 +734,45 @@ as ambiguous.
    `cmd/server/main.go`. The routes answer `501` ("no adapter implements").
 3. **Full revert** of the change. No schema to unwind.
 
+### 8.8 Port-out validation (D08, backend #196)
+
+When another carrier asks for one of our numbers, Nexus sends `PortoutValidation`
+to our callback URL and waits for a code. integration-ecosystem asks
+customer-account (`POST /v1/port-out-validations`), which decides from the line's
+port-out protection: `7A` releases; `6H` holds (unknown number, no PIN yet, or 5
+refused checks in 24 h) and opens a request in the agent queue; `6P`, `6D`, `8A`,
+`8C`, `8D` refuse. The full table is in customer-account's API.INTEGRATION.md.
+
+**Setup per environment** (all four, or the validator stays off and every port-out
+is held with the endpoint's fallback code):
+
+1. In identity-tenancy, create a service account **in the platform tenant** with a
+   client credential whose allowed scopes are exactly `platform:port-out:validate`.
+   customer-account refuses any other identity, including a person who is platform
+   admin.
+2. Set on integration-ecosystem: `CUSTOMER_ACCOUNT_URL`, `IDENTITY_TOKEN_URL`
+   (identity's `POST /oauth/v1/token`), `PORT_OUT_VALIDATOR_CLIENT_ID`,
+   `PORT_OUT_VALIDATOR_CLIENT_SECRET` (secret from the secret store, never committed).
+3. Apply customer-account migration 000006.
+4. Check: startup must not log `port-out validator DISABLED`.
+
+**Diagnosing:** a port-out answered `6H` with a log line `port-out validator
+failed; answered with fallback` means customer-account could not be asked (down,
+token refused, timeout of 5 s). With no such log line, the hold came from
+customer-account: list `GET /v1/port-out-validations?review_status=OPEN` there.
+
+**Working a held request:** verify the customer, register the line
+(`POST /v1/accounts/{id}/port-out-protections` with the PIN the customer chooses)
+or fix it (`PATCH /v1/port-out-protections/{id}`), then resolve the request with a
+note. The gaining carrier asks again after `6H`; the next answer comes from the
+protection. Never set a PIN on a customer's behalf without the customer.
+
+**Lesson (2026-12-18):** existing ZM USA and DriverX customers are still in
+BeQuick, so ZoikoNex holds almost no lines. An unknown number is held, not refused
+with `6A`: refusing would wrongly block every BeQuick customer's lawful port. Until
+#193 brings the lines over, expect most port-outs in the agent queue.
+Quick check: `GET /v1/port-out-validations?review_status=OPEN` on customer-account.
+
 ---
 
 ## 9. Transatel — Zoiko Mobile UK (ZN-INT-MVNO-001 §5C, #72)

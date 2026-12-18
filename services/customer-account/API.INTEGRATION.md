@@ -174,6 +174,13 @@ in bodies must be **UUIDs**.
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 422 |
+| `POST /v1/accounts/{id}/port-out-protections` | `{msisdn, pin?, port_out_locked?, lock_reason?}` | 201 / 404 account / 409 number already protected. Scope `customer:port-out:manage` |
+| `GET /v1/accounts/{id}/port-out-protections` | – | 200 `{data:[…]}`. Scope `customer:port-out:read` |
+| `GET /v1/port-out-protections/{id}` | – | 200 / 404. Scope `customer:port-out:read` |
+| `PATCH /v1/port-out-protections/{id}` | `{version, pin?, port_out_locked?, lock_reason?}` | 200 / 409 stale version. Scope `customer:port-out:manage` |
+| `GET /v1/port-out-validations?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out requests waiting for an agent. Scope `customer:port-out:read` |
+| `POST /v1/port-out-validations/{id}/resolve` | `{note}` | 200 / 409 not open. Scope `customer:port-out:manage` |
+| `POST /v1/port-out-validations` | `{connector_id?, msisdn, account_number, pin, zip, name}` | 200 `{code, reason, review_status}`. **Service only**: a platform machine token with scope `platform:port-out:validate` and `X-Tenant-ID`; see "Port-out protection" below |
 
 ### Allowed enum values
 - `party_type`: `INDIVIDUAL`, `BUSINESS`, `GOVERNMENT`, `PARTNER`, `RESELLER`
@@ -236,3 +243,36 @@ Seeded data to read immediately: customer `cc000001-0000-4000-8000-000000000001`
 ## Account jurisdiction
 
 Every account has a `jurisdiction_code`, and billing taxes invoices by it. When `POST /v1/accounts` omits `jurisdiction_code` or `data_residency_region`, the account inherits them from the customer's party (where they are captured at onboarding), then from the customer record. If no jurisdiction is found the request is refused with `422 JURISDICTION_REQUIRED`; it is never assumed. Account responses include `jurisdiction_code` and `data_residency_region`.
+
+## Port-out protection (D08, backend #196)
+
+When another carrier asks for one of our numbers, the MVNO-C host asks
+integration-ecosystem, which asks `POST /v1/port-out-validations` here. The
+answer is decided from the line's port-out protection and its account:
+
+| Situation | Code | Agent queue |
+|---|---|---|
+| Number has no protection here (for example a line still in BeQuick) | `6H` hold, the carrier retries | OPEN |
+| Line has no transfer PIN yet | `6H` hold | OPEN |
+| 5 refused credential checks for the number in 24 h | `6H` hold | OPEN |
+| Account closed | `6D` | – |
+| Customer's port-out lock is on (wins over correct details) | `6P` | – |
+| Account number wrong or missing | `8A` | – |
+| PIN wrong or missing | `8C` | – |
+| We hold a ZIP and the carrier's differs or is missing (first 5 digits) | `8D` | – |
+| Everything matches | `7A` released | – |
+
+- The ZIP is the account holder's primary BILLING address, else any primary address.
+- Every validation is recorded. A held one publishes `customer.port_out_validation.held.v1`
+  (the agent alert); others publish `customer.port_out_validation.answered.v1`.
+  Events carry only the last four digits of the number, never the PIN or account number.
+- If the answer cannot be recorded, the route fails and integration-ecosystem answers
+  its fallback code, so a released number always leaves a record.
+- The PIN is stored only as a bcrypt hash and is never returned. PINs are 4 to 15
+  digits, not one digit repeated. Changing the lock needs a `lock_reason`.
+- An agent works the OPEN queue: check the customer, register or fix the line's
+  protection (PIN, lock), then resolve the request with a note. The carrier's next
+  retry is answered from the protection.
+- The customer-facing lock journey, alerts on every request and step-up checks are
+  the rest of #196 and not built here.
+

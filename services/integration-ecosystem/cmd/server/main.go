@@ -25,12 +25,14 @@ import (
 	"zoikonex/integration-ecosystem/internal/config"
 	grpcDelivery "zoikonex/integration-ecosystem/internal/delivery/grpc"
 	httpDelivery "zoikonex/integration-ecosystem/internal/delivery/http"
+	domcallback "zoikonex/integration-ecosystem/internal/domain/callback"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/docproposal"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/providercontract"
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
+	"zoikonex/integration-ecosystem/internal/repository/customeraccount"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
 	ledgerrepo "zoikonex/integration-ecosystem/internal/repository/ledger"
 	"zoikonex/integration-ecosystem/internal/repository/oauth2cc"
@@ -206,12 +208,20 @@ func main() {
 		logger.Warn("SUBSCRIBER_HASH_KEY not set: UAT test subscribers and per-subscriber rate limits cannot be checked, so calls that need them are refused and callbacks keep only last four digits")
 	}
 
-	// Provider callbacks (ZN-INT-IDD-001 §7). Port-out validation needs a
-	// validator from the domain that holds customer accounts; until one exists
-	// every validation is answered with the endpoint's fallback code (never 7A)
-	// and logged as an error.
+	// Provider callbacks (ZN-INT-IDD-001 §7). Port-out validation is decided by
+	// customer-account (D08, backend #196). Without its settings every
+	// validation is answered with the endpoint's fallback code (never 7A) and
+	// logged as an error.
+	var portOutValidator domcallback.PortOutValidator
+	portOutCfg := customeraccount.Config{BaseURL: cfg.CustomerAccountURL, TokenURL: cfg.IdentityTokenURL,
+		ClientID: cfg.PortOutValidatorClientID, ClientSecret: cfg.PortOutValidatorClientSecret}
+	if portOutCfg.Complete() {
+		portOutValidator = customeraccount.New(portOutCfg, nil)
+	} else {
+		logger.Warn("port-out validator DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, PORT_OUT_VALIDATOR_CLIENT_ID and PORT_OUT_VALIDATOR_CLIENT_SECRET; until then every port-out is held")
+	}
 	callbackUsecase := callbackUC.New(pgstore.NewCallbackRepository(pool), resultCodeRepo, nexusadapter.CallbackParser{Hasher: subscriberHasher},
-		nil, outboxRepo, txManager, logger).
+		portOutValidator, outboxRepo, txManager, logger).
 		WithProvider(transateladapter.ProviderName, transateladapter.CallbackParser{Hasher: subscriberHasher})
 
 	var trustedProxies []netip.Prefix

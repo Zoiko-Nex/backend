@@ -1,0 +1,152 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"zoikonex/customer-account/internal/domain/portout"
+)
+
+// Database test for port-out protection (backend #196, migration 000006).
+// Needs INTEGRATION_TEST_DSN pointing at a database with the customer-account
+// migrations applied; skips without it.
+
+func testPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("INTEGRATION_TEST_DSN")
+	if dsn == "" {
+		t.Skip("INTEGRATION_TEST_DSN not set; skipping database test")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// seedAccount creates a party with a primary billing address, a customer and
+// an account, and returns the account id.
+func seedAccount(t *testing.T, pool *pgxpool.Pool, tenant, brand, accountNumber, zip string) string {
+	t.Helper()
+	ctx := context.Background()
+	party, customer, acct := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	stmts := []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO customer.parties (party_id, tenant_id, brand_id, party_type, pii_token) VALUES ($1,$2,$3,'INDIVIDUAL',gen_random_uuid())`,
+			[]any{party, tenant, brand}},
+		{`INSERT INTO customer.addresses (party_id, address_type, country_code, postal_code, address_line_1, is_primary)
+		  VALUES ($1,'SHIPPING','US','99999','1 Other St',TRUE), ($1,'BILLING','US',$2,'1 Main St',TRUE)`,
+			[]any{party, zip}},
+		{`INSERT INTO customer.customers (customer_id, party_id, tenant_id, brand_id, customer_type) VALUES ($1,$2,$3,$4,'RETAIL')`,
+			[]any{customer, party, tenant, brand}},
+		{`INSERT INTO customer.accounts (account_id, customer_id, tenant_id, brand_id, account_number, account_type, account_status)
+		  VALUES ($1,$2,$3,$4,$5,'RETAIL','ACTIVE')`,
+			[]any{acct, customer, tenant, brand, accountNumber}},
+	}
+	for _, s := range stmts {
+		if _, err := pool.Exec(ctx, s.sql, s.args...); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		c := context.Background()
+		_, _ = pool.Exec(c, `DELETE FROM customer.port_out_validations WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.port_out_protections WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.accounts WHERE account_id = $1`, acct)
+		_, _ = pool.Exec(c, `DELETE FROM customer.customers WHERE customer_id = $1`, customer)
+		_, _ = pool.Exec(c, `DELETE FROM customer.addresses WHERE party_id = $1`, party)
+		_, _ = pool.Exec(c, `DELETE FROM customer.parties WHERE party_id = $1`, party)
+	})
+	return acct
+}
+
+func TestPortOutProtectionAndValidationRoundTrip(t *testing.T) {
+	pool := testPool(t)
+	repo := NewPortOutRepository(pool)
+	ctx := context.Background()
+	tenant, brand, other := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	acct := seedAccount(t, pool, tenant, brand, "ZM-DBTEST-1", "10001-2233")
+	_ = seedAccount(t, pool, other, brand, "ZM-DBTEST-2", "20002")
+
+	now := time.Now().UTC()
+	p := &portout.Protection{TenantID: tenant, BrandID: brand, AccountID: acct, MSISDN: "6465550100",
+		PINHash: "hash", PINSetAt: &now, CreatedBy: "agent"}
+	if err := repo.CreateProtection(ctx, p); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	dup := *p
+	if err := repo.CreateProtection(ctx, &dup); !errors.Is(err, portout.ErrLineTaken) {
+		t.Fatalf("second active protection for the line: %v", err)
+	}
+
+	line, err := repo.LineForValidation(ctx, tenant, "6465550100")
+	if err != nil || line == nil {
+		t.Fatalf("line: %v, %v", line, err)
+	}
+	if line.AccountNumber != "ZM-DBTEST-1" || line.AccountStatus != "ACTIVE" || line.PostalCode != "10001-2233" ||
+		line.Protection.PINHash != "hash" {
+		t.Fatalf("line %+v (billing postal code must win)", line)
+	}
+	if l, _ := repo.LineForValidation(ctx, other, "6465550100"); l != nil {
+		t.Fatal("another tenant sees the line")
+	}
+
+	for _, reason := range []string{portout.ReasonPINMismatch, portout.ReasonZIPMismatch, portout.ReasonLocked} {
+		v := &portout.Validation{TenantID: tenant, BrandID: brand, ProtectionID: p.ProtectionID, MSISDN: "6465550100",
+			AnsweredCode: "8C", Reason: reason, ReviewStatus: portout.ReviewNone}
+		if err := repo.RecordValidation(ctx, v); err != nil || v.ValidationID == "" {
+			t.Fatalf("record: %v", err)
+		}
+	}
+	if n, err := repo.CountFailures(ctx, tenant, "6465550100", now.Add(-time.Hour)); err != nil || n != 2 {
+		t.Fatalf("failures %d, %v (a lock refusal is not a failure)", n, err)
+	}
+
+	held := &portout.Validation{TenantID: tenant, MSISDN: "2125550199", AnsweredCode: "6H",
+		Reason: portout.ReasonUnknownNumber, ReviewStatus: portout.ReviewOpen}
+	if err := repo.RecordValidation(ctx, held); err != nil {
+		t.Fatalf("record held: %v", err)
+	}
+	open, err := repo.ListOpenValidations(ctx, tenant, 10)
+	if err != nil || len(open) != 1 || open[0].ValidationID != held.ValidationID || open[0].ProtectionID != "" {
+		t.Fatalf("open %+v, %v", open, err)
+	}
+	if o, _ := repo.ListOpenValidations(ctx, other, 10); len(o) != 0 {
+		t.Fatal("another tenant sees the queue")
+	}
+	at := time.Now().UTC()
+	held.ResolvedAt, held.ResolvedBy, held.ResolutionNote = &at, "agent", "checked"
+	if err := repo.ResolveValidation(ctx, held); err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if err := repo.ResolveValidation(ctx, held); !errors.Is(err, portout.ErrNotOpen) {
+		t.Fatalf("resolve twice: %v", err)
+	}
+
+	p.Locked, p.LockChangedAt, p.LockChangedBy, p.LockReason, p.UpdatedBy = true, &at, "agent", "customer asked", "agent"
+	if err := repo.UpdateProtection(ctx, p); err != nil || p.Version != 2 {
+		t.Fatalf("update: %v, version %d", err, p.Version)
+	}
+	stale := *p
+	stale.Version = 1
+	if err := repo.UpdateProtection(ctx, &stale); !errors.Is(err, portout.ErrVersionConflict) {
+		t.Fatalf("stale update: %v", err)
+	}
+	got, err := repo.GetProtection(ctx, tenant, p.ProtectionID)
+	if err != nil || !got.Locked || got.LockReason != "customer asked" || got.PINHash != "hash" {
+		t.Fatalf("get %+v, %v", got, err)
+	}
+	list, err := repo.ListProtectionsByAccount(ctx, tenant, acct)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list %+v, %v", list, err)
+	}
+}
