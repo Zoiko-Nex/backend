@@ -1020,4 +1020,3 @@ func (u *Usecase) ActiveLines(ctx context.Context, tenantID, cursor string, limi
 	}
 	return list, next, nil
 }
-

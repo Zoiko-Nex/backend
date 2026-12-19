@@ -304,4 +304,3 @@ func (h *HTTPHandler) ListActiveLines(w http.ResponseWriter, r *http.Request) {
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"data": out, "next_cursor": next})
 }
-

@@ -252,6 +252,12 @@ func (r *activationRepository) ReserveSIM(ctx context.Context, res activation.SI
 		          AND assigned_subscriber_id IS NULL AND order_id IS NULL
 		          AND provisioning_id IS NULL AND msisdn = ''
 		          AND ($4 = '' OR iccid = $4)
+		          -- Custody (migration 000010): never a returned, lost,
+		          -- quarantined or retired SIM. Unnamed stock only from what the
+		          -- brand holds (or has not recorded yet); a SIM the customer names
+		          -- may already be with them (shipped, activated later).
+		          AND (custody_state IN ('UNRECORDED','IN_STOCK')
+		               OR ($4 <> '' AND custody_state IN ('DISPATCHED','WITH_CUSTOMER')))
 		        ORDER BY created_at, sim_id
 		        LIMIT 1
 		          FOR UPDATE SKIP LOCKED)

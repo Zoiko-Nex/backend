@@ -863,6 +863,46 @@ paths:
         - { name: page_size, in: query, schema: { type: integer, maximum: 500 } }
       responses:
         "200": { description: "{data: [{activation_id, brand_id, msisdn, iccid, plan_reference, confirmed_at}], next_cursor}" }
+  /v1/sim-inventory/custody:
+    post:
+      summary: Record physical custody changes from one stock count or intake
+      operationId: recordSIMCustody
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [upload_reference, changes]
+              properties:
+                upload_reference: { type: string }
+                changes:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  items:
+                    type: object
+                    required: [iccid, custody_state, reason]
+                    properties:
+                      iccid: { type: string }
+                      custody_state: { type: string, enum: [IN_STOCK, DISPATCHED, WITH_CUSTOMER, RETURNED, LOST, QUARANTINED, RETIRED] }
+                      location: { type: string }
+                      reason: { type: string }
+      responses:
+        "200": { description: "{applied, refused, results[{iccid, applied, from_state, to_state, refusal?}]}" }
+        "400": { description: No upload_reference, too many changes, or no brand. }
+  /v1/sim-inventory/custody/{iccid}:
+    get:
+      summary: A SIM's custody history, oldest first
+      operationId: getSIMCustodyHistory
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: iccid, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{data: [custody event]}" }
   /v1/sim-inventory/batches:
     post:
       summary: Stage a carrier SIM export as a batch (issue #192); nothing enters stock until approval

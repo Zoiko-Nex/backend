@@ -570,6 +570,8 @@ website developers is
 | `GET /v1/sim-inventory/batches/{id}/rows` | `order:sim-inventory` | – | `?outcome=ACCEPTED\|QUARANTINED\|DUPLICATE&page_size&offset` | `200 {data[{row_number, iccid, sim_type, eid, provider_status, outcome, reason}]}` |
 | `POST /v1/sim-inventory/batches/{id}/approve` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch APPROVED with `published_rows`, `already_held_rows`, `refused_other_tenant` / `409` not STAGED or stale version |
 | `POST /v1/sim-inventory/batches/{id}/reject` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch REJECTED; nothing published |
+| `POST /v1/sim-inventory/custody` | `order:sim-inventory` | ✅ | `{upload_reference, changes[{iccid, custody_state, location?, reason}]}` (1-5000) | `200 {applied, refused, results[{iccid, applied, from_state, to_state, refusal?}]}`: each change stands alone |
+| `GET /v1/sim-inventory/custody/{iccid}` | `order:sim-inventory` | – | – | `200 {data[{from_state, to_state, location, reason, upload_reference, created_at, created_by}]}` |
 
 Tenant and brand come from the token, never the body. `POST /v1/order-activations`
 additionally requires a **machine** token (`identity_type: Machine`, i.e. the
@@ -602,6 +604,25 @@ MVNO-C status vocabulary is not known yet, so it is not used to quarantine.
 Reconciling against the physical stock register is not built: no register exists
 in ZoikoNex. Events: `ordering.sim_import_batch.staged.v1`, `.approved.v1`,
 `.rejected.v1`.
+
+**SIM custody (MVNO-C business flows sections 4 and 6).** Provider availability
+does not prove the brand holds a SIM or may resell it, so physical custody is kept
+apart from the provider and stock status: `UNRECORDED` (every SIM until its first
+count), `IN_STOCK`, `DISPATCHED`, `WITH_CUSTOMER`, `RETURNED`, `LOST`, `QUARANTINED`,
+`RETIRED`.
+
+- Allowed moves: UNRECORDED to any state but RETURNED; IN_STOCK to DISPATCHED, QUARANTINED, LOST,
+  RETIRED; DISPATCHED to WITH_CUSTOMER, RETURNED, LOST; WITH_CUSTOMER to RETURNED,
+  LOST; RETURNED and LOST to QUARANTINED or RETIRED (a returned or found SIM is
+  inspected before resale); QUARANTINED to IN_STOCK (only while the SIM is still
+  `INVENTORY`) or RETIRED. RETIRED is final. An eSIM has no physical custody: only
+  QUARANTINED or RETIRED.
+- **Reservation:** never a RETURNED, LOST, QUARANTINED or RETIRED SIM. Unnamed
+  stock is taken only from IN_STOCK or UNRECORDED; an ICCID the customer names may
+  also be DISPATCHED or WITH_CUSTOMER (shipped, activated later).
+- Every change needs a reason and the upload's reference (the stock count or
+  intake it comes from), and is kept in `sim_custody_events` (append-only) with
+  `ordering.sim_custody.changed.v1`.
 
 Activation `status`:
 
