@@ -214,6 +214,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// the pinned host key; files are never stored, changed or deleted.
 	mux.Handle("GET /v1/connectors/{id}/sftp/files", scoped("integration:mft:read", handler.ListSFTPFiles))
 	mux.Handle("GET /v1/connectors/{id}/sftp/preview", scoped("integration:mft:read", handler.PreviewSFTPFile))
+	// Manual provider-portal changes (MVNO-C business flows section 6): an
+	// approved exception is recorded; automated writes to the line wait until
+	// it is reconciled by re-reading the line from the provider.
+	mux.Handle("POST /v1/connectors/{id}/manual-changes", idem(scoped("integration:manual-change:write", handler.RecordManualChange)))
+	mux.HandleFunc("GET /v1/manual-changes", handler.ListManualChanges)
+	mux.Handle("POST /v1/manual-changes/{id}/reconcile", scoped("integration:manual-change:write", handler.ReconcileManualChange))
 	mux.HandleFunc("GET /v1/reconciliation/profiles", handler.ListReconciliationProfiles)
 	mux.HandleFunc("GET /v1/reconciliation/runs", handler.ListReconciliationRuns)
 	// INT-REC-003: breaks are worked by a person. Resolving one says what was

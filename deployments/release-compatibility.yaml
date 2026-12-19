@@ -371,5 +371,8 @@ services:
     # 000036 widens the connector, auth and credential type constraints for SFTP
     # file connectors (MFT_SFTP, SSH_PASSWORD). requires_schema moves: an
     # MFT_SFTP connector cannot be registered on 35. Code from 35 runs on 36.
-    requires_schema: 36
-    ships_schema: 36
+    #
+    # 000037 adds manual_provider_changes. requires_schema moves: every guarded
+    # write now checks for an open manual change on its line.
+    requires_schema: 37
+    ships_schema: 37
