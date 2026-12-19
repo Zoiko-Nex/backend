@@ -835,6 +835,27 @@ Quick check: `GET /v1/connectors/{id}/sftp/files` from the deployed backend; a
 `502 SFTP_FAILED` with "unable to authenticate" means the login or the IP
 allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`).
 
+### 8.10 Manual changes in the provider portal (business flows section 6)
+
+A change made directly in the MVNO-C portal (suspend, plan change, SIM change,
+...) is allowed only as an approved incident or operational exception. Record it
+at once: `POST /v1/connectors/{id}/manual-changes` with the line, the operation,
+the incident reference, the reason, who did it in the portal and when.
+
+- From then on ZoikoNex refuses automated writes naming that line
+  (`409 MANUAL_CHANGE_OPEN`): it must not act on a line state someone changed
+  behind it.
+- Reconcile with `POST /v1/manual-changes/{id}/reconcile`, giving the same line:
+  ZoikoNex re-reads it from the provider (canonical subscriber lookup), stores the
+  state and plan it reports with the lookup's invocation id, and lifts the block.
+  If the provider cannot say the state (`PROVIDER_STATE_UNKNOWN`), the change stays
+  open; try again later.
+- The line is stored only as keyed hashes and last four digits
+  (`SUBSCRIBER_HASH_KEY`), so the reconcile request gives it again.
+- Quick check: `GET /v1/manual-changes?status=OPEN` lists what still blocks lines.
+- Stock affected by a manual change is held through SIM custody
+  (order-management `POST /v1/sim-inventory/custody`, QUARANTINED) until reconciled.
+
 ## 9. Transatel — Zoiko Mobile UK (ZN-INT-MVNO-001 §5C, #72)
 
 The MVNA/MVNE for Zoiko Mobile UK on the EE network. Same severity as Nexus: when

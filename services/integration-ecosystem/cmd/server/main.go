@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	manualchangeUC "zoikonex/integration-ecosystem/internal/usecase/manualchange"
 	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -294,6 +295,7 @@ func main() {
 					Limiter:             guardrails.Limiter(),
 					BrandAuthorizations: guardrails.BrandAuthorizations(),
 					Hasher:              subscriberHasher,
+					ManualChanges:       pgstore.NewManualChangeRepository(pool),
 				},
 			},
 			newUUID,
@@ -478,6 +480,11 @@ func main() {
 	)
 	httpHandler.SetLedgerReadable(cfg.LedgerReadable())
 	httpHandler.SetProviderBreakerWired(providerBreakers != nil)
+	// Manual provider-portal changes, reconciled through the canonical gateway.
+	if providerGateway != nil {
+		httpHandler.SetManualChanges(manualchangeUC.New(pgstore.NewManualChangeRepository(pool), connectorRepo,
+			subscriberHasher, providerGateway, outboxRepo, txManager))
+	}
 	// Provider SFTP file servers (#191): read with the connector's own login.
 	if credResolver != nil {
 		httpHandler.SetSFTPFiles(sftpfilesUC.New(connectorRepo, credResolver, cfg.VaultMount, sftpfilesUC.LiveServer()))

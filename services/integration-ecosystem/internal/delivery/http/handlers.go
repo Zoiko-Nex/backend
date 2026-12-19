@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	manualchangeUC "zoikonex/integration-ecosystem/internal/usecase/manualchange"
 	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
@@ -99,6 +100,8 @@ type HTTPHandler struct {
 	// sftpFiles lists and previews files on MFT_SFTP connectors (#191).
 	// Nil when no credential resolver is configured.
 	sftpFiles *sftpfilesUC.Usecase
+	// manualChanges records manual provider-portal changes (section 6).
+	manualChanges *manualchangeUC.Usecase
 }
 
 func NewHTTPHandler(

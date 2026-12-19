@@ -428,6 +428,8 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 		respondHTTPError(w, r, http.StatusForbidden, "UAT_REQUEST_UNREADABLE", err.Error())
 	case errors.Is(err, invocationUC.ErrUATUnverifiableOperation):
 		respondHTTPError(w, r, http.StatusForbidden, "UAT_OPERATION_NOT_ALLOWED", err.Error())
+	case errors.Is(err, invocationUC.ErrManualChangeOpen):
+		respondHTTPError(w, r, http.StatusConflict, "MANUAL_CHANGE_OPEN", err.Error())
 	case errors.Is(err, invocationUC.ErrSIMChangeDenied):
 		respondHTTPError(w, r, http.StatusForbidden, "SIM_CHANGE_LOCKED", err.Error())
 	case errors.Is(err, invocationUC.ErrSIMChangeUnverifiable):

@@ -25,7 +25,20 @@ type Guardrails struct {
 	// skipping the check.
 	Hasher *guardrail.Hasher
 	Now    func() time.Time
+	// ManualChanges, when set, refuses a write to a line with an unreconciled
+	// manual provider-portal change (MVNO-C business flows section 6).
+	ManualChanges ManualChangeChecker
 }
+
+// ManualChangeChecker reports whether an OPEN manual change on the connector
+// names any of the keys.
+type ManualChangeChecker interface {
+	OpenOnLine(ctx context.Context, connectorID string, keys []guardrail.SubscriberKey) (bool, error)
+}
+
+// ErrManualChangeOpen refuses an automated write to a line someone changed by
+// hand in the provider's portal, until the change is reconciled.
+var ErrManualChangeOpen = errors.New("a manual portal change on this line is not reconciled yet; automated writes wait until it is")
 
 // RequestInspector reads what a request targets. Implemented by provider
 // interpreters; a provider without one gets connector-scoped checks only.
@@ -178,6 +191,19 @@ func (g *Guardrails) check(ctx context.Context, conn *connector.Connector,
 			if !ok {
 				return nil, guardrail.ErrBrandNotAuthorized
 			}
+		}
+	}
+
+	if writes && g.ManualChanges != nil && len(t.refs) > 0 {
+		if err := g.hashKeys(t); err != nil {
+			return nil, err
+		}
+		open, err := g.ManualChanges.OpenOnLine(ctx, conn.ConnectorID, t.keys)
+		if err != nil {
+			return nil, err
+		}
+		if open {
+			return nil, ErrManualChangeOpen
 		}
 	}
 	return t, nil

@@ -168,3 +168,50 @@ func TestUnitSIMChangeOutcomesCountsOnlySIMChangeOperations(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+type noRatePolicies struct{}
+
+func (noRatePolicies) List(context.Context, string) ([]guardrail.RatePolicy, error) { return nil, nil }
+func (noRatePolicies) Upsert(context.Context, string, string, guardrail.RatePolicy) (*guardrail.RatePolicy, error) {
+	return nil, nil
+}
+func (noRatePolicies) Remove(context.Context, string, string, string) error { return nil }
+
+type noLimit struct{}
+
+func (noLimit) Reserve(context.Context, []guardrail.Reservation) error { return nil }
+
+type openChanges struct{ open bool }
+
+func (o openChanges) OpenOnLine(context.Context, string, []guardrail.SubscriberKey) (bool, error) {
+	return o.open, nil
+}
+
+func TestUnitAWriteWaitsForAnOpenManualPortalChange(t *testing.T) {
+	h, err := guardrail.NewHasher([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, open := range []bool{true, false} {
+		var sent atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			sent.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		conn := activeConnector(srv.URL)
+		conn.ProviderName = "simprov"
+		op := certifiedOp(false)
+		op.OperationName, op.HTTPMethod = "plan_change", http.MethodPut
+		hn := newHarness(t, conn, op, Options{Interpreters: map[string]ResponseInterpreter{"simprov": simInterp{}},
+			Guardrails: &Guardrails{Hasher: h, RatePolicies: noRatePolicies{}, Limiter: noLimit{}, ManualChanges: openChanges{open: open}}})
+		_, err := hn.uc.Invoke(context.Background(), Request{ConnectorID: conn.ConnectorID, Operation: "plan_change",
+			Body: []byte(`{"msisdn":"6465550100"}`)})
+		srv.Close()
+		if open && (!errors.Is(err, ErrManualChangeOpen) || sent.Load() != 0) {
+			t.Fatalf("open change: err %v, sent %d", err, sent.Load())
+		}
+		if !open && (err != nil || sent.Load() != 1) {
+			t.Fatalf("no open change: err %v, sent %d", err, sent.Load())
+		}
+	}
+}
