@@ -162,6 +162,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// separately approved phase).
 	mux.Handle("POST /v1/providers/provisioning/subscribers/lookup", scoped("integration:provider:invoke", handler.GetProvisioningSubscriber))
 	mux.Handle("POST /v1/providers/provisioning/devices/lookup", scoped("integration:provider:invoke", handler.GetProvisioningDevice))
+	mux.Handle("POST /v1/providers/provisioning/subscribers/usage", scoped("integration:provider:invoke", handler.GetProvisioningSubscriberUsage))
 
 	// Outbound invocation — the low-level passthrough.
 	mux.Handle("POST /v1/connectors/{id}/invoke", idem(scoped("integration:connector:invoke", handler.InvokeConnector)))

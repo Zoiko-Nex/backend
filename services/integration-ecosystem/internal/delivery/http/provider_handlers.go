@@ -115,6 +115,34 @@ func (h *HTTPHandler) GetProvisioningSubscriber(w http.ResponseWriter, r *http.R
 	respond(w, http.StatusOK, out)
 }
 
+// GetProvisioningSubscriberUsage godoc
+// POST /v1/providers/provisioning/subscribers/usage
+//
+// Canonical usage read (provisioning.subscriber.usage): a line's allowance
+// buckets. Read-only; confined to registered test subscribers in UAT.
+func (h *HTTPHandler) GetProvisioningSubscriberUsage(w http.ResponseWriter, r *http.Request) {
+	if !h.providerGatewayReady(w, r) {
+		return
+	}
+	var req pc.SubscriberUsageRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxInvokeBody)).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	result, err := h.providerGateway.GetSubscriberUsage(r.Context(), &req)
+	if err != nil {
+		h.writeCanonicalErrorWith(w, r, "GetProvisioningSubscriberUsage", err, provisioningStatus)
+		return
+	}
+	out, ok := mapper.MapSubscriberUsage(result)
+	if !ok {
+		h.writeCanonicalErrorWith(w, r, "GetProvisioningSubscriberUsage",
+			pc.NewError(pc.ErrCodeUnmapped, "the gateway returned no usage response", "", ""), provisioningStatus)
+		return
+	}
+	respond(w, http.StatusOK, out)
+}
+
 // GetProvisioningDevice godoc
 // POST /v1/providers/provisioning/devices/lookup
 //

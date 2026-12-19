@@ -1,0 +1,289 @@
+{
+  "result": {
+    "msisdn": "5553335555",
+    "iccid": "89012401871155566664",
+    "imsi": "310260000000001",
+    "accountId": "100000001",
+    "subscriberStatus": "Active",
+    "subscriberStatusChangedDate": "2026-12-17T06:36:24+00:00",
+    "baseProduct": {
+      "baseProductId": "MVNO Connect TLO 1",
+      "product": [
+        {
+          "productId": "NC_VIR_B",
+          "expiryDateTime": "2027-01-17T04:59:59+00:00",
+          "renewalInfo": {
+            "autoRenew": false
+          },
+          "usage": [
+            {
+              "limit": {
+                "category": "VOICE",
+                "type": "INTLROAM",
+                "bucketValue": "3000",
+                "bucketValueUnit": "MINUTE",
+                "thresholds": [
+                  {
+                    "thresholdType": "Tier3",
+                    "thresholdValue": "1500",
+                    "behavior": "UNBLOCKED"
+                  },
+                  {
+                    "thresholdType": "Tier4",
+                    "thresholdValue": "3000",
+                    "behavior": "BLOCKED"
+                  }
+                ]
+              },
+              "status": "ACTIVE",
+              "used": "0",
+              "unit": "MINUTE",
+              "remaining": "3000",
+              "remainingUnit": "MINUTE",
+              "currentBehavior": "Active"
+            }
+          ]
+        },
+        {
+          "productId": "NC_VODRILD_B",
+          "renewalInfo": {
+            "autoRenew": true,
+            "periodType": "M",
+            "periodValue": 1,
+            "renewalDay": "16"
+          },
+          "usage": [
+            {
+              "limit": {
+                "category": "VOICE",
+                "type": "HOME-DOMROAM",
+                "bucketValue": "25000",
+                "bucketValueUnit": "MINUTE",
+                "thresholds": [
+                  {
+                    "thresholdType": "Tier3",
+                    "thresholdValue": "20000",
+                    "behavior": "UNBLOCKED"
+                  },
+                  {
+                    "thresholdType": "Tier4",
+                    "thresholdValue": "25000",
+                    "behavior": "BLOCKED"
+                  }
+                ]
+              },
+              "status": "ACTIVE",
+              "used": "0",
+              "unit": "MINUTE",
+              "remaining": "25000",
+              "remainingUnit": "MINUTE",
+              "currentBehavior": "Active"
+            }
+          ]
+        },
+        {
+          "productId": "NC_SODRILD_B",
+          "renewalInfo": {
+            "autoRenew": true,
+            "periodType": "M",
+            "periodValue": 1,
+            "renewalDay": "16"
+          },
+          "usage": [
+            {
+              "limit": {
+                "category": "MESSAGE",
+                "type": "HOME-DOMROAM",
+                "bucketValue": "80000",
+                "bucketValueUnit": "MESSAGE",
+                "thresholds": [
+                  {
+                    "thresholdType": "Tier3",
+                    "thresholdValue": "60000",
+                    "behavior": "UNBLOCKED"
+                  },
+                  {
+                    "thresholdType": "Tier4",
+                    "thresholdValue": "80000",
+                    "behavior": "BLOCKED"
+                  }
+                ]
+              },
+              "status": "ACTIVE",
+              "used": "1",
+              "unit": "MESSAGE",
+              "remaining": "79999",
+              "remainingUnit": "MESSAGE",
+              "currentBehavior": "Active"
+            }
+          ]
+        },
+        {
+          "productId": "NC_DIR_B",
+          "expiryDateTime": "2027-01-17T04:59:59+00:00",
+          "renewalInfo": {
+            "autoRenew": false
+          },
+          "usage": [
+            {
+              "limit": {
+                "category": "DATA",
+                "type": "INTLROAM",
+                "bucketValue": "6",
+                "bucketValueUnit": "GB",
+                "thresholds": [
+                  {
+                    "thresholdType": "Tier2",
+                    "thresholdValue": "1024",
+                    "behavior": "notifyonly"
+                  },
+                  {
+                    "thresholdType": "Tier3",
+                    "thresholdValue": "4096",
+                    "behavior": "notifythr512kbps"
+                  },
+                  {
+                    "thresholdType": "Tier4",
+                    "thresholdValue": "6144",
+                    "behavior": "capped"
+                  }
+                ]
+              },
+              "status": "ACTIVE",
+              "used": "511.857",
+              "unit": "MB",
+              "remaining": "5.5",
+              "remainingUnit": "GB",
+              "currentBehavior": "Active"
+            }
+          ]
+        },
+        {
+          "productId": "NC_SIR_B",
+          "expiryDateTime": "2027-01-17T04:59:59+00:00",
+          "renewalInfo": {
+            "autoRenew": false
+          },
+          "usage": [
+            {
+              "limit": {
+                "category": "MESSAGE",
+                "type": "INTLROAM",
+                "bucketValue": "4000",
+                "bucketValueUnit": "MESSAGE",
+                "thresholds": [
+                  {
+                    "thresholdType": "Tier3",
+                    "thresholdValue": "2000",
+                    "behavior": "UNBLOCKED"
+                  },
+                  {
+                    "thresholdType": "Tier4",
+                    "thresholdValue": "4000",
+                    "behavior": "BLOCKED"
+                  }
+                ]
+              },
+              "status": "ACTIVE",
+              "used": "0",
+              "unit": "MESSAGE",
+              "remaining": "4000",
+              "remainingUnit": "MESSAGE",
+              "currentBehavior": "Active"
+            }
+          ]
+        },
+        {
+          "productId": "NC_DO_B",
+          "renewalInfo": {
+            "autoRenew": true,
+            "periodType": "M",
+            "periodValue": 1,
+            "renewalDay": "16"
+          },
+          "usage": [
+            {
+              "limit": {
+                "category": "DATA",
+                "type": "HOME",
+                "bucketValue": "50",
+                "bucketValueUnit": "GB",
+                "thresholds": [
+                  {
+                    "thresholdType": "Tier2",
+                    "thresholdValue": "25600",
+                    "behavior": "notifyonly"
+                  },
+                  {
+                    "thresholdType": "Tier3",
+                    "thresholdValue": "40960",
+                    "behavior": "notifythr512kbps"
+                  },
+                  {
+                    "thresholdType": "Tier4",
+                    "thresholdValue": "51200",
+                    "behavior": "capped"
+                  }
+                ]
+              },
+              "status": "ACTIVE",
+              "used": "0",
+              "unit": "B",
+              "remaining": "50",
+              "remainingUnit": "GB",
+              "currentBehavior": "Active"
+            }
+          ]
+        },
+        {
+          "productId": "TEST_UNKNOWN",
+          "renewalInfo": {
+            "autoRenew": true,
+            "periodType": "M",
+            "periodValue": 1,
+            "renewalDay": "16"
+          },
+          "usage": [
+            {
+              "limit": {
+                "category": "DATA",
+                "type": "SATELLITE",
+                "bucketValue": "50",
+                "bucketValueUnit": "GB",
+                "thresholds": [
+                  {
+                    "thresholdType": "Tier2",
+                    "thresholdValue": "25600",
+                    "behavior": "notifyonly"
+                  },
+                  {
+                    "thresholdType": "Tier3",
+                    "thresholdValue": "40960",
+                    "behavior": "notifythr512kbps"
+                  },
+                  {
+                    "thresholdType": "Tier4",
+                    "thresholdValue": "51200",
+                    "behavior": "capped"
+                  }
+                ]
+              },
+              "status": "ACTIVE",
+              "used": "0",
+              "unit": "PB",
+              "remaining": "50",
+              "remainingUnit": "GB",
+              "currentBehavior": "Active"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resultCode": {
+    "code": "00",
+    "message": "Success",
+    "description": "The request was successful.",
+    "partnerTransactionId": "ZN7EYX7LCWPV26N35YTJ5W"
+  }
+}

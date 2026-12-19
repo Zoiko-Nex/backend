@@ -256,7 +256,7 @@ func TestConfirmedDoubledPathIsKeptAsDocumented(t *testing.T) {
 }
 
 // TestCoverageIsReportedHonestly. The source document estimates "~46"; the
-// enumeration gave 49 business operations, and the 2026-12-12 swagger adds 8. Five have a canonical contract so
+// enumeration gave 49 business operations, and the 2026-12-12 swagger adds 8. Six have a canonical contract so
 // far, and a report that implied otherwise would overstate readiness.
 func TestCoverageIsReportedHonestly(t *testing.T) {
 	summary := Summarise()
@@ -268,8 +268,8 @@ func TestCoverageIsReportedHonestly(t *testing.T) {
 		t.Errorf("reads (%d) + mutating (%d) != total (%d)",
 			summary.Reads, summary.Mutating, summary.Total)
 	}
-	if summary.WithCanonical != 5 {
-		t.Errorf("want 5 operations with a canonical contract, got %d", summary.WithCanonical)
+	if summary.WithCanonical != 6 {
+		t.Errorf("want 6 operations with a canonical contract (subscriber usage added 2026-12-18), got %d", summary.WithCanonical)
 	}
 	if summary.WithCanonical >= summary.Total {
 		t.Error("coverage claims a canonical contract for everything")

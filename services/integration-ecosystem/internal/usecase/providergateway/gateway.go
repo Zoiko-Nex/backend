@@ -83,6 +83,8 @@ type Usecase interface {
 	CalculateTax(ctx context.Context, req *pc.TaxCalculateRequest) (*Result, error)
 	// GetSubscriber reads a subscriber's provisioning state. Read-only.
 	GetSubscriber(ctx context.Context, req *pc.SubscriberGetRequest) (*Result, error)
+	// GetSubscriberUsage reads a line's allowance buckets (provisioning.subscriber.usage).
+	GetSubscriberUsage(ctx context.Context, req *pc.SubscriberUsageRequest) (*Result, error)
 	// GetDevice reads a device's network capabilities. Read-only.
 	GetDevice(ctx context.Context, req *pc.DeviceGetRequest) (*Result, error)
 }
@@ -167,6 +169,22 @@ func (u *usecase) GetSubscriber(ctx context.Context, req *pc.SubscriberGetReques
 		if _, ok := resp.(*pc.SubscriberGetResponse); !ok {
 			return pc.NewError(pc.ErrCodeUnmapped,
 				fmt.Sprintf("adapter returned %T for a subscriber lookup", resp), "", "")
+		}
+		return nil
+	})
+}
+
+func (u *usecase) GetSubscriberUsage(ctx context.Context, req *pc.SubscriberUsageRequest) (*Result, error) {
+	if req == nil {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "a usage read requires a request body", "", "")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return u.dispatch(ctx, pc.OpSubscriberUsage, req, func(resp any) error {
+		if _, ok := resp.(*pc.SubscriberUsageResponse); !ok {
+			return pc.NewError(pc.ErrCodeUnmapped,
+				fmt.Sprintf("adapter returned %T for a usage read", resp), "", "")
 		}
 		return nil
 	})
@@ -513,7 +531,7 @@ func sameID(a, b string) bool {
 // uatVerifiable reports whether every identifier an operation's request carries
 // can be checked against the UAT test-subscriber allowlist (MSISDN and ICCID).
 func uatVerifiable(op pc.Operation) bool {
-	return op == pc.OpSubscriberGet
+	return op == pc.OpSubscriberGet || op == pc.OpSubscriberUsage
 }
 
 // classifyTransport maps a gateway-level failure onto the canonical taxonomy, so

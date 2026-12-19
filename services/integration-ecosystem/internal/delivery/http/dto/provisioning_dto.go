@@ -1,5 +1,7 @@
 package dto
 
+import "time"
+
 // Canonical provisioning read responses (ED-2026-08 §6 / D-4).
 //
 // Explicit DTOs so nothing reaches the wire by accident (ZN-ADR-018). MSISDN,
@@ -66,4 +68,38 @@ type SubscriberLookupResponse struct {
 type DeviceLookupResponse struct {
 	Response DeviceLookupResult `json:"response"`
 	ProviderCallMeta
+}
+
+// SubscriberUsageResponse is the body of POST /v1/providers/provisioning/subscribers/usage.
+type SubscriberUsageResponse struct {
+	Response SubscriberUsageResult `json:"response"`
+	ProviderCallMeta
+}
+
+// SubscriberUsageResult is a line's allowance buckets in canonical terms.
+// Identifiers are masked to their last four digits.
+type SubscriberUsageResult struct {
+	Subscriber SubscriberRefResponse `json:"subscriber"`
+	Buckets    []UsageBucketResponse `json:"buckets"`
+	ReadAt     time.Time             `json:"read_at"`
+}
+
+// UsageQuantity is an exact decimal amount in a canonical unit.
+type UsageQuantity struct {
+	Amount string `json:"amount"`
+	Unit   string `json:"unit"`
+}
+
+// UsageBucketResponse is one allowance. ProviderReference is the provider's
+// bucket id, diagnostic only.
+type UsageBucketResponse struct {
+	Category          string        `json:"category"`
+	Scope             string        `json:"scope"`
+	Limit             UsageQuantity `json:"limit"`
+	Used              UsageQuantity `json:"used"`
+	Remaining         UsageQuantity `json:"remaining"`
+	Blocked           bool          `json:"blocked"`
+	AutoRenew         bool          `json:"auto_renew"`
+	ExpiresAt         *time.Time    `json:"expires_at,omitempty"`
+	ProviderReference string        `json:"provider_reference,omitempty"`
 }

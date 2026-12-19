@@ -47,6 +47,30 @@ var corpus = []struct {
 		Assert: assertDeclinedWithProviderCode("105"),
 	},
 	{
+		// Live DriverX answer (2026-12-18), identifiers replaced; usage_test.go
+		// checks every bucket's mapping.
+		File: "subscriber_usage_success.json", Op: pc.OpSubscriberUsage, Status: 200,
+		Assert: func(t *testing.T, parsed any, err error) {
+			t.Helper()
+			u, ok := parsed.(*pc.SubscriberUsageResponse)
+			if err != nil || !ok || len(u.Buckets) == 0 {
+				t.Fatalf("usage read: %T %v", parsed, err)
+			}
+		},
+	},	{
+		// Nexus answered 106 on 2026-12-15 when iccid was missing; the body was
+		// not kept. Skips until it is captured.
+		File: "subscriber_usage_106.json", Op: pc.OpSubscriberUsage, Status: 400,
+		Assert: assertDeclinedWithProviderCode("106"),
+	},	{
+		// Live answer (2026-12-19) to a usage read with msisdn only: HTTP 400,
+		// code 106 "The Sim was not found in the system."
+		File: "subscriber_usage_106.json", Op: pc.OpSubscriberUsage, Status: 400,
+		Assert: assertDeclinedWithProviderCode("106"),
+	},
+
+
+	{
 		File: "device_info_success.json", Op: pc.OpDeviceGet, Status: 200,
 		Assert: assertDeviceCapabilitiesAreTriState,
 	},

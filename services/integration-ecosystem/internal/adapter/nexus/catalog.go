@@ -127,8 +127,8 @@ var catalog = []CatalogEntry{
 		Description: "HLR query: network registration state.",
 	},
 	{
-		Name: "nexus_subscriber_usage", Method: "POST", Path: "/subscriber/usage",
-		Effect:      EffectRead,
+		Name: opSubscriberUsage, Method: "POST", Path: "/subscriber/usage",
+		Effect: EffectRead, CanonicalOp: pc.OpSubscriberUsage,
 		Description: "Voice, SMS and data usage with current SOC behaviour. Feeds usage-ingestion-mediation.",
 	},
 	{
