@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	domRating "zoikonex/usage-ingestion-mediation/internal/domain/rating"
 	"zoikonex/usage-ingestion-mediation/internal/domain/normalised"
 	"zoikonex/usage-ingestion-mediation/internal/domain/outbox"
+	domRating "zoikonex/usage-ingestion-mediation/internal/domain/rating"
 	pgRepo "zoikonex/usage-ingestion-mediation/internal/repository/postgres"
 )
 

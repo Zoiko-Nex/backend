@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	carrierusageUC "zoikonex/usage-ingestion-mediation/internal/usecase/carrierusage"
 
 	"github.com/google/uuid"
 
@@ -23,15 +24,18 @@ type Handler struct {
 	ingestionUC ingestionUC.Usecase
 	ratingUC    ratingUC.Usecase
 	suspenseUC  suspenseUC.Usecase
-	version     string
+	// carrierUC is nil until INTEGRATION_URL is set.
+	carrierUC carrierusageUC.Usecase
+	version   string
 }
 
-func NewHandler(logger *slog.Logger, iUC ingestionUC.Usecase, rUC ratingUC.Usecase, sUC suspenseUC.Usecase) *Handler {
+func NewHandler(logger *slog.Logger, iUC ingestionUC.Usecase, rUC ratingUC.Usecase, sUC suspenseUC.Usecase, cUC carrierusageUC.Usecase) *Handler {
 	return &Handler{
 		logger:      logger,
 		ingestionUC: iUC,
 		ratingUC:    rUC,
 		suspenseUC:  sUC,
+		carrierUC:   cUC,
 		version:     "v1.2.0-lean",
 	}
 }

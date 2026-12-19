@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zoiko/zoikonex/packages/platform/authz"
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -198,6 +199,9 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
 			ctx = context.WithValue(ctx, rolesCtxKey, claims.Roles)
 			ctx = context.WithValue(ctx, actorKey{}, claims.Sub)
+			// Kept so reads made on the caller's behalf (carrier usage) carry
+			// the caller's own identity.
+			ctx = contextkeys.WithBearerToken(ctx, strings.TrimPrefix(authHeader, "Bearer "))
 			ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
 			next.ServeHTTP(w, r.WithContext(ctx))

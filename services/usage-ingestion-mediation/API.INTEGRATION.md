@@ -49,6 +49,7 @@ boot if `POSTGRES_DSN`/`DATABASE_URL` is missing or unencrypted without
 | `GRPC_ADDR` | No | `:50064` | Internal gRPC bind address (mTLS between services). |
 | `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
 | `IDENTITY_JWKS_URL` | No | `""` | identity-tenancy JWKS endpoint used to verify RS256 JWTs by `kid`. Empty = dev fallback (requires `ALLOW_DEV_JWT=true`). |
+| `INTEGRATION_URL` | No | `""` | integration-ecosystem base URL, for carrier usage (§8b). Empty = carrier usage routes answer `503 NOT_CONFIGURED`. |
 | `JWT_EXPECTED_ISSUER` | No | `""` | Optional `iss` claim check; empty = skip. |
 | `JWT_EXPECTED_AUDIENCE` | No | `""` | Optional `aud` claim check; empty = skip. |
 | `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow a self-minted/self-trusted local JWT key when `IDENTITY_JWKS_URL` is empty (auth-bypass guard). Local dev only. |
@@ -265,6 +266,27 @@ POST /v1/usage/suspense/{id}/recycle
 
 ---
 
+## 8b. Carrier usage (MVNO-C business flows, section 6)
+
+A line's allowances as the carrier reports them: what each bucket holds, what is
+used and what remains. Read through integration-ecosystem's canonical
+`POST /v1/providers/provisioning/subscribers/usage`, **with the caller's own token**
+(so the caller also needs `integration:provider:invoke`; a tenant admin has it).
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/v1/usage/carrier-usage/refresh` | Body `{"msisdn","iccid"}` (both needed by Nexus). Reads the carrier now and records a snapshot. `201` snapshot / `400` / `502 CARRIER_UNAVAILABLE` (nothing recorded). `usage:write` |
+| GET | `/v1/usage/carrier-usage?msisdn=` | The line's latest snapshot. `200` / `404` when never read. `usage:read` |
+
+Snapshot: `{snapshot_id, msisdn, iccid_last4, provider, provider_invocation_id, read_at, buckets[{category, scope, limit, used, remaining: {amount, unit}, blocked, auto_renew, expires_at?, provider_reference}], created_at, created_by}`.
+
+- Amounts are exact decimal strings in the carrier's unit (`"511.857"` `MB`, `"6"` `GB`):
+  convert for display, never for billing, without an agreed base.
+- `scope`: `HOME`, `HOME_AND_DOMESTIC_ROAMING`, `INTERNATIONAL_ROAMING`, or `UNMAPPED`.
+- Snapshots are appended and never changed (`usage.carrier_usage_snapshots`).
+- Not rated or billed: reconciling to subscriptions and retail rating is a separate,
+  undecided step.
+
 ## 9. Events emitted (transactional outbox)
 
 Each successful state change writes an event in the same DB transaction (P0-4),
@@ -275,6 +297,7 @@ can consume them:
 |---|---|---|
 | `UsageNormalised` | `NormalisedRecord` | A raw record is validated and normalised |
 | `UsageRated` | `RatedRecord` | A normalised record is rated (carries charge/tax minor units, currency) |
+| `usage.carrier_usage.recorded.v1` | `CarrierUsageSnapshot` | A carrier usage read is recorded (last 4 digits of the number only) |
 
 Events carry `tenant_id` / `brand_id` and `schema_version: v1`.
 
