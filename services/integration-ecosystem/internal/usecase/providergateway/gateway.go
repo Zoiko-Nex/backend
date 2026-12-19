@@ -28,6 +28,7 @@ import (
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
+	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
@@ -73,6 +74,10 @@ type Result struct {
 	// UAT is true when the call ran on a connector in UAT on production
 	// (ZN-INT-IDD-001 §15): confined to registered test subscribers.
 	UAT bool `json:"uat,omitempty"`
+	// Replayed is true when an earlier request with the same Idempotency-Key
+	// already went to the provider: nothing was sent this time, and the outcome
+	// is read with the operation's status, not from this answer.
+	Replayed bool `json:"replayed,omitempty"`
 }
 
 // Usecase is the canonical provider gateway port.
@@ -87,6 +92,12 @@ type Usecase interface {
 	GetSubscriberUsage(ctx context.Context, req *pc.SubscriberUsageRequest) (*Result, error)
 	// GetDevice reads a device's network capabilities. Read-only.
 	GetDevice(ctx context.Context, req *pc.DeviceGetRequest) (*Result, error)
+	// ActivateSIM sends a SIM activation, once per Idempotency-Key. Its answer
+	// is acceptance only (Confirmed is always false); ActivationStatus confirms.
+	ActivateSIM(ctx context.Context, req *pc.SIMActivateRequest) (*Result, error)
+	// ActivationStatus reports what is known of an activation, by its key, and
+	// whether authoritative provider evidence confirms it.
+	ActivationStatus(ctx context.Context, req *pc.ActivationStatusRequest) (*pc.ActivationStatus, error)
 }
 
 type usecase struct {
@@ -106,6 +117,9 @@ type usecase struct {
 	broadbandWrites        bool
 	broadbandWritesRefused bool
 	contacts               pc.SiteContactResolver
+	// operations and hasher serve ActivationStatus (WithActivationTracking).
+	operations invocation.OperationReader
+	hasher     *guardrail.Hasher
 }
 
 // Option configures optional gateway dependencies.
@@ -213,10 +227,12 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 	if err != nil {
 		return nil, err
 	}
-	if capability == pc.CapabilityProvisioning && pc.MutatesProvisioningState(op) {
-		// No provisioning write is exposed through this gateway yet. The methods
-		// above cannot reach this, so it is a guard against a future caller wiring
-		// one before its idempotency, evidence and compensation are designed.
+	if capability == pc.CapabilityProvisioning && pc.MutatesProvisioningState(op) && op != pc.OpSIMActivate {
+		// SIM activation is the only provisioning write exposed through this
+		// gateway (ActivateSIM, with ActivationStatus as its confirmation). No
+		// method reaches the others, so this guards against a future caller
+		// wiring one before its idempotency, evidence and compensation are
+		// designed.
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
 	}
@@ -281,6 +297,22 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 	if res == nil {
 		return nil, u.redact(capability, pc.NewError(pc.ErrCodeProviderUnavailable,
 			fmt.Sprintf("call was not attempted: %v", invokeErr), "", ""))
+	}
+	if res.Replayed && op == pc.OpSIMActivate {
+		// The first request with this key already reached the provider. Its
+		// answer is not kept (bodies never are), and nothing was sent now, so
+		// the caller is told only that: the outcome is ActivationStatus's.
+		return &Result{
+			Response:           &pc.ProvisioningResult{State: pc.ServicePending, ProviderReference: res.ProviderTransactionID},
+			Provider:           conn.ProviderName,
+			ProviderAPIVersion: adapter.APIVersion(),
+			ContractVersion:    pc.ContractVersion,
+			InvocationID:       res.InvocationID,
+			Attempts:           res.Attempts,
+			DurationMs:         res.DurationMs,
+			UAT:                res.UAT,
+			Replayed:           true,
+		}, nil
 	}
 	if len(res.Body) == 0 && invokeErr != nil {
 		return nil, u.redact(capability, u.classifyTransport(invokeErr, res))
@@ -371,18 +403,20 @@ func (u *usecase) redact(c pc.Capability, err error) error {
 
 // resolveConnector finds the tenant's connector for a capability.
 //
-// ACTIVE connectors serve every operation. A provisioning READ may additionally
-// be served by a SANDBOX connector in UAT on production (uat_mode
-// PRODUCTION_TEST_SUBSCRIBERS — MVNOC Nexus has no sandbox, ZN-INT-IDD-001 §15).
-// The invocation gateway re-checks that independently and confines the call to
-// registered test subscribers, so this can only narrow what it permits.
+// ACTIVE connectors serve every operation. A provisioning READ, and a SIM
+// activation, may additionally be served by a SANDBOX connector in UAT on
+// production (uat_mode PRODUCTION_TEST_SUBSCRIBERS — MVNOC Nexus has no sandbox,
+// ZN-INT-IDD-001 §15). The invocation gateway re-checks that independently and
+// confines the call to registered test subscribers — an activation names its
+// ICCID, which must be a registered test SIM — so this can only narrow what it
+// permits.
 func (u *usecase) resolveConnector(ctx context.Context, c pc.Capability, op pc.Operation) (*connector.Connector, error) {
 	tenant := tenantFrom(ctx)
 	all, err := u.connectors.ListByTenant(ctx, tenant, string(c), connector.StatusActive)
 	if err != nil {
 		return nil, err
 	}
-	if c == pc.CapabilityProvisioning && !pc.MutatesProvisioningState(op) {
+	if c == pc.CapabilityProvisioning && (!pc.MutatesProvisioningState(op) || op == pc.OpSIMActivate) {
 		sandbox, err := u.connectors.ListByTenant(ctx, tenant, string(c), connector.StatusSandbox)
 		if err != nil {
 			return nil, err
@@ -530,8 +564,9 @@ func sameID(a, b string) bool {
 
 // uatVerifiable reports whether every identifier an operation's request carries
 // can be checked against the UAT test-subscriber allowlist (MSISDN and ICCID).
+// An activation names exactly one SIM, by ICCID.
 func uatVerifiable(op pc.Operation) bool {
-	return op == pc.OpSubscriberGet || op == pc.OpSubscriberUsage
+	return op == pc.OpSubscriberGet || op == pc.OpSubscriberUsage || op == pc.OpSIMActivate
 }
 
 // classifyTransport maps a gateway-level failure onto the canonical taxonomy, so

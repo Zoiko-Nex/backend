@@ -1,0 +1,277 @@
+// Package activation is the retail order-to-activation saga (approved
+// 2026-12-18): one record per retail order, from an authorised order with a
+// reserved SIM to a line confirmed active on authoritative provider evidence.
+//
+// The record is the saga's durable state. Every step is resumable from it, so
+// an interruption at any point — a crash between the provider call and the
+// state change, a lost response, a restart — is recovered by reading the
+// provider's state, never by sending the activation again blind.
+package activation
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Status is the activation's own lifecycle.
+const (
+	// StatusSIMReserved: the order is in PROVISIONING and a verified SIM is
+	// held for it. The activation has not been seen to reach the provider.
+	StatusSIMReserved = "SIM_RESERVED"
+	// StatusSubmitted: the activation reached (or may have reached) the
+	// provider. Only provider evidence moves it on.
+	StatusSubmitted = "SUBMITTED"
+	// StatusActive: confirmed on authoritative evidence; provisioning
+	// ACTIVATED, SIM ACTIVATED with its MSISDN, order ACTIVE. Terminal.
+	StatusActive = "ACTIVE"
+	// StatusFailed: definitely not applied. Terminal.
+	StatusFailed = "FAILED"
+	// StatusRequiresAttention: unresolved past its deadline. The SIM stays
+	// reserved, the worker keeps reading the provider's state at a slower
+	// cadence, and an operator is alerted by event.
+	StatusRequiresAttention = "REQUIRES_ATTENTION"
+)
+
+// Failure codes (failure_code) a retail integration can branch on.
+const (
+	FailurePlanMappingInvalid = "PLAN_MAPPING_INVALID"
+	FailureProviderRejected   = "PROVIDER_REJECTED"
+	FailureRequestInvalid     = "PROVIDER_REQUEST_INVALID"
+)
+
+// Provider statuses reported by the Integration Ecosystem's activation status
+// read (provider_status).
+const (
+	ProviderNotSent        = "NOT_SENT"
+	ProviderInProgress     = "IN_PROGRESS"
+	ProviderPending        = "PENDING"
+	ProviderOutcomeUnknown = "OUTCOME_UNKNOWN"
+	ProviderRejected       = "REJECTED"
+	ProviderConfirmed      = "CONFIRMED"
+)
+
+// SIM provider verification states (sim_records.provider_verification).
+const (
+	SIMUnverified = "UNVERIFIED"
+	SIMVerified   = "VERIFIED"
+	SIMRejected   = "REJECTED"
+)
+
+var (
+	ErrNotFound = errors.New("order activation not found")
+	// ErrExternalReferenceConflict: the reference was already used for a
+	// different request.
+	ErrExternalReferenceConflict = errors.New("external_order_reference was already used for a different order")
+	ErrNoSIMAvailable            = errors.New("no verified SIM is available for this brand and SIM type")
+	// ErrSIMNotAvailable: the named ICCID is not a verified, unassigned SIM of
+	// this brand.
+	ErrSIMNotAvailable = errors.New("the requested SIM is not available for activation")
+	ErrPlanMapping     = errors.New("the product has no API activation route with plan and billing references for this brand")
+	ErrPaymentMismatch = errors.New("the payment authorisation does not cover the order total exactly")
+	ErrPaymentMissing  = errors.New("a payment authorisation (provider and reference) is required before activation")
+	// ErrPaymentReferenceReused: the PSP authorisation already backs another
+	// order (of any tenant). One authorisation pays for one activation.
+	ErrPaymentReferenceReused = errors.New("this payment authorisation reference has already been used for another order")
+	ErrBrandRequired          = errors.New("a brand-scoped credential is required: the activation is resolved per brand")
+	ErrUnavailable            = errors.New("activation is not available: the provider gateway is not configured for this brand")
+	ErrVersionConflict        = errors.New("order activation changed concurrently")
+)
+
+// EmergencyAddress is the optional US E911 address.
+type EmergencyAddress struct {
+	Street1    string `json:"street1"`
+	Street2    string `json:"street2,omitempty"`
+	City       string `json:"city"`
+	State      string `json:"state"`
+	PostalCode string `json:"postal_code"`
+}
+
+// Activation is one retail activation.
+type Activation struct {
+	ActivationID           string
+	TenantID               string
+	BrandID                string
+	ExternalOrderReference string
+	RequestFingerprint     string
+
+	OrderID        string
+	ProvisioningID string
+	SIMID          string
+	ICCID          string // from the reserved SIM, not stored on this table
+	CustomerID     string
+	AccountID      string
+	ProductID      string
+	SIMType        string
+
+	PlanReference    string
+	BillingReference string
+	PostalCode       string
+	EmergencyAddress *EmergencyAddress
+
+	PaymentProvider         string
+	PaymentAuthorizationRef string
+	PaymentAmountMinor      int64
+	PaymentCurrency         string
+
+	Status                string
+	ProviderStatus        string
+	ProviderTransactionID string
+	ProviderResultCode    string
+	ConfirmedBy           string
+	MSISDN                string
+	FailureCode           string
+	FailureReason         string
+	Checks                int
+	NextCheckAt           time.Time
+	DeadlineAt            time.Time
+	SubmittedAt           *time.Time
+	ConfirmedAt           *time.Time
+
+	CountryCode         string
+	JurisdictionCode    string
+	DataResidencyRegion string
+	Version             int
+	CorrelationID       string
+	TraceID             string
+	CreatedBy           string
+	UpdatedBy           string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+// Terminal reports whether nothing further will change the activation.
+func (a *Activation) Terminal() bool {
+	return a.Status == StatusActive || a.Status == StatusFailed
+}
+
+// Event is the payload of ordering.order_activation.*.v1. It carries no
+// ICCID or MSISDN in full: consumers that need them read the record.
+type Event struct {
+	ActivationID           string    `json:"activation_id"`
+	TenantID               string    `json:"tenant_id"`
+	BrandID                string    `json:"brand_id"`
+	ExternalOrderReference string    `json:"external_order_reference"`
+	OrderID                string    `json:"order_id"`
+	ProvisioningID         string    `json:"provisioning_id"`
+	SIMID                  string    `json:"sim_id,omitempty"`
+	Status                 string    `json:"status"`
+	ProviderStatus         string    `json:"provider_status,omitempty"`
+	ProviderTransactionID  string    `json:"provider_transaction_id,omitempty"`
+	ConfirmedBy            string    `json:"confirmed_by,omitempty"`
+	MSISDNLast4            string    `json:"msisdn_last4,omitempty"`
+	FailureCode            string    `json:"failure_code,omitempty"`
+	EventType              string    `json:"event_type"`
+	DataResidencyRegion    string    `json:"data_residency_region"`
+	CorrelationID          string    `json:"correlation_id"`
+	Timestamp              time.Time `json:"timestamp"`
+}
+
+// Event names.
+const (
+	EventAccepted          = "ordering.order_activation.accepted.v1"
+	EventSubmitted         = "ordering.order_activation.submitted.v1"
+	EventActivated         = "ordering.order_activation.activated.v1"
+	EventFailed            = "ordering.order_activation.failed.v1"
+	EventAttentionRequired = "ordering.order_activation.attention_required.v1"
+)
+
+// NewEvent builds the event for the activation's current state.
+func (a *Activation) NewEvent(eventType string) *Event {
+	last4 := a.MSISDN
+	if len(last4) > 4 {
+		last4 = last4[len(last4)-4:]
+	}
+	return &Event{
+		ActivationID: a.ActivationID, TenantID: a.TenantID, BrandID: a.BrandID,
+		ExternalOrderReference: a.ExternalOrderReference, OrderID: a.OrderID, ProvisioningID: a.ProvisioningID,
+		SIMID: a.SIMID, Status: a.Status, ProviderStatus: a.ProviderStatus,
+		ProviderTransactionID: a.ProviderTransactionID, ConfirmedBy: a.ConfirmedBy, MSISDNLast4: last4,
+		FailureCode: a.FailureCode, EventType: eventType, DataResidencyRegion: a.DataResidencyRegion,
+		CorrelationID: a.CorrelationID, Timestamp: a.UpdatedAt,
+	}
+}
+
+// ReservedSIM is the SIM a reservation took.
+type ReservedSIM struct {
+	SIMID string
+	ICCID string
+}
+
+// SIMReservation asks for a SIM for one activation.
+type SIMReservation struct {
+	TenantID, BrandID, SIMType string
+	// ICCID, when set, names the SIM the customer holds (a physical SIM sold
+	// in the retail order). Otherwise the oldest verified SIM is taken.
+	ICCID                                          string
+	OrderID, ProvisioningID, CustomerID, AccountID string
+	Actor                                          string
+}
+
+// InventorySIM is one SIM of a staged import.
+type InventorySIM struct {
+	ICCID   string
+	SIMType string
+	EID     string
+}
+
+// SIMVerification records the carrier check of one ICCID.
+type SIMVerification struct {
+	ICCID  string
+	Result string // SIMVerified or SIMRejected
+	// Reference is the evidence: the Integration Ecosystem invocation id of
+	// the carrier read, or the approved carrier export it was reconciled
+	// against.
+	Reference string
+}
+
+// InventorySummary counts a brand's SIMs by status and verification.
+type InventorySummary struct {
+	Status       string `json:"status"`
+	Verification string `json:"provider_verification"`
+	SIMType      string `json:"sim_type"`
+	Count        int    `json:"count"`
+}
+
+// Repository persists activations and the SIM inventory operations the saga
+// needs. Every method is tenant-scoped by its arguments.
+type Repository interface {
+	Create(ctx context.Context, a *Activation) error
+	Get(ctx context.Context, tenantID, activationID string) (*Activation, error)
+	GetByExternalReference(ctx context.Context, tenantID, brandID, ref string) (*Activation, error)
+	// GetForUpdate locks the record for the rest of the transaction.
+	GetForUpdate(ctx context.Context, tenantID, activationID string) (*Activation, error)
+	// Update writes the mutable fields when the version matches, and
+	// increments it; ErrVersionConflict otherwise.
+	Update(ctx context.Context, a *Activation) error
+	// ClaimDue returns up to limit unresolved activations whose check is due,
+	// across tenants, pushing each one's next check out by lease so another
+	// worker does not take it meanwhile.
+	ClaimDue(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]*Activation, error)
+
+	// ReserveSIM takes a verified, unassigned SIM (INVENTORY → ASSIGNED) for
+	// the activation, under SKIP LOCKED: concurrent reservations never take
+	// the same SIM.
+	ReserveSIM(ctx context.Context, r SIMReservation) (*ReservedSIM, error)
+	// ActivateSIM moves the reserved SIM to ACTIVATED with its MSISDN.
+	ActivateSIM(ctx context.Context, tenantID, simID, msisdn, evidenceRef, actor string) error
+	// ReleaseSIM returns the reserved SIM to INVENTORY. keepVerified is false
+	// when the provider's answer casts doubt on the SIM itself, so it is not
+	// reserved again until re-verified.
+	ReleaseSIM(ctx context.Context, tenantID, simID string, keepVerified bool, actor string) error
+	// ImportSIMs stages SIMs as UNVERIFIED INVENTORY, idempotently: an ICCID
+	// already held by the tenant is left exactly as it is. It returns how
+	// many were added and the ICCIDs already present.
+	// LockICCIDs serialises imports of the same ICCIDs within the caller's
+	// transaction.
+	LockICCIDs(ctx context.Context, iccids []string) error
+	ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, jurisdiction, actor string, sims []InventorySIM) (added int, existing []string, err error)
+	// HeldByAnotherTenant lists the ICCIDs another tenant already holds (and
+	// nothing about that tenant): one physical SIM is never stock for two
+	// brands.
+	HeldByAnotherTenant(ctx context.Context, tenantID string, iccids []string) ([]string, error)
+	// VerifySIM records the carrier check of an INVENTORY SIM of the brand.
+	// It returns false when the ICCID is not an unassigned SIM of the brand.
+	VerifySIM(ctx context.Context, tenantID, brandID string, v SIMVerification, actor string) (bool, error)
+	InventorySummary(ctx context.Context, tenantID, brandID string) ([]InventorySummary, error)
+}

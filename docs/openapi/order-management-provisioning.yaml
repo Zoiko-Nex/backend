@@ -643,6 +643,215 @@ paths:
                   items: { type: array, items: { $ref: "#/components/schemas/ManualTask" } }
         "403": { $ref: "#/components/responses/ManualTaskError" }
 
+  /v1/order-activations:
+    post:
+      summary: Submit an authorised retail order for activation
+      description: |
+        Server-to-server only: the brand's **machine** credential
+        (client_credentials, `identity_type: Machine`) with the `order` scope.
+        Tenant and brand come from the token, never the body. Unknown fields are
+        refused (`400 INVALID_JSON`), so no browser-supplied "payment succeeded"
+        flag is ever read.
+
+        **Payment (Retail PSP Reference model).** `payment.provider` and
+        `payment.authorization_reference` are required, `payment.amount_minor_units`
+        must equal Σ `amount_minor_units × quantity`, and the order is created in
+        `payment.currency_code`. One authorisation pays for one activation across
+        every tenant (`409 PAYMENT_REFERENCE_REUSED`). **ZoikoNex does not verify the
+        authorisation with the PSP**: it records it and trusts the tenant's machine
+        credential to send only authorised orders.
+
+        **Once only.** `external_order_reference` is unique per tenant and brand. The
+        same body again returns the same activation (`200`, no second order, SIM or
+        provider write); a different body is `409 EXTERNAL_REFERENCE_CONFLICT`. A
+        repeat with the same `Idempotency-Key` replays the first response as it was
+        then; read the current state with GET.
+
+        `201` is acceptance, not activation: poll `GET /v1/order-activations/{id}`
+        (or by `external_order_reference`) until `ACTIVE` or `FAILED`.
+      operationId: submitOrderActivation
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OrderActivationRequest" }
+      responses:
+        "201":
+          description: Created. Status `SUBMITTED` (sent) or `SIM_RESERVED` (sending deferred to the worker).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderActivation" }
+        "200":
+          description: The same order was already submitted; its current activation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderActivation" }
+        "400":
+          description: "`INVALID_INPUT` (field named in `message`), `INVALID_JSON` (incl. unknown fields), `MISSING_IDEMPOTENCY_KEY`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "401": { description: Missing or invalid bearer token. }
+        "403":
+          description: "`MACHINE_CREDENTIAL_REQUIRED` (a person's token), `BRAND_REQUIRED` (token without a brand), or the `order` scope missing."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: >-
+            `EXTERNAL_REFERENCE_CONFLICT`, `PAYMENT_REFERENCE_REUSED`, `NO_SIM_AVAILABLE`
+            (nothing was created), `SIM_NOT_AVAILABLE` (the named ICCID),
+            `IDEMPOTENCY_IN_PROGRESS`, `IDEMPOTENCY_OUTCOME_UNKNOWN`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: >-
+            `PAYMENT_NOT_AUTHORIZED`, `PAYMENT_AMOUNT_MISMATCH`, `PLAN_MAPPING_INVALID`,
+            `CUSTOMER_ACCOUNT_NOT_OWNED`, `IDEMPOTENCY_KEY_REUSED`, and the product-routing
+            errors. Nothing was created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: "`ACTIVATION_UNAVAILABLE` (not configured for this brand), `OWNERSHIP_LOOKUP_UNAVAILABLE`. Retry with the same body and key."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    get:
+      summary: Find the brand's activation by its retail order reference
+      description: The recovery path after a lost response. Same token rules as GET by id.
+      operationId: findOrderActivation
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: external_order_reference
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The activation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderActivation" }
+        "400": { description: "`INVALID_INPUT`: no reference." }
+        "403": { description: "`BRAND_REQUIRED`." }
+        "404": { description: "`NOT_FOUND`: no activation with this reference for the caller's brand." }
+
+  /v1/order-activations/{id}:
+    get:
+      summary: Read an activation (poll until ACTIVE or FAILED)
+      description: |
+        Recommended polling: every 10 s for 2 minutes, then every 30 s; after
+        `REQUIRES_ATTENTION` (no authoritative outcome within 45 minutes) every few
+        minutes. `msisdn` and `confirmed_by` appear only when `ACTIVE`,
+        `failure_reason` only when `FAILED`, `next_check_at` only while unresolved.
+      operationId: getOrderActivation
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+      responses:
+        "200":
+          description: The activation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderActivation" }
+        "404": { description: "`NOT_FOUND` (also for another tenant's or brand's activation)." }
+
+  /v1/sim-inventory/imports:
+    post:
+      summary: Stage an approved MVNO-C SIM export for the brand (operators)
+      description: |
+        Scope `order:sim-inventory`. Every SIM arrives `UNVERIFIED` and is never
+        reserved until verified. An ICCID the tenant already holds is left exactly
+        as it is (`already_held`); an ICCID another tenant holds is refused
+        (`refused_held_by_another_tenant`). Concurrent imports of one ICCID are
+        serialised, so one SIM is never stock for two tenants.
+      operationId: importSIMInventory
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SIMImportRequest" }
+      responses:
+        "200":
+          description: Staged.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SIMImportResult" }
+        "400": { description: "`INVALID_INPUT`: no batch reference, 0 or more than 5000 SIMs, an ICCID not 18–22 digits, a bad `sim_type`, or an ICCID twice." }
+        "403": { description: "Scope `order:sim-inventory` missing, or `BRAND_REQUIRED`." }
+
+  /v1/sim-inventory/verifications:
+    post:
+      summary: Record per-ICCID provider verification (operators)
+      description: |
+        Scope `order:sim-inventory`. Only the brand's own `INVENTORY` SIMs are
+        updated. `VERIFIED` makes a SIM reservable; `REJECTED` keeps it out. Each
+        result needs an `evidence_reference` (the carrier read or reconciled export
+        it rests on). A SIM still associated with a customer, subscriber, order or
+        number is never reserved, verified or not.
+      operationId: recordSIMVerifications
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SIMVerificationRequest" }
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SIMVerificationResult" }
+        "400": { description: "`INVALID_INPUT`." }
+        "403": { description: "Scope `order:sim-inventory` missing, or `BRAND_REQUIRED`." }
+
+  /v1/sim-inventory/summary:
+    get:
+      summary: Count the brand's SIM stock by status, verification and type (operators)
+      operationId: getSIMInventorySummary
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200":
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  summary:
+                    type: array
+                    items: { $ref: "#/components/schemas/SIMInventoryCount" }
+        "403": { description: "Scope `order:sim-inventory` missing, or `BRAND_REQUIRED`." }
+
 components:
   parameters:
     XTenantID:
@@ -705,6 +914,132 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   schemas:
+    OrderActivationRequest:
+      type: object
+      additionalProperties: false
+      required: [external_order_reference, customer_id, account_id, catalog_version_id, product_id, items, sim_type, postal_code, payment]
+      properties:
+        external_order_reference: { type: string, maxLength: 128 }
+        customer_id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        catalog_version_id: { type: string }
+        product_id: { type: string, format: uuid, description: "Must also be one of the items." }
+        items:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/OrderActivationItem" }
+        sim_type: { type: string, enum: [PHYSICAL, ESIM] }
+        iccid: { type: string, pattern: "^[0-9]{18,22}$", description: "Only for a specific SIM already in the brand's verified stock." }
+        postal_code: { type: string, pattern: "^[0-9]{5}$" }
+        emergency_address: { $ref: "#/components/schemas/ActivationEmergencyAddress" }
+        payment: { $ref: "#/components/schemas/RetailPaymentAuthorization" }
+        country_code: { type: string, default: US }
+        jurisdiction_code: { type: string }
+    OrderActivationItem:
+      type: object
+      additionalProperties: false
+      required: [product_id, quantity, amount_minor_units]
+      properties:
+        product_id: { type: string, format: uuid }
+        offer_id: { type: string }
+        quantity: { type: integer, minimum: 1 }
+        amount_minor_units: { type: integer, format: int64, minimum: 0 }
+    RetailPaymentAuthorization:
+      type: object
+      additionalProperties: false
+      description: >-
+        The brand's own PSP authorisation, recorded as given. ZoikoNex checks it covers
+        the order total exactly and is not used for another order; it cannot verify it
+        with the PSP. There is no "paid" or "status" field: one sent is refused.
+      required: [provider, authorization_reference, amount_minor_units, currency_code]
+      properties:
+        provider: { type: string, maxLength: 64, pattern: "^[!-~]+$" }
+        authorization_reference: { type: string, maxLength: 255, pattern: "^[!-~]+$" }
+        amount_minor_units: { type: integer, format: int64, minimum: 0 }
+        currency_code: { type: string, pattern: "^[A-Za-z]{3}$", example: USD }
+    ActivationEmergencyAddress:
+      type: object
+      required: [street1, city, state, postal_code]
+      properties:
+        street1: { type: string }
+        street2: { type: string }
+        city: { type: string }
+        state: { type: string, minLength: 2, maxLength: 2 }
+        postal_code: { type: string, pattern: "^[0-9]{5}$" }
+    OrderActivation:
+      type: object
+      required: [id, external_order_reference, status, order_id, provisioning_id, sim_type, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        external_order_reference: { type: string }
+        status: { type: string, enum: [SIM_RESERVED, SUBMITTED, ACTIVE, FAILED, REQUIRES_ATTENTION] }
+        order_id: { type: string, format: uuid }
+        provisioning_id: { type: string, format: uuid }
+        sim_type: { type: string, enum: [PHYSICAL, ESIM] }
+        iccid: { type: string }
+        msisdn: { type: string, description: "Only when ACTIVE." }
+        provider_status: { type: string, enum: [NOT_SENT, IN_PROGRESS, PENDING, OUTCOME_UNKNOWN, REJECTED, CONFIRMED] }
+        provider_reference: { type: string }
+        confirmed_by: { type: string, enum: [PROVIDER_CALLBACK, SUBSCRIBER_LOOKUP], description: "Only when ACTIVE." }
+        failure_code: { type: string, enum: [PROVIDER_REJECTED, PLAN_MAPPING_INVALID, PROVIDER_REQUEST_INVALID] }
+        failure_reason: { type: string, description: "Only when FAILED." }
+        next_check_at: { type: string, format: date-time, description: "Only while unresolved." }
+        submitted_at: { type: string, format: date-time }
+        confirmed_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SIMImportRequest:
+      type: object
+      required: [batch_reference, sims]
+      properties:
+        batch_reference: { type: string, description: "Names the approved MVNO-C export." }
+        jurisdiction_code: { type: string }
+        sims:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          items:
+            type: object
+            required: [iccid, sim_type]
+            properties:
+              iccid: { type: string, pattern: "^[0-9]{18,22}$" }
+              sim_type: { type: string, enum: [PHYSICAL, ESIM] }
+              eid: { type: string }
+    SIMImportResult:
+      type: object
+      properties:
+        added: { type: integer }
+        already_held: { type: array, items: { type: string } }
+        refused_held_by_another_tenant: { type: array, items: { type: string } }
+        batch_reference: { type: string }
+        provider_verification: { type: string, enum: [UNVERIFIED] }
+    SIMVerificationRequest:
+      type: object
+      required: [verifications]
+      properties:
+        verifications:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          items:
+            type: object
+            required: [iccid, result, evidence_reference]
+            properties:
+              iccid: { type: string }
+              result: { type: string, enum: [VERIFIED, REJECTED] }
+              evidence_reference: { type: string }
+    SIMVerificationResult:
+      type: object
+      properties:
+        recorded: { type: integer }
+        not_found_or_not_in_inventory: { type: array, items: { type: string } }
+    SIMInventoryCount:
+      type: object
+      properties:
+        status: { type: string }
+        provider_verification: { type: string, enum: [UNVERIFIED, VERIFIED, REJECTED] }
+        sim_type: { type: string }
+        count: { type: integer }
     ErrorEnvelope:
       type: object
       required: [code, message, details, correlation_id, retryable]

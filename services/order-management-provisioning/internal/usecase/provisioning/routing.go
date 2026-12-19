@@ -349,6 +349,66 @@ func (u *provisioningUsecase) startAPIFulfilment(ctx context.Context, tenantID s
 	})
 }
 
+// APIFulfilmentRecorder applies to a policy-routed API provisioning record a
+// provider outcome its caller established from authoritative evidence — for a
+// mobile SIM activation, the Integration Ecosystem's activation status read —
+// rather than from a write's own answer. Used by the retail order activation
+// saga, which owns the provider call and its confirmation.
+type APIFulfilmentRecorder interface {
+	// RecordAPIFulfilment is idempotent: ACCEPTED starts a PENDING record and
+	// leaves a started one as it is; COMPLETED also activates it, and leaves an
+	// ACTIVATED one as it is. COMPLETED needs a SupplierReference.
+	RecordAPIFulfilment(ctx context.Context, tenantID, provisioningID string, res APIFulfilmentResult) error
+}
+
+// AsAPIFulfilmentRecorder returns the recorder of a usecase built by this
+// package.
+func AsAPIFulfilmentRecorder(u ProvisioningUsecase) (APIFulfilmentRecorder, bool) {
+	pu, ok := u.(*provisioningUsecase)
+	return pu, ok
+}
+
+func (u *provisioningUsecase) RecordAPIFulfilment(ctx context.Context, tenantID, provisioningID string, res APIFulfilmentResult) error {
+	if res.Outcome != APIOutcomeAccepted && res.Outcome != APIOutcomeCompleted {
+		return ErrAPIFulfilmentFailed
+	}
+	if res.Outcome == APIOutcomeCompleted && strings.TrimSpace(res.SupplierReference) == "" {
+		return ErrAPIFulfilmentFailed
+	}
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		cur, err := u.provRepo.GetByIDForUpdate(ctx, tenantID, provisioningID)
+		if err != nil {
+			return err
+		}
+		if cur == nil {
+			return errors.New("provisioning record not found")
+		}
+		if !cur.IsPolicyRouted() || cur.IsManual() {
+			return ErrAPIFulfilmentFailed
+		}
+		if cur.Status == provisioning.StatusPending {
+			if res.SupplierReference != "" {
+				cur.ProviderRef = res.SupplierReference
+			}
+			started, err := cur.Start(cur.CorrelationID, actorOf(ctx))
+			if err != nil {
+				return err
+			}
+			if err := u.saveTransition(ctx, cur, started); err != nil {
+				return err
+			}
+		}
+		if res.Outcome != APIOutcomeCompleted || cur.Status != provisioning.StatusInProgress {
+			return nil
+		}
+		activated, err := cur.Activate(res.SupplierReference, res.NetworkIdentity, cur.CorrelationID, "", actorOf(ctx))
+		if err != nil {
+			return err
+		}
+		return u.saveTransition(ctx, cur, activated)
+	})
+}
+
 // saveTransition persists one transition of p and its outbox event.
 func (u *provisioningUsecase) saveTransition(ctx context.Context, p *provisioning.ProvisioningRecord, event *provisioning.ProvisioningEvent) error {
 	if err := u.provRepo.Update(ctx, p); err != nil {

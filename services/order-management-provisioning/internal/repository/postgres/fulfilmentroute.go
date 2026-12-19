@@ -45,13 +45,15 @@ func (r *fulfilmentRouteRepository) GetActive(ctx context.Context, tenantID, bra
 	var p fulfilmentroute.Policy
 	err := db.QueryRow(ctx, `
 		SELECT route_policy_id, tenant_id, brand_id, product_id,
-		       fulfilment_route, supplier_code, manual_task_type, status, version
+		       fulfilment_route, supplier_code, manual_task_type, status, version,
+		       plan_reference, billing_reference
 		FROM ordering.product_fulfilment_routes
 		WHERE tenant_id=$1::uuid AND brand_id=$2::uuid AND product_id=$3::uuid
 		  AND status='ACTIVE' AND deleted_at IS NULL
 	`, tenantID, brandID, productID).Scan(
 		&p.PolicyID, &p.TenantID, &p.BrandID, &p.ProductID,
 		&p.FulfilmentRoute, &p.SupplierCode, &p.ManualTaskType, &p.Status, &p.Version,
+		&p.PlanReference, &p.BillingReference,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

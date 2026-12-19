@@ -117,8 +117,16 @@ services:
     # setting status PUBLISHING (refused by schema 6's status check) and reads
     # and writes both columns. Code from schema 6 runs unchanged on 7: it reads
     # only PENDING rows and never sees a claimed one.
-    requires_schema: 7
-    ships_schema: 7
+    #
+    # 8 adds retail order activation: ordering.order_activations, plan_reference
+    # and billing_reference on product_fulfilment_routes (covered by the route
+    # immutability trigger), and provider verification / reservation columns on
+    # sim_records. requires_schema moves with it: route reads select the new
+    # route columns and the activation worker queries order_activations, so the
+    # new code fails on schema 7. Code from schema 7 runs unchanged on 8: every
+    # change is additive with defaults.
+    requires_schema: 8
+    ships_schema: 8
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

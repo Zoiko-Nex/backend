@@ -46,6 +46,10 @@ explain why auth may fail locally, and `ALLOWED_ORIGINS` explains CORS errors.
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 | `CUSTOMER_ACCOUNT_URL` | No* | `http://customer-account:8081` | Base URL of the customer-account service. `POST /v1/orders` validates `customer_id`/`account_id` against it (§3.2). *Effectively required: if customer-account is unreachable, order creation fails. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | No* | *(empty)* | Evidence Ledger internal gRPC address. Manual task completion records evidence there (§6.2). *Required for manual fulfilment: when empty, `POST /v1/manual-tasks/{id}/complete` answers `503 EVIDENCE_UNAVAILABLE`. Uses mTLS from `GRPC_CLIENT_CERT_FILE`/`GRPC_CLIENT_KEY_FILE`. |
+| `ORDERING_INTEGRATION_ECOSYSTEM_URL` | No* | *(empty)* | Base URL of the Integration Ecosystem. Retail order activation (§6.4) sends SIM activations and reads their status there. *Required for §6.4: with it, `ORDERING_IDENTITY_TOKEN_URL` or `ORDERING_PROVIDER_CREDENTIALS_FILE` empty, `POST /v1/order-activations` answers `503 ACTIVATION_UNAVAILABLE` and nothing else changes. |
+| `ORDERING_IDENTITY_TOKEN_URL` | No* | *(empty)* | identity-tenancy `POST /oauth/v1/token`. OMP obtains a short-lived token per brand with the client-credentials grant. |
+| `ORDERING_PROVIDER_CREDENTIALS_FILE` | No* | *(empty)* | Path to a mounted secret: a JSON array of `{tenant_id, brand_id, client_id, client_secret}`, one identity service account per brand with scope `integration:provider:invoke`. A token whose `tenant_id`/`brand_id` claims differ from its entry is refused, so one brand's credential can never act for another. Never commit it. |
+| `ORDERING_ACTIVATION_WORKER_INTERVAL` | No | `15s` | How often the activation worker advances due activations (§6.4). |
 | `ORDERING_ALLOW_NOOP_EVIDENCE` | No | `false` | Local development only: with no ledger address, complete manual tasks against the platform NoOp evidence client, which records nothing. Never enable outside isolated local/test. |
 
 ## 3. Auth — federated
@@ -230,7 +234,8 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `GET /v1/customers/{id}/sims` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 
 > `GET /health` is unauthenticated and not counted above (16 business routes
-> here, plus the 7 manual fulfilment routes in §6.2: 23 in total).
+> here, plus the 7 manual fulfilment routes in §6.2 and the 6 retail activation
+> and SIM inventory routes in §6.4: 29 in total).
 
 Every transition now records the verified token subject (`sub`) as `updated_by`
 on the order and provisioning record, and both are written under an optimistic
@@ -538,7 +543,96 @@ Ecosystem. OMP therefore defines the port it needs (`APIFulfilmentClient` in
    requests (provider status notifications; no inbound callback route exists);
    and broadband writes enabled in the Integration Ecosystem with its site
    contact resolver. Until then `API` products of an enrolled brand cannot be
-   started.
+   started through `POST /v1/provisioning`. Mobile SIM activation for retail
+   orders has its own path, §6.4.
+
+### 6.4 Retail order activation (Zoiko Mobile USA, DriverX Mobile)
+
+One call turns an authorised retail order into an activated line. The website
+never calls MVNO-C: OMP calls the Integration Ecosystem's canonical
+`POST /v1/providers/provisioning/sims/activate` under the brand's own service
+identity, and the existing MVNO-C adapter does the rest. The full contract for
+website developers is
+[`docs/retail-order-activation-contract.md`](../../docs/retail-order-activation-contract.md).
+
+| Method & Path | Scope | Idempotency-Key? | Body | Success |
+|---|---|:---:|---|---|
+| `POST /v1/order-activations` | `order` | ✅ | `{external_order_reference, customer_id, account_id, catalog_version_id, product_id, items[{product_id, offer_id?, quantity, amount_minor_units}], sim_type: PHYSICAL\|ESIM, iccid?, postal_code, emergency_address?{street1, street2?, city, state, postal_code}, payment{provider, authorization_reference, amount_minor_units, currency_code}, country_code?, jurisdiction_code?}`. Unknown fields are refused | `201` activation (created) / `200` the same activation (identical resubmission) |
+| `GET /v1/order-activations/{id}` | `order` | – | – | `200` activation / `404` |
+| `GET /v1/order-activations?external_order_reference=…` | `order` | – | – | `200` activation / `404` — the recovery path after a lost response |
+| `POST /v1/sim-inventory/imports` | `order:sim-inventory` | ✅ | `{batch_reference, jurisdiction_code?, sims[{iccid, sim_type, eid?}]}` (1–5000) | `200 {added, already_held[], refused_held_by_another_tenant[], batch_reference, provider_verification: "UNVERIFIED"}` |
+| `POST /v1/sim-inventory/verifications` | `order:sim-inventory` | – | `{verifications[{iccid, result: VERIFIED\|REJECTED, evidence_reference}]}` | `200 {recorded, not_found_or_not_in_inventory[]}` |
+| `GET /v1/sim-inventory/summary` | `order:sim-inventory` | – | – | `200 {summary[{status, provider_verification, sim_type, count}]}` |
+
+Tenant and brand come from the token, never the body. `POST /v1/order-activations`
+additionally requires a **machine** token (`identity_type: Machine`, i.e. the
+brand's service account via `client_credentials`); a person's token is
+`403 MACHINE_CREDENTIAL_REQUIRED`. The specification is in
+[`internal/delivery/http/openapi.yaml`](internal/delivery/http/openapi.yaml)
+and [`docs/openapi/order-management-provisioning.yaml`](../../docs/openapi/order-management-provisioning.yaml).
+
+Activation `status`:
+
+| `status` | Meaning | Terminal |
+|---|---|:---:|
+| `SIM_RESERVED` | Order, provisioning record and SIM reservation committed; activation not yet sent | – |
+| `SUBMITTED` | Sent (or being sent) to the provider; awaiting authoritative evidence | – |
+| `ACTIVE` | Confirmed by an authenticated provider callback matched by transaction and ICCID, or a subscriber lookup reading `ACTIVE`. Order `ACTIVE`, provisioning `ACTIVATED`, SIM `ACTIVATED` with MSISDN, customer and account | ✅ |
+| `FAILED` | Refused before anything was sent, or rejected by the provider. Order and provisioning `FAILED`, SIM returned to stock | ✅ |
+| `REQUIRES_ATTENTION` | No authoritative outcome within 45 minutes. The SIM stays reserved and the worker keeps checking; operations must reconcile it. Never re-sent | – |
+
+Rules the implementation holds:
+
+- **No activation before authorisation (Retail PSP Reference model).**
+  `payment.provider` and `payment.authorization_reference` are required,
+  `payment.amount_minor_units` must equal Σ `amount_minor_units × quantity`, and
+  one authorisation backs one activation across all tenants (unique index;
+  `409 PAYMENT_REFERENCE_REUSED`). Unknown fields are refused, so no
+  browser-supplied "paid" flag is ever read. ZoikoNex records the reference; it
+  **does not verify it with the retailer's PSP**, and trusts the tenant's machine
+  credential for it.
+- **Once only.** `external_order_reference` is unique per tenant and brand. The
+  same body again returns the same activation; a different body is
+  `409 EXTERNAL_REFERENCE_CONFLICT`. A repeat with the same `Idempotency-Key`
+  replays the first response; the lost-response path is
+  `GET /v1/order-activations?external_order_reference=…`. The provider is called
+  with the provisioning id as Idempotency-Key, which is separate from the MVNO-C
+  `partnerTransactionId` the adapter generates. Once the gateway has acknowledged
+  a send, a later "not sent" reading is never acted on: the activation moves to
+  `REQUIRES_ATTENTION` and is not re-sent.
+- **HTTP 200 is not activation.** The provider's acceptance only moves the
+  activation to `SUBMITTED`. An outcome that cannot be known is reconciled by
+  status reads, never re-sent; the SIM stays reserved until it is known.
+- **Atomic SIM reservation.** A SIM is taken with `FOR UPDATE SKIP LOCKED`, only
+  from the brand's own `INVENTORY` stock that is provider-`VERIFIED` and carries
+  no customer, account, subscriber, order or MSISDN association; two orders
+  never get the same SIM, and an existing association is never overwritten. If none is free the whole order rolls back
+  (`409 NO_SIM_AVAILABLE`) and nothing is written.
+- **Plan mapping.** The product's registered route (§6.3) must be `API` and carry
+  a `plan_reference` and `billing_reference`; both are immutable on the route.
+- **Brand isolation.** Each brand has its own route, stock and IE credential.
+  An ICCID held by one tenant is refused on import by another; concurrent
+  imports of one ICCID are serialised by a per-ICCID transaction lock.
+- **SIM stock** is an import of an approved MVNO-C export: imported SIMs are
+  `UNVERIFIED` and not reservable until each is recorded `VERIFIED` with an
+  evidence reference. A SIM released after a provider rejection returns
+  `UNVERIFIED`, so it is re-checked before reuse.
+
+Errors (envelope §4): `400 INVALID_INPUT`/`INVALID_JSON`/`MISSING_IDEMPOTENCY_KEY`,
+`409 IDEMPOTENCY_IN_PROGRESS`/`IDEMPOTENCY_OUTCOME_UNKNOWN`, `422 IDEMPOTENCY_KEY_REUSED`, `403 BRAND_REQUIRED`,
+`403 MACHINE_CREDENTIAL_REQUIRED`, `404 NOT_FOUND`,
+`409 EXTERNAL_REFERENCE_CONFLICT`, `409 PAYMENT_REFERENCE_REUSED`, `409 NO_SIM_AVAILABLE`,
+`409 SIM_NOT_AVAILABLE`, `422 PAYMENT_NOT_AUTHORIZED`,
+`422 PAYMENT_AMOUNT_MISMATCH`, `422 PLAN_MAPPING_INVALID`,
+`422 CUSTOMER_ACCOUNT_NOT_OWNED`, `503 ACTIVATION_UNAVAILABLE`,
+`503 OWNERSHIP_LOOKUP_UNAVAILABLE`, plus the §6.3 routing errors.
+`failure_code` on a `FAILED` activation: `PROVIDER_REJECTED`,
+`PLAN_MAPPING_INVALID`, `PROVIDER_REQUEST_INVALID`.
+
+Events (outbox): `ordering.order_activation.{accepted,submitted,activated,failed,attention_required}.v1`
+(MSISDN as last four digits only), alongside the existing order, provisioning
+and `sim.record.{assigned,activated,released}.v1` events.
+
 ## 7. Saga / orchestration
 
 Order fulfilment crosses domains (catalog → order → provision → activate). Each

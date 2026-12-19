@@ -273,6 +273,8 @@ change on your side.
 | `POST /v1/providers/tax/calculate` | `integration:provider:invoke` | `{jurisdiction, transaction_type, line_items[{sku, amount}]}` | `200 {total_tax, line_items, rule_version}` |
 | `POST /v1/providers/provisioning/subscribers/lookup` | `integration:provider:invoke` | `{subscriber{msisdn?, iccid?}}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{subscriber{msisdn_last4, iccid_last4}, state, plan_reference?, features?, device?}, provider, contract_version, invocation_id, uat?}` |
 | `POST /v1/providers/provisioning/subscribers/usage` | `integration:provider:invoke` | `{subscriber{msisdn, iccid}}` (Nexus needs both). **No** `Idempotency-Key`: read-only; UAT confined to test subscribers | `200 {response{subscriber{msisdn_last4, iccid_last4}, buckets[{category: DATA|VOICE|SMS, scope: HOME|HOME_AND_DOMESTIC_ROAMING|INTERNATIONAL_ROAMING|UNMAPPED, limit, used, remaining: {amount (exact decimal string), unit}, blocked, auto_renew, expires_at?, provider_reference}], read_at}, provider, contract_version, invocation_id, uat?}`. Amounts stay in the provider's unit; an unknown scope or unit is `UNMAPPED`, never guessed |
+| `POST /v1/providers/provisioning/sims/activate` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}, plan_reference, billing_reference?, postal_code?, emergency_address?}`. **Requires** `Idempotency-Key` (header; also the body key if that is empty) | `202 {response{subscriber{iccid_last4}, state: "PENDING", confirmed: false, provider_reference?}, provider, contract_version, invocation_id, uat?, replayed?}` |
+| `POST /v1/providers/provisioning/sims/activation-status` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}}`. Read-only, no `Idempotency-Key` | `200 {status, confirmed_by?, msisdn?, subscriber_state?, provider_transaction_id?, provider_result_code?, invocation_id?, uat?, detail?}` |
 | `POST /v1/providers/provisioning/devices/lookup` | `integration:provider:invoke` | `{imei?, tac?}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{imei_last4, tac, manufacturer, model, network_compatible, volte_capable, wifi_calling_capable, esim_capable, five_g_capable}, ...}` |
 
 ```bash
@@ -312,8 +314,9 @@ re-authenticating cannot help.
 
 #### Provisioning reads (MVNE — Nexus, Transatel)
 
-Read-only lookups against the tenant's `MVNE_PLATFORM` connection. No
-provisioning write (activation, suspension, restore) is exposed here.
+Read-only lookups against the tenant's `MVNE_PLATFORM` connection. The one
+provisioning write is SIM activation (below); suspension and restore are not
+exposed.
 
 Adapters: Nexus (MVNOC / T-Mobile, RUNBOOK §8) and Transatel (Zoiko Mobile UK,
 RUNBOOK §9). Transatel's paths come from its public spec (RUNBOOK §9.1); the ZM UK
@@ -349,6 +352,40 @@ curl -X POST "$BASE/v1/providers/provisioning/subscribers/lookup" \
 | `PROVIDER_UNAVAILABLE` | `502` | yes | Provider fault or timeout. |
 | `UNMAPPED_PROVIDER_ERROR` | `502` | no | The registry does not classify the answer, a read answered "pending", or a bare HTTP 4xx arrived with no result code (meaning undefined by the provider contract). |
 | `AUTHENTICATION_FAILED` | `502` | no | Our credential for the provider was rejected. |
+
+#### SIM activation (provisioning.sim.activate)
+
+The single canonical provisioning write, used by order-management-provisioning
+for retail orders (Zoiko Mobile USA, DriverX Mobile). Retail websites never call
+it: they call OMP `POST /v1/order-activations`.
+
+- **Plan and billing codes come from the connection's registered mappings.**
+  `plan_reference` and `billing_reference` are canonical; a value with no
+  registered mapping is `400 INVALID_REQUEST` and nothing is sent.
+- **Sent at most once per `Idempotency-Key`** (Stage 1 claim). A repeat with
+  the same key never reaches the provider: it answers `202` with
+  `replayed: true`. The key is separate from the MVNO-C `partnerTransactionId`,
+  which the adapter generates.
+- **`202` is acceptance, never activation.** `confirmed` is always `false`
+  here. Ask `activation-status`:
+
+| `status` | Meaning |
+|---|---|
+| `NOT_SENT` | No claim exists for this key on any of the tenant's connections: nothing was sent. Safe to send. A write sent through a connection that has since been replaced reads `OUTCOME_UNKNOWN`, never `NOT_SENT`. |
+| `IN_PROGRESS` | The send is in flight (claim younger than 15 minutes). |
+| `PENDING` | The provider accepted; no authoritative evidence yet. |
+| `OUTCOME_UNKNOWN` | The send's result cannot be known (stale claim, lost answer). **Never re-send**: keep reading. |
+| `REJECTED` | The provider refused (final callback or result code). |
+| `CONFIRMED` | Authoritative evidence: an authenticated, deduplicated provider notification **of an activation type** (MVNO-C `ActivateSubscriber`) that completed this invocation as final SUCCESS (matched by tenant, connector and provider transaction id) and whose ICCID HMAC matches, or a subscriber lookup by ICCID reading `ACTIVE` for that ICCID. A notification of another type, another SIM or not final is ignored in favour of the lookup. `confirmed_by` is `PROVIDER_CALLBACK` or `SUBSCRIBER_LOOKUP`; `msisdn` is returned in full only here. |
+
+- **UAT:** on a connection in UAT on production, activation is allowed only for
+  registered test subscribers (others → `400 INVALID_REQUEST`, nothing sent).
+  **Production** needs an ACTIVE connection and the operation CERTIFIED
+  (`REQUIRE_CONNECTOR_CERTIFICATION`, on by default); otherwise `501`.
+- Specification: [`internal/delivery/http/openapi.yaml`](internal/delivery/http/openapi.yaml)
+  (served at `/swagger/openapi.yaml`).
+- Errors: as the provisioning reads above, plus `409 OUTCOME_UNKNOWN`
+  (retryable: read the status, do not repeat the write).
 
 #### Fixed broadband (FIXED_BROADBAND — issue #69)
 

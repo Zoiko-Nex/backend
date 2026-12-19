@@ -30,7 +30,8 @@ import (
 //   - A SANDBOX connector serves a read only in UAT-on-production, and a device
 //     lookup — whose IMEI/TAC the test-subscriber allowlist cannot check — is
 //     refused in UAT before dispatch.
-//   - No provisioning write is reachable.
+//   - No provisioning write other than SIM activation is reachable
+//     (activation_test.go).
 
 const (
 	tenantA = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -401,21 +402,11 @@ func TestInvalidLookupNeverResolvesAConnector(t *testing.T) {
 	}
 }
 
-// ─── no provisioning write is reachable ──────────────────────────────────────
+// ─── provisioning writes ──────────────────────────────────────────────────────
 
-func TestProvisioningWritesAreNotExposed(t *testing.T) {
-	h := newProvHarness(t,
-		[]connector.Connector{nexusConnector("conn-a", tenantA, connector.StatusActive, "")},
-		nil, interpreted(`{}`, "SUCCESS", "", ""), nil)
-	u := h.gw.(*usecase)
-	for _, op := range []pc.Operation{pc.OpSIMActivate, pc.OpSubscriberSuspend, pc.OpSubscriberRestore} {
-		_, err := u.dispatch(ctxFor(tenantA), op, &pc.ServiceChangeRequest{}, nil)
-		assertCode(t, err, pc.ErrCodeUnsupported)
-	}
-	if len(h.invoker.gotRequests) != 0 {
-		t.Error("a provisioning write reached the invocation layer")
-	}
-}
+// SIM activation is the one provisioning write the gateway exposes; it and the
+// refusal of every other write are tested in activation_test.go
+// (TestSIMActivationIsTheOnlyProvisioningWriteExposed).
 
 // The canonical result carries no Nexus vocabulary.
 func TestSubscriberResultCarriesNoProviderVocabulary(t *testing.T) {
