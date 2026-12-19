@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -94,12 +96,20 @@ func startServer(t *testing.T, dir, user, password string) (host string, port in
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Like the real server, hold an ECDSA key too: the client must ask for
+	// the pinned type, or it is shown the other key and refuses.
+	ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecSigner, err := ssh.NewSignerFromKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
 		if c.User() == user && string(pw) == password {
 			return nil, nil
 		}
 		return nil, errors.New("denied")
 	}}
+	cfg.AddHostKey(ecSigner)
 	cfg.AddHostKey(signer)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -157,7 +167,8 @@ func TestListAndPreviewOverRealSFTPWithThePinnedKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	host, port, fp := startServer(t, dir, "zoiko", "s3cret")
-	ep := Endpoint{Host: host, Port: port, User: "zoiko", Password: "s3cret", HostKeySHA256: fp, Timeout: 10 * time.Second}
+	ep := Endpoint{Host: host, Port: port, User: "zoiko", Password: "s3cret", HostKeySHA256: fp,
+		HostKeyAlgorithm: ssh.KeyAlgoED25519, Timeout: 10 * time.Second}
 	ctx := context.Background()
 
 	entries, err := List(ctx, ep, "")
@@ -180,6 +191,11 @@ func TestListAndPreviewOverRealSFTPWithThePinnedKey(t *testing.T) {
 	wrongKey.HostKeySHA256 = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	if _, err := List(ctx, wrongKey, ""); !errors.Is(err, ErrHostKeyMismatch) {
 		t.Fatalf("another host key must be refused: %v", err)
+	}
+	ecdsaAsked := ep
+	ecdsaAsked.HostKeyAlgorithm = ssh.KeyAlgoECDSA256
+	if _, err := List(ctx, ecdsaAsked, ""); !errors.Is(err, ErrHostKeyMismatch) {
+		t.Fatalf("asking for another key type must show another key and be refused: %v", err)
 	}
 	noPin := ep
 	noPin.HostKeySHA256 = ""

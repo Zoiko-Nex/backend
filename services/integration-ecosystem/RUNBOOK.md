@@ -816,6 +816,17 @@ files; it never stores, changes or deletes a file on the server.
 A server presenting any other key is refused (`502 HOST_KEY_MISMATCH`): do not
 "fix" this by changing the pin without confirming the new key with MVNO-C.
 
+**Lesson (2026-12-19), host key type:** the server holds three host keys,
+ED25519 `sxBeVw23...`, ECDSA `SHA256:1UGioERqxUte9FjNtDrllg3aiMGI1gwg/1wSiNQW7gQ`
+and RSA `SHA256:w4qESClF7EaA9IuQcs0gXsHuQ0nWAZkEeJiaoJjDJcE`. A client shows
+whichever type it asks for first; Go asked for another type than the pinned
+ED25519 and refused the connection (`HOST_KEY_MISMATCH`) although the server was
+the right one. The catalogue therefore pins the key **and its type**
+(`host_key_algorithm: ssh-ed25519`), and the client asks for that type only.
+Quick check without logging in:
+`ssh -o BatchMode=yes -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=none -p 10022 probe@cdr.mvnoc.ai true`
+then compare the key it records.
+
 **Lesson (2026-12-19):** the logins are refused ("Permission denied") from a
 developer machine, while the server is reachable. The likely cause (not yet
 confirmed by MVNO-C) is that logins are only allowed from the whitelisted

@@ -91,7 +91,7 @@ func (u *Usecase) endpoint(ctx context.Context, connectorID string) (*sftpfile.E
 	// the catalogue's own server: a base_url edited to another host cannot
 	// borrow the pin.
 	p, ok := providercatalog.Lookup(conn.ProviderName)
-	if !ok || p.HostKeySHA256 == "" || p.BaseURL == "" {
+	if !ok || p.HostKeySHA256 == "" || p.HostKeyAlgorithm == "" || p.BaseURL == "" {
 		return nil, ErrNotPinned
 	}
 	host, port, err := sftpfile.ParseAddress(conn.BaseURL)
@@ -109,5 +109,5 @@ func (u *Usecase) endpoint(ctx context.Context, connectorID string) (*sftpfile.E
 	}
 	timeout := time.Duration(conn.TimeoutMs) * time.Millisecond
 	return &sftpfile.Endpoint{Host: host, Port: port, User: cred.Username, Password: cred.Password,
-		HostKeySHA256: p.HostKeySHA256, Timeout: timeout}, nil
+		HostKeySHA256: p.HostKeySHA256, HostKeyAlgorithm: p.HostKeyAlgorithm, Timeout: timeout}, nil
 }
