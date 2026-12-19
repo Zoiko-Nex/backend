@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	uccustody "zoikonex/order-management-provisioning/internal/usecase/custody"
 	ucsimimport "zoikonex/order-management-provisioning/internal/usecase/simimport"
 
 	"time"
@@ -28,6 +29,8 @@ type HTTPHandler struct {
 	// simImportUC stages and publishes SIM import batches (#192), attached
 	// with WithSIMImports.
 	simImportUC *ucsimimport.Usecase
+	// custodyUC records SIM custody, attached with WithCustody.
+	custodyUC *uccustody.Usecase
 }
 
 func NewHTTPHandler(orderUC ucorder.OrderUsecase, provUC ucprov.ProvisioningUsecase) *HTTPHandler {

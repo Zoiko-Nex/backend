@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	domain "zoikonex/order-management-provisioning/internal/domain/activation"
@@ -277,4 +278,29 @@ func (h *HTTPHandler) respondActivationError(w http.ResponseWriter, r *http.Requ
 		slog.ErrorContext(r.Context(), "order activation failed", slog.String("error", err.Error()))
 		writeErrorReq(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "The order activation could not be processed.")
 	}
+}
+
+// ListActiveLines godoc
+// GET /v1/order-activations/active?cursor=&page_size=  (scope order)
+//
+// The tenant's live lines (ACTIVE activations) with the plan each is billed
+// on, for reconciliation against the carrier. Read-only.
+func (h *HTTPHandler) ListActiveLines(w http.ResponseWriter, r *http.Request) {
+	if !h.activationsReady(w, r) {
+		return
+	}
+	size, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	list, next, err := h.activationUC.ActiveLines(r.Context(), GetTenantID(r.Context()), r.URL.Query().Get("cursor"), size)
+	if err != nil {
+		h.respondActivationError(w, r, err)
+		return
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, a := range list {
+		out = append(out, map[string]any{
+			"activation_id": a.ActivationID, "brand_id": a.BrandID, "msisdn": a.MSISDN, "iccid": a.ICCID,
+			"plan_reference": a.PlanReference, "confirmed_at": a.ConfirmedAt,
+		})
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"data": out, "next_cursor": next})
 }

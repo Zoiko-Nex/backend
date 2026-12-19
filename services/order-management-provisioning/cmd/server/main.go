@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	custodyUC "zoikonex/order-management-provisioning/internal/usecase/custody"
 	simimportUC "zoikonex/order-management-provisioning/internal/usecase/simimport"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -195,7 +196,8 @@ func main() {
 	})
 
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).
-		WithActivations(activationUsecase).WithSIMImports(simImportUsecase)
+		WithActivations(activationUsecase).WithSIMImports(simImportUsecase).
+		WithCustody(custodyUC.New(pgstore.NewCustodyRepository(pool), outboxRepo, txManager))
 
 	// ─── Idempotency store (P1-4) ─────────────────────────────────────────────
 	idemStore := pgstore.NewIdempotencyStore(pool)

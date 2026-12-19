@@ -98,6 +98,7 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	// activation goes through the Integration Ecosystem's canonical gateway.
 	mux.Handle("POST /v1/order-activations", idempotent(handler.SubmitOrderActivation))
 	mux.Handle("GET /v1/order-activations", tenant(http.HandlerFunc(handler.FindOrderActivation)))
+	mux.Handle("GET /v1/order-activations/active", tenant(http.HandlerFunc(handler.ListActiveLines)))
 	mux.Handle("GET /v1/order-activations/{id}", tenant(http.HandlerFunc(handler.GetOrderActivation)))
 
 	// SIM inventory for retail activation: staging an approved MVNO-C export
@@ -117,6 +118,10 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("GET /v1/sim-inventory/batches/{id}/rows", inventory(http.HandlerFunc(handler.ListSIMImportRows)))
 	mux.Handle("POST /v1/sim-inventory/batches/{id}/approve", inventory(idemMW(http.HandlerFunc(handler.ApproveSIMImportBatch))))
 	mux.Handle("POST /v1/sim-inventory/batches/{id}/reject", inventory(idemMW(http.HandlerFunc(handler.RejectSIMImportBatch))))
+	// SIM custody (business flows sections 4 and 6): physical custody kept
+	// apart from provider and stock status; lost and returned SIMs quarantined.
+	mux.Handle("POST /v1/sim-inventory/custody", inventory(idemMW(http.HandlerFunc(handler.RecordSIMCustody))))
+	mux.Handle("GET /v1/sim-inventory/custody/{iccid}", inventory(http.HandlerFunc(handler.GetSIMCustodyHistory)))
 
 	// Manual fulfilment queue (issue #68). Internal staff only: the chain
 	// requires the EXACT orders:fulfil_manual permission on a human token

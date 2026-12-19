@@ -38,13 +38,13 @@ type LeakageCaseResponse struct {
 
 // AssuranceRuleResponse redlines internal configuration orchestration.
 type AssuranceRuleResponse struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Description       string `json:"description,omitempty"`
-	RuleType          string `json:"rule_type"`
-	Status            string `json:"status"`
-	ConfigJSON        string `json:"config_json"`
-	ApplicableRunType string `json:"applicable_run_type"`
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`
+	Description       string    `json:"description,omitempty"`
+	RuleType          string    `json:"rule_type"`
+	Status            string    `json:"status"`
+	ConfigJSON        string    `json:"config_json"`
+	ApplicableRunType string    `json:"applicable_run_type"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }

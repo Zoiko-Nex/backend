@@ -33,24 +33,29 @@ var (
 // Each type identifies which segment of the money trace has a gap.
 
 const (
-	LeakageTypeUnratedUsage     = "UNRATED_USAGE"      // Usage exists but no rated charge
-	LeakageTypeUninvoicedCharge = "UNINVOICED_CHARGE"   // Rated charge exists but not invoiced
-	LeakageTypeUnsettledPayment = "UNSETTLED_PAYMENT"   // Invoice exists but payment not settled
-	LeakageTypeTaxDiscrepancy   = "TAX_DISCREPANCY"     // Tax decision mismatch
-	LeakageTypeSettlementGap    = "SETTLEMENT_GAP"      // Payment captured but settlement missing
-	LeakageTypeLedgerMismatch   = "LEDGER_MISMATCH"     // Ledger entries don't balance
-	LeakageTypeEvidenceMissing  = "EVIDENCE_MISSING"    // Financial action has no evidence record
+	LeakageTypeUnratedUsage     = "UNRATED_USAGE"     // Usage exists but no rated charge
+	LeakageTypeUninvoicedCharge = "UNINVOICED_CHARGE" // Rated charge exists but not invoiced
+	LeakageTypeUnsettledPayment = "UNSETTLED_PAYMENT" // Invoice exists but payment not settled
+	LeakageTypeTaxDiscrepancy   = "TAX_DISCREPANCY"   // Tax decision mismatch
+	LeakageTypeSettlementGap    = "SETTLEMENT_GAP"    // Payment captured but settlement missing
+	LeakageTypeLedgerMismatch   = "LEDGER_MISMATCH"   // Ledger entries don't balance
+	LeakageTypeEvidenceMissing  = "EVIDENCE_MISSING"  // Financial action has no evidence record
+	// Carrier to billing (MVNO-C business flows section 6).
+	LeakageTypeCarrierPlanMismatch = "CARRIER_PLAN_MISMATCH" // Billed on one plan; the carrier has the line on another
+	LeakageTypeBilledLineNotLive   = "BILLED_LINE_NOT_LIVE"  // Billed, but the carrier has the line suspended or deactivated
 )
 
 // ValidLeakageTypes is the set of allowed leakage type values.
 var ValidLeakageTypes = map[string]bool{
-	LeakageTypeUnratedUsage:     true,
-	LeakageTypeUninvoicedCharge: true,
-	LeakageTypeUnsettledPayment: true,
-	LeakageTypeTaxDiscrepancy:   true,
-	LeakageTypeSettlementGap:    true,
-	LeakageTypeLedgerMismatch:   true,
-	LeakageTypeEvidenceMissing:  true,
+	LeakageTypeUnratedUsage:        true,
+	LeakageTypeUninvoicedCharge:    true,
+	LeakageTypeUnsettledPayment:    true,
+	LeakageTypeTaxDiscrepancy:      true,
+	LeakageTypeSettlementGap:       true,
+	LeakageTypeLedgerMismatch:      true,
+	LeakageTypeEvidenceMissing:     true,
+	LeakageTypeCarrierPlanMismatch: true,
+	LeakageTypeBilledLineNotLive:   true,
 }
 
 // ─── Severity Constants ─────────────────────────────────────────────────────
@@ -117,14 +122,14 @@ type CaseEvent struct {
 
 // LeakageCase represents a detected revenue leakage from a reconciliation run.
 type LeakageCase struct {
-	ID                  string    `json:"id"`
-	TenantID            string    `json:"tenant_id"`
-	BrandID             string    `json:"brand_id"`
-	CountryCode         string    `json:"country_code"`
-	JurisdictionCode    string    `json:"jurisdiction_code"`
-	DataResidencyRegion string    `json:"data_residency_region"`
+	ID                  string `json:"id"`
+	TenantID            string `json:"tenant_id"`
+	BrandID             string `json:"brand_id"`
+	CountryCode         string `json:"country_code"`
+	JurisdictionCode    string `json:"jurisdiction_code"`
+	DataResidencyRegion string `json:"data_residency_region"`
 
-	RunID       string `json:"run_id"`       // Reference to the reconciliation run that found this
+	RunID       string `json:"run_id"` // Reference to the reconciliation run that found this
 	LeakageType string `json:"leakage_type"`
 	Severity    string `json:"severity"`
 	Status      string `json:"status"`

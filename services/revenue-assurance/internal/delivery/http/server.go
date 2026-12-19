@@ -27,6 +27,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// ─── Reconciliation Runs ─────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/reconciliation-runs", handler.StartRun)
+	// Carrier to billing check (MVNO-C business flows section 6): finds and
+	// records differences only; never charges or changes anything.
+	mux.HandleFunc("POST /v1/reconciliation-runs/carrier-to-billing", handler.RunCarrierToBilling)
 	mux.HandleFunc("GET /v1/reconciliation-runs", handler.ListRuns)
 	mux.HandleFunc("GET /v1/reconciliation-runs/dashboard", handler.GetRunDashboard)
 	mux.HandleFunc("GET /v1/reconciliation-runs/{id}", handler.GetRun)

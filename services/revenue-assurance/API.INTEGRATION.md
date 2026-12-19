@@ -38,6 +38,7 @@ real values — `POSTGRES_DSN` in particular carries a live credential in `.env`
 | `HTTP_ADDR` | No | `:8087` | HTTP REST gateway listen address. |
 | `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allow-list. |
 | `IDENTITY_JWKS_URL` | No (but required for real auth) | empty | JWKS endpoint of identity-tenancy used to verify RS256 JWTs. Empty forces the dev fallback path (see `ALLOW_DEV_JWT`). |
+| `ORDERING_URL`, `INTEGRATION_URL` | For the carrier to billing check | empty (route answers `503 NOT_CONFIGURED`) | order-management-provisioning and integration-ecosystem base URLs, read with the caller's own token. |
 | `JWT_EXPECTED_ISSUER` | No | empty | Optional `iss` claim check. Empty = skip. |
 | `JWT_EXPECTED_AUDIENCE` | No | empty | Optional `aud` claim check. Empty = skip. |
 | `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow the self-minted/self-trusted dev JWT fallback when `IDENTITY_JWKS_URL` is empty. Never set in staging/production — this is an auth-bypass path. |
@@ -111,6 +112,7 @@ resource UUID.
 | `POST /v1/reconciliation-runs` | Yes | `{run_type, period_start, period_end}` | 201 run object |
 | `GET /v1/reconciliation-runs` | Yes | query: `status?, run_type?, cursor?, page_size?` | 200 `{data:[…runs], next_cursor}` |
 | `GET /v1/reconciliation-runs/dashboard` | Yes | – | 200 `{status_counts:{…}}` |
+| `POST /v1/reconciliation-runs/carrier-to-billing` | Yes | – | 200 `{run_id, status, lines, checked, matched, mismatched, not_checked, leakage_case_ids}` (see "Carrier to billing check") |
 | `GET /v1/reconciliation-runs/{id}` | Yes | – | 200 run object |
 | `POST /v1/reconciliation-runs/{id}/complete` | Yes | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes}` | 200 `{status:"COMPLETED"}` |
 | `POST /v1/reconciliation-runs/{id}/fail` | Yes | `{error_details}` | 200 `{status:"FAILED"}` |
@@ -176,3 +178,31 @@ bash ./scripts/smoke_test.sh
 ## Actor fields
 
 `created_by`, `updated_by` are recorded from the authenticated caller (the token's `sub`). The same fields in a request body are ignored, and a token without a subject is refused with `401`.
+
+## Carrier to billing check (MVNO-C business flows section 6)
+
+`POST /v1/reconciliation-runs/carrier-to-billing` (no body) checks every line
+ZoikoNex bills (ACTIVE order activations, `GET /v1/order-activations/active` on
+order-management) against what the carrier reports for it (canonical
+`POST /v1/providers/provisioning/subscribers/lookup` on integration-ecosystem),
+with the **caller's own token**: the caller also needs scope `order` and
+`integration:provider:invoke` (a tenant admin has both).
+
+| Carrier says | Result |
+|---|---|
+| ACTIVE, same plan (or plan not mapped) | matched |
+| ACTIVE, another plan | leakage case `CARRIER_PLAN_MISMATCH` (MEDIUM) |
+| SUSPENDED or DEACTIVATED | leakage case `BILLED_LINE_NOT_LIVE` (HIGH) |
+| PENDING, UNKNOWN, or the carrier cannot be asked | not checked |
+
+The run is recorded as `CARRIER_TO_BILLING`: `COMPLETED` when every line was
+checked, `PARTIAL` otherwise (the reasons are in the run's error details), and
+`FAILED` when the billed lines cannot be read. Answer `200 {run_id, status,
+lines, checked, matched, mismatched, not_checked, leakage_case_ids}`.
+
+**Check only**: carrier data is never charged from (decision 2026-12-19), and a
+case carries no amount. Lines still in BeQuick are not ZoikoNex activations, so
+they are not checked; an "unbilled line" check waits for those lines to be
+brought over (#193). Each run opens its own cases, so a difference found twice
+appears in both runs.
+

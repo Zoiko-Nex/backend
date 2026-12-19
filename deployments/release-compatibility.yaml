@@ -129,8 +129,12 @@ services:
     # 9 adds SIM import batches (issue #192): sim_import_batches and
     # sim_import_rows. requires_schema moves with it: the batch routes read and
     # write both tables. Code from schema 8 runs unchanged on 9 (new tables only).
-    requires_schema: 9
-    ships_schema: 9
+    #
+    # 10 adds SIM custody: sim_records.custody_state (default UNRECORDED) and
+    # the append-only sim_custody_events. requires_schema moves: SIM reservation
+    # now filters on custody_state. Code from 9 runs unchanged on 10.
+    requires_schema: 10
+    ships_schema: 10
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:
@@ -215,8 +219,10 @@ services:
     dir: revenue-assurance
     table: assurance_schema_migrations
     dsn_var: ASSURANCE_MIGRATE_DSN
-    requires_schema: 1
-    ships_schema: 1
+    # 000002 widens run and leakage types for the carrier to billing check.
+    # requires_schema moves: such a run cannot be recorded on 1.
+    requires_schema: 2
+    ships_schema: 2
 
   # ── Domain 15 ─────────────────────────────────────────────────────────────
   dunning:
