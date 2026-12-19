@@ -76,9 +76,9 @@ func TestAssuranceErrorResponseDenylist(t *testing.T) {
 	// D14 uses writeError which should only expose code/message/retryable
 	recorder := httptest.NewRecorder()
 	writeError(recorder, 500, "TEST_ERROR", "test_message", false)
-	
+
 	auditWire := recorder.Body.String()
-	
+
 	denylist := []string{
 		"tenant_id",
 		"brand_id",

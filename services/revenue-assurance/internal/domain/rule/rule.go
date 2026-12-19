@@ -60,10 +60,10 @@ var allowedRuleTransitions = map[string][]string{
 
 // AssuranceRule represents a configurable reconciliation rule within a tenant.
 type AssuranceRule struct {
-	ID                  string    `json:"id"`
-	TenantID            string    `json:"tenant_id"`
-	BrandID             string    `json:"brand_id"`
-	DataResidencyRegion string    `json:"data_residency_region"`
+	ID                  string `json:"id"`
+	TenantID            string `json:"tenant_id"`
+	BrandID             string `json:"brand_id"`
+	DataResidencyRegion string `json:"data_residency_region"`
 
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`

@@ -3,8 +3,8 @@ package rule
 import (
 	"context"
 
-	domain "zoikonex/revenue-assurance/internal/domain/rule"
 	recon "zoikonex/revenue-assurance/internal/domain/reconciliation"
+	domain "zoikonex/revenue-assurance/internal/domain/rule"
 )
 
 // fakeRuleRepo is an in-memory stand-in for domain.AssuranceRuleRepository.

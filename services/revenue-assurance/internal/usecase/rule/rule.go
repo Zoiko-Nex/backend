@@ -5,8 +5,8 @@ import (
 	"crypto/rand"
 	"fmt"
 
-	domain "zoikonex/revenue-assurance/internal/domain/rule"
 	recon "zoikonex/revenue-assurance/internal/domain/reconciliation"
+	domain "zoikonex/revenue-assurance/internal/domain/rule"
 	pgstore "zoikonex/revenue-assurance/internal/repository/postgres"
 )
 

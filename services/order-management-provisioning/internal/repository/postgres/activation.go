@@ -122,6 +122,28 @@ func (r *activationRepository) Get(ctx context.Context, tenantID, activationID s
 		 WHERE a.tenant_id = $1::uuid AND a.activation_id = $2::uuid`, tenantID, activationID))
 }
 
+// ListActive pages through the tenant's ACTIVE activations, ordered by id
+// (the live lines ZoikoNex bills), for reconciliation against the carrier.
+func (r *activationRepository) ListActive(ctx context.Context, tenantID, afterID string, limit int) ([]*activation.Activation, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx,
+		`SELECT `+activationColumns+activationFrom+`
+		 WHERE a.tenant_id = $1::uuid AND a.status = 'ACTIVE' AND ($2 = '' OR a.activation_id > $2::uuid)
+		 ORDER BY a.activation_id LIMIT $3`, tenantID, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list active activations: %w", err)
+	}
+	defer rows.Close()
+	var out []*activation.Activation
+	for rows.Next() {
+		a, err := scanActivation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 func (r *activationRepository) GetByExternalReference(ctx context.Context, tenantID, brandID, ref string) (*activation.Activation, error) {
 	return scanActivation(GetQueryer(ctx, r.pool).QueryRow(ctx,
 		`SELECT `+activationColumns+activationFrom+`

@@ -19,13 +19,13 @@ import (
 // ─── Domain Errors ──────────────────────────────────────────────────────────
 
 var (
-	ErrInvalidRunState   = errors.New("invalid reconciliation run state transition")
-	ErrRunNotFound       = errors.New("reconciliation run not found")
-	ErrInvalidRunType    = errors.New("invalid reconciliation run type")
-	ErrMissingTenantID   = errors.New("tenant ID is required")
-	ErrMissingRunType    = errors.New("run type is required")
-	ErrInvalidPeriod     = errors.New("period_start must be before period_end")
-	ErrDeletedRun        = errors.New("operation not permitted on a deleted run")
+	ErrInvalidRunState    = errors.New("invalid reconciliation run state transition")
+	ErrRunNotFound        = errors.New("reconciliation run not found")
+	ErrInvalidRunType     = errors.New("invalid reconciliation run type")
+	ErrMissingTenantID    = errors.New("tenant ID is required")
+	ErrMissingRunType     = errors.New("run type is required")
+	ErrInvalidPeriod      = errors.New("period_start must be before period_end")
+	ErrDeletedRun         = errors.New("operation not permitted on a deleted run")
 	ErrRunAlreadyTerminal = errors.New("run is already in a terminal state")
 )
 
@@ -39,6 +39,9 @@ const (
 	RunTypeBillingToPayment    = "BILLING_TO_PAYMENT"
 	RunTypePaymentToSettlement = "PAYMENT_TO_SETTLEMENT"
 	RunTypeFullChain           = "FULL_CHAIN"
+	// RunTypeCarrierToBilling compares the lines ZoikoNex bills with what the
+	// carrier reports for each (MVNO-C business flows section 6). Check only.
+	RunTypeCarrierToBilling = "CARRIER_TO_BILLING"
 )
 
 // ValidRunTypes is the set of allowed run type values.
@@ -48,6 +51,7 @@ var ValidRunTypes = map[string]bool{
 	RunTypeBillingToPayment:    true,
 	RunTypePaymentToSettlement: true,
 	RunTypeFullChain:           true,
+	RunTypeCarrierToBilling:    true,
 }
 
 // ─── State Machine Constants ────────────────────────────────────────────────
@@ -78,17 +82,17 @@ var allowedTransitions = map[string][]string{
 
 // RunEvent represents a domain event produced by reconciliation run state transitions.
 type RunEvent struct {
-	RunID             string    `json:"run_id"`
-	TenantID          string    `json:"tenant_id"`
-	EventType         string    `json:"event_type"`
-	PreviousState     string    `json:"previous_state,omitempty"`
-	NewState          string    `json:"new_state"`
-	RunType           string    `json:"run_type"`
-	RecordsChecked    int64     `json:"records_checked"`
-	RecordsMismatched int64     `json:"records_mismatched"`
-	RecordsMissing    int64     `json:"records_missing"`
-	LeakageCasesOpened int      `json:"leakage_cases_opened"`
-	Timestamp         time.Time `json:"timestamp"`
+	RunID              string    `json:"run_id"`
+	TenantID           string    `json:"tenant_id"`
+	EventType          string    `json:"event_type"`
+	PreviousState      string    `json:"previous_state,omitempty"`
+	NewState           string    `json:"new_state"`
+	RunType            string    `json:"run_type"`
+	RecordsChecked     int64     `json:"records_checked"`
+	RecordsMismatched  int64     `json:"records_mismatched"`
+	RecordsMissing     int64     `json:"records_missing"`
+	LeakageCasesOpened int       `json:"leakage_cases_opened"`
+	Timestamp          time.Time `json:"timestamp"`
 }
 
 // ─── ReconciliationRun Struct ───────────────────────────────────────────────
@@ -96,15 +100,15 @@ type RunEvent struct {
 // ReconciliationRun represents a single reconciliation execution that checks
 // completeness and accuracy between two adjacent domains in the money chain.
 type ReconciliationRun struct {
-	ID                  string    `json:"id"`
-	TenantID            string    `json:"tenant_id"`
-	BrandID             string    `json:"brand_id"`
-	CountryCode         string    `json:"country_code"`
-	JurisdictionCode    string    `json:"jurisdiction_code"`
-	DataResidencyRegion string    `json:"data_residency_region"`
+	ID                  string `json:"id"`
+	TenantID            string `json:"tenant_id"`
+	BrandID             string `json:"brand_id"`
+	CountryCode         string `json:"country_code"`
+	JurisdictionCode    string `json:"jurisdiction_code"`
+	DataResidencyRegion string `json:"data_residency_region"`
 
-	RunType    string    `json:"run_type"`
-	Status     string    `json:"status"`
+	RunType     string    `json:"run_type"`
+	Status      string    `json:"status"`
 	PeriodStart time.Time `json:"period_start"`
 	PeriodEnd   time.Time `json:"period_end"`
 

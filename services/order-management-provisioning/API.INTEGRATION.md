@@ -558,6 +558,7 @@ website developers is
 | Method & Path | Scope | Idempotency-Key? | Body | Success |
 |---|---|:---:|---|---|
 | `POST /v1/order-activations` | `order` | ✅ | `{external_order_reference, customer_id, account_id, catalog_version_id, product_id, items[{product_id, offer_id?, quantity, amount_minor_units}], sim_type: PHYSICAL\|ESIM, iccid?, postal_code, emergency_address?{street1, street2?, city, state, postal_code}, payment{provider, authorization_reference, amount_minor_units, currency_code}, country_code?, jurisdiction_code?}`. Unknown fields are refused | `201` activation (created) / `200` the same activation (identical resubmission) |
+| `GET /v1/order-activations/active` | `order` | – | `?cursor&page_size` (max 500) | `200 {data[{activation_id, brand_id, msisdn, iccid, plan_reference, confirmed_at}], next_cursor}`: the live (ACTIVE) lines and the plan each is billed on, for revenue-assurance's carrier to billing check |
 | `GET /v1/order-activations/{id}` | `order` | – | – | `200` activation / `404` |
 | `GET /v1/order-activations?external_order_reference=…` | `order` | – | – | `200` activation / `404` — the recovery path after a lost response |
 | `POST /v1/sim-inventory/imports` | `order:sim-inventory` | ✅ | `{batch_reference, jurisdiction_code?, sims[{iccid, sim_type, eid?}]}` (1–5000) | `200 {added, already_held[], refused_held_by_another_tenant[], batch_reference, provider_verification: "UNVERIFIED"}` |

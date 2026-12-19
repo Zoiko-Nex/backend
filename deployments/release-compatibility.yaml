@@ -215,8 +215,10 @@ services:
     dir: revenue-assurance
     table: assurance_schema_migrations
     dsn_var: ASSURANCE_MIGRATE_DSN
-    requires_schema: 1
-    ships_schema: 1
+    # 000002 widens run and leakage types for the carrier to billing check.
+    # requires_schema moves: such a run cannot be recorded on 1.
+    requires_schema: 2
+    ships_schema: 2
 
   # ── Domain 15 ─────────────────────────────────────────────────────────────
   dunning:

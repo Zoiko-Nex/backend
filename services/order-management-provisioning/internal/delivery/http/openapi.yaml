@@ -617,6 +617,17 @@ paths:
                     items: { $ref: "#/components/schemas/SIMInventoryCount" }
         "403": { description: "Scope `order:sim-inventory` missing, or `BRAND_REQUIRED`." }
 
+  /v1/order-activations/active:
+    get:
+      summary: The tenant's live (ACTIVE) lines and the plan each is billed on
+      operationId: listActiveLines
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: page_size, in: query, schema: { type: integer, maximum: 500 } }
+      responses:
+        "200": { description: "{data: [{activation_id, brand_id, msisdn, iccid, plan_reference, confirmed_at}], next_cursor}" }
   /v1/sim-inventory/batches:
     post:
       summary: Stage a carrier SIM export as a batch (issue #192); nothing enters stock until approval

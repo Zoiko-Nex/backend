@@ -23,9 +23,9 @@ type ReconciliationUsecase interface {
 }
 
 type reconciliationUsecase struct {
-	runRepo   domain.ReconciliationRunRepository
+	runRepo    domain.ReconciliationRunRepository
 	outboxRepo domain.OutboxRepository
-	txManager pgstore.TxManager
+	txManager  pgstore.TxManager
 }
 
 func NewReconciliationUsecase(

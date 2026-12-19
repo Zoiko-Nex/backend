@@ -991,3 +991,33 @@ func truncate(s string, n int) string {
 	}
 	return string(r[:n])
 }
+
+// ActiveLister is implemented by the PostgreSQL activation repository.
+type ActiveLister interface {
+	ListActive(ctx context.Context, tenantID, afterID string, limit int) ([]*domain.Activation, error)
+}
+
+// ErrActiveListUnavailable: the repository cannot page active activations.
+var ErrActiveListUnavailable = errors.New("listing active activations is not available")
+
+// ActiveLines pages through the tenant's ACTIVE activations: the live lines
+// ZoikoNex bills, with the plan they are billed on.
+func (u *Usecase) ActiveLines(ctx context.Context, tenantID, cursor string, limit int) ([]*domain.Activation, string, error) {
+	lister, ok := u.d.Repo.(ActiveLister)
+	if !ok {
+		return nil, "", ErrActiveListUnavailable
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	list, err := lister.ListActive(ctx, tenantID, strings.TrimSpace(cursor), limit)
+	if err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(list) == limit {
+		next = list[len(list)-1].ActivationID
+	}
+	return list, next, nil
+}
+

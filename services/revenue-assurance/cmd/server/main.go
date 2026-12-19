@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"zoikonex/revenue-assurance/internal/repository/sources"
+	carrierbillingUC "zoikonex/revenue-assurance/internal/usecase/carrierbilling"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -92,6 +94,12 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, reconUsecase, leakageUsecase, ruleUsecase)
+	if cfg.OrderingURL != "" && cfg.IntegrationURL != "" {
+		httpHandler.SetCarrierBilling(carrierbillingUC.New(sources.NewOrdering(cfg.OrderingURL, nil),
+			sources.NewIntegration(cfg.IntegrationURL, nil), reconUsecase, leakageUsecase))
+	} else {
+		logger.Warn("carrier to billing check DISABLED: set ORDERING_URL and INTEGRATION_URL")
+	}
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("revenue-assurance").

@@ -6,10 +6,11 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	carrierbillingUC "zoikonex/revenue-assurance/internal/usecase/carrierbilling"
 
 	"zoikonex/revenue-assurance/internal/delivery/http/mapper"
-	reconciliationUC "zoikonex/revenue-assurance/internal/usecase/reconciliation"
 	leakageUC "zoikonex/revenue-assurance/internal/usecase/leakage"
+	reconciliationUC "zoikonex/revenue-assurance/internal/usecase/reconciliation"
 	ruleUC "zoikonex/revenue-assurance/internal/usecase/rule"
 )
 
@@ -19,7 +20,12 @@ type HTTPHandler struct {
 	reconUsecase   reconciliationUC.ReconciliationUsecase
 	leakageUsecase leakageUC.LeakageCaseUsecase
 	ruleUsecase    ruleUC.AssuranceRuleUsecase
+	// carrierBilling is nil until ORDERING_URL and INTEGRATION_URL are set.
+	carrierBilling *carrierbillingUC.Usecase
 }
+
+// SetCarrierBilling attaches the carrier to billing check.
+func (h *HTTPHandler) SetCarrierBilling(uc *carrierbillingUC.Usecase) { h.carrierBilling = uc }
 
 func NewHTTPHandler(
 	logger *slog.Logger,
@@ -116,12 +122,12 @@ func (h *HTTPHandler) CompleteRun(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
 
 	var req struct {
-		RecordsChecked    int64  `json:"records_checked"`
-		RecordsMatched    int64  `json:"records_matched"`
-		RecordsMismatched int64  `json:"records_mismatched"`
-		RecordsMissing    int64  `json:"records_missing"`
-		LeakageCasesOpened int   `json:"leakage_cases_opened"`
-		SummaryNotes      string `json:"summary_notes"`
+		RecordsChecked     int64  `json:"records_checked"`
+		RecordsMatched     int64  `json:"records_matched"`
+		RecordsMismatched  int64  `json:"records_mismatched"`
+		RecordsMissing     int64  `json:"records_missing"`
+		LeakageCasesOpened int    `json:"leakage_cases_opened"`
+		SummaryNotes       string `json:"summary_notes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -163,13 +169,13 @@ func (h *HTTPHandler) PartialRun(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
 
 	var req struct {
-		RecordsChecked    int64  `json:"records_checked"`
-		RecordsMatched    int64  `json:"records_matched"`
-		RecordsMismatched int64  `json:"records_mismatched"`
-		RecordsMissing    int64  `json:"records_missing"`
-		LeakageCasesOpened int   `json:"leakage_cases_opened"`
-		SummaryNotes      string `json:"summary_notes"`
-		ErrorDetails      string `json:"error_details"`
+		RecordsChecked     int64  `json:"records_checked"`
+		RecordsMatched     int64  `json:"records_matched"`
+		RecordsMismatched  int64  `json:"records_mismatched"`
+		RecordsMissing     int64  `json:"records_missing"`
+		LeakageCasesOpened int    `json:"leakage_cases_opened"`
+		SummaryNotes       string `json:"summary_notes"`
+		ErrorDetails       string `json:"error_details"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -328,7 +334,7 @@ func (h *HTTPHandler) WriteOffCase(w http.ResponseWriter, r *http.Request) {
 	caseID := r.PathValue("id")
 
 	var req struct {
-		Reason    string `json:"reason"`
+		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -349,7 +355,7 @@ func (h *HTTPHandler) MarkFalsePositive(w http.ResponseWriter, r *http.Request) 
 	caseID := r.PathValue("id")
 
 	var req struct {
-		Reason    string `json:"reason"`
+		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -468,7 +474,6 @@ func (h *HTTPHandler) ActivateRule(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	ruleID := r.PathValue("id")
 
-
 	if err := h.ruleUsecase.ActivateRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -482,7 +487,6 @@ func (h *HTTPHandler) DisableRule(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	ruleID := r.PathValue("id")
 
-
 	if err := h.ruleUsecase.DisableRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -495,7 +499,6 @@ func (h *HTTPHandler) DisableRule(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) ArchiveRule(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	ruleID := r.PathValue("id")
-
 
 	if err := h.ruleUsecase.ArchiveRule(r.Context(), tenantID, ruleID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)

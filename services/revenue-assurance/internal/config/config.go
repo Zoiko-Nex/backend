@@ -10,6 +10,10 @@ import (
 
 // Config holds all runtime configuration for the revenue-assurance service.
 type Config struct {
+	// Sources of the carrier to billing check (MVNO-C business flows section 6).
+	// Both are needed; otherwise the route answers 503.
+	OrderingURL        string
+	IntegrationURL     string
 	GRPCAddr           string
 	HTTPAddr           string
 	AllowedOrigins     []string
@@ -42,6 +46,8 @@ func Load() Config {
 		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
 		// service can verify the RS256 JWTs it issues. Empty = dev fallback.
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
+		OrderingURL:             os.Getenv("ORDERING_URL"),
+		IntegrationURL:          os.Getenv("INTEGRATION_URL"),
 		RedisAddr:               envOrDefault("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:           envOrDefault("REDIS_PASSWORD", ""),
 		RedisDB:                 0,

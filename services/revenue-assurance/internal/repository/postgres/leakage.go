@@ -53,7 +53,7 @@ func (r *leakageCaseRepository) Create(ctx context.Context, lc *leakage.LeakageC
 		)
 		VALUES (
 			COALESCE(NULLIF($1, '')::uuid, gen_random_uuid()),
-			$2::uuid, $3::uuid, $4, $5,
+			$2::uuid, COALESCE(NULLIF($3, '')::uuid, '00000000-0000-0000-0000-000000000000'::uuid), $4, $5,
 			$6, $7::uuid, $8, $9, $10,
 			$11, NULLIF($12, '')::uuid, $13,
 			$14, $15,

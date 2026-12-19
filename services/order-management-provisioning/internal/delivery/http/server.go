@@ -98,6 +98,7 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	// activation goes through the Integration Ecosystem's canonical gateway.
 	mux.Handle("POST /v1/order-activations", idempotent(handler.SubmitOrderActivation))
 	mux.Handle("GET /v1/order-activations", tenant(http.HandlerFunc(handler.FindOrderActivation)))
+	mux.Handle("GET /v1/order-activations/active", tenant(http.HandlerFunc(handler.ListActiveLines)))
 	mux.Handle("GET /v1/order-activations/{id}", tenant(http.HandlerFunc(handler.GetOrderActivation)))
 
 	// SIM inventory for retail activation: staging an approved MVNO-C export
