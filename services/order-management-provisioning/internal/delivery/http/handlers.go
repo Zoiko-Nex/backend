@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	ucsimimport "zoikonex/order-management-provisioning/internal/usecase/simimport"
 
 	"time"
 
@@ -24,6 +25,9 @@ type HTTPHandler struct {
 	// activationUC is the retail order activation saga, attached with
 	// WithActivations.
 	activationUC *ucactivation.Usecase
+	// simImportUC stages and publishes SIM import batches (#192), attached
+	// with WithSIMImports.
+	simImportUC *ucsimimport.Usecase
 }
 
 func NewHTTPHandler(orderUC ucorder.OrderUsecase, provUC ucprov.ProvisioningUsecase) *HTTPHandler {

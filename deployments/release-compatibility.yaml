@@ -125,8 +125,12 @@ services:
     # route columns and the activation worker queries order_activations, so the
     # new code fails on schema 7. Code from schema 7 runs unchanged on 8: every
     # change is additive with defaults.
-    requires_schema: 8
-    ships_schema: 8
+    #
+    # 9 adds SIM import batches (issue #192): sim_import_batches and
+    # sim_import_rows. requires_schema moves with it: the batch routes read and
+    # write both tables. Code from schema 8 runs unchanged on 9 (new tables only).
+    requires_schema: 9
+    ships_schema: 9
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

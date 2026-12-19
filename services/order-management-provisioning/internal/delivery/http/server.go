@@ -109,6 +109,14 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("POST /v1/sim-inventory/imports", inventory(idemMW(http.HandlerFunc(handler.ImportSIMs))))
 	mux.Handle("POST /v1/sim-inventory/verifications", inventory(idemMW(http.HandlerFunc(handler.RecordSIMVerifications))))
 	mux.Handle("GET /v1/sim-inventory/summary", inventory(http.HandlerFunc(handler.GetSIMInventorySummary)))
+	// SIM import batches (#192): a carrier export is staged with every row's
+	// outcome and control totals, and published into stock only on approval.
+	mux.Handle("POST /v1/sim-inventory/batches", inventory(idemMW(http.HandlerFunc(handler.StageSIMImportBatch))))
+	mux.Handle("GET /v1/sim-inventory/batches", inventory(http.HandlerFunc(handler.ListSIMImportBatches)))
+	mux.Handle("GET /v1/sim-inventory/batches/{id}", inventory(http.HandlerFunc(handler.GetSIMImportBatch)))
+	mux.Handle("GET /v1/sim-inventory/batches/{id}/rows", inventory(http.HandlerFunc(handler.ListSIMImportRows)))
+	mux.Handle("POST /v1/sim-inventory/batches/{id}/approve", inventory(idemMW(http.HandlerFunc(handler.ApproveSIMImportBatch))))
+	mux.Handle("POST /v1/sim-inventory/batches/{id}/reject", inventory(idemMW(http.HandlerFunc(handler.RejectSIMImportBatch))))
 
 	// Manual fulfilment queue (issue #68). Internal staff only: the chain
 	// requires the EXACT orders:fulfil_manual permission on a human token

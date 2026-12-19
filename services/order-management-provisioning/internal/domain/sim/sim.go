@@ -15,12 +15,12 @@ var (
 
 // SIM / eSIM lifecycle — matches statemachine.SIM and DB CHECK constraint.
 const (
-	StatusInventory   = "INVENTORY"   // SIM received, not yet assigned
-	StatusAssigned    = "ASSIGNED"    // assigned to a subscriber
-	StatusActivated   = "ACTIVATED"   // live on network
-	StatusSuspended   = "SUSPENDED"   // temporarily suspended
-	StatusTerminated  = "TERMINATED"  // permanently deactivated
-	StatusReplaced    = "REPLACED"    // replaced by another SIM
+	StatusInventory  = "INVENTORY"  // SIM received, not yet assigned
+	StatusAssigned   = "ASSIGNED"   // assigned to a subscriber
+	StatusActivated  = "ACTIVATED"  // live on network
+	StatusSuspended  = "SUSPENDED"  // temporarily suspended
+	StatusTerminated = "TERMINATED" // permanently deactivated
+	StatusReplaced   = "REPLACED"   // replaced by another SIM
 )
 
 const (
@@ -44,21 +44,21 @@ var legalSIMTransitions = map[string][]string{
 //
 // TENANCY (ZN-ADR-007): TenantID, BrandID, DataResidencyRegion mandatory.
 type SIMRecord struct {
-	SIMID              string
-	TenantID           string
-	BrandID            string
-	ICCID              string
-	EID                string // eSIM EID — empty for physical SIMs
-	IMSI               string
-	MSISDN             string
-	SIMType            string
-	Status             string
-	AssignedCustomerID string
-	AssignedAccountID  string
+	SIMID                string
+	TenantID             string
+	BrandID              string
+	ICCID                string
+	EID                  string // eSIM EID — empty for physical SIMs
+	IMSI                 string
+	MSISDN               string
+	SIMType              string
+	Status               string
+	AssignedCustomerID   string
+	AssignedAccountID    string
 	AssignedSubscriberID string
-	ProvisioningID     string
-	OrderID            string
-	JurisdictionCode   string
+	ProvisioningID       string
+	OrderID              string
+	JurisdictionCode     string
 
 	// Mandatory baseline fields (Appendix A / ZN-ADR-007)
 	DataResidencyRegion string

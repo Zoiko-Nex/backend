@@ -76,19 +76,19 @@ var legalProvisioningTransitions = map[string][]string{
 //
 // TENANCY (ZN-ADR-007): TenantID, BrandID, DataResidencyRegion mandatory.
 type ProvisioningRecord struct {
-	ProvisioningID  string
-	OrderID         string
-	TenantID        string
-	BrandID         string
-	CustomerID      string
-	AccountID       string
-	SubscriberID    string
-	ProductID       string
-	NetworkIdentity string // MSISDN / IMSI / ICCID / eSIM EID — assigned by network
-	ServiceType     string
-	Status          string
-	FailureReason   string
-	ProviderRef     string
+	ProvisioningID   string
+	OrderID          string
+	TenantID         string
+	BrandID          string
+	CustomerID       string
+	AccountID        string
+	SubscriberID     string
+	ProductID        string
+	NetworkIdentity  string // MSISDN / IMSI / ICCID / eSIM EID — assigned by network
+	ServiceType      string
+	Status           string
+	FailureReason    string
+	ProviderRef      string
 	JurisdictionCode string
 
 	// FulfilmentRoute is RouteAPI or RouteManual. It is chosen explicitly when
