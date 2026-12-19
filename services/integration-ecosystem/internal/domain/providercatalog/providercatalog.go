@@ -46,6 +46,9 @@ type Provider struct {
 	// HostKeySHA256 pins an SFTP server's host key (OpenSSH "SHA256:..."
 	// fingerprint). A connection presenting any other key is refused.
 	HostKeySHA256 string `json:"host_key_sha256,omitempty"`
+	// HostKeyAlgorithm is the pinned key's type. The server also holds keys of
+	// other types (ECDSA, RSA); the client asks for this one only.
+	HostKeyAlgorithm string `json:"host_key_algorithm,omitempty"`
 }
 
 var providers = []Provider{
@@ -74,7 +77,7 @@ var providers = []Provider{
 			"Read-only use: files are listed and previewed, never changed or deleted.",
 		ConnectorType: "MFT_SFTP", AuthType: "SSH_PASSWORD",
 		BaseURL: "sftp://cdr.mvnoc.ai:10022", TimeoutMs: 60000,
-		HostKeySHA256: "SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8",
+		HostKeySHA256: "SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8", HostKeyAlgorithm: "ssh-ed25519",
 	},
 }
 

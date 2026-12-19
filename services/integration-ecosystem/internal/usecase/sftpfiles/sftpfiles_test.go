@@ -67,7 +67,7 @@ func TestUnitListUsesTheDerivedLoginAndThePinnedKey(t *testing.T) {
 		t.Fatalf("read the login at %q: only the path derived for this tenant and connector may be used", creds.asked)
 	}
 	if srv.ep.Host != "cdr.mvnoc.ai" || srv.ep.Port != 10022 || srv.ep.User != "zoiko" ||
-		srv.ep.HostKeySHA256 != "SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8" {
+		srv.ep.HostKeySHA256 != "SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8" || srv.ep.HostKeyAlgorithm != "ssh-ed25519" {
 		t.Fatalf("endpoint %+v", srv.ep)
 	}
 }

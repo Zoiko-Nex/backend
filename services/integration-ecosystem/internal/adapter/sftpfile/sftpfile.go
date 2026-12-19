@@ -44,7 +44,11 @@ type Endpoint struct {
 	User          string
 	Password      string
 	HostKeySHA256 string // OpenSSH "SHA256:..." fingerprint
-	Timeout       time.Duration
+	// HostKeyAlgorithm is the pinned key's type (e.g. ssh-ed25519). A server
+	// holds several host keys; the client asks for this type only, so the key
+	// it is shown is the one the fingerprint pins.
+	HostKeyAlgorithm string
+	Timeout          time.Duration
 }
 
 // ParseAddress reads host and port from an sftp:// base_url.
@@ -92,7 +96,7 @@ const MaxReadBytes int64 = 1 << 30
 
 // dial opens an SSH connection that accepts only the pinned host key.
 func dial(ctx context.Context, ep Endpoint) (*ssh.Client, *sftp.Client, error) {
-	if strings.TrimSpace(ep.HostKeySHA256) == "" {
+	if strings.TrimSpace(ep.HostKeySHA256) == "" || strings.TrimSpace(ep.HostKeyAlgorithm) == "" {
 		return nil, nil, ErrNoPinnedKey
 	}
 	timeout := ep.Timeout
@@ -119,7 +123,8 @@ func dial(ctx context.Context, ep Endpoint) (*ssh.Client, *sftp.Client, error) {
 			}
 			return nil
 		},
-		Timeout: timeout,
+		HostKeyAlgorithms: []string{strings.TrimSpace(ep.HostKeyAlgorithm)},
+		Timeout:           timeout,
 	}
 	addr := net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port))
 	d := net.Dialer{Timeout: timeout}
