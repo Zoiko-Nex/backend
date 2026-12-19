@@ -72,8 +72,12 @@ func TestProvisioningRecord_StateTransitions(t *testing.T) {
 	}{
 		{"start from pending", StatusPending, func(p *ProvisioningRecord) (*ProvisioningEvent, error) { return p.Start("c", "u") }, StatusInProgress, false},
 		{"start from activated fails", StatusActivated, func(p *ProvisioningRecord) (*ProvisioningEvent, error) { return p.Start("c", "u") }, "", true},
-		{"activate from in_progress", StatusInProgress, func(p *ProvisioningRecord) (*ProvisioningEvent, error) { return p.Activate("ref", "net_id", "c", "ev", "u") }, StatusActivated, false},
-		{"activate from pending fails", StatusPending, func(p *ProvisioningRecord) (*ProvisioningEvent, error) { return p.Activate("ref", "net_id", "c", "ev", "u") }, "", true},
+		{"activate from in_progress", StatusInProgress, func(p *ProvisioningRecord) (*ProvisioningEvent, error) {
+			return p.Activate("ref", "net_id", "c", "ev", "u")
+		}, StatusActivated, false},
+		{"activate from pending fails", StatusPending, func(p *ProvisioningRecord) (*ProvisioningEvent, error) {
+			return p.Activate("ref", "net_id", "c", "ev", "u")
+		}, "", true},
 		{"suspend from activated", StatusActivated, func(p *ProvisioningRecord) (*ProvisioningEvent, error) { return p.Suspend("reason", "c", "u") }, StatusSuspended, false},
 		{"suspend from pending fails", StatusPending, func(p *ProvisioningRecord) (*ProvisioningEvent, error) { return p.Suspend("reason", "c", "u") }, "", true},
 		{"reactivate from suspended", StatusSuspended, func(p *ProvisioningRecord) (*ProvisioningEvent, error) { return p.Reactivate("c", "u") }, StatusActivated, false},

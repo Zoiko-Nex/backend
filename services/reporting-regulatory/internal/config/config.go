@@ -19,6 +19,12 @@ type Config struct {
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
 	GracefulShutdownTimeout time.Duration
+
+	// Sources of the FCC SIM-change record (backend #196). All three are
+	// needed; without them POST /v1/fcc/sim-change-metrics answers 503.
+	CustomerAccountURL string
+	IntegrationURL     string
+	FraudRiskURL       string
 }
 
 func Load() Config {
@@ -40,6 +46,9 @@ func Load() Config {
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,
 		GracefulShutdownTimeout: 15 * time.Second,
+		CustomerAccountURL:      os.Getenv("CUSTOMER_ACCOUNT_URL"),
+		IntegrationURL:          os.Getenv("INTEGRATION_URL"),
+		FraudRiskURL:            os.Getenv("FRAUD_RISK_URL"),
 	}
 }
 

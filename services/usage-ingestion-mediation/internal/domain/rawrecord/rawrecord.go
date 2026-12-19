@@ -50,34 +50,34 @@ var validSourceTypes = map[string]bool{
 }
 
 type RawRecord struct {
-	ID                   string          `json:"id"`
-	TenantID             string          `json:"tenant_id"`
-	BrandID              string          `json:"brand_id"`
-	DataResidencyRegion  string          `json:"data_residency_region"`
-	JurisdictionCode     string          `json:"jurisdiction_code,omitempty"`
-	SourceType           string          `json:"source_type"`
-	SourceSystem         string          `json:"source_system"`
-	FeedBatchID          string          `json:"feed_batch_id,omitempty"`
-	ExternalRecordID     string          `json:"external_record_id,omitempty"`
-	MSISDN               string          `json:"msisdn,omitempty"`
-	IMSI                 string          `json:"imsi,omitempty"`
-	ICCID                string          `json:"iccid,omitempty"`
-	SubscriberID         string          `json:"subscriber_id,omitempty"`
-	AccountID            string          `json:"account_id,omitempty"`
-	CustomerID           string          `json:"customer_id,omitempty"`
-	UsageStartAt         time.Time       `json:"usage_start_at"`
-	UsageEndAt           *time.Time      `json:"usage_end_at,omitempty"`
-	ReceivedAt           time.Time       `json:"received_at"`
-	RawPayload           json.RawMessage `json:"raw_payload"`
-	RawPayloadFormat     string          `json:"raw_payload_format"`
-	Status               string          `json:"status"`
-	CorrelationID        string          `json:"correlation_id,omitempty"`
-	CausationID          string          `json:"causation_id,omitempty"`
-	TraceID              string          `json:"trace_id,omitempty"`
-	EvidenceID           string          `json:"evidence_id,omitempty"`
-	Version              int             `json:"version"`
-	CreatedBy            string          `json:"created_by"`
-	CreatedAt            time.Time       `json:"created_at"`
+	ID                  string          `json:"id"`
+	TenantID            string          `json:"tenant_id"`
+	BrandID             string          `json:"brand_id"`
+	DataResidencyRegion string          `json:"data_residency_region"`
+	JurisdictionCode    string          `json:"jurisdiction_code,omitempty"`
+	SourceType          string          `json:"source_type"`
+	SourceSystem        string          `json:"source_system"`
+	FeedBatchID         string          `json:"feed_batch_id,omitempty"`
+	ExternalRecordID    string          `json:"external_record_id,omitempty"`
+	MSISDN              string          `json:"msisdn,omitempty"`
+	IMSI                string          `json:"imsi,omitempty"`
+	ICCID               string          `json:"iccid,omitempty"`
+	SubscriberID        string          `json:"subscriber_id,omitempty"`
+	AccountID           string          `json:"account_id,omitempty"`
+	CustomerID          string          `json:"customer_id,omitempty"`
+	UsageStartAt        time.Time       `json:"usage_start_at"`
+	UsageEndAt          *time.Time      `json:"usage_end_at,omitempty"`
+	ReceivedAt          time.Time       `json:"received_at"`
+	RawPayload          json.RawMessage `json:"raw_payload"`
+	RawPayloadFormat    string          `json:"raw_payload_format"`
+	Status              string          `json:"status"`
+	CorrelationID       string          `json:"correlation_id,omitempty"`
+	CausationID         string          `json:"causation_id,omitempty"`
+	TraceID             string          `json:"trace_id,omitempty"`
+	EvidenceID          string          `json:"evidence_id,omitempty"`
+	Version             int             `json:"version"`
+	CreatedBy           string          `json:"created_by"`
+	CreatedAt           time.Time       `json:"created_at"`
 
 	// Mediation inputs as received with the record. Quantity is nil for rows
 	// stored before migration 000005; such rows cannot be recycled.
@@ -154,7 +154,9 @@ func UsageTypeFromSource(sourceType string, payload json.RawMessage) string {
 		return "MMS"
 	case SourceRoaming:
 		// inspect payload for roaming type if present
-		var p struct{ UsageType string `json:"usage_type"` }
+		var p struct {
+			UsageType string `json:"usage_type"`
+		}
 		if json.Unmarshal(payload, &p) == nil && p.UsageType == "VOICE" {
 			return "ROAMING_VOICE"
 		}
@@ -170,7 +172,9 @@ func UsageTypeFromSource(sourceType string, payload json.RawMessage) string {
 	case SourceDevice:
 		return "DEVICE_PROTECTION"
 	case SourceCommercial:
-		var p struct{ UsageType string `json:"usage_type"` }
+		var p struct {
+			UsageType string `json:"usage_type"`
+		}
 		if json.Unmarshal(payload, &p) == nil && p.UsageType != "" {
 			return p.UsageType
 		}

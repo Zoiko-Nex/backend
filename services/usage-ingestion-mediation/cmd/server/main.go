@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"zoikonex/usage-ingestion-mediation/internal/repository/integration"
+	carrierusageUC "zoikonex/usage-ingestion-mediation/internal/usecase/carrierusage"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	googlegrpc "google.golang.org/grpc"
@@ -123,7 +125,16 @@ func main() {
 		})
 	}
 
-	httpServer := httpDelivery.NewServer(cfg, logger, pool, ingestUsecase, rateUsecase, suspUsecase, jwtVerifier, idempotencyRepo, healthHandler)
+	// Carrier usage (MVNO-C business flows, section 6), read through
+	// integration-ecosystem's provider gateway with the caller's token.
+	var carrierUsecase carrierusageUC.Usecase
+	if cfg.IntegrationURL != "" {
+		carrierUsecase = carrierusageUC.New(integration.NewUsageGateway(cfg.IntegrationURL, nil),
+			pgRepo.NewCarrierUsageRepository(pool), outboxRepo, txMgr)
+	} else {
+		logger.Warn("carrier usage DISABLED: set INTEGRATION_URL")
+	}
+	httpServer := httpDelivery.NewServer(cfg, logger, pool, ingestUsecase, rateUsecase, suspUsecase, carrierUsecase, jwtVerifier, idempotencyRepo, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(

@@ -1,0 +1,327 @@
+package lineprotection
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"zoikonex/customer-account/internal/domain/account"
+	dom "zoikonex/customer-account/internal/domain/lineprotection"
+	"zoikonex/customer-account/internal/domain/outbox"
+)
+
+const tenant = "11111111-1111-1111-1111-111111111111"
+
+type fakeTx struct{}
+
+func (fakeTx) WithinTransaction(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
+type fakeOutbox struct{ events []outbox.Outbox }
+
+func (f *fakeOutbox) Create(_ context.Context, m *outbox.Outbox) error {
+	f.events = append(f.events, *m)
+	return nil
+}
+func (f *fakeOutbox) GetPending(context.Context, int) ([]outbox.Outbox, error) { return nil, nil }
+func (f *fakeOutbox) MarkProcessed(context.Context, string) error              { return nil }
+
+type fakeAccounts struct{ a *account.Account }
+
+func (f fakeAccounts) GetByID(context.Context, string, string) (*account.Account, error) {
+	return f.a, nil
+}
+
+type fakeRepo struct {
+	measures    map[string]*dom.Measure
+	line        *dom.Line
+	failures    int
+	recorded    []dom.RequestRecord
+	recordErr   error
+	protections map[string]*dom.Protection
+}
+
+func (f *fakeRepo) ActiveLine(context.Context, string, string) (*dom.Line, error) {
+	return f.line, nil
+}
+func (f *fakeRepo) CountFailures(context.Context, string, string, time.Time) (int, error) {
+	return f.failures, nil
+}
+func (f *fakeRepo) RecordRequest(_ context.Context, v *dom.RequestRecord) error {
+	if f.recordErr != nil {
+		return f.recordErr
+	}
+	v.RequestID = "v1"
+	f.recorded = append(f.recorded, *v)
+	return nil
+}
+func (f *fakeRepo) ListOpenRequests(context.Context, string, int) ([]dom.RequestRecord, error) {
+	return nil, nil
+}
+func (f *fakeRepo) GetRequest(_ context.Context, _, id string) (*dom.RequestRecord, error) {
+	for i := range f.recorded {
+		if f.recorded[i].RequestID == id {
+			v := f.recorded[i]
+			return &v, nil
+		}
+	}
+	return nil, nil
+}
+func (f *fakeRepo) ResolveRequest(_ context.Context, v *dom.RequestRecord) error {
+	for i := range f.recorded {
+		if f.recorded[i].RequestID == v.RequestID {
+			if f.recorded[i].ReviewStatus != dom.ReviewOpen {
+				return dom.ErrNotOpen
+			}
+			f.recorded[i].ReviewStatus = dom.ReviewResolved
+		}
+	}
+	return nil
+}
+func (f *fakeRepo) CreateProtection(_ context.Context, p *dom.Protection) error {
+	p.ProtectionID, p.Version, p.Status = "p1", 1, "ACTIVE"
+	f.protections = map[string]*dom.Protection{"p1": p}
+	return nil
+}
+func (f *fakeRepo) GetProtection(_ context.Context, _, id string) (*dom.Protection, error) {
+	if p, ok := f.protections[id]; ok {
+		c := *p
+		return &c, nil
+	}
+	return nil, nil
+}
+func (f *fakeRepo) ListProtectionsByAccount(context.Context, string, string) ([]dom.Protection, error) {
+	return nil, nil
+}
+func (f *fakeRepo) UpdateProtection(_ context.Context, p *dom.Protection) error {
+	p.Version++
+	c := *p
+	f.protections[p.ProtectionID] = &c
+	return nil
+}
+
+func (f *fakeRepo) SummariseRequests(context.Context, string, string, time.Time, time.Time) (*dom.RequestSummary, error) {
+	return &dom.RequestSummary{}, nil
+}
+func (f *fakeRepo) CreateMeasure(_ context.Context, m *dom.Measure) error {
+	m.MeasureID, m.Version, m.Status = "m1", 1, "ACTIVE"
+	f.measures = map[string]*dom.Measure{"m1": m}
+	return nil
+}
+func (f *fakeRepo) GetMeasure(_ context.Context, _, id string) (*dom.Measure, error) {
+	if m, ok := f.measures[id]; ok {
+		c := *m
+		return &c, nil
+	}
+	return nil, nil
+}
+func (f *fakeRepo) ListMeasures(context.Context, string, time.Time, time.Time) ([]dom.Measure, error) {
+	return nil, nil
+}
+func (f *fakeRepo) RetireMeasure(_ context.Context, m *dom.Measure) error {
+	m.Version++
+	c := *m
+	f.measures[m.MeasureID] = &c
+	return nil
+}
+
+func newUC(repo *fakeRepo, ob *fakeOutbox) *usecase {
+	u := New(repo, fakeAccounts{a: &account.Account{AccountID: "a1", BrandID: "b1"}}, ob, fakeTx{}).(*usecase)
+	u.hash = func(pin string) (string, error) { return "hash:" + pin, nil }
+	u.match = func(h, pin string) bool { return h == "hash:"+pin }
+	return u
+}
+
+func TestUnitValidateUnknownNumberIsHeldRecordedAndAlerted(t *testing.T) {
+	repo, ob := &fakeRepo{}, &fakeOutbox{}
+	d, err := newUC(repo, ob).ValidatePortOut(context.Background(),
+		dom.PortOutRequest{TenantID: tenant, MSISDN: "+1 646 555 0100", AccountNumber: "X", PIN: "9999"})
+	if err != nil || d.Code != dom.CodeHold || d.Review != dom.ReviewOpen {
+		t.Fatalf("got %+v, %v", d, err)
+	}
+	if len(repo.recorded) != 1 || repo.recorded[0].MSISDN != "6465550100" || repo.recorded[0].ReviewStatus != dom.ReviewOpen {
+		t.Fatalf("recorded %+v", repo.recorded)
+	}
+	if len(ob.events) != 1 || ob.events[0].EventType != "customer.protection_request.held.v1" {
+		t.Fatalf("events %+v", ob.events)
+	}
+}
+
+func TestUnitValidateNeverLeaksSecretsIntoEvents(t *testing.T) {
+	repo := &fakeRepo{line: &dom.Line{Protection: dom.Protection{ProtectionID: "p1", PINHash: "hash:482913"},
+		AccountNumber: "ZM-100045", AccountStatus: "ACTIVE"}}
+	ob := &fakeOutbox{}
+	d, err := newUC(repo, ob).ValidatePortOut(context.Background(),
+		dom.PortOutRequest{TenantID: tenant, MSISDN: "6465550100", AccountNumber: "ZM-100045", PIN: "482913"})
+	if err != nil || d.Code != dom.CodeApproved {
+		t.Fatalf("got %+v, %v", d, err)
+	}
+	payload := ob.events[0].PayloadJSON
+	for _, secret := range []string{"482913", "ZM-100045", "6465550100"} {
+		if strings.Contains(payload, secret) {
+			t.Fatalf("event payload carries %q: %s", secret, payload)
+		}
+	}
+	if ob.events[0].EventType != "customer.protection_request.answered.v1" {
+		t.Fatal(ob.events[0].EventType)
+	}
+}
+
+func TestUnitValidateUsesRecentFailures(t *testing.T) {
+	repo := &fakeRepo{failures: dom.MaxFailedAttempts, line: &dom.Line{
+		Protection: dom.Protection{PINHash: "hash:482913"}, AccountNumber: "A", AccountStatus: "ACTIVE"}}
+	d, _ := newUC(repo, &fakeOutbox{}).ValidatePortOut(context.Background(),
+		dom.PortOutRequest{TenantID: tenant, MSISDN: "6465550100", AccountNumber: "A", PIN: "482913"})
+	if d.Code != dom.CodeHold || d.Reason != dom.ReasonTooManyFailures {
+		t.Fatalf("got %+v", d)
+	}
+}
+
+func TestUnitValidateFailsWhenItCannotRecord(t *testing.T) {
+	repo := &fakeRepo{recordErr: errors.New("db down"), line: &dom.Line{
+		Protection: dom.Protection{PINHash: "hash:482913"}, AccountNumber: "A", AccountStatus: "ACTIVE"}}
+	if _, err := newUC(repo, &fakeOutbox{}).ValidatePortOut(context.Background(),
+		dom.PortOutRequest{TenantID: tenant, MSISDN: "6465550100", AccountNumber: "A", PIN: "482913"}); err == nil {
+		t.Fatal("an unrecorded answer must not be returned")
+	}
+}
+
+func TestUnitValidateRejectsARequestWithNoNumber(t *testing.T) {
+	if _, err := newUC(&fakeRepo{}, &fakeOutbox{}).ValidatePortOut(context.Background(),
+		dom.PortOutRequest{TenantID: tenant, MSISDN: "n/a"}); !errors.Is(err, dom.ErrInvalidMSISDN) {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitProtectionStoresOnlyAPINHashAndNeedsALockReason(t *testing.T) {
+	repo, ob := &fakeRepo{}, &fakeOutbox{}
+	u := newUC(repo, ob)
+	if _, err := u.CreateProtection(context.Background(), CreateProtectionInput{
+		TenantID: tenant, AccountID: "a1", MSISDN: "6465550100", SIMChange: &LockChange{Locked: true}}); !errors.Is(err, dom.ErrInvalidReason) {
+		t.Fatalf("lock without reason: %v", err)
+	}
+	p, err := u.CreateProtection(context.Background(), CreateProtectionInput{
+		TenantID: tenant, AccountID: "a1", MSISDN: "6465550100", PIN: "482913", Actor: "agent@x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PINHash != "hash:482913" || p.BrandID != "b1" || p.PINSetAt == nil || p.PortOutLocked || p.SIMChangeLocked {
+		t.Fatalf("%+v", p)
+	}
+	if strings.Contains(ob.events[0].PayloadJSON, "482913") {
+		t.Fatal("PIN in event")
+	}
+
+	on := &LockChange{Locked: true, Reason: "customer asked"}
+	if _, err := u.ChangeProtection(context.Background(), ChangeProtectionInput{
+		TenantID: tenant, ProtectionID: "p1", Version: 7, SIMChange: on}); !errors.Is(err, dom.ErrVersionConflict) {
+		t.Fatalf("stale version: %v", err)
+	}
+	p, err = u.ChangeProtection(context.Background(), ChangeProtectionInput{
+		TenantID: tenant, ProtectionID: "p1", Version: 1, SIMChange: on, Actor: "agent@x"})
+	if err != nil || !p.SIMChangeLocked || p.PortOutLocked || p.Version != 2 || p.SIMLockChangedBy != "agent@x" {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	last := ob.events[len(ob.events)-1]
+	if last.EventType != "customer.line_protection.changed.v1" || !strings.Contains(last.PayloadJSON, `"sim_lock_changed":true`) ||
+		!strings.Contains(last.PayloadJSON, `"port_lock_changed":false`) {
+		t.Fatal(last)
+	}
+	// Asking for the state it already has is no change and no event.
+	n := len(ob.events)
+	if _, err := u.ChangeProtection(context.Background(), ChangeProtectionInput{
+		TenantID: tenant, ProtectionID: "p1", Version: 2, SIMChange: on}); err != nil || len(ob.events) != n {
+		t.Fatalf("no-op change: %v, events %d", err, len(ob.events)-n)
+	}
+}
+
+func TestUnitSIMChangeCheck(t *testing.T) {
+	locked := &dom.Line{Protection: dom.Protection{ProtectionID: "p1", SIMChangeLocked: true}, AccountStatus: "ACTIVE"}
+	open := &dom.Line{Protection: dom.Protection{ProtectionID: "p1"}, AccountStatus: "ACTIVE"}
+	for name, c := range map[string]struct {
+		line   *dom.Line
+		code   string
+		review string
+	}{
+		"locked":   {locked, dom.SIMChangeDenied, dom.ReviewNone},
+		"unlocked": {open, dom.SIMChangeAllowed, dom.ReviewNone},
+		"not held": {nil, dom.SIMChangeDenied, dom.ReviewOpen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, ob := &fakeRepo{line: c.line}, &fakeOutbox{}
+			d, err := newUC(repo, ob).CheckSIMChange(context.Background(), SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"})
+			if err != nil || d.Code != c.code || d.Review != c.review {
+				t.Fatalf("got %+v, %v", d, err)
+			}
+			if len(repo.recorded) != 1 || repo.recorded[0].RequestType != dom.TypeSIMChange {
+				t.Fatalf("recorded %+v", repo.recorded)
+			}
+		})
+	}
+	repo := &fakeRepo{line: open, recordErr: errors.New("db down")}
+	if _, err := newUC(repo, &fakeOutbox{}).CheckSIMChange(context.Background(), SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"}); err == nil {
+		t.Fatal("an unrecorded check must not allow a change")
+	}
+}
+
+func TestUnitResolveNeedsANoteAndAnOpenRequest(t *testing.T) {
+	repo, ob := &fakeRepo{}, &fakeOutbox{}
+	u := newUC(repo, ob)
+	_, _ = u.ValidatePortOut(context.Background(), dom.PortOutRequest{TenantID: tenant, MSISDN: "6465550100"})
+	if _, err := u.ResolveRequest(context.Background(), tenant, "v1", " ", "agent"); !errors.Is(err, dom.ErrNoteRequired) {
+		t.Fatal(err)
+	}
+	v, err := u.ResolveRequest(context.Background(), tenant, "v1", "line adopted, PIN set with customer", "agent")
+	if err != nil || v.ReviewStatus != dom.ReviewResolved {
+		t.Fatalf("%+v, %v", v, err)
+	}
+	if _, err := u.ResolveRequest(context.Background(), tenant, "v1", "again", "agent"); !errors.Is(err, dom.ErrNotOpen) {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitMeasuresAreRecordedAndRetiredNeverRewritten(t *testing.T) {
+	repo, ob := &fakeRepo{}, &fakeOutbox{}
+	u := newUC(repo, ob)
+	deployed := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	if err := u.RecordMeasure(context.Background(), &dom.Measure{TenantID: tenant, Name: "SIM-change lock",
+		AppliesTo: "SIM_CHANGE", DeployedAt: deployed}); !errors.Is(err, dom.ErrInvalidMeasure) {
+		t.Fatalf("no description: %v", err)
+	}
+	m := &dom.Measure{TenantID: tenant, Name: "SIM-change lock", Description: "Customer can lock SIM changes.",
+		AppliesTo: "SIM_CHANGE", DeployedAt: deployed, CreatedBy: "compliance@x"}
+	if err := u.RecordMeasure(context.Background(), m); err != nil || ob.events[0].EventType != "customer.protection_measure.deployed.v1" {
+		t.Fatalf("%v %+v", err, ob.events)
+	}
+	if _, err := u.RetireMeasure(context.Background(), RetireMeasureInput{TenantID: tenant, MeasureID: "m1", Version: 1,
+		RetiredAt: deployed.Add(-time.Hour), Reason: "replaced"}); !errors.Is(err, dom.ErrRetiredBefore) {
+		t.Fatalf("retired before deployed: %v", err)
+	}
+	if _, err := u.RetireMeasure(context.Background(), RetireMeasureInput{TenantID: tenant, MeasureID: "m1", Version: 1,
+		RetiredAt: deployed.Add(time.Hour)}); !errors.Is(err, dom.ErrInvalidReason) {
+		t.Fatalf("no reason: %v", err)
+	}
+	got, err := u.RetireMeasure(context.Background(), RetireMeasureInput{TenantID: tenant, MeasureID: "m1", Version: 1,
+		RetiredAt: deployed.Add(time.Hour), Reason: "replaced by passkeys", Actor: "compliance@x"})
+	if err != nil || got.RetiredAt == nil || got.Status != "RETIRED" || got.Version != 2 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := u.RetireMeasure(context.Background(), RetireMeasureInput{TenantID: tenant, MeasureID: "m1", Version: 2,
+		RetiredAt: deployed.Add(2 * time.Hour), Reason: "again"}); !errors.Is(err, dom.ErrAlreadyRetired) {
+		t.Fatalf("retire twice: %v", err)
+	}
+}
+
+func TestUnitSummaryNeedsATypeAndAPeriod(t *testing.T) {
+	u := newUC(&fakeRepo{}, &fakeOutbox{})
+	now := time.Now()
+	if _, err := u.SummariseRequests(context.Background(), tenant, "OTHER", now, now.Add(time.Hour)); !errors.Is(err, dom.ErrInvalidType) {
+		t.Fatal(err)
+	}
+	if _, err := u.SummariseRequests(context.Background(), tenant, dom.TypeSIMChange, now, now); !errors.Is(err, dom.ErrInvalidPeriod) {
+		t.Fatal(err)
+	}
+}

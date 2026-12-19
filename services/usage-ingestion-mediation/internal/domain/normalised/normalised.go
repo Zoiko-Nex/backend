@@ -6,12 +6,12 @@ import (
 )
 
 var (
-	ErrNotFound             = errors.New("normalised record not found")
-	ErrAlreadyRated         = errors.New("normalised record is already rated")
-	ErrNotPendingRating     = errors.New("normalised record is not in PENDING_RATING status")
-	ErrMissingSubscriberID  = errors.New("subscriber_id is required for normalised record")
-	ErrMissingAccountID     = errors.New("account_id is required for normalised record")
-	ErrMissingCustomerID    = errors.New("customer_id is required for normalised record")
+	ErrNotFound            = errors.New("normalised record not found")
+	ErrAlreadyRated        = errors.New("normalised record is already rated")
+	ErrNotPendingRating    = errors.New("normalised record is not in PENDING_RATING status")
+	ErrMissingSubscriberID = errors.New("subscriber_id is required for normalised record")
+	ErrMissingAccountID    = errors.New("account_id is required for normalised record")
+	ErrMissingCustomerID   = errors.New("customer_id is required for normalised record")
 )
 
 const (

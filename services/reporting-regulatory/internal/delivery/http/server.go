@@ -27,6 +27,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/exports/{id}/submit", requireAction("reporting:write", handler.Submit))
 	mux.Handle("POST /v1/exports/{id}/acknowledge", requireAction("reporting:write", handler.Acknowledge))
 	mux.Handle("POST /v1/exports/{id}/fail", requireAction("reporting:write", handler.Fail))
+	mux.Handle("GET /v1/exports/{id}/content", requireAction("reporting:read", handler.GetExportContent))
+	// FCC SIM-change record (47 CFR 64.2010(h)(8); backend #196).
+	mux.Handle("POST /v1/fcc/sim-change-metrics", requireAction("reporting:write", handler.GenerateFCCSIMChangeMetrics))
 
 	// ── Auth chain — tenant/brand from JWT only (never a header) ──────────────
 	authed := RequireTenantID(mux)

@@ -63,8 +63,9 @@ func TestUnknownConnectorTypesAreRejected(t *testing.T) {
 	}
 }
 
-func TestNoSixthAuthTypeWasAdded(t *testing.T) {
-	want := []string{"API_KEY", "HMAC", "JWT_PASSWORD_GRANT", "MTLS", "OAUTH2_CLIENT_CREDENTIALS"}
+func TestAuthTypesAreExactlyTheKnownOnes(t *testing.T) {
+	// SSH_PASSWORD added by migration 000036 (SFTP file connectors).
+	want := []string{"API_KEY", "HMAC", "JWT_PASSWORD_GRANT", "MTLS", "OAUTH2_CLIENT_CREDENTIALS", "SSH_PASSWORD"}
 	got := AuthTypes()
 	sort.Strings(got)
 	if !slices.Equal(got, want) {
@@ -139,8 +140,8 @@ func TestGoConnectorTypesMatchTheLatestDatabaseConstraint(t *testing.T) {
 	if latest == "" {
 		t.Fatal("no migration sets connectors_connector_type_check")
 	}
-	if !strings.HasPrefix(filepath.Base(latest), "000027_") {
-		t.Errorf("latest constraint is in %s; update this test if a newer migration replaces 000027", filepath.Base(latest))
+	if !strings.HasPrefix(filepath.Base(latest), "000036_") {
+		t.Errorf("latest constraint is in %s; update this test if a newer migration replaces 000036", filepath.Base(latest))
 	}
 	goTypes := ConnectorTypes()
 	sort.Strings(goTypes)
@@ -176,5 +177,44 @@ func TestRollbackOf000027IsGuardedAgainstExistingRows(t *testing.T) {
 	}
 	if strings.Contains(sql, "UPDATE integration.connectors") {
 		t.Error("the rollback must refuse, not remap, FIXED_BROADBAND connectors")
+	}
+}
+
+func TestRollbackOf000036RestoresExactly000027sConstraintAndIsGuarded(t *testing.T) {
+	down := typeCheckValues(t, filepath.Join(migrationsDir(), "000036_sftp_file_connector.down.sql"))
+	prior := typeCheckValues(t, filepath.Join(migrationsDir(), "000027_fixed_broadband_connector_type.up.sql"))
+	if prior == nil || !slices.Equal(down, prior) {
+		t.Errorf("000036 down restores %v, want 000027's %v", down, prior)
+	}
+	raw, err := os.ReadFile(filepath.Join(migrationsDir(), "000036_sftp_file_connector.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := string(raw)
+	if g, d := strings.Index(sql, "RAISE EXCEPTION"), strings.Index(sql, "DROP CONSTRAINT"); g < 0 || d < 0 || g > d {
+		t.Fatal("the MFT_SFTP guard must run before any constraint is dropped")
+	}
+}
+
+func TestOnlyAnSFTPConnectorTakesAnSFTPAddress(t *testing.T) {
+	mk := func(ct, at string) *Connector {
+		c := &Connector{}
+		if _, err := c.Register("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "", "us-east-1",
+			"n", ct, "p", at, "v"); err != nil {
+			t.Fatalf("register %s: %v", ct, err)
+		}
+		return c
+	}
+	if err := mk("MFT_SFTP", "SSH_PASSWORD").ApplyCallableConfig("sftp://cdr.example.test:10022", "", "", "", 0, 0, nil); err != nil {
+		t.Fatalf("SFTP connector refused its sftp address: %v", err)
+	}
+	if err := mk("MFT_SFTP", "SSH_PASSWORD").ApplyCallableConfig("https://cdr.example.test", "", "", "", 0, 0, nil); !errors.Is(err, ErrInvalidBaseURL) {
+		t.Fatalf("SFTP connector took an https address: %v", err)
+	}
+	if err := mk("MVNE_PLATFORM", "API_KEY").ApplyCallableConfig("sftp://cdr.example.test:10022", "", "", "", 0, 0, nil); !errors.Is(err, ErrInvalidBaseURL) {
+		t.Fatalf("an API connector took an sftp address: %v", err)
+	}
+	if err := mk("MFT_SFTP", "SSH_PASSWORD").ApplyCallableConfig("sftp://user:pw@cdr.example.test:10022", "", "", "", 0, 0, nil); !errors.Is(err, ErrInvalidBaseURL) {
+		t.Fatal("a login embedded in an sftp address must be refused")
 	}
 }

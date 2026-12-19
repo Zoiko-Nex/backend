@@ -14,7 +14,7 @@ func TestFraudCaseUsecase_OpenCase(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		uc := NewFraudCaseUsecase(repo, outboxRepo, &fakeTxManager{})
 
-		created, err := uc.OpenCase(context.Background(), "tn_1", "brand_1", domainfraudcase.CaseTypeUsageAbuse, "desc", 50, "cust_1", "sub_1", "acc_1")
+		created, err := uc.OpenCase(context.Background(), "tn_1", "brand_1", domainfraudcase.CaseTypeUsageAbuse, "desc", 50, "cust_1", "sub_1", "acc_1", "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -34,7 +34,7 @@ func TestFraudCaseUsecase_OpenCase(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		uc := NewFraudCaseUsecase(repo, outboxRepo, &fakeTxManager{})
 
-		_, err := uc.OpenCase(context.Background(), "tn_1", "brand_1", "NOT_A_TYPE", "desc", 50, "cust_1", "sub_1", "acc_1")
+		_, err := uc.OpenCase(context.Background(), "tn_1", "brand_1", "NOT_A_TYPE", "desc", 50, "cust_1", "sub_1", "acc_1", "")
 		if !errors.Is(err, domainfraudcase.ErrInvalidCaseType) {
 			t.Fatalf("expected ErrInvalidCaseType, got %v", err)
 		}
@@ -51,7 +51,7 @@ func TestFraudCaseUsecase_OpenCase(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		uc := NewFraudCaseUsecase(repo, outboxRepo, &fakeTxManager{})
 
-		_, err := uc.OpenCase(context.Background(), "tn_1", "brand_1", domainfraudcase.CaseTypeUsageAbuse, "desc", 999, "cust_1", "sub_1", "acc_1")
+		_, err := uc.OpenCase(context.Background(), "tn_1", "brand_1", domainfraudcase.CaseTypeUsageAbuse, "desc", 999, "cust_1", "sub_1", "acc_1", "")
 		if !errors.Is(err, domainfraudcase.ErrInvalidRiskScore) {
 			t.Fatalf("expected ErrInvalidRiskScore, got %v", err)
 		}
@@ -66,7 +66,7 @@ func TestFraudCaseUsecase_OpenCase(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		uc := NewFraudCaseUsecase(repo, outboxRepo, &fakeTxManager{})
 
-		_, err := uc.OpenCase(context.Background(), "tn_1", "brand_1", domainfraudcase.CaseTypeUsageAbuse, "desc", 50, "cust_1", "sub_1", "acc_1")
+		_, err := uc.OpenCase(context.Background(), "tn_1", "brand_1", domainfraudcase.CaseTypeUsageAbuse, "desc", 50, "cust_1", "sub_1", "acc_1", "")
 		if err == nil {
 			t.Fatalf("expected error from repository failure")
 		}
@@ -219,7 +219,7 @@ func TestFraudCaseUsecase_ResolveCase(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		uc := NewFraudCaseUsecase(repo, outboxRepo, &fakeTxManager{})
 
-		err := uc.ResolveCase(context.Background(), "tn_1", "case_1", "confirmed fraud", "suspend account", "user_1")
+		err := uc.ResolveCase(context.Background(), "tn_1", "case_1", "confirmed fraud", "suspend account", "user_1", nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -238,7 +238,7 @@ func TestFraudCaseUsecase_ResolveCase(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		uc := NewFraudCaseUsecase(repo, outboxRepo, &fakeTxManager{})
 
-		err := uc.ResolveCase(context.Background(), "tn_1", "case_1", "notes", "action", "user_1")
+		err := uc.ResolveCase(context.Background(), "tn_1", "case_1", "notes", "action", "user_1", nil)
 		if !errors.Is(err, domainfraudcase.ErrInvalidCaseState) {
 			t.Fatalf("expected ErrInvalidCaseState, got %v", err)
 		}

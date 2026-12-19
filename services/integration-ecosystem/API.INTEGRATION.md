@@ -272,6 +272,7 @@ change on your side.
 | `POST /v1/providers/payments/authorize` | `integration:provider:invoke` | `{idempotency_key, amount{amount_minor_units,currency_code}, payment_method_token, capture, reference?, description?, customer_ref?, metadata?}` | `200 {status, provider_reference, amount, ...}` |
 | `POST /v1/providers/tax/calculate` | `integration:provider:invoke` | `{jurisdiction, transaction_type, line_items[{sku, amount}]}` | `200 {total_tax, line_items, rule_version}` |
 | `POST /v1/providers/provisioning/subscribers/lookup` | `integration:provider:invoke` | `{subscriber{msisdn?, iccid?}}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{subscriber{msisdn_last4, iccid_last4}, state, plan_reference?, features?, device?}, provider, contract_version, invocation_id, uat?}` |
+| `POST /v1/providers/provisioning/subscribers/usage` | `integration:provider:invoke` | `{subscriber{msisdn, iccid}}` (Nexus needs both). **No** `Idempotency-Key`: read-only; UAT confined to test subscribers | `200 {response{subscriber{msisdn_last4, iccid_last4}, buckets[{category: DATA|VOICE|SMS, scope: HOME|HOME_AND_DOMESTIC_ROAMING|INTERNATIONAL_ROAMING|UNMAPPED, limit, used, remaining: {amount (exact decimal string), unit}, blocked, auto_renew, expires_at?, provider_reference}], read_at}, provider, contract_version, invocation_id, uat?}`. Amounts stay in the provider's unit; an unknown scope or unit is `UNMAPPED`, never guessed |
 | `POST /v1/providers/provisioning/sims/activate` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}, plan_reference, billing_reference?, postal_code?, emergency_address?}`. **Requires** `Idempotency-Key` (header; also the body key if that is empty) | `202 {response{subscriber{iccid_last4}, state: "PENDING", confirmed: false, provider_reference?}, provider, contract_version, invocation_id, uat?, replayed?}` |
 | `POST /v1/providers/provisioning/sims/activation-status` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}}`. Read-only, no `Idempotency-Key` | `200 {status, confirmed_by?, msisdn?, subscriber_state?, provider_transaction_id?, provider_result_code?, invocation_id?, uat?, detail?}` |
 | `POST /v1/providers/provisioning/devices/lookup` | `integration:provider:invoke` | `{imei?, tac?}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{imei_last4, tac, manufacturer, model, network_compatible, volte_capable, wifi_calling_capable, esim_capable, five_g_capable}, ...}` |
@@ -597,6 +598,9 @@ operation yet — prefer the canonical routes above where one exists.
 |---|---|---|---|
 | `POST /v1/connectors/{id}/invoke` | `integration:connector:invoke` | `{operation, path_params?, query?, headers?, payload?}`; `Idempotency-Key` required | `200` · `202` · `403` · `409` · `422` · `429` · `502` — see the outcome table (`403 CANONICAL_GATEWAY_ONLY`: an operation reserved for the canonical gateway, such as a broadband write); every one carries the invocation once it reached the ledger |
 | `GET /v1/invocations` | tenant | `?connector_id&limit` | `200 {invocations}` |
+| `GET /v1/connectors/{id}/sftp/files` | `integration:mft:read` | `?path` | `200 {path, entries[{name, size_bytes, modified_at, is_dir}]}` on an `MFT_SFTP` connector. Read-only; pinned host key (RUNBOOK 8.9) |
+| `GET /v1/connectors/{id}/sftp/preview` | `integration:mft:read` | `?path&rows` (max 20) | `200 {path, size_bytes, modified_at, sha256, gzipped, text, lines, delimiter, header, sample_rows, complete}`; identifiers masked. `502 HOST_KEY_MISMATCH` / `SFTP_FAILED`, `422 NOT_CONFIGURED` (no login, no pin) |
+| `GET /v1/sim-change-outcomes` | tenant | `?from&to` (RFC 3339) | `200 {attempts, succeeded, refused_by_protection, failed, pending, by_outcome, invocation_ids}`: carrier outcomes of SIM changes created in the period, final outcome from the provider callback where it completed the call. FCC SIM-change record (#196) |
 
 ```bash
 curl -X POST "$BASE/v1/connectors/$CONNECTOR_ID/invoke" \
@@ -1243,12 +1247,19 @@ Receiving:
   only `<field>Last4`. A consumer that needs the number itself must get it from
   the domain that owns the subscriber, not from this event.
 - **Port-out validation is answered synchronously and never approved blindly.**
-  Only a port-out validator (owned by customer-account) can answer `7A`; with no
-  validator, a validator error, or an unlisted answer, the reply is the
+  Only the port-out validator in customer-account (`POST /v1/port-out-validations`,
+  RUNBOOK §8.8) can answer `7A`; with it unconfigured, unreachable, or with
+  an unlisted answer, the reply is the
   endpoint's `port_out_unavailable_code`. Every validation is stored and
   published, including a carrier asking again; an approval that cannot be
   recorded is not given (the fallback is answered instead). The account
   password is passed to the validator and never stored, logged or evented.
+- **A SIM change is sent only after the line's SIM-change lock is checked**
+  (D08). `POST /v1/connectors/{id}/invoke` with a SIM-change operation asks
+  customer-account first, for the `msisdn` in the body. Refusals, with nothing
+  sent: `403 SIM_CHANGE_LOCKED` (lock on, or line not registered),
+  `400 SIM_CHANGE_UNVERIFIABLE` (no `msisdn`), `503 SIM_CHANGE_CHECK_UNAVAILABLE`
+  (customer-account not configured or not answering). RUNBOOK §8.8.
 
 ### Connector lifecycle — §11
 

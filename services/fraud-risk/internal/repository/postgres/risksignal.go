@@ -59,22 +59,22 @@ func (r *riskSignalRepository) Create(ctx context.Context, signal *risksignal.Ri
 	}
 
 	err := db.QueryRow(ctx, query,
-		signal.ID,                  // $1
-		signal.FraudCaseID,         // $2
-		signal.TenantID,            // $3
-		signal.DataResidencyRegion, // $4
-		signal.SignalSource,        // $5
-		signal.SignalType,          // $6
-		score,                      // $7 (NULL when unscored)
-		signal.ModelID,             // $8
-		signal.ModelVersion,        // $9
-		signal.ModelConfidence,     // $10
-		signal.ModelExplanation,    // $11
-		signal.RawSignal,           // $12
-		signal.CorrelationID,       // $13
-		signal.EvidenceID,          // $14
-		signal.DetectedAt,          // $15
-		status,                     // $16
+		signal.ID,                   // $1
+		signal.FraudCaseID,          // $2
+		signal.TenantID,             // $3
+		signal.DataResidencyRegion,  // $4
+		signal.SignalSource,         // $5
+		signal.SignalType,           // $6
+		score,                       // $7 (NULL when unscored)
+		signal.ModelID,              // $8
+		signal.ModelVersion,         // $9
+		signal.ModelConfidence,      // $10
+		signal.ModelExplanation,     // $11
+		signal.RawSignal,            // $12
+		signal.CorrelationID,        // $13
+		signal.EvidenceID,           // $14
+		signal.DetectedAt,           // $15
+		status,                      // $16
 		signal.ScoringFailureReason, // $17
 	).Scan(&signal.ID, &signal.DetectedAt)
 

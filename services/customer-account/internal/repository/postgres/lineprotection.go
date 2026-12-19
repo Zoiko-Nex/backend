@@ -1,0 +1,379 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"zoikonex/customer-account/internal/domain/lineprotection"
+)
+
+type lineProtectionRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewLineProtectionRepository(pool *pgxpool.Pool) lineprotection.Repository {
+	return &lineProtectionRepository{pool: pool}
+}
+
+const protectionColumns = `
+	protection_id, tenant_id, brand_id, account_id, msisdn, COALESCE(pin_hash,''), pin_set_at,
+	port_out_locked, port_lock_changed_at, COALESCE(port_lock_changed_by,''), COALESCE(port_lock_reason,''),
+	sim_change_locked, sim_lock_changed_at, COALESCE(sim_lock_changed_by,''), COALESCE(sim_lock_reason,''),
+	status, version, created_at, updated_at, COALESCE(created_by,''), COALESCE(updated_by,''),
+	COALESCE(correlation_id,'')`
+
+// lineProtectionColumns is protectionColumns qualified with the alias p, for
+// the join in ActiveLine.
+const lineProtectionColumns = `
+	p.protection_id, p.tenant_id, p.brand_id, p.account_id, p.msisdn, COALESCE(p.pin_hash,''), p.pin_set_at,
+	p.port_out_locked, p.port_lock_changed_at, COALESCE(p.port_lock_changed_by,''), COALESCE(p.port_lock_reason,''),
+	p.sim_change_locked, p.sim_lock_changed_at, COALESCE(p.sim_lock_changed_by,''), COALESCE(p.sim_lock_reason,''),
+	p.status, p.version, p.created_at, p.updated_at, COALESCE(p.created_by,''), COALESCE(p.updated_by,''),
+	COALESCE(p.correlation_id,'')`
+
+// protectionDest lists scan targets in protectionColumns order.
+func protectionDest(p *lineprotection.Protection) []any {
+	return []any{&p.ProtectionID, &p.TenantID, &p.BrandID, &p.AccountID, &p.MSISDN, &p.PINHash, &p.PINSetAt,
+		&p.PortOutLocked, &p.PortLockChangedAt, &p.PortLockChangedBy, &p.PortLockReason,
+		&p.SIMChangeLocked, &p.SIMLockChangedAt, &p.SIMLockChangedBy, &p.SIMLockReason,
+		&p.Status, &p.Version, &p.CreatedAt, &p.UpdatedAt, &p.CreatedBy, &p.UpdatedBy, &p.CorrelationID}
+}
+
+func scanProtection(row pgx.Row) (*lineprotection.Protection, error) {
+	var p lineprotection.Protection
+	if err := row.Scan(protectionDest(&p)...); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// ActiveLine reads the protection with its account's number and status and
+// the account holder's postal code: the primary BILLING address first, then
+// any primary address.
+func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msisdn string) (*lineprotection.Line, error) {
+	db := GetQueryer(ctx, r.pool)
+	query := `SELECT ` + lineProtectionColumns + `,
+		a.account_number, a.account_status,
+		COALESCE((SELECT ad.postal_code
+		            FROM customer.addresses ad
+		           WHERE ad.party_id = c.party_id AND ad.deleted_at IS NULL AND ad.is_primary
+		           ORDER BY (ad.address_type = 'BILLING') DESC, ad.updated_at DESC
+		           LIMIT 1), '')
+		FROM customer.line_protections p
+		JOIN customer.accounts  a ON a.account_id = p.account_id AND a.tenant_id = p.tenant_id
+		JOIN customer.customers c ON c.customer_id = a.customer_id AND c.tenant_id = a.tenant_id
+		WHERE p.tenant_id = $1::uuid AND p.msisdn = $2
+		  AND p.status = 'ACTIVE' AND p.deleted_at IS NULL`
+	var l lineprotection.Line
+	dest := append(protectionDest(&l.Protection), &l.AccountNumber, &l.AccountStatus, &l.PostalCode)
+	err := db.QueryRow(ctx, query, tenantID, msisdn).Scan(dest...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("line protection: %w", err)
+	}
+	return &l, nil
+}
+
+func (r *lineProtectionRepository) CountFailures(ctx context.Context, tenantID, msisdn string, since time.Time) (int, error) {
+	db := GetQueryer(ctx, r.pool)
+	var n int
+	err := db.QueryRow(ctx, `SELECT COUNT(*) FROM customer.protection_requests
+		WHERE tenant_id = $1::uuid AND msisdn = $2 AND request_type = 'PORT_OUT' AND created_at >= $3
+		  AND reason = ANY($4) AND deleted_at IS NULL`,
+		tenantID, msisdn, since, lineprotection.CredentialFailureReasons).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("port-out failures: %w", err)
+	}
+	return n, nil
+}
+
+func (r *lineProtectionRepository) RecordRequest(ctx context.Context, rec *lineprotection.RequestRecord) error {
+	db := GetQueryer(ctx, r.pool)
+	err := db.QueryRow(ctx, `INSERT INTO customer.protection_requests
+		(tenant_id, brand_id, protection_id, request_type, msisdn, connector_id, answered_code, reason,
+		 review_status, correlation_id, source_system, created_by)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid, $7, $8, $9, $10, 'integration-ecosystem', 'line-protection')
+		RETURNING request_id, created_at`,
+		rec.TenantID, nullStr(rec.BrandID), nullStr(rec.ProtectionID), rec.RequestType, rec.MSISDN,
+		nullStr(rec.ConnectorID), rec.AnsweredCode, rec.Reason, rec.ReviewStatus, nullStr(rec.CorrelationID),
+	).Scan(&rec.RequestID, &rec.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("protection request record: %w", err)
+	}
+	return nil
+}
+
+const requestColumns = `
+	request_id, request_type, tenant_id, COALESCE(brand_id::text,''), COALESCE(protection_id::text,''), msisdn,
+	COALESCE(connector_id::text,''), answered_code, reason, review_status, resolved_at,
+	COALESCE(resolved_by,''), COALESCE(resolution_note,''), created_at, COALESCE(correlation_id,'')`
+
+func scanRequest(row pgx.Row) (*lineprotection.RequestRecord, error) {
+	var v lineprotection.RequestRecord
+	err := row.Scan(&v.RequestID, &v.RequestType, &v.TenantID, &v.BrandID, &v.ProtectionID, &v.MSISDN,
+		&v.ConnectorID, &v.AnsweredCode, &v.Reason, &v.ReviewStatus, &v.ResolvedAt,
+		&v.ResolvedBy, &v.ResolutionNote, &v.CreatedAt, &v.CorrelationID)
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+func (r *lineProtectionRepository) ListOpenRequests(ctx context.Context, tenantID string, limit int) ([]lineprotection.RequestRecord, error) {
+	db := GetQueryer(ctx, r.pool)
+	rows, err := db.Query(ctx, `SELECT `+requestColumns+`
+		FROM customer.protection_requests
+		WHERE tenant_id = $1::uuid AND review_status = 'OPEN' AND deleted_at IS NULL
+		ORDER BY created_at
+		LIMIT $2`, tenantID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("open protection requests: %w", err)
+	}
+	defer rows.Close()
+	out := []lineprotection.RequestRecord{}
+	for rows.Next() {
+		v, err := scanRequest(rows)
+		if err != nil {
+			return nil, fmt.Errorf("open protection requests scan: %w", err)
+		}
+		out = append(out, *v)
+	}
+	return out, rows.Err()
+}
+
+func (r *lineProtectionRepository) GetRequest(ctx context.Context, tenantID, requestID string) (*lineprotection.RequestRecord, error) {
+	db := GetQueryer(ctx, r.pool)
+	v, err := scanRequest(db.QueryRow(ctx, `SELECT `+requestColumns+`
+		FROM customer.protection_requests
+		WHERE request_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL`, requestID, tenantID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("protection request get: %w", err)
+	}
+	return v, nil
+}
+
+// ResolveRequest closes an OPEN request. One already resolved is not touched
+// (ErrNotOpen).
+func (r *lineProtectionRepository) ResolveRequest(ctx context.Context, v *lineprotection.RequestRecord) error {
+	db := GetQueryer(ctx, r.pool)
+	tag, err := db.Exec(ctx, `UPDATE customer.protection_requests
+		SET review_status = 'RESOLVED', resolved_at = $3, resolved_by = $4, resolution_note = $5,
+		    updated_at = NOW(), updated_by = $4, version = version + 1
+		WHERE request_id = $1::uuid AND tenant_id = $2::uuid AND review_status = 'OPEN'`,
+		v.RequestID, v.TenantID, v.ResolvedAt, v.ResolvedBy, v.ResolutionNote)
+	if err != nil {
+		return fmt.Errorf("protection request resolve: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return lineprotection.ErrNotOpen
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) CreateProtection(ctx context.Context, p *lineprotection.Protection) error {
+	db := GetQueryer(ctx, r.pool)
+	err := db.QueryRow(ctx, `INSERT INTO customer.line_protections
+		(tenant_id, brand_id, account_id, msisdn, pin_hash, pin_set_at,
+		 port_out_locked, port_lock_changed_at, port_lock_changed_by, port_lock_reason,
+		 sim_change_locked, sim_lock_changed_at, sim_lock_changed_by, sim_lock_reason,
+		 created_by, updated_by, correlation_id, source_system)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15, $16, 'customer-account')
+		RETURNING protection_id, status, version, created_at, updated_at`,
+		p.TenantID, p.BrandID, p.AccountID, p.MSISDN, nullStr(p.PINHash), p.PINSetAt,
+		p.PortOutLocked, p.PortLockChangedAt, nullStr(p.PortLockChangedBy), nullStr(p.PortLockReason),
+		p.SIMChangeLocked, p.SIMLockChangedAt, nullStr(p.SIMLockChangedBy), nullStr(p.SIMLockReason),
+		nullStr(p.CreatedBy), nullStr(p.CorrelationID),
+	).Scan(&p.ProtectionID, &p.Status, &p.Version, &p.CreatedAt, &p.UpdatedAt)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return lineprotection.ErrLineTaken
+	}
+	if err != nil {
+		return fmt.Errorf("line protection create: %w", err)
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) GetProtection(ctx context.Context, tenantID, protectionID string) (*lineprotection.Protection, error) {
+	db := GetQueryer(ctx, r.pool)
+	p, err := scanProtection(db.QueryRow(ctx, `SELECT `+protectionColumns+`
+		FROM customer.line_protections
+		WHERE protection_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL`, protectionID, tenantID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("line protection get: %w", err)
+	}
+	return p, nil
+}
+
+func (r *lineProtectionRepository) ListProtectionsByAccount(ctx context.Context, tenantID, accountID string) ([]lineprotection.Protection, error) {
+	db := GetQueryer(ctx, r.pool)
+	rows, err := db.Query(ctx, `SELECT `+protectionColumns+`
+		FROM customer.line_protections
+		WHERE tenant_id = $1::uuid AND account_id = $2::uuid AND deleted_at IS NULL
+		ORDER BY created_at`, tenantID, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("line protections list: %w", err)
+	}
+	defer rows.Close()
+	out := []lineprotection.Protection{}
+	for rows.Next() {
+		p, err := scanProtection(rows)
+		if err != nil {
+			return nil, fmt.Errorf("line protections scan: %w", err)
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+func (r *lineProtectionRepository) UpdateProtection(ctx context.Context, p *lineprotection.Protection) error {
+	db := GetQueryer(ctx, r.pool)
+	err := db.QueryRow(ctx, `UPDATE customer.line_protections
+		SET pin_hash = $4, pin_set_at = $5,
+		    port_out_locked = $6, port_lock_changed_at = $7, port_lock_changed_by = $8, port_lock_reason = $9,
+		    sim_change_locked = $10, sim_lock_changed_at = $11, sim_lock_changed_by = $12, sim_lock_reason = $13,
+		    updated_by = $14, updated_at = NOW(), version = version + 1
+		WHERE protection_id = $1::uuid AND tenant_id = $2::uuid AND version = $3 AND deleted_at IS NULL
+		RETURNING version, updated_at`,
+		p.ProtectionID, p.TenantID, p.Version, nullStr(p.PINHash), p.PINSetAt,
+		p.PortOutLocked, p.PortLockChangedAt, nullStr(p.PortLockChangedBy), nullStr(p.PortLockReason),
+		p.SIMChangeLocked, p.SIMLockChangedAt, nullStr(p.SIMLockChangedBy), nullStr(p.SIMLockReason),
+		nullStr(p.UpdatedBy),
+	).Scan(&p.Version, &p.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lineprotection.ErrVersionConflict
+	}
+	if err != nil {
+		return fmt.Errorf("line protection update: %w", err)
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*lineprotection.RequestSummary, error) {
+	db := GetQueryer(ctx, r.pool)
+	rows, err := db.Query(ctx, `SELECT request_id::text, answered_code, reason
+		FROM customer.protection_requests
+		WHERE tenant_id = $1::uuid AND request_type = $2 AND created_at >= $3 AND created_at < $4
+		  AND deleted_at IS NULL
+		ORDER BY created_at`, tenantID, requestType, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("protection request summary: %w", err)
+	}
+	defer rows.Close()
+	sum := &lineprotection.RequestSummary{RequestType: requestType, ByCode: map[string]int{},
+		ByReason: map[string]int{}, RequestIDs: []string{}}
+	for rows.Next() {
+		var id, code, reason string
+		if err := rows.Scan(&id, &code, &reason); err != nil {
+			return nil, fmt.Errorf("protection request summary scan: %w", err)
+		}
+		sum.Received++
+		sum.ByCode[code]++
+		sum.ByReason[reason]++
+		sum.RequestIDs = append(sum.RequestIDs, id)
+	}
+	return sum, rows.Err()
+}
+
+const measureColumns = `measure_id, tenant_id, COALESCE(brand_id::text,''), name, description, applies_to,
+	deployed_at, retired_at, COALESCE(retirement_reason,''), status, version, created_at,
+	COALESCE(created_by,''), COALESCE(updated_by,'')`
+
+func scanMeasure(row pgx.Row) (*lineprotection.Measure, error) {
+	var m lineprotection.Measure
+	err := row.Scan(&m.MeasureID, &m.TenantID, &m.BrandID, &m.Name, &m.Description, &m.AppliesTo,
+		&m.DeployedAt, &m.RetiredAt, &m.RetirementReason, &m.Status, &m.Version, &m.CreatedAt,
+		&m.CreatedBy, &m.UpdatedBy)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (r *lineProtectionRepository) CreateMeasure(ctx context.Context, m *lineprotection.Measure) error {
+	db := GetQueryer(ctx, r.pool)
+	err := db.QueryRow(ctx, `INSERT INTO customer.protection_measures
+		(tenant_id, brand_id, name, description, applies_to, deployed_at, created_by, updated_by, correlation_id, source_system)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $7, $8, 'customer-account')
+		RETURNING measure_id, status, version, created_at`,
+		m.TenantID, nullStr(m.BrandID), m.Name, m.Description, m.AppliesTo, m.DeployedAt, nullStr(m.CreatedBy),
+		nullStr(GetCorrelationID(ctx)),
+	).Scan(&m.MeasureID, &m.Status, &m.Version, &m.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("protection measure create: %w", err)
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) GetMeasure(ctx context.Context, tenantID, measureID string) (*lineprotection.Measure, error) {
+	db := GetQueryer(ctx, r.pool)
+	m, err := scanMeasure(db.QueryRow(ctx, `SELECT `+measureColumns+`
+		FROM customer.protection_measures
+		WHERE measure_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL`, measureID, tenantID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("protection measure get: %w", err)
+	}
+	return m, nil
+}
+
+func (r *lineProtectionRepository) ListMeasures(ctx context.Context, tenantID string, from, to time.Time) ([]lineprotection.Measure, error) {
+	db := GetQueryer(ctx, r.pool)
+	query := `SELECT ` + measureColumns + `
+		FROM customer.protection_measures
+		WHERE tenant_id = $1::uuid AND deleted_at IS NULL`
+	args := []any{tenantID}
+	if !from.IsZero() && !to.IsZero() {
+		query += ` AND deployed_at < $3 AND (retired_at IS NULL OR retired_at >= $2)`
+		args = append(args, from, to)
+	}
+	rows, err := db.Query(ctx, query+` ORDER BY deployed_at`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("protection measures list: %w", err)
+	}
+	defer rows.Close()
+	out := []lineprotection.Measure{}
+	for rows.Next() {
+		m, err := scanMeasure(rows)
+		if err != nil {
+			return nil, fmt.Errorf("protection measures scan: %w", err)
+		}
+		out = append(out, *m)
+	}
+	return out, rows.Err()
+}
+
+func (r *lineProtectionRepository) RetireMeasure(ctx context.Context, m *lineprotection.Measure) error {
+	db := GetQueryer(ctx, r.pool)
+	err := db.QueryRow(ctx, `UPDATE customer.protection_measures
+		SET retired_at = $4, retirement_reason = $5, status = 'RETIRED', updated_by = $6,
+		    updated_at = NOW(), version = version + 1
+		WHERE measure_id = $1::uuid AND tenant_id = $2::uuid AND version = $3 AND retired_at IS NULL
+		  AND deleted_at IS NULL
+		RETURNING version`,
+		m.MeasureID, m.TenantID, m.Version, m.RetiredAt, m.RetirementReason, nullStr(m.UpdatedBy),
+	).Scan(&m.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lineprotection.ErrVersionConflict
+	}
+	if err != nil {
+		return fmt.Errorf("protection measure retire: %w", err)
+	}
+	return nil
+}

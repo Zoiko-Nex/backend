@@ -24,17 +24,17 @@ var allowedTransitions = map[string][]string{
 }
 
 type SuspenseEntry struct {
-	ID              string     `json:"id"`
-	RawRecordID     string     `json:"raw_record_id"`
-	TenantID        string     `json:"tenant_id"`
-	FailureReason   string     `json:"failure_reason"`
-	FailureCode     string     `json:"failure_code"`
-	Status          string     `json:"status"`
-	AssignedTo      string     `json:"assigned_to,omitempty"`
-	ResolutionNotes string     `json:"resolution_notes,omitempty"`
-	CorrelationID   string     `json:"correlation_id,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ID              string    `json:"id"`
+	RawRecordID     string    `json:"raw_record_id"`
+	TenantID        string    `json:"tenant_id"`
+	FailureReason   string    `json:"failure_reason"`
+	FailureCode     string    `json:"failure_code"`
+	Status          string    `json:"status"`
+	AssignedTo      string    `json:"assigned_to,omitempty"`
+	ResolutionNotes string    `json:"resolution_notes,omitempty"`
+	CorrelationID   string    `json:"correlation_id,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func New(rawRecordID, tenantID, failureReason, failureCode, correlationID string) *SuspenseEntry {

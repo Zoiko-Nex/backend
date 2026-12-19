@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -25,12 +26,14 @@ import (
 	"zoikonex/integration-ecosystem/internal/config"
 	grpcDelivery "zoikonex/integration-ecosystem/internal/delivery/grpc"
 	httpDelivery "zoikonex/integration-ecosystem/internal/delivery/http"
+	domcallback "zoikonex/integration-ecosystem/internal/domain/callback"
 	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/docproposal"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/providercontract"
 	domwh "zoikonex/integration-ecosystem/internal/domain/webhook"
 	credstore "zoikonex/integration-ecosystem/internal/repository/credential"
+	"zoikonex/integration-ecosystem/internal/repository/customeraccount"
 	"zoikonex/integration-ecosystem/internal/repository/egress"
 	ledgerrepo "zoikonex/integration-ecosystem/internal/repository/ledger"
 	"zoikonex/integration-ecosystem/internal/repository/oauth2cc"
@@ -206,12 +209,22 @@ func main() {
 		logger.Warn("SUBSCRIBER_HASH_KEY not set: UAT test subscribers and per-subscriber rate limits cannot be checked, so calls that need them are refused and callbacks keep only last four digits")
 	}
 
-	// Provider callbacks (ZN-INT-IDD-001 §7). Port-out validation needs a
-	// validator from the domain that holds customer accounts; until one exists
-	// every validation is answered with the endpoint's fallback code (never 7A)
-	// and logged as an error.
+	// Line protection (D08, backend #196): customer-account decides port-out
+	// validations and SIM-change checks. Without its settings every port-out
+	// validation is answered with the endpoint's fallback code (never 7A) and
+	// every SIM change is refused.
+	var portOutValidator domcallback.PortOutValidator
+	var simChanges invocationUC.SIMChangeChecker
+	lineProtectionCfg := customeraccount.Config{BaseURL: cfg.CustomerAccountURL, TokenURL: cfg.IdentityTokenURL,
+		ClientID: cfg.LineProtectionClientID, ClientSecret: cfg.LineProtectionClientSecret}
+	if lineProtectionCfg.Complete() {
+		client := customeraccount.New(lineProtectionCfg, nil)
+		portOutValidator, simChanges = client, client
+	} else {
+		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change is refused")
+	}
 	callbackUsecase := callbackUC.New(pgstore.NewCallbackRepository(pool), resultCodeRepo, nexusadapter.CallbackParser{Hasher: subscriberHasher},
-		nil, outboxRepo, txManager, logger).
+		portOutValidator, outboxRepo, txManager, logger).
 		WithProvider(transateladapter.ProviderName, transateladapter.CallbackParser{Hasher: subscriberHasher})
 
 	var trustedProxies []netip.Prefix
@@ -274,6 +287,7 @@ func main() {
 				Completions: callbackUsecase,
 				Keys:        pgstore.NewInvocationKeyStore(pool),
 				Breakers:    providerBreakers,
+				SIMChanges:  simChanges,
 				Guardrails: &invocationUC.Guardrails{
 					TestSubscribers:     guardrails.TestSubscribers(),
 					RatePolicies:        guardrails.RatePolicies(),
@@ -464,6 +478,10 @@ func main() {
 	)
 	httpHandler.SetLedgerReadable(cfg.LedgerReadable())
 	httpHandler.SetProviderBreakerWired(providerBreakers != nil)
+	// Provider SFTP file servers (#191): read with the connector's own login.
+	if credResolver != nil {
+		httpHandler.SetSFTPFiles(sftpfilesUC.New(connectorRepo, credResolver, cfg.VaultMount, sftpfilesUC.LiveServer()))
+	}
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("integration-ecosystem").

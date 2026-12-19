@@ -77,8 +77,8 @@ services:
     dir: customer-account
     table: customer_schema_migrations
     dsn_var: CUSTOMER_MIGRATE_DSN
-    requires_schema: 4
-    ships_schema: 5
+    requires_schema: 6
+    ships_schema: 6
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:
@@ -125,8 +125,12 @@ services:
     # route columns and the activation worker queries order_activations, so the
     # new code fails on schema 7. Code from schema 7 runs unchanged on 8: every
     # change is additive with defaults.
-    requires_schema: 8
-    ships_schema: 8
+    #
+    # 9 adds SIM import batches (issue #192): sim_import_batches and
+    # sim_import_rows. requires_schema moves with it: the batch routes read and
+    # write both tables. Code from schema 8 runs unchanged on 9 (new tables only).
+    requires_schema: 9
+    ships_schema: 9
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:
@@ -141,9 +145,9 @@ services:
     dir: usage-ingestion-mediation
     table: usage_schema_migrations
     dsn_var: USAGE_MIGRATE_DSN
-    # requires 5: ingest writes the 000005 mediation-input columns
-    requires_schema: 5
-    ships_schema: 5
+    # requires 6: carrier usage snapshots (000006)
+    requires_schema: 6
+    ships_schema: 6
 
   # ── Domain 7 ──────────────────────────────────────────────────────────────
   rating:
@@ -227,17 +231,17 @@ services:
     dir: fraud-risk
     table: fraud_schema_migrations
     dsn_var: FRAUD_MIGRATE_DSN
-    # requires 2: signals insert/select scoring_status (000002)
-    requires_schema: 2
-    ships_schema: 2
+    # requires 3: cases read and write report_channel and fraud_confirmed (000003)
+    requires_schema: 3
+    ships_schema: 3
 
   # ── Domain 17 ─────────────────────────────────────────────────────────────
   reporting:
     dir: reporting-regulatory
     table: reporting_schema_migrations
     dsn_var: REPORTING_MIGRATE_DSN
-    requires_schema: 4
-    ships_schema: 4
+    requires_schema: 5
+    ships_schema: 5
 
   # ── Domain 18 ─────────────────────────────────────────────────────────────
   integration:
@@ -357,5 +361,9 @@ services:
     #
     # 000035 adds integration_mapping_versions.registration_override_reason.
     # Every mapping read selects it, so requires_schema moves too.
-    requires_schema: 35
-    ships_schema: 35
+    #
+    # 000036 widens the connector, auth and credential type constraints for SFTP
+    # file connectors (MFT_SFTP, SSH_PASSWORD). requires_schema moves: an
+    # MFT_SFTP connector cannot be registered on 35. Code from 35 runs on 36.
+    requires_schema: 36
+    ships_schema: 36

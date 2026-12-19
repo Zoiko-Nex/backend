@@ -92,7 +92,7 @@ func OrderFulfilmentSaga(ctx workflow.Context, input OrderFulfilmentInput) error
 		StartToCloseTimeout: time.Minute * 10,
 		RetryPolicy:         ao.RetryPolicy,
 	})
-	
+
 	err = workflow.ExecuteActivity(provCtx, activities.StartProvisioning, input).Get(provCtx, nil)
 	if err != nil {
 		return err

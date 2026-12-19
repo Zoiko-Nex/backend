@@ -13,9 +13,9 @@ func TestOrderSerializationOptimization(t *testing.T) {
 	// 1. Test Omitempty Pruning with Pointers
 	// Create an order in PENDING state (ConfirmedAt should be nil)
 	o := order.Order{
-		OrderID:    "ord_123",
-		Status:     "PENDING",
-		CreatedAt:  time.Now(),
+		OrderID:   "ord_123",
+		Status:    "PENDING",
+		CreatedAt: time.Now(),
 		// ConfirmedAt is NOT in the Order struct, but we map it to nil in the DTO
 	}
 

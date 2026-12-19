@@ -22,6 +22,12 @@ components:
       scheme: bearer
       bearerFormat: JWT
   schemas:
+    LockChange:
+      type: object
+      required: [locked, reason]
+      properties:
+        locked: { type: boolean }
+        reason: { type: string, description: Why the lock is turned on or off }
     ErrorResponse:
       type: object
       properties:
@@ -234,3 +240,218 @@ paths:
       responses:
         "200": { description: Account updated }
         "422": { description: Invalid state transition }
+
+  /v1/accounts/{id}/line-protections:
+    post:
+      summary: Register a line's protection (scope customer:line-protection:manage)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                msisdn: { type: string, description: 10-digit US number; a leading 1 is accepted }
+                pin: { type: string, description: 4 to 15 digits; stored only as a hash }
+                port_out_lock: { $ref: "#/components/schemas/LockChange" }
+                sim_change_lock: { $ref: "#/components/schemas/LockChange" }
+      responses:
+        "201": { description: Protection created. The PIN is never returned, only pin_set. }
+        "400": { description: Invalid number, PIN or missing lock reason }
+        "404": { description: Account not found }
+        "409": { description: The number already has an active protection }
+    get:
+      summary: List an account's line protections (scope customer:line-protection:read)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{data: [protection]}" }
+
+  /v1/line-protections/{id}:
+    get:
+      summary: Get a line protection (scope customer:line-protection:read)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Protection }
+        "404": { description: Not found }
+    patch:
+      summary: Set a new PIN and/or turn either lock on or off (scope customer:line-protection:manage)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer, description: The version you read }
+                pin: { type: string }
+                port_out_lock: { $ref: "#/components/schemas/LockChange" }
+                sim_change_lock: { $ref: "#/components/schemas/LockChange" }
+      responses:
+        "200": { description: Protection updated }
+        "400": { description: Invalid PIN or missing lock reason }
+        "404": { description: Not found }
+        "409": { description: Stale version }
+
+  /v1/port-out-validations:
+    post:
+      summary: Decide a port-out validation (service only)
+      description: >-
+        Asked by integration-ecosystem when the MVNO-C host validates a port-out.
+        Requires a platform-tenant machine token holding exactly the scope
+        platform:port-out:validate, and X-Tenant-ID naming the tenant.
+      tags: [LineProtection]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                connector_id: { type: string, format: uuid }
+                msisdn: { type: string }
+                account_number: { type: string }
+                pin: { type: string }
+                zip: { type: string }
+                name: { type: string }
+      responses:
+        "200": { description: "{code, reason, review_status}. code is the MVNO-C response code to answer (7A releases)." }
+        "400": { description: No usable number, or no X-Tenant-ID }
+        "403": { description: Not the platform service identity }
+        "500": { description: Could not be recorded; the caller answers its fallback code }
+
+  /v1/sim-change-checks:
+    post:
+      summary: Whether a SIM change may be sent for a line (service only)
+      description: >-
+        Asked by integration-ecosystem before it sends a SIM change to a carrier.
+        Requires a platform-tenant machine token holding exactly the scope
+        platform:sim-change:check, and X-Tenant-ID naming the tenant.
+      tags: [LineProtection]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                connector_id: { type: string, format: uuid }
+                msisdn: { type: string }
+      responses:
+        "200": { description: "{code: ALLOWED or DENIED, reason, review_status}" }
+        "400": { description: No usable number, or no X-Tenant-ID }
+        "403": { description: Not the platform service identity }
+        "500": { description: Could not be recorded; the caller refuses the change }
+
+  /v1/protection-requests:
+    get:
+      summary: List held port-out and SIM-change requests waiting for an agent (scope customer:line-protection:read)
+      tags: [LineProtection]
+      parameters:
+        - { name: review_status, in: query, schema: { type: string, enum: [OPEN] } }
+        - { name: page_size, in: query, schema: { type: integer, maximum: 200 } }
+      responses:
+        "200": { description: "{data: [request]}" }
+
+  /v1/protection-requests/{id}/resolve:
+    post:
+      summary: Resolve a held request (scope customer:line-protection:manage)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string }
+      responses:
+        "200": { description: Resolved }
+        "400": { description: Note missing }
+        "404": { description: Not found }
+        "409": { description: Not open }
+
+  /v1/protection-requests/summary:
+    get:
+      summary: Count protected requests of one type in a period (scope customer:line-protection:read)
+      tags: [LineProtection]
+      parameters:
+        - { name: type, in: query, required: true, schema: { type: string, enum: [SIM_CHANGE, PORT_OUT] } }
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: "{request_type, received, by_code, by_reason, request_ids}" }
+        "400": { description: Bad type or period }
+
+  /v1/protection-measures:
+    post:
+      summary: Record a deployed protection measure (scope customer:line-protection:manage)
+      tags: [LineProtection]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, description, applies_to, deployed_at]
+              properties:
+                brand_id: { type: string, format: uuid }
+                name: { type: string }
+                description: { type: string }
+                applies_to: { type: string, enum: [SIM_CHANGE, PORT_OUT, BOTH] }
+                deployed_at: { type: string, format: date-time }
+      responses:
+        "201": { description: Measure recorded }
+        "400": { description: Missing field }
+    get:
+      summary: List measures in effect in a period, or all (scope customer:line-protection:read)
+      tags: [LineProtection]
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: "{data: [measure]}" }
+
+  /v1/protection-measures/{id}/retire:
+    post:
+      summary: Retire a measure with a date and reason (scope customer:line-protection:manage)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, retired_at, reason]
+              properties:
+                version: { type: integer }
+                retired_at: { type: string, format: date-time }
+                reason: { type: string }
+      responses:
+        "200": { description: Retired }
+        "400": { description: Missing field, or retired_at before deployed_at }
+        "404": { description: Not found }
+        "409": { description: Already retired or stale version }
+

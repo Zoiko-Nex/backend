@@ -18,11 +18,11 @@ import (
 const outboxMaxRetries = 5
 
 type OutboxPoller struct {
-	logger     *slog.Logger
-	repo       fraudcase.OutboxRepository
-	producer   sarama.SyncProducer
-	interval   time.Duration
-	batchSize  int
+	logger    *slog.Logger
+	repo      fraudcase.OutboxRepository
+	producer  sarama.SyncProducer
+	interval  time.Duration
+	batchSize int
 }
 
 // NewOutboxPoller creates a background worker that processes the outbox table.
@@ -58,7 +58,7 @@ func NewOutboxPoller(
 
 // Start runs the polling loop until the context is canceled.
 func (p *OutboxPoller) Start(ctx context.Context) {
-	p.logger.Info("Outbox poller started", 
+	p.logger.Info("Outbox poller started",
 		slog.Duration("interval", p.interval),
 		slog.Int("batch_size", p.batchSize))
 

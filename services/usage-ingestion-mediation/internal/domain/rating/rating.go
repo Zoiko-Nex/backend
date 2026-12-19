@@ -16,37 +16,37 @@ var (
 // RatedRecord is the output of the rating engine for a single normalised record.
 // All monetary values are in minor units (ADR-011 — never float).
 type RatedRecord struct {
-	ID                    string    `json:"id"`
-	NormalisedID          string    `json:"normalised_id"`
-	RawRecordID           string    `json:"raw_record_id"`
-	TenantID              string    `json:"tenant_id"`
-	BrandID               string    `json:"brand_id"`
-	JurisdictionCode      string    `json:"jurisdiction_code,omitempty"`
+	ID               string `json:"id"`
+	NormalisedID     string `json:"normalised_id"`
+	RawRecordID      string `json:"raw_record_id"`
+	TenantID         string `json:"tenant_id"`
+	BrandID          string `json:"brand_id"`
+	JurisdictionCode string `json:"jurisdiction_code,omitempty"`
 
 	// Billability
-	IsBillable          bool   `json:"is_billable"`
-	NonBillableReason   string `json:"non_billable_reason,omitempty"`
+	IsBillable        bool   `json:"is_billable"`
+	NonBillableReason string `json:"non_billable_reason,omitempty"`
 
 	// Product context
-	ProductID          string `json:"product_id,omitempty"`
-	CatalogVersionID   string `json:"catalog_version_id,omitempty"`
-	ChargeCode         string `json:"charge_code,omitempty"`
+	ProductID        string `json:"product_id,omitempty"`
+	CatalogVersionID string `json:"catalog_version_id,omitempty"`
+	ChargeCode       string `json:"charge_code,omitempty"`
 
 	// Allowance (bundle consumption)
-	AllowanceID          string  `json:"allowance_id,omitempty"`
-	AllowanceConsumed    float64 `json:"allowance_consumed,omitempty"`
-	AllowanceUnit        string  `json:"allowance_unit,omitempty"`
+	AllowanceID       string  `json:"allowance_id,omitempty"`
+	AllowanceConsumed float64 `json:"allowance_consumed,omitempty"`
+	AllowanceUnit     string  `json:"allowance_unit,omitempty"`
 
 	// Rate & charge (ADR-011: minor units)
-	RatePerUnit              int64   `json:"rate_per_unit"`
-	QuantityRated            float64 `json:"quantity_rated"`
-	ChargeAmountMinorUnits   int64   `json:"charge_amount_minor_units"`
-	CurrencyCode             string  `json:"currency_code"`
+	RatePerUnit            int64   `json:"rate_per_unit"`
+	QuantityRated          float64 `json:"quantity_rated"`
+	ChargeAmountMinorUnits int64   `json:"charge_amount_minor_units"`
+	CurrencyCode           string  `json:"currency_code"`
 
 	// Tax
-	TaxCategory          string `json:"tax_category,omitempty"`
-	TaxRateBps           int    `json:"tax_rate_bps"`
-	TaxAmountMinorUnits  int64  `json:"tax_amount_minor_units"`
+	TaxCategory         string `json:"tax_category,omitempty"`
+	TaxRateBps          int    `json:"tax_rate_bps"`
+	TaxAmountMinorUnits int64  `json:"tax_amount_minor_units"`
 
 	// Usage type
 	UsageType string `json:"usage_type"`
@@ -129,7 +129,7 @@ func Rate(
 		RatePerUnit: ratePerUnit, QuantityRated: quantityRated,
 		ChargeAmountMinorUnits: chargeAmount, CurrencyCode: currencyCode,
 		TaxCategory: taxCategory, TaxRateBps: taxRateBps, TaxAmountMinorUnits: taxAmount,
-		UsageType: usageType,
+		UsageType:             usageType,
 		PartnerCostMinorUnits: partnerCostMinorUnits, PartnerCurrencyCode: partnerCurrencyCode,
 		PartnerID: partnerID, EvidenceID: evidenceID,
 		RatedBy: ratedBy, RatedAt: now, CorrelationID: correlationID,

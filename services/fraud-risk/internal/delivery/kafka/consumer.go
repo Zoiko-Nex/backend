@@ -134,9 +134,9 @@ func StartConsumer(ctx context.Context, brokers []string, groupID string, topics
 	}()
 
 	<-handler.ready // Await setup
-	handler.logger.Info("Kafka consumer started", 
-		slog.Any("topics", topics), 
+	handler.logger.Info("Kafka consumer started",
+		slog.Any("topics", topics),
 		slog.String("group", groupID))
-	
+
 	return nil
 }

@@ -63,9 +63,9 @@ func TestErrorResponseDenylist(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	// We use "forbidden" in the message just to test, but we verify it's NOT a key
 	respondError(recorder, nil, 500, "TEST_ERROR", "test_message")
-	
+
 	auditWire := recorder.Body.String()
-	
+
 	denylist := []string{
 		"tenant_id",
 		"brand_id",

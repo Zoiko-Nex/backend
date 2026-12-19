@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	simimportUC "zoikonex/order-management-provisioning/internal/usecase/simimport"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -178,14 +179,23 @@ func main() {
 		logger.Error("provisioning usecase cannot record API fulfilment")
 		os.Exit(1)
 	}
+	activationRepo := pgstore.NewActivationRepository(pool)
 	activationUsecase := activationUC.New(activationUC.Deps{
-		Repo: pgstore.NewActivationRepository(pool), Orders: orderUsecase, Provisioning: provUsecase,
+		Repo: activationRepo, Orders: orderUsecase, Provisioning: provUsecase,
 		Recorder: recorder, Routes: pgstore.NewFulfilmentRouteRepository(pool), Outbox: outboxRepo, Tx: txManager,
 		Gateway: ieclient.New(cfg.IntegrationEcosystemURL, cfg.IdentityTokenURL, creds, nil),
 		Logger:  logger,
 	})
 
-	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).WithActivations(activationUsecase)
+	// SIM import batches (#192): staged with every row's outcome, published
+	// through the SIM import above only on approval.
+	simImportUsecase := simimportUC.New(simimportUC.Deps{
+		Repo: pgstore.NewSIMImportRepository(pool), Publisher: activationUsecase, Ownership: activationRepo,
+		Outbox: outboxRepo, Tx: txManager,
+	})
+
+	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).
+		WithActivations(activationUsecase).WithSIMImports(simImportUsecase)
 
 	// ─── Idempotency store (P1-4) ─────────────────────────────────────────────
 	idemStore := pgstore.NewIdempotencyStore(pool)

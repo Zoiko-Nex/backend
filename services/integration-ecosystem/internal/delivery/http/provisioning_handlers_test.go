@@ -54,6 +54,10 @@ func (f *fakeProviderGateway) Authorize(context.Context, *pc.PaymentAuthorizeReq
 func (f *fakeProviderGateway) CalculateTax(context.Context, *pc.TaxCalculateRequest) (*providergatewayUC.Result, error) {
 	return nil, nil
 }
+func (f *fakeProviderGateway) GetSubscriberUsage(context.Context, *pc.SubscriberUsageRequest) (*providergatewayUC.Result, error) {
+	return nil, pc.NewError(pc.ErrCodeUnsupported, "not used", "", "")
+}
+
 func (f *fakeProviderGateway) GetSubscriber(ctx context.Context, req *pc.SubscriberGetRequest) (*providergatewayUC.Result, error) {
 	f.gotTenant, f.gotSub = postgres.GetTenantID(ctx), req
 	return f.result, f.err

@@ -20,7 +20,7 @@ func (r *outboxRepository) Create(ctx context.Context, e *outbox.OutboxEntry) er
 		INSERT INTO usage.outbox (
 			aggregate_type, aggregate_id, event_type, payload_json,
 			status, schema_version, tenant_id, brand_id
-		) VALUES ($1, $2::uuid, $3, $4, 'PENDING', $5, $6::uuid, $7::uuid)`,
+		) VALUES ($1, $2::uuid, $3, $4, 'PENDING', $5, $6::uuid, NULLIF($7, '')::uuid)`,
 		e.AggregateType, e.AggregateID, e.EventType, e.PayloadJSON,
 		e.SchemaVersion, e.TenantID, e.BrandID,
 	)

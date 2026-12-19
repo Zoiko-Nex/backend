@@ -1,0 +1,183 @@
+package invocation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"zoikonex/integration-ecosystem/internal/domain/capability"
+	"zoikonex/integration-ecosystem/internal/domain/connector"
+	"zoikonex/integration-ecosystem/internal/domain/guardrail"
+	"zoikonex/integration-ecosystem/internal/domain/invocation"
+	"zoikonex/integration-ecosystem/internal/repository/postgres"
+)
+
+// SIM-change protection (D08, backend #196; 47 CFR 64.2010(h)). Before a call
+// that changes a line's SIM is sent to a carrier, the domain that holds the
+// customer's SIM-change lock is asked. A lock refuses the call; so does any
+// doubt — a line it does not hold, no answer, an unreadable request — because a
+// UI flag or a check after the fact is not protection.
+
+// SIMChangeScope is implemented by an interpreter whose provider has
+// operations that change the SIM of an existing line.
+type SIMChangeScope interface {
+	ChangesSIM(op *capability.Operation) bool
+}
+
+// SIMChangeAnswer is the lock owner's answer for one line.
+type SIMChangeAnswer struct {
+	Allowed bool
+	Reason  string
+}
+
+// SIMChangeChecker asks the lock owner (customer-account) about one line.
+type SIMChangeChecker interface {
+	CheckSIMChange(ctx context.Context, tenantID, connectorID, msisdn string) (SIMChangeAnswer, error)
+}
+
+var (
+	// ErrSIMChangeDenied: the line's SIM-change lock is on, or the line cannot
+	// be shown to be unlocked. The customer or an agent must act first.
+	ErrSIMChangeDenied = errors.New("SIM change refused by the line's SIM-change protection")
+	// ErrSIMChangeUnverifiable: the request does not name the line by number,
+	// or could not be read, so its protection cannot be checked.
+	ErrSIMChangeUnverifiable = errors.New("SIM change refused: the request does not name the line's msisdn, so its SIM-change lock cannot be checked")
+	// ErrSIMChangeCheckUnavailable: the lock owner could not be asked, or is not
+	// configured. Nothing is sent.
+	ErrSIMChangeCheckUnavailable = errors.New("SIM change refused: the SIM-change lock could not be checked")
+)
+
+// checkSIMChange runs before any credential is resolved. It is a no-op for an
+// operation that does not change a SIM.
+func (u *usecase) checkSIMChange(ctx context.Context, conn *connector.Connector, interpreter ResponseInterpreter,
+	inspector RequestInspector, op *capability.Operation, req Request) error {
+	scope, ok := interpreter.(SIMChangeScope)
+	if !ok || !scope.ChangesSIM(op) {
+		return nil
+	}
+	if inspector == nil {
+		return ErrSIMChangeUnverifiable
+	}
+	refs, complete := inspector.Subscribers(req.Body)
+	if !complete {
+		return ErrSIMChangeUnverifiable
+	}
+	var numbers []string
+	for _, ref := range refs {
+		if ref.Type == guardrail.IdentifierMSISDN {
+			numbers = append(numbers, ref.Value)
+		}
+	}
+	if len(numbers) == 0 {
+		return ErrSIMChangeUnverifiable
+	}
+	if u.opts.SIMChanges == nil {
+		return fmt.Errorf("%w: no SIM-change checker is configured", ErrSIMChangeCheckUnavailable)
+	}
+	for _, msisdn := range numbers {
+		answer, err := u.opts.SIMChanges.CheckSIMChange(ctx, conn.TenantID, conn.ConnectorID, msisdn)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrSIMChangeCheckUnavailable, err)
+		}
+		if !answer.Allowed {
+			return fmt.Errorf("%w (%s)", ErrSIMChangeDenied, answer.Reason)
+		}
+	}
+	return nil
+}
+
+// SIM-change outcomes for the FCC SIM-change record (47 CFR 64.2010(h)(8)).
+
+// OutcomeReader reads the ledger rows of the given operations in a period.
+// The PostgreSQL ledger implements it.
+type OutcomeReader interface {
+	OutcomesForOperations(ctx context.Context, tenantID string, ops []invocation.OperationRef, from, to time.Time) ([]invocation.OutcomeRow, error)
+}
+
+// OutcomeReporter counts the carrier outcomes of SIM changes in a period. The
+// gateway usecase implements it.
+type OutcomeReporter interface {
+	SIMChangeOutcomes(ctx context.Context, from, to time.Time) (*SIMChangeOutcomes, error)
+}
+
+var _ OutcomeReporter = (*usecase)(nil)
+
+// SIMChangeOutcomes are the carrier outcomes of the SIM changes attempted in
+// a period. InvocationIDs lists every call counted.
+type SIMChangeOutcomes struct {
+	Attempts            int            `json:"attempts"`
+	Succeeded           int            `json:"succeeded"`
+	RefusedByProtection int            `json:"refused_by_protection"`
+	Failed              int            `json:"failed"`
+	Pending             int            `json:"pending"`
+	ByOutcome           map[string]int `json:"by_outcome"`
+	InvocationIDs       []string       `json:"invocation_ids"`
+}
+
+var (
+	ErrInvalidPeriod      = errors.New("the period's end must be after its start")
+	ErrOutcomesUnreadable = errors.New("the invocation ledger cannot be read by period")
+)
+
+// simChangeRefusalPrefix starts every refusal checkSIMChange records.
+const simChangeRefusalPrefix = "SIM change refused"
+
+// SIMChangeOutcomes counts the calling tenant's SIM-change calls created in
+// [from, to), across every connector whose provider marks an operation as
+// changing a SIM.
+func (u *usecase) SIMChangeOutcomes(ctx context.Context, from, to time.Time) (*SIMChangeOutcomes, error) {
+	if !to.After(from) {
+		return nil, ErrInvalidPeriod
+	}
+	reader, ok := u.ledger.(OutcomeReader)
+	if !ok {
+		return nil, ErrOutcomesUnreadable
+	}
+	tenantID := postgres.GetTenantID(ctx)
+	conns, err := u.connectors.ListByTenant(ctx, tenantID, "", "")
+	if err != nil {
+		return nil, err
+	}
+	var refs []invocation.OperationRef
+	for _, c := range conns {
+		scope, ok := u.opts.Interpreters[strings.ToLower(strings.TrimSpace(c.ProviderName))].(SIMChangeScope)
+		if !ok {
+			continue
+		}
+		ops, err := u.operations.ListByConnector(ctx, c.ConnectorID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range ops {
+			if scope.ChangesSIM(&ops[i]) {
+				refs = append(refs, invocation.OperationRef{ConnectorID: c.ConnectorID, OperationName: ops[i].OperationName})
+			}
+		}
+	}
+	out := &SIMChangeOutcomes{ByOutcome: map[string]int{}, InvocationIDs: []string{}}
+	if len(refs) == 0 {
+		return out, nil
+	}
+	rows, err := reader.OutcomesForOperations(ctx, tenantID, refs, from, to)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out.Attempts++
+		out.ByOutcome[r.Outcome]++
+		out.InvocationIDs = append(out.InvocationIDs, r.InvocationID)
+		switch {
+		case r.Outcome == invocation.OutcomeSuccess:
+			out.Succeeded++
+		case r.Outcome == invocation.OutcomeRejected && strings.HasPrefix(r.ErrorSummary, simChangeRefusalPrefix):
+			out.RefusedByProtection++
+		case r.Outcome == invocation.OutcomePending || r.Outcome == invocation.OutcomeOutcomeUnknown:
+			out.Pending++
+		default:
+			out.Failed++
+		}
+	}
+	return out, nil
+}

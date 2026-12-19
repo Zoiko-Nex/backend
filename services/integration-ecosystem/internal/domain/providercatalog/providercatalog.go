@@ -43,6 +43,9 @@ type Provider struct {
 	// ShipsReferenceData: the service ships this provider's result codes and
 	// rate limits (reference-data/<provider_name>/).
 	ShipsReferenceData bool `json:"ships_reference_data"`
+	// HostKeySHA256 pins an SFTP server's host key (OpenSSH "SHA256:..."
+	// fingerprint). A connection presenting any other key is refused.
+	HostKeySHA256 string `json:"host_key_sha256,omitempty"`
 }
 
 var providers = []Provider{
@@ -63,6 +66,15 @@ var providers = []Provider{
 		ConnectorType: "MVNE_PLATFORM", AuthType: "OAUTH2_CLIENT_CREDENTIALS",
 		BaseURL: "https://api.transatel.com", APIVersion: "1.43", TimeoutMs: 30000,
 		UATMode: "PRODUCTION_TEST_SUBSCRIBERS", TokenURL: "https://api.transatel.com/authentication/api/token",
+	},
+	{
+		ProviderName: "mvnoc_sftp", Label: "MVNOC file server (SFTP)", NamePrefix: "MVNOC SFTP",
+		Source: "SFTP host and port as issued by MVNOC with the Zoiko Mobile USA and DriverX logins; host key read on " +
+			"first contact on 2026-12-19 (OpenSSH 9.2, ED25519). SIM inventory files are delivered here (backend #191). " +
+			"Read-only use: files are listed and previewed, never changed or deleted.",
+		ConnectorType: "MFT_SFTP", AuthType: "SSH_PASSWORD",
+		BaseURL: "sftp://cdr.mvnoc.ai:10022", TimeoutMs: 60000,
+		HostKeySHA256: "SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8",
 	},
 }
 

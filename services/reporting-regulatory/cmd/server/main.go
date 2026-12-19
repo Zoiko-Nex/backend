@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"zoikonex/reporting-regulatory/internal/repository/sources"
+	"zoikonex/reporting-regulatory/internal/usecase/fccmetrics"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -93,7 +95,16 @@ func main() {
 	}
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
-	httpHandler := httpDelivery.NewHTTPHandler(logger, exportUsecase)
+	// FCC SIM-change record (backend #196): reads each figure from its owner.
+	var fccUsecase fccmetrics.Usecase
+	srcCfg := sources.Config{CustomerAccountURL: cfg.CustomerAccountURL, IntegrationURL: cfg.IntegrationURL, FraudRiskURL: cfg.FraudRiskURL}
+	if srcCfg.Complete() {
+		fccUsecase = fccmetrics.New(sources.New(srcCfg, nil), exportRepository, pgstore.NewExportContentRepository(pool),
+			outboxRepository, txManager, exportUC.NewID)
+	} else {
+		logger.Warn("FCC SIM-change record DISABLED: set CUSTOMER_ACCOUNT_URL, INTEGRATION_URL and FRAUD_RISK_URL")
+	}
+	httpHandler := httpDelivery.NewHTTPHandler(logger, exportUsecase, fccUsecase)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("reporting-regulatory").

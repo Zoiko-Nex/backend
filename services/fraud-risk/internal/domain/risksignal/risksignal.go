@@ -13,12 +13,12 @@ import (
 
 // Domain Errors
 var (
-	ErrMissingSignalSource = errors.New("signal source is required")
-	ErrMissingSignalType   = errors.New("signal type is required")
-	ErrInvalidSignalScore  = errors.New("signal score must be between 0 and 100")
-	ErrMissingTenantID     = errors.New("tenant ID is required")
-	ErrMissingRawSignal    = errors.New("raw signal data is required")
-	ErrAIModelMissingMeta  = errors.New("AI model signals must include model_id, model_version, and model_confidence")
+	ErrMissingSignalSource  = errors.New("signal source is required")
+	ErrMissingSignalType    = errors.New("signal type is required")
+	ErrInvalidSignalScore   = errors.New("signal score must be between 0 and 100")
+	ErrMissingTenantID      = errors.New("tenant ID is required")
+	ErrMissingRawSignal     = errors.New("raw signal data is required")
+	ErrAIModelMissingMeta   = errors.New("AI model signals must include model_id, model_version, and model_confidence")
 	ErrMissingFailureReason = errors.New("an unscored signal must record why it was not scored")
 )
 
@@ -59,10 +59,10 @@ var ValidSources = map[string]bool{
 // RiskSignal represents a single fraud detection signal.
 // Append-only semantics — once created, signals are immutable.
 type RiskSignal struct {
-	ID                  string    `json:"id"`
-	FraudCaseID         string    `json:"fraud_case_id,omitempty"`
-	TenantID            string    `json:"tenant_id"`
-	DataResidencyRegion string    `json:"data_residency_region"`
+	ID                  string `json:"id"`
+	FraudCaseID         string `json:"fraud_case_id,omitempty"`
+	TenantID            string `json:"tenant_id"`
+	DataResidencyRegion string `json:"data_residency_region"`
 
 	SignalSource string `json:"signal_source"`
 	SignalType   string `json:"signal_type"`
@@ -80,7 +80,7 @@ type RiskSignal struct {
 	ModelConfidence  float64 `json:"model_confidence,omitempty"`
 	ModelExplanation string  `json:"model_explanation,omitempty"`
 
-	RawSignal     string `json:"raw_signal"`               // JSONB payload
+	RawSignal     string `json:"raw_signal"` // JSONB payload
 	CorrelationID string `json:"correlation_id,omitempty"`
 	EvidenceID    string `json:"evidence_id,omitempty"`
 
@@ -130,14 +130,14 @@ func (rs *RiskSignal) Validate() error {
 // NewRiskSignal creates and validates a new RiskSignal.
 func NewRiskSignal(id, tenantID, caseID, source, signalType string, score int, rawSignal string) (*RiskSignal, error) {
 	rs := &RiskSignal{
-		ID:           id,
-		FraudCaseID:  caseID,
-		TenantID:     tenantID,
-		SignalSource: source,
-		SignalType:   signalType,
-		SignalScore:  score,
-		RawSignal:    rawSignal,
-		DetectedAt:   time.Now().UTC(),
+		ID:                  id,
+		FraudCaseID:         caseID,
+		TenantID:            tenantID,
+		SignalSource:        source,
+		SignalType:          signalType,
+		SignalScore:         score,
+		RawSignal:           rawSignal,
+		DetectedAt:          time.Now().UTC(),
 		DataResidencyRegion: "us-east-1",
 	}
 

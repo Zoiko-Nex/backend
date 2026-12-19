@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
@@ -427,6 +428,13 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 		respondHTTPError(w, r, http.StatusForbidden, "UAT_REQUEST_UNREADABLE", err.Error())
 	case errors.Is(err, invocationUC.ErrUATUnverifiableOperation):
 		respondHTTPError(w, r, http.StatusForbidden, "UAT_OPERATION_NOT_ALLOWED", err.Error())
+	case errors.Is(err, invocationUC.ErrSIMChangeDenied):
+		respondHTTPError(w, r, http.StatusForbidden, "SIM_CHANGE_LOCKED", err.Error())
+	case errors.Is(err, invocationUC.ErrSIMChangeUnverifiable):
+		respondHTTPError(w, r, http.StatusBadRequest, "SIM_CHANGE_UNVERIFIABLE", err.Error())
+	case errors.Is(err, invocationUC.ErrSIMChangeCheckUnavailable):
+		h.logger.ErrorContext(r.Context(), "InvokeConnector SIM-change check unavailable", logArgs...)
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "SIM_CHANGE_CHECK_UNAVAILABLE", err.Error())
 	case errors.Is(err, guardrail.ErrBrandNotAuthorized):
 		respondHTTPError(w, r, http.StatusForbidden, "BRAND_NOT_AUTHORIZED", err.Error())
 	case errors.Is(err, invocationUC.ErrGuardrailMisconfigured), errors.Is(err, guardrail.ErrNoHasher):
@@ -474,6 +482,36 @@ func (h *HTTPHandler) ListInvocations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, http.StatusOK, map[string]any{"invocations": mapper.MapInvocations(records)})
+}
+
+// GET /v1/sim-change-outcomes?from=&to= (RFC 3339): the carrier outcomes of
+// the calling tenant's SIM changes created in [from, to), for the FCC
+// SIM-change record (47 CFR 64.2010(h)(8); backend #196).
+func (h *HTTPHandler) GetSIMChangeOutcomes(w http.ResponseWriter, r *http.Request) {
+	if !h.gatewayReady(w, r) {
+		return
+	}
+	reporter, ok := h.invocationUsecase.(invocationUC.OutcomeReporter)
+	if !ok {
+		respondHTTPError(w, r, http.StatusNotImplemented, "NOT_AVAILABLE", "SIM-change outcomes are not available in this deployment.")
+		return
+	}
+	from, err1 := time.Parse(time.RFC3339, r.URL.Query().Get("from"))
+	to, err2 := time.Parse(time.RFC3339, r.URL.Query().Get("to"))
+	if err1 != nil || err2 != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "from and to are required, as RFC 3339 times.")
+		return
+	}
+	out, err := reporter.SIMChangeOutcomes(r.Context(), from, to)
+	switch {
+	case errors.Is(err, invocationUC.ErrInvalidPeriod):
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case err != nil:
+		h.logger.ErrorContext(r.Context(), "SIMChangeOutcomes failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to read SIM-change outcomes.")
+	default:
+		respond(w, http.StatusOK, out)
+	}
 }
 
 // ─── Webhook hub (TMF688-style) ───────────────────────────────────────────────

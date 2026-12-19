@@ -3,6 +3,7 @@ package providercontract
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Canonical provisioning contract (INT-ARC-010).
@@ -26,6 +27,9 @@ const (
 	// certified against first.
 	OpSubscriberGet Operation = "provisioning.subscriber.get"
 	OpDeviceGet     Operation = "provisioning.device.get"
+	// OpSubscriberUsage reads a line's allowance buckets: what is included,
+	// used and remaining (MVNO-C business flows, section 6).
+	OpSubscriberUsage Operation = "provisioning.subscriber.usage"
 
 	// Writes. Each carries duplicate-effect risk and therefore requires
 	// idempotency (INT-API-009).
@@ -42,10 +46,11 @@ const (
 // provider's whole surface — ZN-INT-IDD-001 catalogues around forty-six
 // operations, registered and certified individually in the capability matrix.
 var provisioningOperations = map[Operation]bool{
-	OpSubscriberGet:     true,
-	OpDeviceGet:         true,
-	OpSIMActivate:       true,
-	OpSubscriberSuspend: true,
+	OpSubscriberGet:       true,
+	OpDeviceGet:           true,
+	OpSubscriberUsage:     true,
+	OpSIMActivate:         true,
+	OpSubscriberSuspend:   true,
 	OpSubscriberRestore:   true,
 	OpSubscriberTerminate: true,
 }
@@ -302,4 +307,69 @@ func requireIdempotency(op Operation, key string) error {
 			"", "")
 	}
 	return nil
+}
+
+// ─── Subscriber usage ────────────────────────────────────────────────────────
+
+// SubscriberUsageRequest asks for a line's allowance buckets. A provider may
+// need both identifiers (Nexus does); its adapter says so.
+type SubscriberUsageRequest struct {
+	Subscriber SubscriberRef `json:"subscriber"`
+}
+
+func (r *SubscriberUsageRequest) Validate() error { return r.Subscriber.Validate() }
+
+// Usage categories.
+const (
+	UsageData  = "DATA"
+	UsageVoice = "VOICE"
+	UsageSMS   = "SMS"
+)
+
+// Usage scopes: where an allowance can be used.
+const (
+	ScopeHome                 = "HOME"
+	ScopeHomeAndDomesticRoam  = "HOME_AND_DOMESTIC_ROAMING"
+	ScopeInternationalRoaming = "INTERNATIONAL_ROAMING"
+	// ScopeUnmapped marks a provider scope the adapter does not know. It is
+	// never guessed.
+	ScopeUnmapped = "UNMAPPED"
+)
+
+// Usage units. Amounts stay in the provider's unit, as exact decimal strings:
+// converting between GB and MB would assume a base the provider has not
+// stated, and a float would lose precision.
+var usageUnits = map[string]bool{"B": true, "KB": true, "MB": true, "GB": true, "TB": true, "MINUTE": true, "SECOND": true, "MESSAGE": true}
+
+// ValidUsageUnit reports whether u is a canonical usage unit.
+func ValidUsageUnit(u string) bool { return usageUnits[u] }
+
+// Quantity is an exact decimal amount in a canonical unit.
+type Quantity struct {
+	Amount string `json:"amount"`
+	Unit   string `json:"unit"`
+}
+
+// UsageBucket is one allowance: what it is for, where it applies, how much it
+// holds, how much is used and remains, and whether it is blocking use.
+type UsageBucket struct {
+	Category  string   `json:"category"`
+	Scope     string   `json:"scope"`
+	Limit     Quantity `json:"limit"`
+	Used      Quantity `json:"used"`
+	Remaining Quantity `json:"remaining"`
+	// Blocked is true when the provider is stopping use of this allowance.
+	Blocked   bool       `json:"blocked"`
+	AutoRenew bool       `json:"auto_renew"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// ProviderReference is the provider's own bucket id, diagnostic only.
+	ProviderReference string `json:"provider_reference,omitempty"`
+}
+
+// SubscriberUsageResponse is a line's allowance buckets, as the provider
+// reported them at ReadAt.
+type SubscriberUsageResponse struct {
+	Subscriber SubscriberRef `json:"subscriber"`
+	Buckets    []UsageBucket `json:"buckets"`
+	ReadAt     time.Time     `json:"read_at"`
 }

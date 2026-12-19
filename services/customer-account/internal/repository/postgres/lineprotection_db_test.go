@@ -1,0 +1,222 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"zoikonex/customer-account/internal/domain/lineprotection"
+)
+
+// Database test for line protection (backend #196, migration 000006).
+// Needs INTEGRATION_TEST_DSN pointing at a database with the customer-account
+// migrations applied; skips without it.
+
+func testPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("INTEGRATION_TEST_DSN")
+	if dsn == "" {
+		t.Skip("INTEGRATION_TEST_DSN not set; skipping database test")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// seedAccount creates a party with a primary billing address, a customer and
+// an account, and returns the account id.
+func seedAccount(t *testing.T, pool *pgxpool.Pool, tenant, brand, accountNumber, zip string) string {
+	t.Helper()
+	ctx := context.Background()
+	party, customer, acct := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	stmts := []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO customer.parties (party_id, tenant_id, brand_id, party_type, pii_token) VALUES ($1,$2,$3,'INDIVIDUAL',gen_random_uuid())`,
+			[]any{party, tenant, brand}},
+		{`INSERT INTO customer.addresses (party_id, address_type, country_code, postal_code, address_line_1, is_primary)
+		  VALUES ($1,'SHIPPING','US','99999','1 Other St',TRUE), ($1,'BILLING','US',$2,'1 Main St',TRUE)`,
+			[]any{party, zip}},
+		{`INSERT INTO customer.customers (customer_id, party_id, tenant_id, brand_id, customer_type) VALUES ($1,$2,$3,$4,'RETAIL')`,
+			[]any{customer, party, tenant, brand}},
+		{`INSERT INTO customer.accounts (account_id, customer_id, tenant_id, brand_id, account_number, account_type, account_status)
+		  VALUES ($1,$2,$3,$4,$5,'RETAIL','ACTIVE')`,
+			[]any{acct, customer, tenant, brand, accountNumber}},
+	}
+	for _, s := range stmts {
+		if _, err := pool.Exec(ctx, s.sql, s.args...); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		c := context.Background()
+		_, _ = pool.Exec(c, `DELETE FROM customer.protection_requests WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.protection_measures WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.line_protections WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.accounts WHERE account_id = $1`, acct)
+		_, _ = pool.Exec(c, `DELETE FROM customer.customers WHERE customer_id = $1`, customer)
+		_, _ = pool.Exec(c, `DELETE FROM customer.addresses WHERE party_id = $1`, party)
+		_, _ = pool.Exec(c, `DELETE FROM customer.parties WHERE party_id = $1`, party)
+	})
+	return acct
+}
+
+func TestLineProtectionAndRequestsRoundTrip(t *testing.T) {
+	pool := testPool(t)
+	repo := NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant, brand, other := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	acct := seedAccount(t, pool, tenant, brand, "ZM-DBTEST-1", "10001-2233")
+	_ = seedAccount(t, pool, other, brand, "ZM-DBTEST-2", "20002")
+
+	now := time.Now().UTC()
+	p := &lineprotection.Protection{TenantID: tenant, BrandID: brand, AccountID: acct, MSISDN: "6465550100",
+		PINHash: "hash", PINSetAt: &now, CreatedBy: "agent"}
+	if err := repo.CreateProtection(ctx, p); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	dup := *p
+	if err := repo.CreateProtection(ctx, &dup); !errors.Is(err, lineprotection.ErrLineTaken) {
+		t.Fatalf("second active protection for the line: %v", err)
+	}
+
+	line, err := repo.ActiveLine(ctx, tenant, "6465550100")
+	if err != nil || line == nil {
+		t.Fatalf("line: %v, %v", line, err)
+	}
+	if line.AccountNumber != "ZM-DBTEST-1" || line.AccountStatus != "ACTIVE" || line.PostalCode != "10001-2233" ||
+		line.Protection.PINHash != "hash" {
+		t.Fatalf("line %+v (billing postal code must win)", line)
+	}
+	if l, _ := repo.ActiveLine(ctx, other, "6465550100"); l != nil {
+		t.Fatal("another tenant sees the line")
+	}
+
+	for _, reason := range []string{lineprotection.ReasonPINMismatch, lineprotection.ReasonZIPMismatch, lineprotection.ReasonLocked} {
+		v := &lineprotection.RequestRecord{RequestType: lineprotection.TypePortOut, TenantID: tenant, BrandID: brand, ProtectionID: p.ProtectionID, MSISDN: "6465550100",
+			AnsweredCode: "8C", Reason: reason, ReviewStatus: lineprotection.ReviewNone}
+		if err := repo.RecordRequest(ctx, v); err != nil || v.RequestID == "" {
+			t.Fatalf("record: %v", err)
+		}
+	}
+	if n, err := repo.CountFailures(ctx, tenant, "6465550100", now.Add(-time.Hour)); err != nil || n != 2 {
+		t.Fatalf("failures %d, %v (a lock refusal is not a failure)", n, err)
+	}
+
+	held := &lineprotection.RequestRecord{RequestType: lineprotection.TypeSIMChange, TenantID: tenant, MSISDN: "2125550199", AnsweredCode: "DENIED",
+		Reason: lineprotection.ReasonNotRegistered, ReviewStatus: lineprotection.ReviewOpen}
+	if err := repo.RecordRequest(ctx, held); err != nil {
+		t.Fatalf("record held: %v", err)
+	}
+	open, err := repo.ListOpenRequests(ctx, tenant, 10)
+	if err != nil || len(open) != 1 || open[0].RequestID != held.RequestID || open[0].RequestType != lineprotection.TypeSIMChange || open[0].ProtectionID != "" {
+		t.Fatalf("open %+v, %v", open, err)
+	}
+	if o, _ := repo.ListOpenRequests(ctx, other, 10); len(o) != 0 {
+		t.Fatal("another tenant sees the queue")
+	}
+	at := time.Now().UTC()
+	held.ResolvedAt, held.ResolvedBy, held.ResolutionNote = &at, "agent", "checked"
+	if err := repo.ResolveRequest(ctx, held); err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if err := repo.ResolveRequest(ctx, held); !errors.Is(err, lineprotection.ErrNotOpen) {
+		t.Fatalf("resolve twice: %v", err)
+	}
+
+	p.SIMChangeLocked, p.SIMLockChangedAt, p.SIMLockChangedBy, p.SIMLockReason, p.UpdatedBy = true, &at, "agent", "customer asked", "agent"
+	if err := repo.UpdateProtection(ctx, p); err != nil || p.Version != 2 {
+		t.Fatalf("update: %v, version %d", err, p.Version)
+	}
+	stale := *p
+	stale.Version = 1
+	if err := repo.UpdateProtection(ctx, &stale); !errors.Is(err, lineprotection.ErrVersionConflict) {
+		t.Fatalf("stale update: %v", err)
+	}
+	got, err := repo.GetProtection(ctx, tenant, p.ProtectionID)
+	if err != nil || !got.SIMChangeLocked || got.PortOutLocked || got.SIMLockReason != "customer asked" || got.PINHash != "hash" {
+		t.Fatalf("get %+v, %v", got, err)
+	}
+	list, err := repo.ListProtectionsByAccount(ctx, tenant, acct)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list %+v, %v", list, err)
+	}
+}
+
+func TestProtectionRequestSummaryAndMeasures(t *testing.T) {
+	pool := testPool(t)
+	repo := NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant, other, brand := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	_ = seedAccount(t, pool, tenant, brand, "ZM-DBTEST-3", "10001")
+	_ = seedAccount(t, pool, other, brand, "ZM-DBTEST-4", "10002")
+
+	rec := func(tenantID, typ, code, reason string) string {
+		r := &lineprotection.RequestRecord{RequestType: typ, TenantID: tenantID, MSISDN: "6465550100",
+			AnsweredCode: code, Reason: reason, ReviewStatus: lineprotection.ReviewNone}
+		if err := repo.RecordRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		return r.RequestID
+	}
+	a := rec(tenant, lineprotection.TypeSIMChange, "ALLOWED", lineprotection.ReasonApproved)
+	b := rec(tenant, lineprotection.TypeSIMChange, "DENIED", lineprotection.ReasonSIMLocked)
+	c := rec(tenant, lineprotection.TypeSIMChange, "DENIED", lineprotection.ReasonNotRegistered)
+	rec(tenant, lineprotection.TypePortOut, "7A", lineprotection.ReasonApproved)
+	rec(other, lineprotection.TypeSIMChange, "ALLOWED", lineprotection.ReasonApproved)
+
+	now := time.Now().UTC()
+	sum, err := repo.SummariseRequests(ctx, tenant, lineprotection.TypeSIMChange, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil || sum.Received != 3 || sum.ByCode["ALLOWED"] != 1 || sum.ByCode["DENIED"] != 2 ||
+		sum.ByReason[lineprotection.ReasonSIMLocked] != 1 || len(sum.RequestIDs) != 3 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	ids := map[string]bool{a: true, b: true, c: true}
+	for _, id := range sum.RequestIDs {
+		if !ids[id] {
+			t.Fatalf("unexpected request %s", id)
+		}
+	}
+	if s, _ := repo.SummariseRequests(ctx, tenant, lineprotection.TypeSIMChange, now.Add(time.Hour), now.Add(2*time.Hour)); s.Received != 0 {
+		t.Fatalf("future period %+v", s)
+	}
+
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
+	early := &lineprotection.Measure{TenantID: tenant, Name: "SMS one-time code", Description: "Code to the line.",
+		AppliesTo: "SIM_CHANGE", DeployedAt: day(1), CreatedBy: "c"}
+	late := &lineprotection.Measure{TenantID: tenant, Name: "SIM-change lock", Description: "Customer lock.",
+		AppliesTo: "SIM_CHANGE", DeployedAt: day(17), CreatedBy: "c"}
+	for _, m := range []*lineprotection.Measure{early, late} {
+		if err := repo.CreateMeasure(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retired := day(10)
+	early.RetiredAt, early.RetirementReason, early.UpdatedBy = &retired, "not enough on its own", "c"
+	if err := repo.RetireMeasure(ctx, early); err != nil || early.Version != 2 {
+		t.Fatalf("retire %v %d", err, early.Version)
+	}
+	if err := repo.RetireMeasure(ctx, early); !errors.Is(err, lineprotection.ErrVersionConflict) {
+		t.Fatalf("retire again: %v", err)
+	}
+	inFirstWeek, _ := repo.ListMeasures(ctx, tenant, day(1), day(8))
+	inLastWeek, _ := repo.ListMeasures(ctx, tenant, day(18), day(25))
+	spanning, _ := repo.ListMeasures(ctx, tenant, day(5), day(20))
+	all, _ := repo.ListMeasures(ctx, tenant, time.Time{}, time.Time{})
+	if len(inFirstWeek) != 1 || inFirstWeek[0].MeasureID != early.MeasureID ||
+		len(inLastWeek) != 1 || inLastWeek[0].MeasureID != late.MeasureID || len(spanning) != 2 || len(all) != 2 {
+		t.Fatalf("first %d last %d spanning %d all %d", len(inFirstWeek), len(inLastWeek), len(spanning), len(all))
+	}
+	if o, _ := repo.ListMeasures(ctx, other, time.Time{}, time.Time{}); len(o) != 0 {
+		t.Fatal("another tenant sees the measures")
+	}
+}

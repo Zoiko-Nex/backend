@@ -3,6 +3,7 @@ package fraudcase
 import (
 	"context"
 	"errors"
+	"time"
 
 	domainfraudcase "zoikonex/fraud-risk/internal/domain/fraudcase"
 )
@@ -161,4 +162,8 @@ func (f *fakeFraudCaseRepo) FindOpenCaseForSubject(ctx context.Context, tenantID
 		return "", nil
 	}
 	return best.ID, nil
+}
+
+func (f *fakeFraudCaseRepo) SIMSwapMetrics(context.Context, string, time.Time, time.Time) (*domainfraudcase.SIMSwapMetrics, error) {
+	return &domainfraudcase.SIMSwapMetrics{}, nil
 }

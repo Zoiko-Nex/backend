@@ -160,6 +160,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// POST so subscriber identifiers never appear in a URL.
 	mux.Handle("POST /v1/providers/provisioning/subscribers/lookup", scoped("integration:provider:invoke", handler.GetProvisioningSubscriber))
 	mux.Handle("POST /v1/providers/provisioning/devices/lookup", scoped("integration:provider:invoke", handler.GetProvisioningDevice))
+	mux.Handle("POST /v1/providers/provisioning/subscribers/usage", scoped("integration:provider:invoke", handler.GetProvisioningSubscriberUsage))
 	// The one canonical provisioning write: SIM activation (approved
 	// 2026-12-18). Sent once per Idempotency-Key; its answer is acceptance only,
 	// and the activation-status read is the only confirmation. Suspend, restore
@@ -170,6 +171,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Outbound invocation — the low-level passthrough.
 	mux.Handle("POST /v1/connectors/{id}/invoke", idem(scoped("integration:connector:invoke", handler.InvokeConnector)))
 	mux.HandleFunc("GET /v1/invocations", handler.ListInvocations)
+	mux.HandleFunc("GET /v1/sim-change-outcomes", handler.GetSIMChangeOutcomes)
 
 	// Outbound webhooks (TMF688-style hub). A tenant manages its own listeners,
 	// so reading them is ordinary tenant access. Adding, changing or removing a
@@ -208,6 +210,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Managed File Transfer (MFT) & Reconciliation (§19, §28)
 	mux.HandleFunc("GET /v1/mft/profiles", handler.ListMFTProfiles)
 	mux.HandleFunc("GET /v1/mft/transfers", handler.ListMFTTransfers)
+	// Provider SFTP file servers (#191): read-only listing and preview through
+	// the pinned host key; files are never stored, changed or deleted.
+	mux.Handle("GET /v1/connectors/{id}/sftp/files", scoped("integration:mft:read", handler.ListSFTPFiles))
+	mux.Handle("GET /v1/connectors/{id}/sftp/preview", scoped("integration:mft:read", handler.PreviewSFTPFile))
 	mux.HandleFunc("GET /v1/reconciliation/profiles", handler.ListReconciliationProfiles)
 	mux.HandleFunc("GET /v1/reconciliation/runs", handler.ListReconciliationRuns)
 	// INT-REC-003: breaks are worked by a person. Resolving one says what was
@@ -356,9 +362,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	root = RecoveryMiddleware(logger)(root)
 
 	srv := &http.Server{
-		Addr:         cfg.HTTPAddr,
-		Handler:      root,
-		ReadTimeout:  15 * time.Second,
+		Addr:        cfg.HTTPAddr,
+		Handler:     root,
+		ReadTimeout: 15 * time.Second,
 		// Longer than the largest provider time limit (50 s) plus a provider login
 		// (15 s): a shorter value drops the answer of a call that did complete.
 		WriteTimeout: 70 * time.Second,

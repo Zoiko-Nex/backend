@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
@@ -114,6 +115,7 @@ func (a *Adapter) Operations() []pc.Operation {
 	return []pc.Operation{
 		pc.OpSubscriberGet,
 		pc.OpDeviceGet,
+		pc.OpSubscriberUsage,
 		pc.OpSIMActivate,
 		pc.OpSubscriberSuspend,
 		pc.OpSubscriberRestore,
@@ -129,6 +131,8 @@ func (a *Adapter) Build(ctx context.Context, op pc.Operation, canonical any) (*p
 		return a.buildSubscriberGet(canonical)
 	case pc.OpDeviceGet:
 		return a.buildDeviceGet(canonical)
+	case pc.OpSubscriberUsage:
+		return a.buildSubscriberUsage(canonical)
 	case pc.OpSIMActivate:
 		return a.buildSIMActivate(ctx, canonical)
 	case pc.OpSubscriberSuspend:
@@ -341,6 +345,8 @@ func (a *Adapter) ParseInterpreted(ctx context.Context, op pc.Operation, in resu
 		return a.parseSubscriber(ctx, body, raw)
 	case pc.OpDeviceGet:
 		return a.parseDevice(body, raw)
+	case pc.OpSubscriberUsage:
+		return a.parseUsage(body, time.Now())
 	case pc.OpSIMActivate, pc.OpSubscriberSuspend, pc.OpSubscriberRestore:
 		return a.parseProvisioningResult(ctx, body, raw, in.Class == resultcode.ClassPending)
 	default:

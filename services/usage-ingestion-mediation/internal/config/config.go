@@ -10,6 +10,9 @@ import (
 )
 
 type Config struct {
+	// IntegrationURL is integration-ecosystem, where carrier usage is read
+	// (provisioning.subscriber.usage). Empty turns carrier usage off.
+	IntegrationURL  string
 	GRPCAddr        string
 	HTTPAddr        string
 	AllowedOrigins  []string
@@ -43,6 +46,7 @@ func Load() Config {
 		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
 		// service can verify the RS256 JWTs it issues. Empty = dev fallback.
 		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
+		IntegrationURL:          os.Getenv("INTEGRATION_URL"),
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,

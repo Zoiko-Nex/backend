@@ -2,6 +2,7 @@ package risksignal
 
 import (
 	"context"
+	"time"
 	"zoikonex/fraud-risk/internal/repository/postgres"
 
 	domainfraudcase "zoikonex/fraud-risk/internal/domain/fraudcase"
@@ -227,4 +228,8 @@ func (f *fakeCaseRepo) FindOpenCaseForSubject(ctx context.Context, tenantID stri
 		return "", nil
 	}
 	return best.ID, nil
+}
+
+func (f *fakeCaseRepo) SIMSwapMetrics(context.Context, string, time.Time, time.Time) (*domainfraudcase.SIMSwapMetrics, error) {
+	return &domainfraudcase.SIMSwapMetrics{}, nil
 }

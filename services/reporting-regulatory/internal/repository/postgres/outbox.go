@@ -24,19 +24,19 @@ func NewOutboxRepository(pool *pgxpool.Pool) *OutboxRepository {
 // Every field in this struct maps to a required or contextually-required field
 // from ZN-ADR-010 §4.
 type eventEnvelope struct {
-	EventID         string          `json:"event_id"`
-	EventName       string          `json:"event_name"`       // reporting.export.created.v1
-	EventVersion    string          `json:"event_version"`    // v1
-	OccurredAt      time.Time       `json:"occurred_at"`
-	ProducerService string          `json:"producer_service"` // reporting-regulatory
-	TenantID        string          `json:"tenant_id"`
-	BrandID         string          `json:"brand_id"`
-	JurisdictionCode string         `json:"jurisdiction_code,omitempty"`
-	CorrelationID   string          `json:"correlation_id"`
-	SchemaVersion   string          `json:"schema_version"` // v1
-	AggregateType   string          `json:"aggregate_type"`
-	AggregateID     string          `json:"aggregate_id"`
-	Payload         json.RawMessage `json:"payload"`
+	EventID          string          `json:"event_id"`
+	EventName        string          `json:"event_name"`    // reporting.export.created.v1
+	EventVersion     string          `json:"event_version"` // v1
+	OccurredAt       time.Time       `json:"occurred_at"`
+	ProducerService  string          `json:"producer_service"` // reporting-regulatory
+	TenantID         string          `json:"tenant_id"`
+	BrandID          string          `json:"brand_id"`
+	JurisdictionCode string          `json:"jurisdiction_code,omitempty"`
+	CorrelationID    string          `json:"correlation_id"`
+	SchemaVersion    string          `json:"schema_version"` // v1
+	AggregateType    string          `json:"aggregate_type"`
+	AggregateID      string          `json:"aggregate_id"`
+	Payload          json.RawMessage `json:"payload"`
 }
 
 func newUUID() string {

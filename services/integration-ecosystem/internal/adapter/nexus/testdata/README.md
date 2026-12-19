@@ -8,6 +8,9 @@ Answers Nexus actually sent, used by `contract_test.go` (certification gate G1).
 |---|---|---|
 | `result_codes_all.json` | `GET /result_code/all_result_code_examples` | 2026-12-16 |
 | `subscriber_information_success.json` | `POST /subscriber/information` on a registered test line | 2026-12-16 |
+| `subscriber_usage_success.json` | `POST /subscriber/usage` on the DriverX test line; identifiers replaced with placeholders, plus one added bucket with a scope and unit Nexus has not sent (`TEST_UNKNOWN`) | 2026-12-18 |
+| `subscriber_usage_106.json` | `POST /subscriber/usage` with only `msisdn` on the DriverX test line: HTTP 400, code 106 "The Sim was not found in the system." | 2026-12-19 |
+| `subscriber_usage_106.json` (not captured yet) | `POST /subscriber/usage` with only `msisdn`: Nexus answers code 106 (seen live 2026-12-15, body not kept). Capture through `POST /v1/connectors/{id}/invoke` on a test line | – |
 
 How they were captured: through the platform gateway (`POST /v1/connectors/{id}/invoke`)
 from the whitelisted server, which returns the provider body as received. The

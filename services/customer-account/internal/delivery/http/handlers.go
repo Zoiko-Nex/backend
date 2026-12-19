@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 
 	"zoikonex/customer-account/internal/delivery/http/mapper"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
@@ -24,10 +25,11 @@ const defaultResidencyRegion = "us-east-1"
 const httpActor = "customer-account-http"
 
 type HTTPHandler struct {
-	logger     *slog.Logger
-	partyUC    partyUC.PartyUsecase
-	customerUC customerUC.CustomerUsecase
-	accountUC  accountUC.AccountUsecase
+	logger           *slog.Logger
+	partyUC          partyUC.PartyUsecase
+	customerUC       customerUC.CustomerUsecase
+	accountUC        accountUC.AccountUsecase
+	lineProtectionUC lpUC.Usecase
 }
 
 func NewHTTPHandler(
@@ -35,12 +37,14 @@ func NewHTTPHandler(
 	partyUC partyUC.PartyUsecase,
 	customerUC customerUC.CustomerUsecase,
 	accountUC accountUC.AccountUsecase,
+	lineProtectionUC lpUC.Usecase,
 ) *HTTPHandler {
 	return &HTTPHandler{
-		logger:     logger,
-		partyUC:    partyUC,
-		customerUC: customerUC,
-		accountUC:  accountUC,
+		logger:           logger,
+		partyUC:          partyUC,
+		customerUC:       customerUC,
+		accountUC:        accountUC,
+		lineProtectionUC: lineProtectionUC,
 	}
 }
 

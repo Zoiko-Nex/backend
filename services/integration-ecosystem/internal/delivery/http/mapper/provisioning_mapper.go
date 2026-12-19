@@ -14,6 +14,37 @@ import (
 
 // MapSubscriberLookup maps a gateway result. ok is false when the result does not
 // carry a subscriber response, which the handler reports as a gateway defect.
+// MapSubscriberUsage maps a usage read; false when the gateway returned no
+// usage response.
+func MapSubscriberUsage(r *providergatewayUC.Result) (dto.SubscriberUsageResponse, bool) {
+	if r == nil {
+		return dto.SubscriberUsageResponse{}, false
+	}
+	resp, ok := r.Response.(*pc.SubscriberUsageResponse)
+	if !ok || resp == nil {
+		return dto.SubscriberUsageResponse{}, false
+	}
+	return dto.SubscriberUsageResponse{
+		Response: dto.SubscriberUsageResult{
+			Subscriber: dto.SubscriberRefResponse{MSISDNLast4: Last4(resp.Subscriber.MSISDN), ICCIDLast4: Last4(resp.Subscriber.ICCID)},
+			Buckets:    usageBuckets(resp.Buckets),
+			ReadAt:     resp.ReadAt,
+		},
+		ProviderCallMeta: meta(r),
+	}, true
+}
+
+func usageBuckets(in []pc.UsageBucket) []dto.UsageBucketResponse {
+	q := func(v pc.Quantity) dto.UsageQuantity { return dto.UsageQuantity{Amount: v.Amount, Unit: v.Unit} }
+	out := make([]dto.UsageBucketResponse, 0, len(in))
+	for _, b := range in {
+		out = append(out, dto.UsageBucketResponse{Category: b.Category, Scope: b.Scope, Limit: q(b.Limit), Used: q(b.Used),
+			Remaining: q(b.Remaining), Blocked: b.Blocked, AutoRenew: b.AutoRenew, ExpiresAt: b.ExpiresAt,
+			ProviderReference: b.ProviderReference})
+	}
+	return out
+}
+
 func MapSubscriberLookup(r *providergatewayUC.Result) (dto.SubscriberLookupResponse, bool) {
 	if r == nil {
 		return dto.SubscriberLookupResponse{}, false

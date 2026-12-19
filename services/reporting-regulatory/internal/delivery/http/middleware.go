@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zoiko/zoikonex/packages/platform/authz"
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -151,6 +152,9 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			ctx := context.WithValue(r.Context(), pgstore.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, pgstore.BrandIDKey, brandID)
 			ctx = context.WithValue(ctx, claimsCtxKey, claims)
+			// Kept so reads made on the caller's behalf (the FCC SIM-change
+			// record's sources) carry the caller's own identity.
+			ctx = contextkeys.WithBearerToken(ctx, strings.TrimPrefix(authHeader, "Bearer "))
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -221,6 +225,17 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// actorOf names the caller for audit fields.
+func actorOf(r *http.Request) string {
+	if c, ok := r.Context().Value(claimsCtxKey).(*JWTClaims); ok && c != nil {
+		if c.Email != "" {
+			return c.Email
+		}
+		return c.Sub
+	}
+	return ""
 }
 
 func requestRoles(r *http.Request) []string {

@@ -43,6 +43,15 @@ type Config struct {
 	// token should degrade visibly, not produce a stream of failed runs.
 	LedgerURL          string
 	LedgerServiceToken string
+
+	// Line protection (D08, backend #196): customer-account decides port-out
+	// validations and SIM-change checks, and this service asks it as its
+	// platform service account. All four must be set; otherwise every port-out
+	// is held and every SIM change refused.
+	CustomerAccountURL         string
+	IdentityTokenURL           string
+	LineProtectionClientID     string
+	LineProtectionClientSecret string
 	// VaultMount is the KV v2 mount credentials are written under. Paths are
 	// derived from tenant + connector + environment, never caller-supplied.
 	VaultMount string
@@ -134,15 +143,20 @@ func Load() Config {
 		OutboxBatchSize:         100,
 		GracefulShutdownTimeout: ShutdownDrain,
 
-		VaultAddr:                 os.Getenv("VAULT_ADDR"),
-		LedgerURL:                 os.Getenv("LEDGER_URL"),
-		LedgerServiceToken:        os.Getenv("LEDGER_SERVICE_TOKEN"),
-		VaultMount:                envOrDefault("VAULT_MOUNT", "zoikonex"),
-		SubscriberHashKey:         os.Getenv("SUBSCRIBER_HASH_KEY"),
-		PublicCallbackBaseURL:     os.Getenv("PUBLIC_CALLBACK_BASE_URL"),
-		CallbackTrustedProxyCIDRs: splitNonEmpty(os.Getenv("CALLBACK_TRUSTED_PROXY_CIDRS")),
-		VaultToken:                os.Getenv("VAULT_TOKEN"),
-		AllowDevCredentials:       os.Getenv("ALLOW_DEV_CREDENTIALS") == "true",
+		VaultAddr:          os.Getenv("VAULT_ADDR"),
+		LedgerURL:          os.Getenv("LEDGER_URL"),
+		LedgerServiceToken: os.Getenv("LEDGER_SERVICE_TOKEN"),
+
+		CustomerAccountURL:         os.Getenv("CUSTOMER_ACCOUNT_URL"),
+		IdentityTokenURL:           os.Getenv("IDENTITY_TOKEN_URL"),
+		LineProtectionClientID:     os.Getenv("LINE_PROTECTION_CLIENT_ID"),
+		LineProtectionClientSecret: os.Getenv("LINE_PROTECTION_CLIENT_SECRET"),
+		VaultMount:                 envOrDefault("VAULT_MOUNT", "zoikonex"),
+		SubscriberHashKey:          os.Getenv("SUBSCRIBER_HASH_KEY"),
+		PublicCallbackBaseURL:      os.Getenv("PUBLIC_CALLBACK_BASE_URL"),
+		CallbackTrustedProxyCIDRs:  splitNonEmpty(os.Getenv("CALLBACK_TRUSTED_PROXY_CIDRS")),
+		VaultToken:                 os.Getenv("VAULT_TOKEN"),
+		AllowDevCredentials:        os.Getenv("ALLOW_DEV_CREDENTIALS") == "true",
 		// Opt-out rather than opt-in: forgetting to set a variable must not quietly
 		// disable the production certification gate.
 		RequireConnectorCertification: os.Getenv("REQUIRE_CONNECTOR_CERTIFICATION") != "false",

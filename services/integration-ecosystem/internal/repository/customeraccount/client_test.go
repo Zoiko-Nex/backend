@@ -1,0 +1,150 @@
+package customeraccount
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
+)
+
+type fakeServices struct {
+	tokens    atomic.Int32
+	asks      atomic.Int32
+	rejectFor int32 // answer 401 to this many asks first
+	answer    int
+	code      string
+	lastBody  map[string]string
+	lastAuth  string
+	tenant    string
+}
+
+func (f *fakeServices) server(t *testing.T) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /oauth/v1/token", func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("grant_type") != "client_credentials" || r.FormValue("client_id") != "svc" || r.FormValue("client_secret") != "s3cret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		n := f.tokens.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok" + string(rune('0'+n)), "expires_in": 900})
+	})
+	mux.HandleFunc("POST /v1/port-out-validations", func(w http.ResponseWriter, r *http.Request) {
+		n := f.asks.Add(1)
+		f.lastAuth, f.tenant = r.Header.Get("Authorization"), r.Header.Get("X-Tenant-ID")
+		_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
+		if n <= f.rejectFor {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(f.answer)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code})
+	})
+	mux.HandleFunc("POST /v1/sim-change-checks", func(w http.ResponseWriter, r *http.Request) {
+		f.asks.Add(1)
+		f.lastAuth, f.tenant = r.Header.Get("Authorization"), r.Header.Get("X-Tenant-ID")
+		_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
+		w.WriteHeader(f.answer)
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code, "reason": "SIM_CHANGE_LOCKED"})
+	})
+	s := httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	return s
+}
+
+func validator(s *httptest.Server) *Client {
+	return New(Config{BaseURL: s.URL + "/", TokenURL: s.URL + "/oauth/v1/token", ClientID: "svc", ClientSecret: "s3cret"}, s.Client())
+}
+
+var req = domcb.PortOutRequest{TenantID: "t-1", ConnectorID: "c-1", MSISDN: "6465550100",
+	AccountNumber: "ZM-1", Password: "482913", ZIP: "10001", Name: "A B"}
+
+func TestUnitValidatorRelaysTheQuestionAndTheCode(t *testing.T) {
+	f := &fakeServices{answer: http.StatusOK, code: "7A"}
+	v := validator(f.server(t))
+	code, err := v.ValidatePortOut(context.Background(), req)
+	if err != nil || code != "7A" {
+		t.Fatalf("got %q, %v", code, err)
+	}
+	if f.tenant != "t-1" || f.lastAuth != "Bearer tok1" {
+		t.Fatalf("tenant %q auth %q", f.tenant, f.lastAuth)
+	}
+	want := map[string]string{"connector_id": "c-1", "msisdn": "6465550100", "account_number": "ZM-1", "pin": "482913", "zip": "10001", "name": "A B"}
+	for k, w := range want {
+		if f.lastBody[k] != w {
+			t.Fatalf("%s: got %q", k, f.lastBody[k])
+		}
+	}
+	// The token is reused while valid.
+	_, _ = v.ValidatePortOut(context.Background(), req)
+	if f.tokens.Load() != 1 {
+		t.Fatalf("tokens fetched %d", f.tokens.Load())
+	}
+}
+
+func TestUnitValidatorRenewsARejectedTokenOnce(t *testing.T) {
+	f := &fakeServices{answer: http.StatusOK, code: "8C", rejectFor: 1}
+	code, err := validator(f.server(t)).ValidatePortOut(context.Background(), req)
+	if err != nil || code != "8C" || f.tokens.Load() != 2 {
+		t.Fatalf("got %q, %v, tokens %d", code, err, f.tokens.Load())
+	}
+}
+
+func TestUnitValidatorFailuresAreErrorsNeverCodes(t *testing.T) {
+	for name, f := range map[string]*fakeServices{
+		"server error":              {answer: http.StatusInternalServerError, code: "7A"},
+		"forbidden":                 {answer: http.StatusForbidden, code: "7A"},
+		"no code":                   {answer: http.StatusOK, code: ""},
+		"token keeps being refused": {answer: http.StatusOK, code: "7A", rejectFor: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if code, err := validator(f.server(t)).ValidatePortOut(context.Background(), req); err == nil {
+				t.Fatalf("got code %q without error", code)
+			}
+		})
+	}
+	bad := &fakeServices{answer: http.StatusOK, code: "7A"}
+	s := bad.server(t)
+	v := New(Config{BaseURL: s.URL, TokenURL: s.URL + "/oauth/v1/token", ClientID: "svc", ClientSecret: "wrong"}, s.Client())
+	if _, err := v.ValidatePortOut(context.Background(), req); err == nil || bad.asks.Load() != 0 {
+		t.Fatal("asked customer-account without a token")
+	}
+}
+
+func TestUnitConfigComplete(t *testing.T) {
+	if (Config{BaseURL: "x", TokenURL: "y", ClientID: "z"}).Complete() {
+		t.Fatal("missing secret must be incomplete")
+	}
+	if !(Config{BaseURL: "x", TokenURL: "y", ClientID: "z", ClientSecret: "s"}).Complete() {
+		t.Fatal("complete config")
+	}
+}
+
+func TestUnitSIMChangeCheckOnlyAnExplicitAllowAllows(t *testing.T) {
+	cases := map[string]struct {
+		answer  int
+		code    string
+		allowed bool
+		err     bool
+	}{
+		"allowed":           {http.StatusOK, "ALLOWED", true, false},
+		"denied":            {http.StatusOK, "DENIED", false, false},
+		"unexpected answer": {http.StatusOK, "MAYBE", false, true},
+		"server error":      {http.StatusInternalServerError, "ALLOWED", false, true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeServices{answer: c.answer, code: c.code}
+			got, err := validator(f.server(t)).CheckSIMChange(context.Background(), "t-1", "c-1", "6465550100")
+			if (err != nil) != c.err || got.Allowed != c.allowed {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+			if !c.err && (f.tenant != "t-1" || f.lastBody["msisdn"] != "6465550100" || f.lastBody["connector_id"] != "c-1") {
+				t.Fatalf("tenant %q body %v", f.tenant, f.lastBody)
+			}
+		})
+	}
+}

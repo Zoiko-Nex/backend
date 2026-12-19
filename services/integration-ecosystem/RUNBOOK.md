@@ -734,7 +734,95 @@ as ambiguous.
    `cmd/server/main.go`. The routes answer `501` ("no adapter implements").
 3. **Full revert** of the change. No schema to unwind.
 
+### 8.8 Line protection: port-out validation and SIM-change lock (D08, backend #196)
+
+customer-account holds each line's protection (transfer PIN as a hash, port-out
+lock, SIM-change lock) and answers two questions from this service:
+
+- **Port-out validation.** Nexus sends `PortoutValidation` to our callback URL and
+  waits for a code. We ask `POST /v1/port-out-validations`: `7A` releases; `6H`
+  holds (unknown number, no PIN yet, or 5 refused checks in 24 h) and opens an agent
+  request; `6P`, `6D`, `8A`, `8C`, `8D` refuse.
+- **SIM-change check.** Before `nexus_subscriber_sim_change` (matched by name, and by
+  the `/subscriber/sim_change` path under any name) is sent, we ask
+  `POST /v1/sim-change-checks` for the `msisdn` in the body. Anything but `ALLOWED`
+  refuses the call before a credential is read; nothing reaches Nexus and the ledger
+  row is `REJECTED`. Errors: `403 SIM_CHANGE_LOCKED` (lock on, or the line is not
+  registered in customer-account), `400 SIM_CHANGE_UNVERIFIABLE` (no `msisdn` in the
+  body), `503 SIM_CHANGE_CHECK_UNAVAILABLE` (customer-account not configured or not
+  answering). This applies in UAT too: register a test line's protection before a
+  SIM-change test.
+
+The full answer tables are in customer-account's API.INTEGRATION.md.
+
+**Setup per environment** (all four, or line protection stays off: every port-out
+is held and every SIM change refused):
+
+1. In identity-tenancy, create a service account **in the platform tenant** with a
+   client credential whose allowed scopes are exactly `platform:port-out:validate`
+   and `platform:sim-change:check`. customer-account refuses any other identity,
+   including a person who is platform admin.
+2. Set on integration-ecosystem: `CUSTOMER_ACCOUNT_URL`, `IDENTITY_TOKEN_URL`
+   (identity's `POST /oauth/v1/token`), `LINE_PROTECTION_CLIENT_ID`,
+   `LINE_PROTECTION_CLIENT_SECRET` (secret from the secret store, never committed).
+3. Apply customer-account migration 000006.
+4. Check: startup must not log `line protection DISABLED`.
+
+**Diagnosing:** a port-out answered `6H` with a log line `port-out validator
+failed; answered with fallback` means customer-account could not be asked (down,
+token refused, 5 s timeout). With no such line, the hold came from
+customer-account: list `GET /v1/protection-requests?review_status=OPEN` there. A
+SIM change refused with `SIM_CHANGE_CHECK_UNAVAILABLE` is the same cause.
+
+**Working a held request:** verify the customer, register the line
+(`POST /v1/accounts/{id}/line-protections` with the PIN the customer chooses) or
+fix it (`PATCH /v1/line-protections/{id}`), then resolve the request with a note.
+A held port-out is answered from the protection on the carrier's next retry; a
+refused SIM change must be sent again. Never set a PIN or turn a lock off without
+the customer.
+
+**Lesson (2026-12-18):** existing ZM USA and DriverX customers are still in
+BeQuick, so ZoikoNex holds almost no lines. An unknown number is held on a
+port-out, not refused with `6A`: refusing would wrongly block every BeQuick
+customer's lawful port. On a SIM change it is refused, because the lock cannot be
+shown to be off. Until #193 brings the lines over, expect most requests in the
+agent queue.
+Quick check: `GET /v1/protection-requests?review_status=OPEN` on customer-account.
+
 ---
+
+### 8.9 MVNOC SFTP file server (SIM inventory, #191)
+
+MVNO-C delivers each brand's SIM inventory as files on its SFTP server
+(`sftp://cdr.mvnoc.ai:10022`), not through the Nexus API. ZoikoNex reads it
+through an `MFT_SFTP` connector, **read-only**: it lists folders and previews
+files; it never stores, changes or deletes a file on the server.
+
+**Setup per brand tenant:**
+
+1. Register a connector with `provider_name: mvnoc_sftp`. The provider catalogue
+   fills `connector_type: MFT_SFTP`, `auth_type: SSH_PASSWORD` and
+   `base_url: sftp://cdr.mvnoc.ai:10022`.
+2. Submit the brand's SFTP login as an `SSH_PASSWORD` credential (`username`,
+   `password`), environment `PRODUCTION`. It is kept in Vault at the path derived
+   for the tenant and connector, and gets no display hint.
+3. List: `GET /v1/connectors/{id}/sftp/files?path=` (scope `integration:mft:read`).
+   Preview: `GET /v1/connectors/{id}/sftp/preview?path=&rows=` gives size,
+   SHA-256, line count, delimiter, header and up to 20 sample rows with every run
+   of 8+ digits masked to its last 4 and every 4-7 digit run hidden.
+
+**Host key pin.** The catalogue pins the server's ED25519 key
+`SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8` (first contact 2026-12-19).
+A server presenting any other key is refused (`502 HOST_KEY_MISMATCH`): do not
+"fix" this by changing the pin without confirming the new key with MVNO-C.
+
+**Lesson (2026-12-19):** the logins are refused ("Permission denied") from a
+developer machine, while the server is reachable. The likely cause (not yet
+confirmed by MVNO-C) is that logins are only allowed from the whitelisted
+backend IP, as for the Nexus API; reading from inside ZoikoNex runs from that IP.
+Quick check: `GET /v1/connectors/{id}/sftp/files` from the deployed backend; a
+`502 SFTP_FAILED` with "unable to authenticate" means the login or the IP
+allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`).
 
 ## 9. Transatel — Zoiko Mobile UK (ZN-INT-MVNO-001 §5C, #72)
 

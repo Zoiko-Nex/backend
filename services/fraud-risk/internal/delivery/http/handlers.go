@@ -2,9 +2,11 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	fraudcaseUC "zoikonex/fraud-risk/internal/usecase/fraudcase"
 	fraudruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
@@ -12,14 +14,15 @@ import (
 
 	"zoikonex/fraud-risk/internal/delivery/http/dto"
 	"zoikonex/fraud-risk/internal/delivery/http/mapper"
+	"zoikonex/fraud-risk/internal/domain/fraudcase"
 )
 
 // HTTPHandler aggregates all fraud-risk REST endpoint handlers.
 type HTTPHandler struct {
-	logger         *slog.Logger
-	caseUsecase    fraudcaseUC.FraudCaseUsecase
-	signalUsecase  risksignalUC.RiskSignalUsecase
-	ruleUsecase    fraudruleUC.FraudRuleUsecase
+	logger        *slog.Logger
+	caseUsecase   fraudcaseUC.FraudCaseUsecase
+	signalUsecase risksignalUC.RiskSignalUsecase
+	ruleUsecase   fraudruleUC.FraudRuleUsecase
 }
 
 func NewHTTPHandler(
@@ -52,6 +55,8 @@ func (h *HTTPHandler) OpenCase(w http.ResponseWriter, r *http.Request) {
 		CustomerID   string `json:"customer_id"`
 		SubscriberID string `json:"subscriber_id"`
 		AccountID    string `json:"account_id"`
+		// ReportChannel: how the case came in; required for SIM_SWAP_FRAUD.
+		ReportChannel string `json:"report_channel"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -59,7 +64,7 @@ func (h *HTTPHandler) OpenCase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fc, err := h.caseUsecase.OpenCase(r.Context(), tenantID, brandID, req.CaseType, req.Description, req.RiskScore, req.CustomerID, req.SubscriberID, req.AccountID)
+	fc, err := h.caseUsecase.OpenCase(r.Context(), tenantID, brandID, req.CaseType, req.Description, req.RiskScore, req.CustomerID, req.SubscriberID, req.AccountID, req.ReportChannel)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -124,6 +129,24 @@ func (h *HTTPHandler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// GET /v1/fraud-cases/sim-swap-metrics?from=&to= (RFC 3339): the fraud figures
+// of the FCC SIM-change record (47 CFR 64.2010(h)(8)) for SIM_SWAP_FRAUD cases
+// detected in [from, to).
+func (h *HTTPHandler) GetSIMSwapMetrics(w http.ResponseWriter, r *http.Request) {
+	from, err1 := time.Parse(time.RFC3339, r.URL.Query().Get("from"))
+	to, err2 := time.Parse(time.RFC3339, r.URL.Query().Get("to"))
+	if err1 != nil || err2 != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "from and to are required, as RFC 3339 times.", false)
+		return
+	}
+	m, err := h.caseUsecase.SIMSwapMetrics(r.Context(), getTenantIDFromCtx(r.Context()), from, to)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
 // POST /v1/fraud-cases/{id}/investigate
 func (h *HTTPHandler) InvestigateCase(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
@@ -151,7 +174,7 @@ func (h *HTTPHandler) EscalateCase(w http.ResponseWriter, r *http.Request) {
 	caseID := r.PathValue("id")
 
 	var req struct {
-		Reason    string `json:"reason"`
+		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -174,13 +197,15 @@ func (h *HTTPHandler) ResolveCase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ResolutionNotes   string `json:"resolution_notes"`
 		RecommendedAction string `json:"recommended_action"` // AI recommendation only
+		// FraudConfirmed: the finding; required for SIM_SWAP_FRAUD.
+		FraudConfirmed *bool `json:"fraud_confirmed"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
 
-	if err := h.caseUsecase.ResolveCase(r.Context(), tenantID, caseID, req.ResolutionNotes, req.RecommendedAction, actorOf(r)); err != nil {
+	if err := h.caseUsecase.ResolveCase(r.Context(), tenantID, caseID, req.ResolutionNotes, req.RecommendedAction, actorOf(r), req.FraudConfirmed); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -194,7 +219,7 @@ func (h *HTTPHandler) MarkFalsePositive(w http.ResponseWriter, r *http.Request) 
 	caseID := r.PathValue("id")
 
 	var req struct {
-		Reason    string `json:"reason"`
+		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -235,7 +260,7 @@ func (h *HTTPHandler) UpdateRiskScore(w http.ResponseWriter, r *http.Request) {
 	caseID := r.PathValue("id")
 
 	var req struct {
-		RiskScore int    `json:"risk_score"`
+		RiskScore int `json:"risk_score"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -504,6 +529,13 @@ func writeError(w http.ResponseWriter, status int, code, message string, retryab
 // handleDomainError maps domain errors to appropriate HTTP status codes.
 func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 	msg := err.Error()
+
+	switch {
+	case errors.Is(err, fraudcase.ErrInvalidReportChannel), errors.Is(err, fraudcase.ErrReportChannelNeeded),
+		errors.Is(err, fraudcase.ErrConfirmationNeeded), errors.Is(err, fraudcaseUC.ErrInvalidPeriod):
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", msg, false)
+		return
+	}
 
 	switch msg {
 	case "fraud case not found", "fraud rule not found":

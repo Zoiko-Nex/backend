@@ -248,3 +248,23 @@ func TestInterpretESIMQRImage(t *testing.T) {
 		})
 	}
 }
+
+func TestChangesSIMByNameAndByPath(t *testing.T) {
+	i := &Interpreter{}
+	cases := []struct {
+		name string
+		op   *capability.Operation
+		want bool
+	}{
+		{"catalogue name", &capability.Operation{OperationName: "nexus_subscriber_sim_change", PathTemplate: "/subscriber/sim_change"}, true},
+		{"renamed operation, same path", &capability.Operation{OperationName: "swap", PathTemplate: "/v1/subscriber/sim_change/"}, true},
+		{"first activation is not a change", &capability.Operation{OperationName: "nexus_subscriber_sim", PathTemplate: "/subscriber/sim"}, false},
+		{"plan change", &capability.Operation{OperationName: "nexus_subscriber_plan_change", PathTemplate: "/subscriber/plan_change"}, false},
+		{"nil", nil, false},
+	}
+	for _, c := range cases {
+		if got := i.ChangesSIM(c.op); got != c.want {
+			t.Errorf("%s: got %v", c.name, got)
+		}
+	}
+}

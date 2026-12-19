@@ -37,6 +37,7 @@ var (
 //	HMAC                      — Value (the shared signing secret)
 //	MTLS                      — ClientCert, ClientKey
 //	JWT_PASSWORD_GRANT        — Username, Password, LoginURL
+//	SSH_PASSWORD              — Username, Password (SFTP)
 type Credential struct {
 	// Value is the API key or HMAC shared secret.
 	Value string
@@ -101,6 +102,7 @@ type Writer interface {
 //	HMAC                      — Value (shared signing secret)
 //	MTLS                      — ClientCert, ClientKey
 //	JWT_PASSWORD_GRANT        — Username, Password, LoginURL
+//	SSH_PASSWORD              — Username, Password (SFTP)
 type Material struct {
 	Value        string
 	HeaderName   string
@@ -206,6 +208,12 @@ func (m Material) Validate(credentialType string) error {
 		if u, err := url.Parse(m.LoginURL); err != nil || u.Scheme != "https" || u.Host == "" {
 			return errors.New("login_url must be an absolute https URL: the password is sent to it")
 		}
+	case "SSH_PASSWORD":
+		// SFTP login. The password goes only to the SSH server whose host key
+		// the provider catalogue pins; there is no login URL.
+		if m.Username == "" || m.Password == "" {
+			return errors.New("username and password are required for SSH_PASSWORD")
+		}
 	default:
 		return fmt.Errorf("unsupported credential type %q", credentialType)
 	}
@@ -244,12 +252,18 @@ func Fingerprint(secret string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// IsPassword reports whether a credential type's secret is a person-chosen
+// password (JWT_PASSWORD_GRANT, SSH_PASSWORD), which never gets a display hint.
+func IsPassword(credentialType string) bool {
+	return credentialType == "JWT_PASSWORD_GRANT" || credentialType == "SSH_PASSWORD"
+}
+
 // DisplayHint is the hint stored and shown for a credential. A password
-// (JWT_PASSWORD_GRANT) gets none: unlike a provider-issued key, a password is
+// (IsPassword) gets none: unlike a provider-issued key, a password is
 // chosen by a person and may be reused elsewhere, and the provider's console
 // shows no suffix to match it against, so revealing part of it buys nothing.
 func DisplayHint(m Material, credentialType string) string {
-	if credentialType == "JWT_PASSWORD_GRANT" {
+	if IsPassword(credentialType) {
 		return ""
 	}
 	return HintSuffix(m.HintSecret(credentialType))

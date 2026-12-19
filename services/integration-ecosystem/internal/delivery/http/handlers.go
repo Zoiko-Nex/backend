@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
@@ -95,6 +96,9 @@ type HTTPHandler struct {
 	// callbacks receives provider notifications and manages their endpoints.
 	callbacks      *callbackUC.Usecase
 	callbackConfig CallbackConfig
+	// sftpFiles lists and previews files on MFT_SFTP connectors (#191).
+	// Nil when no credential resolver is configured.
+	sftpFiles *sftpfilesUC.Usecase
 }
 
 func NewHTTPHandler(

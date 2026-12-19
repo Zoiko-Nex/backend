@@ -6,18 +6,21 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"zoikonex/reporting-regulatory/internal/usecase/fccmetrics"
 
 	"zoikonex/reporting-regulatory/internal/delivery/http/mapper"
 	exportUC "zoikonex/reporting-regulatory/internal/usecase/export"
 )
 
 type HTTPHandler struct {
-	logger    *slog.Logger
-	exportUC  exportUC.Usecase
+	logger   *slog.Logger
+	exportUC exportUC.Usecase
+	// fccUC is nil until its sources are configured.
+	fccUC fccmetrics.Usecase
 }
 
-func NewHTTPHandler(logger *slog.Logger, exportUC exportUC.Usecase) *HTTPHandler {
-	return &HTTPHandler{logger: logger, exportUC: exportUC}
+func NewHTTPHandler(logger *slog.Logger, exportUC exportUC.Usecase, fccUC fccmetrics.Usecase) *HTTPHandler {
+	return &HTTPHandler{logger: logger, exportUC: exportUC, fccUC: fccUC}
 }
 
 // POST /v1/exports

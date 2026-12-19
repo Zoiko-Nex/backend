@@ -153,3 +153,16 @@ func TestPrimarySecret_PicksTheIdentifyingField(t *testing.T) {
 		t.Errorf("expected empty for empty material, got %q", got)
 	}
 }
+
+func TestSSHPasswordNeedsUserAndPasswordAndGetsNoHint(t *testing.T) {
+	if err := (Material{Username: "zoiko"}).Validate("SSH_PASSWORD"); err == nil {
+		t.Fatal("password missing")
+	}
+	m := Material{Username: "zoiko", Password: "0123456789abcdef"}
+	if err := m.Validate("SSH_PASSWORD"); err != nil {
+		t.Fatal(err)
+	}
+	if DisplayHint(m, "SSH_PASSWORD") != "" || !IsPassword("SSH_PASSWORD") || IsPassword("API_KEY") {
+		t.Fatal("an SSH password must never get a display hint")
+	}
+}

@@ -423,6 +423,28 @@ func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
 	return false
 }
 
+// ChangesSIM reports whether an operation changes an existing line's SIM, by
+// catalogue name or, under any operation name, by path: renaming a registered
+// operation must not skip the SIM-change lock.
+func (i *Interpreter) ChangesSIM(op *capability.Operation) bool {
+	if op == nil {
+		return false
+	}
+	if entry, ok := Lookup(op.OperationName); ok && entry.ChangesSIM {
+		return true
+	}
+	path := strings.ToLower(strings.TrimRight(strings.TrimSpace(op.PathTemplate), "/"))
+	if path == "" {
+		return false
+	}
+	for _, entry := range catalog {
+		if entry.ChangesSIM && (path == strings.ToLower(entry.Path) || strings.HasSuffix(path, strings.ToLower(entry.Path))) {
+			return true
+		}
+	}
+	return false
+}
+
 // UATCatalogueWrite reports whether an operation is a catalogue-level write
 // that may run in UAT without naming a test subscriber. Both the catalogue
 // name and the registered method and path must match, so another endpoint

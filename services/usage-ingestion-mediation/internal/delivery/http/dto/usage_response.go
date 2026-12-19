@@ -49,10 +49,10 @@ type RawEvent struct {
 // IngestResponse is returned after successful CDR batch acceptance.
 // It does not confirm mediation — only that the CDRs entered the pipeline.
 type IngestResponse struct {
-	AcceptedCount  int    `json:"accepted_count"`
-	RejectedCount  int    `json:"rejected_count"`
-	PipelineJobID  string `json:"pipeline_job_id"`            // For async status polling
-	CorrelationID  string `json:"correlation_id"`             // Matches X-Correlation-ID header
+	AcceptedCount  int                   `json:"accepted_count"`
+	RejectedCount  int                   `json:"rejected_count"`
+	PipelineJobID  string                `json:"pipeline_job_id"`           // For async status polling
+	CorrelationID  string                `json:"correlation_id"`            // Matches X-Correlation-ID header
 	RejectedEvents []RejectedEventDetail `json:"rejected_events,omitempty"` // Only present if RejectedCount > 0
 }
 
@@ -178,10 +178,10 @@ type SuspenseListResponse struct {
 // Offset pagination is appropriate for Domain 18 because billing report consumers
 // need deterministic page boundaries (cursor-based pages shift when new records arrive).
 type PaginationMeta struct {
-	Offset     int  `json:"offset"`
-	Limit      int  `json:"limit"`
-	Total      int  `json:"total"`       // Total records matching the filter
-	HasMore    bool `json:"has_more"`    // True if more pages exist beyond this one
+	Offset  int  `json:"offset"`
+	Limit   int  `json:"limit"`
+	Total   int  `json:"total"`    // Total records matching the filter
+	HasMore bool `json:"has_more"` // True if more pages exist beyond this one
 }
 
 // ResponseMeta carries service-level metadata for observability and debugging.
@@ -205,10 +205,10 @@ type ResponseMeta struct {
 // ErrorResponse is the canonical error envelope for all 4xx and 5xx responses.
 // All error responses must use this shape — never return raw error strings.
 type ErrorResponse struct {
-	Code    string        `json:"code"`              // Machine-readable: "VALIDATION_ERROR"
-	Message string        `json:"message"`           // Human-readable summary
-	Details []ErrorDetail `json:"details,omitempty"` // Field-level errors for 400s
-	TraceRef string       `json:"trace_ref"`         // Opaque ref for internal log correlation
+	Code     string        `json:"code"`              // Machine-readable: "VALIDATION_ERROR"
+	Message  string        `json:"message"`           // Human-readable summary
+	Details  []ErrorDetail `json:"details,omitempty"` // Field-level errors for 400s
+	TraceRef string        `json:"trace_ref"`         // Opaque ref for internal log correlation
 }
 
 // ErrorDetail describes a single field-level validation failure.
