@@ -62,6 +62,9 @@ var ErrNotCertified = errors.New("connector is not certified: only the governed 
 // The connector vocabularies below are the single source of truth for both
 // validation and the console's option lists (GET /v1/connector-vocabulary).
 
+// ConnectorTypeSFTP is a provider file server reached over SFTP.
+const ConnectorTypeSFTP = "MFT_SFTP"
+
 var connectorTypes = []string{
 	"TAX_PROVIDER", "PAYMENT_GATEWAY", "MOBILE_MONEY",
 	"ILD_CARRIER", "ESIM_RSP", "KYC_VENDOR",
@@ -76,6 +79,10 @@ var connectorTypes = []string{
 	// per platform, operations told apart by the capability matrix (migration
 	// 000027). Must match connectors_connector_type_check.
 	"FIXED_BROADBAND",
+	// A provider file server reached over SFTP (migration 000036): MVNO-C
+	// delivers SIM inventory files this way. Must match
+	// connectors_connector_type_check.
+	"MFT_SFTP",
 }
 
 var authTypes = []string{
@@ -90,6 +97,9 @@ var authTypes = []string{
 	// the entire reason a refresher has to exist. INT-SEC-002 wants a
 	// provider-forced constraint recorded, not disguised.
 	"JWT_PASSWORD_GRANT",
+	// A username and password for an SSH login (SFTP file connectors). The
+	// server's host key is pinned in the provider catalogue (migration 000036).
+	"SSH_PASSWORD",
 }
 
 var (
@@ -196,7 +206,13 @@ func (c *Connector) ApplyCallableConfig(baseURL, apiVersion, healthCheckURL, con
 		}
 		// http is permitted for a local sandbox provider; anything other than
 		// http/https (file://, gopher://) is a redirection attempt, not a config.
-		if u.Scheme != "https" && u.Scheme != "http" {
+		// An MFT_SFTP connector is the one exception: its base_url is the
+		// sftp:// address of the file server, and nothing else is.
+		isSFTP := strings.EqualFold(c.ConnectorType, ConnectorTypeSFTP)
+		switch {
+		case isSFTP && u.Scheme != "sftp":
+			return fmt.Errorf("%w: an %s connector's base_url must be sftp://host:port", ErrInvalidBaseURL, ConnectorTypeSFTP)
+		case !isSFTP && u.Scheme != "https" && u.Scheme != "http":
 			return fmt.Errorf("%w: scheme %q is not allowed", ErrInvalidBaseURL, u.Scheme)
 		}
 		if u.User != nil {

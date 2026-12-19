@@ -361,5 +361,9 @@ services:
     #
     # 000035 adds integration_mapping_versions.registration_override_reason.
     # Every mapping read selects it, so requires_schema moves too.
-    requires_schema: 35
-    ships_schema: 35
+    #
+    # 000036 widens the connector, auth and credential type constraints for SFTP
+    # file connectors (MFT_SFTP, SSH_PASSWORD). requires_schema moves: an
+    # MFT_SFTP connector cannot be registered on 35. Code from 35 runs on 36.
+    requires_schema: 36
+    ships_schema: 36

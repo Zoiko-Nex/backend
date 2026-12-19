@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -477,6 +478,10 @@ func main() {
 	)
 	httpHandler.SetLedgerReadable(cfg.LedgerReadable())
 	httpHandler.SetProviderBreakerWired(providerBreakers != nil)
+	// Provider SFTP file servers (#191): read with the connector's own login.
+	if credResolver != nil {
+		httpHandler.SetSFTPFiles(sftpfilesUC.New(connectorRepo, credResolver, cfg.VaultMount, sftpfilesUC.LiveServer()))
+	}
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("integration-ecosystem").

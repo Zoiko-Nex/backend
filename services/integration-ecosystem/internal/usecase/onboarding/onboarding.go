@@ -319,7 +319,7 @@ func hideBroadbandHint(conn *connector.Connector, c *dom.Credential) {
 // characters until migration 000031 clears them; this keeps them off the
 // screen in the meantime.
 func hidePasswordHint(c *dom.Credential) {
-	if c.CredentialType == "JWT_PASSWORD_GRANT" {
+	if domcred.IsPassword(c.CredentialType) {
 		c.HintSuffix = ""
 	}
 }

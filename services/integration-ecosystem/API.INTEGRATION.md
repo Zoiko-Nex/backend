@@ -598,6 +598,8 @@ operation yet — prefer the canonical routes above where one exists.
 |---|---|---|---|
 | `POST /v1/connectors/{id}/invoke` | `integration:connector:invoke` | `{operation, path_params?, query?, headers?, payload?}`; `Idempotency-Key` required | `200` · `202` · `403` · `409` · `422` · `429` · `502` — see the outcome table (`403 CANONICAL_GATEWAY_ONLY`: an operation reserved for the canonical gateway, such as a broadband write); every one carries the invocation once it reached the ledger |
 | `GET /v1/invocations` | tenant | `?connector_id&limit` | `200 {invocations}` |
+| `GET /v1/connectors/{id}/sftp/files` | `integration:mft:read` | `?path` | `200 {path, entries[{name, size_bytes, modified_at, is_dir}]}` on an `MFT_SFTP` connector. Read-only; pinned host key (RUNBOOK 8.9) |
+| `GET /v1/connectors/{id}/sftp/preview` | `integration:mft:read` | `?path&rows` (max 20) | `200 {path, size_bytes, modified_at, sha256, gzipped, text, lines, delimiter, header, sample_rows, complete}`; identifiers masked. `502 HOST_KEY_MISMATCH` / `SFTP_FAILED`, `422 NOT_CONFIGURED` (no login, no pin) |
 | `GET /v1/sim-change-outcomes` | tenant | `?from&to` (RFC 3339) | `200 {attempts, succeeded, refused_by_protection, failed, pending, by_outcome, invocation_ids}`: carrier outcomes of SIM changes created in the period, final outcome from the provider callback where it completed the call. FCC SIM-change record (#196) |
 
 ```bash

@@ -24,7 +24,7 @@ func TestConnectorVocabularyOffersFixedBroadband(t *testing.T) {
 	for _, ct := range v["connector_types"] {
 		offered[ct] = true
 	}
-	for _, want := range []string{"FIXED_BROADBAND", "MVNE_PLATFORM"} {
+	for _, want := range []string{"FIXED_BROADBAND", "MVNE_PLATFORM", "MFT_SFTP"} {
 		if !offered[want] {
 			t.Errorf("connector_types %v does not offer %s", v["connector_types"], want)
 		}
@@ -32,8 +32,8 @@ func TestConnectorVocabularyOffersFixedBroadband(t *testing.T) {
 	if offered["TRANSATEL"] || offered["BT_WHOLESALE"] {
 		t.Error("a provider name is offered as a connector type")
 	}
-	if len(v["auth_types"]) != 5 {
-		t.Errorf("auth_types = %v, want the five recorded mechanisms", v["auth_types"])
+	if len(v["auth_types"]) != 6 {
+		t.Errorf("auth_types = %v, want the six recorded mechanisms (SSH_PASSWORD since 000036)", v["auth_types"])
 	}
 }
 

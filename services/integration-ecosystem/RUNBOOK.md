@@ -791,6 +791,39 @@ Quick check: `GET /v1/protection-requests?review_status=OPEN` on customer-accoun
 
 ---
 
+### 8.9 MVNOC SFTP file server (SIM inventory, #191)
+
+MVNO-C delivers each brand's SIM inventory as files on its SFTP server
+(`sftp://cdr.mvnoc.ai:10022`), not through the Nexus API. ZoikoNex reads it
+through an `MFT_SFTP` connector, **read-only**: it lists folders and previews
+files; it never stores, changes or deletes a file on the server.
+
+**Setup per brand tenant:**
+
+1. Register a connector with `provider_name: mvnoc_sftp`. The provider catalogue
+   fills `connector_type: MFT_SFTP`, `auth_type: SSH_PASSWORD` and
+   `base_url: sftp://cdr.mvnoc.ai:10022`.
+2. Submit the brand's SFTP login as an `SSH_PASSWORD` credential (`username`,
+   `password`), environment `PRODUCTION`. It is kept in Vault at the path derived
+   for the tenant and connector, and gets no display hint.
+3. List: `GET /v1/connectors/{id}/sftp/files?path=` (scope `integration:mft:read`).
+   Preview: `GET /v1/connectors/{id}/sftp/preview?path=&rows=` gives size,
+   SHA-256, line count, delimiter, header and up to 20 sample rows with every run
+   of 8+ digits masked to its last 4 and every 4-7 digit run hidden.
+
+**Host key pin.** The catalogue pins the server's ED25519 key
+`SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8` (first contact 2026-12-19).
+A server presenting any other key is refused (`502 HOST_KEY_MISMATCH`): do not
+"fix" this by changing the pin without confirming the new key with MVNO-C.
+
+**Lesson (2026-12-19):** the logins are refused ("Permission denied") from a
+developer machine, while the server is reachable. The likely cause (not yet
+confirmed by MVNO-C) is that logins are only allowed from the whitelisted
+backend IP, as for the Nexus API; reading from inside ZoikoNex runs from that IP.
+Quick check: `GET /v1/connectors/{id}/sftp/files` from the deployed backend; a
+`502 SFTP_FAILED` with "unable to authenticate" means the login or the IP
+allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`).
+
 ## 9. Transatel — Zoiko Mobile UK (ZN-INT-MVNO-001 §5C, #72)
 
 The MVNA/MVNE for Zoiko Mobile UK on the EE network. Same severity as Nexus: when
