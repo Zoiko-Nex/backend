@@ -948,9 +948,8 @@ services:
       <<: *common-labels
 
   # ── Order Management & Provisioning Service ──────────────────────────────────
-  # Runs HTTP/gRPC and a Temporal worker (registers OrderFulfilmentSaga on the
-  # ORDER_TASK_QUEUE). Temporal connection is non-fatal: if temporal is down the
-  # service still serves HTTP/gRPC and logs a warning.
+  # Runs HTTP/gRPC. The Temporal OrderFulfilmentSaga is not hosted until its
+  # activities are implemented (issue #113); the TEMPORAL_* values are unused.
   order-management-provisioning:
     build:
       context: .
