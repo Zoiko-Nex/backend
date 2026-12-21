@@ -142,6 +142,10 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		state.PortOutValidatorWired = h.callbacks.HasPortOutValidator()
+		if h.lineAlerts != nil {
+			_, err := h.lineAlerts.Get(r.Context(), connectorID)
+			state.LineAlertsConfigured = err == nil
+		}
 		refusals, err := h.callbacks.ListRefusals(r.Context(), connectorID)
 		if err != nil {
 			h.logger.ErrorContext(r.Context(), "CertificationReadiness: callback refusals read failed", slog.String("error", err.Error()))

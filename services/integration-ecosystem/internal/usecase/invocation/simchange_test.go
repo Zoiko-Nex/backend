@@ -2,6 +2,7 @@ package invocation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,28 @@ func (s simInterp) Subscribers(body []byte) ([]guardrail.SubscriberRef, bool) {
 		{Type: guardrail.IdentifierICCID, Value: "8901"}}, true
 }
 
+func (simInterp) SIMChangeLine(body []byte) (string, string, bool) {
+	var b struct{ MSISDN, ICCID string }
+	if json.Unmarshal(body, &b) != nil || b.MSISDN == "" || b.ICCID == "" {
+		return "", "", false
+	}
+	return b.MSISDN, b.ICCID, true
+}
+
+// fakeSIMAlerts records the SIM-change alerts queued.
+type fakeSIMAlerts struct {
+	got []string
+	err error
+}
+
+func (f *fakeSIMAlerts) AlertSIMChange(_ context.Context, _, _, _, sourceRef, decision, msisdn, iccid string) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.got = append(f.got, decision+"|"+msisdn+"|"+iccid)
+	return nil
+}
+
 type fakeSIMChecker struct {
 	answer SIMChangeAnswer
 	err    error
@@ -51,6 +74,10 @@ func (f *fakeSIMChecker) CheckSIMChange(_ context.Context, tenantID, connectorID
 }
 
 func simHarness(t *testing.T, opName string, interp simInterp, checker SIMChangeChecker) (*harness, *atomic.Int32) {
+	return simHarnessAlerts(t, opName, interp, checker, &fakeSIMAlerts{})
+}
+
+func simHarnessAlerts(t *testing.T, opName string, interp simInterp, checker SIMChangeChecker, alerts SIMChangeAlerts) (*harness, *atomic.Int32) {
 	t.Helper()
 	var sent atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -63,7 +90,7 @@ func simHarness(t *testing.T, opName string, interp simInterp, checker SIMChange
 	conn.ProviderName = "simprov"
 	op := certifiedOp(false)
 	op.OperationName, op.HTTPMethod = opName, http.MethodPut
-	opts := Options{Interpreters: map[string]ResponseInterpreter{"simprov": interp}}
+	opts := Options{Interpreters: map[string]ResponseInterpreter{"simprov": interp}, LineAlerts: alerts}
 	if checker != nil {
 		opts.SIMChanges = checker
 	}
@@ -80,7 +107,7 @@ func TestUnitSIMChangeIsCheckedBeforeAnythingIsSent(t *testing.T) {
 		wantErr error
 		sent    int32
 	}{
-		{"unlocked line is sent", "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, `{"msisdn":"6465550100"}`, nil, 1},
+		{"unlocked line is sent", "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, `{"msisdn":"6465550100","iccid":"8901"}`, nil, 1},
 		{"locked line is refused", "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Reason: "SIM_CHANGE_LOCKED"}}, `{"msisdn":"6465550100"}`, ErrSIMChangeDenied, 0},
 		{"checker failure is refused", "swap_sim", simInterp{}, &fakeSIMChecker{err: errors.New("down")}, `{"msisdn":"6465550100"}`, ErrSIMChangeCheckUnavailable, 0},
 		{"no checker configured is refused", "swap_sim", simInterp{}, nil, `{"msisdn":"6465550100"}`, ErrSIMChangeCheckUnavailable, 0},
@@ -213,5 +240,41 @@ func TestUnitAWriteWaitsForAnOpenManualPortalChange(t *testing.T) {
 		if !open && (err != nil || sent.Load() != 1) {
 			t.Fatalf("no open change: err %v, sent %d", err, sent.Load())
 		}
+	}
+}
+
+// The customer is alerted to every SIM-change request, refused ones included,
+// and an allowed change is not sent when its alert cannot be queued (D08).
+func TestUnitSIMChangeAlertsTheCustomerFirst(t *testing.T) {
+	body := []byte(`{"msisdn":"6465550100","iccid":"8901"}`)
+	req := Request{ConnectorID: "11111111-1111-1111-1111-111111111111", Operation: "swap_sim", Body: body}
+
+	alerts := &fakeSIMAlerts{}
+	h, sent := simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, alerts)
+	if _, err := h.uc.Invoke(context.Background(), req); err != nil || sent.Load() != 1 {
+		t.Fatalf("allowed change: err %v sent %d", err, sent.Load())
+	}
+	if len(alerts.got) != 1 || alerts.got[0] != "ALLOWED|6465550100|8901" {
+		t.Fatalf("alerts %v", alerts.got)
+	}
+
+	alerts = &fakeSIMAlerts{}
+	h, _ = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Reason: "SIM_CHANGE_LOCKED"}}, alerts)
+	if _, err := h.uc.Invoke(context.Background(), req); !errors.Is(err, ErrSIMChangeDenied) {
+		t.Fatalf("locked change: %v", err)
+	}
+	if len(alerts.got) != 1 || alerts.got[0] != "REFUSED|6465550100|8901" {
+		t.Fatalf("a refused request must be alerted too: %v", alerts.got)
+	}
+
+	h, sent = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}},
+		&fakeSIMAlerts{err: errors.New("db down")})
+	if _, err := h.uc.Invoke(context.Background(), req); !errors.Is(err, ErrSIMChangeAlertUnavailable) || sent.Load() != 0 {
+		t.Fatalf("no alert, still sent: err %v sent %d", err, sent.Load())
+	}
+
+	h, sent = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, nil)
+	if _, err := h.uc.Invoke(context.Background(), req); !errors.Is(err, ErrSIMChangeAlertUnavailable) || sent.Load() != 0 {
+		t.Fatalf("no alert queue configured, still sent: err %v sent %d", err, sent.Load())
 	}
 }

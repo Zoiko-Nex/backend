@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	linealertUC "zoikonex/integration-ecosystem/internal/usecase/linealert"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -100,7 +101,8 @@ func newHarness(t *testing.T, validator domcb.PortOutValidator) *harness {
 
 func (h *harness) usecase(repo domcb.Repository, validator domcb.PortOutValidator) *callbackUC.Usecase {
 	return callbackUC.New(repo, h.codes, nexus.CallbackParser{}, validator,
-		postgres.NewOutboxRepository(h.pool), postgres.NewTxManager(h.pool), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		postgres.NewOutboxRepository(h.pool), postgres.NewTxManager(h.pool), slog.New(slog.NewTextHandler(io.Discard, nil))).
+		WithPortOutAlerts(linealertUC.NewQueue(postgres.NewLineAlertRepository(h.pool)))
 }
 
 func (h *harness) send(body string, from netip.Addr, token string) callbackUC.Reply {
@@ -240,6 +242,14 @@ func TestPortOutValidatorDecides(t *testing.T) {
 	}
 	if approve.got.AccountNumber != "1067387" || approve.got.Password != "9710" || approve.got.TenantID != h.tenant {
 		t.Fatalf("the validator did not receive the request: %+v", approve.got)
+	}
+	// The customer alert is queued with the answer, in the same transaction.
+	var alerts int
+	var last4 string
+	_ = h.pool.QueryRow(h.ctx, `SELECT count(*), max(msisdn_last4) FROM integration.line_alerts
+		WHERE connector_id = $1 AND request_type = 'PORT_OUT' AND decision = '7A' AND status = 'PENDING'`, h.connector).Scan(&alerts, &last4)
+	if alerts != 1 || last4 == "" {
+		t.Fatalf("port-out alerts queued: %d (last4 %q), want 1", alerts, last4)
 	}
 
 	for name, v := range map[string]*fixedValidator{

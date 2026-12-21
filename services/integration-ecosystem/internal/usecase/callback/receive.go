@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
+	"zoikonex/integration-ecosystem/internal/domain/linealert"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
@@ -88,6 +89,7 @@ type Usecase struct {
 	parser    Parser
 	parsers   map[string]Parser
 	validator domcb.PortOutValidator
+	alerts    PortOutAlerts
 	outbox    outbox.OutboxRepository
 	tx        postgres.TxManager
 	logger    *slog.Logger
@@ -109,6 +111,19 @@ func New(repo domcb.Repository, codes resultcode.Repository, parser Parser, vali
 // publication are shared.
 func (u *Usecase) WithProvider(name string, p Parser) *Usecase {
 	u.parsers[name] = p
+	return u
+}
+
+// PortOutAlerts queues the customer alert for a port-out validation (D08,
+// #196). The linealert usecase implements it.
+type PortOutAlerts interface {
+	AlertPortOut(ctx context.Context, tenantID, connectorID, callbackID, decision, msisdn, iccid string) error
+}
+
+// WithPortOutAlerts sets the alert queue. Without one, no port-out is
+// released: the customer must be alerted to every port-out request.
+func (u *Usecase) WithPortOutAlerts(a PortOutAlerts) *Usecase {
+	u.alerts = a
 	return u
 }
 
@@ -367,6 +382,8 @@ func (u *Usecase) MatchPending(ctx context.Context, tenantID, connectorID, provi
 	})
 }
 
+var errNoPortOutAlerts = errors.New("no port-out alert queue is configured: a port-out is not released without a customer alert")
+
 // answerPortOut decides a port-out validation. Only the validator can release a
 // number, and only with exactly 7A. Anything else — no validator, a failure, an
 // answer the spec does not list — gets the endpoint's fallback code, which can
@@ -395,8 +412,29 @@ func (u *Usecase) answerPortOut(ctx context.Context, parser Parser, ep *domcb.En
 
 	rec.Status, rec.AnsweredCode = domcb.StatusAnswered, code
 	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
-		if _, err := u.repo.Record(ctx, rec, domcb.DedupFor(rec, true, ep.RedeliveryWindow)); err != nil {
+		prior, err := u.repo.Record(ctx, rec, domcb.DedupFor(rec, true, ep.RedeliveryWindow))
+		if err != nil {
 			return err
+		}
+		callbackID := rec.CallbackID
+		if prior != nil {
+			callbackID = prior.CallbackID
+		}
+		// The alert is stored with the answer: a released number always has
+		// its customer alert queued. A redelivery is the same request and is
+		// not alerted twice.
+		if u.alerts == nil {
+			if code == domcb.PortOutApproved {
+				return errNoPortOutAlerts
+			}
+		} else if err := u.alerts.AlertPortOut(ctx, ep.TenantID, ep.ConnectorID, callbackID, code, req.MSISDN, req.ICCID); err != nil {
+			// A request that does not name the line cannot be alerted on the
+			// line; holding a lawful port for that would hold it forever.
+			if code == domcb.PortOutApproved && !errors.Is(err, linealert.ErrNoLine) {
+				return err
+			}
+			u.logger.ErrorContext(ctx, "port-out customer alert could not be queued", slog.String("error", err.Error()),
+				slog.String("connector_id", ep.ConnectorID))
 		}
 		return u.publish(ctx, ep, n, rec, resultcode.Interpretation{})
 	})

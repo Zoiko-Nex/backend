@@ -33,6 +33,7 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/adapter/nexus"
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
+	"zoikonex/integration-ecosystem/internal/domain/linealert"
 	"zoikonex/integration-ecosystem/internal/domain/outbox"
 	"zoikonex/integration-ecosystem/internal/domain/resultcode"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
@@ -246,8 +247,23 @@ var registry = memCodes{
 const unitToken = "unit-test-callback-token"
 
 type unitHarness struct {
-	store *memStore
-	uc    *callbackUC.Usecase
+	store  *memStore
+	uc     *callbackUC.Usecase
+	alerts *fakePortOutAlerts
+}
+
+// fakePortOutAlerts records the port-out alerts queued.
+type fakePortOutAlerts struct {
+	got []string
+	err error
+}
+
+func (f *fakePortOutAlerts) AlertPortOut(_ context.Context, tenantID, connectorID, callbackID, decision, msisdn, iccid string) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.got = append(f.got, tenantID+"|"+connectorID+"|"+decision+"|"+msisdn+"|"+iccid)
+	return nil
 }
 
 // endpoint is one tenant's Nexus connector and the URL MVNOC calls it on.
@@ -258,7 +274,9 @@ func newUnit(t *testing.T, validator domcb.PortOutValidator) *unitHarness {
 	s := newStore()
 	uc := callbackUC.New(memRepo{s}, registry, nexus.CallbackParser{}, validator, memOutbox{s}, memTx{s},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
-	return &unitHarness{store: s, uc: uc}
+	alerts := &fakePortOutAlerts{}
+	uc.WithPortOutAlerts(alerts)
+	return &unitHarness{store: s, uc: uc, alerts: alerts}
 }
 
 func (h *unitHarness) addEndpoint(token string) endpoint {
@@ -665,5 +683,40 @@ func TestUnitRefusedSourceIsCountedAndProbesAreNot(t *testing.T) {
 	h.store.failRefusal = errors.New("database down")
 	if got := send(unitToken, foreign); got != http.StatusForbidden {
 		t.Fatalf("a failed count changed the answer: %d", got)
+	}
+}
+
+// Every port-out validation queues the customer alert with its answer (D08).
+func TestUnitPortOutQueuesTheCustomerAlert(t *testing.T) {
+	h := newUnit(t, &approver{})
+	e := h.addEndpoint(unitToken)
+	if r := h.send(e, unitPortOut); !strings.Contains(string(r.Body), `"7A"`) {
+		t.Fatalf("answer %s", r.Body)
+	}
+	want := e.tenant + "|" + e.connector + "|7A|9098964000|8901240187144820000"
+	if len(h.alerts.got) != 1 || h.alerts.got[0] != want {
+		t.Fatalf("alerts %v, want [%s]", h.alerts.got, want)
+	}
+}
+
+// A number is not released when its customer alert cannot be stored.
+func TestUnitPortOutIsNotReleasedWithoutItsAlert(t *testing.T) {
+	h := newUnit(t, &approver{})
+	e := h.addEndpoint(unitToken)
+	h.alerts.err = errors.New("db down")
+	r := h.send(e, unitPortOut)
+	if strings.Contains(string(r.Body), `"7A"`) || !strings.Contains(string(r.Body), domcb.DefaultPortOutUnavailableCode) {
+		t.Fatalf("released without an alert: %s", r.Body)
+	}
+}
+
+// A request that does not name the line cannot be alerted on it; a lawful
+// port is still released rather than held for ever.
+func TestUnitPortOutWithoutALineIsStillAnswered(t *testing.T) {
+	h := newUnit(t, &approver{})
+	e := h.addEndpoint(unitToken)
+	h.alerts.err = linealert.ErrNoLine
+	if r := h.send(e, unitPortOut); !strings.Contains(string(r.Body), `"7A"`) {
+		t.Fatalf("a lawful port was held: %s", r.Body)
 	}
 }

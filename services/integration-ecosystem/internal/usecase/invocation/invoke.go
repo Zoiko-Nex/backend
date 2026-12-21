@@ -168,6 +168,9 @@ type Options struct {
 	// SIMChanges is asked before any call that changes a line's SIM (D08). Nil
 	// refuses every such call: SIM-change protection fails closed.
 	SIMChanges SIMChangeChecker
+	// LineAlerts queues the customer alert sent for every SIM-change request
+	// (D08, #196). Nil refuses every SIM change: an alert must go out first.
+	LineAlerts SIMChangeAlerts
 	// VaultMount is the mount credential paths are derived under. When set, a
 	// JWT_PASSWORD_GRANT login only uses the path derived for this connector and
 	// tenant, so a connector cannot be pointed at another tenant's login.

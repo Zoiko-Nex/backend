@@ -383,5 +383,8 @@ services:
     #
     # 000037 adds manual_provider_changes. requires_schema moves: every guarded
     # write now checks for an open manual change on its line.
-    requires_schema: 37
-    ships_schema: 37
+    #
+    # 000038 adds line_alerts and line_alert_settings. requires_schema moves:
+    # every port-out answer and SIM change now queues a customer alert.
+    requires_schema: 38
+    ships_schema: 38

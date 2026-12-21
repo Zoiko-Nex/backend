@@ -106,6 +106,9 @@ type ConnectorState struct {
 	CallbackEndpoint      bool
 	CallbackSourceCIDRs   int
 	PortOutValidatorWired bool
+	// LineAlertsConfigured: the connector has line alert settings, so port-out
+	// and SIM-change customer alerts can be sent (D08, #196).
+	LineAlertsConfigured bool
 	// CallbackRefusedSources: distinct addresses that presented the endpoint's
 	// secret and were refused by its allowlist (provider_callback_refusals).
 	CallbackRefusedSources int
@@ -238,6 +241,13 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 			"port-out validation has no validator: customer-account holds no port-out account number/PIN, "+
 				"so every validation is answered with the endpoint's fallback code (never 7A) — a customer's "+
 				"legitimate port-out cannot complete until one exists")
+	}
+	if state.LineAlertsConfigured {
+		g3.Done = append(g3.Done, "port-out and SIM-change customer alerts have their carrier settings and text")
+	} else {
+		g3.Blockers = append(g3.Blockers,
+			"no line alert settings (PUT /v1/connectors/{id}/line-alert-settings): port-out and SIM-change "+
+				"customer alerts are queued but cannot be sent, and each opens an incident (D08)")
 	}
 	g3.Status = statusFrom(g3.Done, g3.Blockers)
 	r.Gates = append(r.Gates, g3)

@@ -332,7 +332,7 @@ func TestCompletionDeadlinesMoveG6(t *testing.T) {
 // A source refused with the right secret is evidence that callbacks are being
 // lost; G3 must say so, and must not tell anyone to copy the address.
 func TestRefusedCallbackSourcesBlockG3(t *testing.T) {
-	base := ConnectorState{CallbackEndpoint: true, CallbackSourceCIDRs: 1, PortOutValidatorWired: true}
+	base := ConnectorState{CallbackEndpoint: true, CallbackSourceCIDRs: 1, PortOutValidatorWired: true, LineAlertsConfigured: true}
 	clean := gateByID(t, Assess("testdata", CredentialsActive, base), "G3")
 	refused := base
 	refused.CallbackRefusedSources = 2
@@ -354,4 +354,19 @@ func readmeOnly(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// Without line alert settings, port-out and SIM-change alerts cannot be sent:
+// G3 says so (D08).
+func TestMissingLineAlertSettingsBlockG3(t *testing.T) {
+	set := ConnectorState{CallbackEndpoint: true, CallbackSourceCIDRs: 1, PortOutValidatorWired: true, LineAlertsConfigured: true}
+	unset := set
+	unset.LineAlertsConfigured = false
+	got := gateByID(t, Assess("testdata", CredentialsActive, unset), "G3")
+	if !strings.Contains(strings.Join(got.Blockers, "|"), "line-alert-settings") {
+		t.Fatalf("G3 blockers %v", got.Blockers)
+	}
+	if ok := gateByID(t, Assess("testdata", CredentialsActive, set), "G3"); strings.Contains(strings.Join(ok.Blockers, "|"), "line-alert-settings") {
+		t.Fatalf("configured, still blocked: %v", ok.Blockers)
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	linealertUC "zoikonex/integration-ecosystem/internal/usecase/linealert"
 	manualchangeUC "zoikonex/integration-ecosystem/internal/usecase/manualchange"
 	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
@@ -224,9 +225,14 @@ func main() {
 	} else {
 		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change is refused")
 	}
+	// Port-out and SIM-change customer alerts (D08, #196): queued with the
+	// request, sent once through the carrier's admin SMS by lineAlertSender.
+	lineAlertRepo := pgstore.NewLineAlertRepository(pool)
+	lineAlertQueue := linealertUC.NewQueue(lineAlertRepo)
 	callbackUsecase := callbackUC.New(pgstore.NewCallbackRepository(pool), resultCodeRepo, nexusadapter.CallbackParser{Hasher: subscriberHasher},
 		portOutValidator, outboxRepo, txManager, logger).
-		WithProvider(transateladapter.ProviderName, transateladapter.CallbackParser{Hasher: subscriberHasher})
+		WithProvider(transateladapter.ProviderName, transateladapter.CallbackParser{Hasher: subscriberHasher}).
+		WithPortOutAlerts(lineAlertQueue)
 
 	var trustedProxies []netip.Prefix
 	for _, cidr := range cfg.CallbackTrustedProxyCIDRs {
@@ -289,6 +295,7 @@ func main() {
 				Keys:        pgstore.NewInvocationKeyStore(pool),
 				Breakers:    providerBreakers,
 				SIMChanges:  simChanges,
+				LineAlerts:  lineAlertQueue,
 				Guardrails: &invocationUC.Guardrails{
 					TestSubscribers:     guardrails.TestSubscribers(),
 					RatePolicies:        guardrails.RatePolicies(),
@@ -556,6 +563,17 @@ func main() {
 	// provider throttling, our own rate policies refusing, or unmapped answers.
 	alertRunner := scheduler.NewConnectorAlertRunner(5*time.Minute, extRepo, extRepo, logger)
 	go alertRunner.Start(reconciliationCtx)
+
+	// ─── Line alerts (D08, #196) ─────────────────────────────────────────────
+	// Sends queued port-out and SIM-change alerts through the carrier, once
+	// each. Without the gateway they stay queued and the 60 s incident fires.
+	httpHandler.SetLineAlerts(linealertUC.NewSettings(lineAlertRepo))
+	if invocationUsecase != nil {
+		lineAlertSender := linealertUC.NewSender(lineAlertRepo, invocationUsecase, extRepo, logger)
+		go lineAlertSender.Start(reconciliationCtx, 5*time.Second)
+	} else {
+		logger.Warn("line alerts are queued but NOT sent: the provider gateway is off")
+	}
 
 	// ─── Webhook Dispatcher ───────────────────────────────────────────────────
 	// Separate from the outbox relay on purpose: the relay publishes ZoikoNex's own

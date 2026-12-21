@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	linealertUC "zoikonex/integration-ecosystem/internal/usecase/linealert"
 	manualchangeUC "zoikonex/integration-ecosystem/internal/usecase/manualchange"
 	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
@@ -102,6 +103,8 @@ type HTTPHandler struct {
 	sftpFiles *sftpfilesUC.Usecase
 	// manualChanges records manual provider-portal changes (section 6).
 	manualChanges *manualchangeUC.Usecase
+	// lineAlerts holds the port-out and SIM-change customer alerts (D08, #196).
+	lineAlerts *linealertUC.Settings
 }
 
 func NewHTTPHandler(
