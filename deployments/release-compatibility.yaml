@@ -133,8 +133,17 @@ services:
     # 10 adds SIM custody: sim_records.custody_state (default UNRECORDED) and
     # the append-only sim_custody_events. requires_schema moves: SIM reservation
     # now filters on custody_state. Code from 9 runs unchanged on 10.
-    requires_schema: 10
-    ships_schema: 10
+    #
+    # 11 makes each ICCID unique across tenants and brands
+    # (uq_sim_records_iccid_global); it refuses to run, changing nothing, while
+    # any ICCID is held twice. 12 makes batch references unique per brand.
+    # requires_schema moves to 12: SIM imports no longer take per-ICCID locks
+    # and rely on the global index, so on 10 two tenants could hold one ICCID;
+    # batch reads are brand-scoped and a reference reused by a sibling brand
+    # needs 12. Code from 10 runs safely on 12: its imports meet the global
+    # index as an error, never as a second holder.
+    requires_schema: 12
+    ships_schema: 12
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

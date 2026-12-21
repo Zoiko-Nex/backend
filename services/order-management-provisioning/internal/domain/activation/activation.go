@@ -215,6 +215,18 @@ type InventorySIM struct {
 	EID     string
 }
 
+// ImportOutcome is what an import did with each ICCID.
+type ImportOutcome struct {
+	// Added SIMs are new UNVERIFIED INVENTORY of the brand.
+	Added int
+	// AlreadyHeld ICCIDs belong to this brand already and were left exactly
+	// as they are (verification, reservation and custody unchanged).
+	AlreadyHeld []string
+	// HeldElsewhere ICCIDs belong to another tenant or to another brand of
+	// this tenant and were refused. Which one is not disclosed.
+	HeldElsewhere []string
+}
+
 // SIMVerification records the carrier check of one ICCID.
 type SIMVerification struct {
 	ICCID  string
@@ -259,17 +271,19 @@ type Repository interface {
 	// when the provider's answer casts doubt on the SIM itself, so it is not
 	// reserved again until re-verified.
 	ReleaseSIM(ctx context.Context, tenantID, simID string, keepVerified bool, actor string) error
-	// ImportSIMs stages SIMs as UNVERIFIED INVENTORY, idempotently: an ICCID
-	// already held by the tenant is left exactly as it is. It returns how
-	// many were added and the ICCIDs already present.
-	// LockICCIDs serialises imports of the same ICCIDs within the caller's
-	// transaction.
-	LockICCIDs(ctx context.Context, iccids []string) error
-	ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, jurisdiction, actor string, sims []InventorySIM) (added int, existing []string, err error)
-	// HeldByAnotherTenant lists the ICCIDs another tenant already holds (and
-	// nothing about that tenant): one physical SIM is never stock for two
-	// brands.
-	HeldByAnotherTenant(ctx context.Context, tenantID string, iccids []string) ([]string, error)
+	// ImportSIMs adds SIMs as UNVERIFIED INVENTORY of the brand, idempotently.
+	// The database holds each ICCID for exactly one SIM record
+	// (uq_sim_records_iccid_global), so an ICCID is never stock of two tenants
+	// or brands: one the brand already holds is left exactly as it is, one held
+	// elsewhere is refused, and a concurrent import of the same ICCID waits for
+	// the other and then finds it. No per-ICCID lock is taken, so the size of
+	// an import is not bounded by PostgreSQL's lock table.
+	ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, jurisdiction, actor string, sims []InventorySIM) (ImportOutcome, error)
+	// HeldElsewhere reports which ICCIDs another tenant holds and which
+	// another brand of this tenant holds (and nothing about the holder). It
+	// is a snapshot for classifying a staged batch; ImportSIMs is the
+	// authority when stock is written.
+	HeldElsewhere(ctx context.Context, tenantID, brandID string, iccids []string) (otherTenant, otherBrand []string, err error)
 	// VerifySIM records the carrier check of an INVENTORY SIM of the brand.
 	// It returns false when the ICCID is not an unassigned SIM of the brand.
 	VerifySIM(ctx context.Context, tenantID, brandID string, v SIMVerification, actor string) (bool, error)

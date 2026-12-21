@@ -180,13 +180,12 @@ func (r *fakeRepo) ReleaseSIM(_ context.Context, tenantID, simID string, keepVer
 	return nil
 }
 
-func (r *fakeRepo) ImportSIMs(context.Context, string, string, string, string, string, []domain.InventorySIM) (int, []string, error) {
-	return 0, nil, nil
+func (r *fakeRepo) ImportSIMs(context.Context, string, string, string, string, string, []domain.InventorySIM) (domain.ImportOutcome, error) {
+	return domain.ImportOutcome{}, nil
 }
-func (r *fakeRepo) LockICCIDs(context.Context, []string) error { return nil }
 
-func (r *fakeRepo) HeldByAnotherTenant(context.Context, string, []string) ([]string, error) {
-	return nil, nil
+func (r *fakeRepo) HeldElsewhere(context.Context, string, string, []string) ([]string, []string, error) {
+	return nil, nil, nil
 }
 func (r *fakeRepo) VerifySIM(context.Context, string, string, domain.SIMVerification, string) (bool, error) {
 	return false, nil

@@ -11,6 +11,10 @@ var (
 	ErrMissingTenantID            = errors.New("tenant ID is required")
 	ErrMissingICCID               = errors.New("ICCID is required")
 	ErrVersionConflict            = errors.New("optimistic lock conflict: version mismatch (ZN-ADR-004)")
+	// ErrICCIDAlreadyRegistered: a SIM record already holds this ICCID. One
+	// physical SIM is held by one record, of one tenant and brand (migration
+	// 000011); which one is not disclosed.
+	ErrICCIDAlreadyRegistered = errors.New("this ICCID is already registered")
 )
 
 // SIM / eSIM lifecycle — matches statemachine.SIM and DB CHECK constraint.

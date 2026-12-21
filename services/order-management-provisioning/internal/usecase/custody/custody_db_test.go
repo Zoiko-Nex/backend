@@ -1,3 +1,5 @@
+//go:build integration
+
 package custody
 
 import (
@@ -16,11 +18,12 @@ import (
 )
 
 // Custody against PostgreSQL (migration 000010) and the real SIM reservation:
-// a LOST SIM is never reserved. Needs INTEGRATION_TEST_DSN; skips without it.
-func TestALostSIMIsNeverReserved(t *testing.T) {
-	dsn := os.Getenv("INTEGRATION_TEST_DSN")
+// a LOST SIM is never reserved. Runs in the OMP PostgreSQL CI job
+// (OMP_INTEGRATION_DSN, -tags integration), which fails on a skip.
+func TestIntegrationALostSIMIsNeverReserved(t *testing.T) {
+	dsn := os.Getenv("OMP_INTEGRATION_DSN")
 	if dsn == "" {
-		t.Skip("INTEGRATION_TEST_DSN not set")
+		t.Skip("OMP_INTEGRATION_DSN not set")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)

@@ -88,7 +88,7 @@ func (h *HTTPHandler) GetSIMImportBatch(w http.ResponseWriter, r *http.Request) 
 	if !h.simImportsReady(w, r) {
 		return
 	}
-	b, err := h.simImportUC.Get(r.Context(), GetTenantID(r.Context()), r.PathValue("id"))
+	b, err := h.simImportUC.Get(r.Context(), GetTenantID(r.Context()), GetBrandID(r.Context()), r.PathValue("id"))
 	if err != nil {
 		h.simImportError(w, r, err)
 		return
@@ -105,7 +105,7 @@ func (h *HTTPHandler) ListSIMImportRows(w http.ResponseWriter, r *http.Request) 
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("page_size"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
-	rows, err := h.simImportUC.Rows(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), q.Get("outcome"), limit, offset)
+	rows, err := h.simImportUC.Rows(r.Context(), GetTenantID(r.Context()), GetBrandID(r.Context()), r.PathValue("id"), q.Get("outcome"), limit, offset)
 	if err != nil {
 		h.simImportError(w, r, err)
 		return
@@ -140,7 +140,7 @@ func (h *HTTPHandler) ApproveSIMImportBatch(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	b, err := h.simImportUC.Approve(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), d.Version, d.Note, pgstore.GetActorID(r.Context()))
+	b, err := h.simImportUC.Approve(r.Context(), GetTenantID(r.Context()), GetBrandID(r.Context()), r.PathValue("id"), d.Version, d.Note, pgstore.GetActorID(r.Context()))
 	if err != nil {
 		h.simImportError(w, r, err)
 		return
@@ -158,7 +158,7 @@ func (h *HTTPHandler) RejectSIMImportBatch(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	b, err := h.simImportUC.Reject(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), d.Version, d.Note, pgstore.GetActorID(r.Context()))
+	b, err := h.simImportUC.Reject(r.Context(), GetTenantID(r.Context()), GetBrandID(r.Context()), r.PathValue("id"), d.Version, d.Note, pgstore.GetActorID(r.Context()))
 	if err != nil {
 		h.simImportError(w, r, err)
 		return

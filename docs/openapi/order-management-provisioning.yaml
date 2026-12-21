@@ -776,10 +776,11 @@ paths:
       summary: Stage an approved MVNO-C SIM export for the brand (operators)
       description: |
         Scope `order:sim-inventory`. Every SIM arrives `UNVERIFIED` and is never
-        reserved until verified. An ICCID the tenant already holds is left exactly
-        as it is (`already_held`); an ICCID another tenant holds is refused
-        (`refused_held_by_another_tenant`). Concurrent imports of one ICCID are
-        serialised, so one SIM is never stock for two tenants.
+        reserved until verified. An ICCID the brand already holds is left exactly
+        as it is (`already_held`); an ICCID another tenant, or another brand of the
+        tenant, holds is refused (`refused_held_by_another_tenant`, which does not
+        say which). The database holds each ICCID for one SIM record, so one SIM is
+        never stock for two tenants or brands, also under concurrent imports.
       operationId: importSIMInventory
       tags: [Retail activation]
       security: [{ BearerAuth: [] }]
@@ -959,7 +960,7 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200": { description: The batch. }
-        "404": { description: Not found. }
+        "404": { description: "Not found: no such batch, or another brand's batch (even of the same tenant)." }
   /v1/sim-inventory/batches/{id}/rows:
     get:
       summary: List a batch's rows, optionally of one outcome
@@ -973,6 +974,7 @@ paths:
         - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
         "200": { description: "{data: [{row_number, iccid, sim_type, eid, provider_status, outcome, reason}]}" }
+        "404": { description: "Not found: no such batch, or another brand's batch (even of the same tenant)." }
   /v1/sim-inventory/batches/{id}/approve:
     post:
       summary: Approve a STAGED batch; its ACCEPTED rows enter stock as UNVERIFIED INVENTORY
@@ -993,6 +995,7 @@ paths:
                 note: { type: string }
       responses:
         "200": { description: Batch APPROVED with published_rows, already_held_rows and refused_other_tenant. }
+        "404": { description: "Not found: no such batch, or another brand's batch (even of the same tenant)." }
         "409": { description: Not STAGED, or a stale version. }
   /v1/sim-inventory/batches/{id}/reject:
     post:
@@ -1014,6 +1017,7 @@ paths:
                 note: { type: string }
       responses:
         "200": { description: Batch REJECTED. }
+        "404": { description: "Not found: no such batch, or another brand's batch (even of the same tenant)." }
         "409": { description: Not STAGED, or a stale version. }
 
 components:

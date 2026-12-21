@@ -751,8 +751,11 @@ func (u *Usecase) transition(ctx context.Context, a *domain.Activation, change f
 
 // ImportResult reports a staged import.
 type ImportResult struct {
-	Added        int      `json:"added"`
-	AlreadyHeld  []string `json:"already_held"`
+	Added       int      `json:"added"`
+	AlreadyHeld []string `json:"already_held"`
+	// OtherTenant lists the ICCIDs refused because another tenant, or another
+	// brand of this tenant, holds them (which one is not disclosed). The JSON
+	// name is kept for existing clients.
 	OtherTenant  []string `json:"refused_held_by_another_tenant"`
 	BatchRef     string   `json:"batch_reference"`
 	Verification string   `json:"provider_verification"`
@@ -761,7 +764,7 @@ type ImportResult struct {
 // ImportSIMs stages an approved carrier export for the brand. Every SIM
 // arrives UNVERIFIED and is never reserved until verified; an ICCID the tenant
 // already holds is left exactly as it is (synchronise, never recreate); an
-// ICCID another tenant holds is refused.
+// ICCID another tenant, or another brand of the tenant, holds is refused.
 func (u *Usecase) ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, jurisdiction string, sims []domain.InventorySIM) (*ImportResult, error) {
 	if brandID == "" || brandID == zeroBrand {
 		return nil, domain.ErrBrandRequired
@@ -774,7 +777,6 @@ func (u *Usecase) ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, j
 		return nil, invalid("sims", "between 1 and 5000 SIMs per import")
 	}
 	seen := map[string]bool{}
-	iccids := make([]string, 0, len(sims))
 	for i := range sims {
 		sims[i].ICCID = digits(sims[i].ICCID)
 		sims[i].SIMType = strings.ToUpper(strings.TrimSpace(sims[i].SIMType))
@@ -788,38 +790,22 @@ func (u *Usecase) ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, j
 			return nil, invalid(fmt.Sprintf("sims[%d].iccid", i), "appears twice in the import")
 		}
 		seen[sims[i].ICCID] = true
-		iccids = append(iccids, sims[i].ICCID)
 	}
 	out := &ImportResult{BatchRef: batchRef, Verification: domain.SIMUnverified, AlreadyHeld: []string{}, OtherTenant: []string{}}
 	err := u.d.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
-		// Serialise with any concurrent import of the same ICCIDs, by any
-		// tenant, before checking who holds them.
-		if err := u.d.Repo.LockICCIDs(ctx, iccids); err != nil {
-			return err
-		}
-		other, err := u.d.Repo.HeldByAnotherTenant(ctx, tenantID, iccids)
+		// The database holds each ICCID for one record (migration 000011): a
+		// concurrent import of the same ICCID, by any tenant or brand, waits for
+		// this one and then finds it, or this one waits and finds the other.
+		res, err := u.d.Repo.ImportSIMs(ctx, tenantID, brandID, batchRef, jurisdiction, actorOf(ctx), sims)
 		if err != nil {
 			return err
 		}
-		refused := map[string]bool{}
-		for _, s := range other {
-			refused[s] = true
+		out.Added = res.Added
+		if res.AlreadyHeld != nil {
+			out.AlreadyHeld = res.AlreadyHeld
 		}
-		keep := make([]domain.InventorySIM, 0, len(sims))
-		for _, s := range sims {
-			if refused[s.ICCID] {
-				out.OtherTenant = append(out.OtherTenant, s.ICCID)
-				continue
-			}
-			keep = append(keep, s)
-		}
-		added, existing, err := u.d.Repo.ImportSIMs(ctx, tenantID, brandID, batchRef, jurisdiction, actorOf(ctx), keep)
-		if err != nil {
-			return err
-		}
-		out.Added = added
-		if existing != nil {
-			out.AlreadyHeld = existing
+		if res.HeldElsewhere != nil {
+			out.OtherTenant = res.HeldElsewhere
 		}
 		return nil
 	})
