@@ -870,13 +870,20 @@ Quick check without logging in:
 `ssh -o BatchMode=yes -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=none -p 10022 probe@cdr.mvnoc.ai true`
 then compare the key it records.
 
-**Lesson (2026-12-19):** the logins are refused ("Permission denied") from a
-developer machine, while the server is reachable. The likely cause (not yet
-confirmed by MVNO-C) is that logins are only allowed from the whitelisted
-backend IP, as for the Nexus API; reading from inside ZoikoNex runs from that IP.
+**Lesson (2026-12-21), SFTP has its own IP allowlist:** both logins were
+refused ("Permission denied", in ZoikoNex `502 SFTP_FAILED` "unable to
+authenticate") although the passwords were right. MVNO-C confirmed the cause:
+the backend IP had been whitelisted for the Nexus API only, and SFTP access is a
+separate whitelist entry. A non-allowed address is not refused at connection: it
+reaches the server and fails at the password step, so "the server is reachable"
+proves nothing about the allowlist. Fix: ask MVNO-C to whitelist the backend IP
+for SFTP explicitly, for each account (their IT takes up to 5 days; requested
+2026-12-21). When a backend IP changes, request API and SFTP separately.
 Quick check: `GET /v1/connectors/{id}/sftp/files` from the deployed backend; a
 `502 SFTP_FAILED` with "unable to authenticate" means the login or the IP
-allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`).
+allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`). Before
+suspecting the password, confirm with MVNO-C that the calling IP is on the SFTP
+allowlist.
 
 ### 8.10 Manual changes in the provider portal (business flows section 6)
 
