@@ -586,17 +586,27 @@ published:
 
 1. **Stage** records the source account, file name, the file's SHA-256 and the
    snapshot time, and gives every row an outcome: `ACCEPTED`; `QUARANTINED` with a
-   reason (`INVALID_ICCID`, `INVALID_SIM_TYPE`, `HELD_BY_ANOTHER_TENANT`); or
+   reason (`INVALID_ICCID`, `INVALID_SIM_TYPE`, `HELD_BY_ANOTHER_TENANT`,
+   `HELD_BY_ANOTHER_BRAND` for another brand of the same tenant); or
    `DUPLICATE` (`DUPLICATE_IN_FILE`, the first occurrence is judged). The control
    totals are stored and enforced by the database: `total_rows = accepted_rows +
    quarantined_rows + duplicate_rows`. A quarantined ICCID is kept exactly as given.
 2. **Approve** (with a note) publishes the `ACCEPTED` rows through
    `POST /v1/sim-inventory/imports`'s own code: they arrive `INVENTORY` +
    `UNVERIFIED`, tagged with the `batch_reference`, and are reserved only once
-   verified. An ICCID the tenant already holds is left as it is. The publication and
-   the decision are one transaction. **Reject** (with a note) publishes nothing.
+   verified. An ICCID the brand already holds is left as it is (`already_held_rows`);
+   one another tenant or brand has taken since staging is refused
+   (`refused_other_tenant`, which counts both). The publication and the decision are
+   one transaction. **Reject** (with a note) publishes nothing.
 3. A batch is decided once. Re-staging the same file under the same reference
    returns the staged batch; nothing retires or releases stock.
+4. **Brand scope.** A batch belongs to the brand that staged it. Reading it, its
+   rows, approving or rejecting it with another brand's token, even of the same
+   tenant, is `404 NOT_FOUND`, as for a batch that does not exist; a token without
+   a brand is `400 BRAND_REQUIRED`. `batch_reference` is unique per tenant and brand.
+5. **Size.** Up to 50,000 rows per batch. Publication writes them in chunks of
+   5,000 in ascending ICCID order within the one transaction; no per-ICCID lock is
+   taken (see "One holder per ICCID" below).
 
 The rows are in ZoikoNex's own format. Turning the MVNO-C SFTP export into these
 rows waits for its format (issue #191). `provider_status` is kept as given: the
@@ -664,8 +674,16 @@ Rules the implementation holds:
 - **Plan mapping.** The product's registered route (§6.3) must be `API` and carry
   a `plan_reference` and `billing_reference`; both are immutable on the route.
 - **Brand isolation.** Each brand has its own route, stock and IE credential.
-  An ICCID held by one tenant is refused on import by another; concurrent
-  imports of one ICCID are serialised by a per-ICCID transaction lock.
+- **One holder per ICCID** (migration 000011). The database holds each ICCID
+  (spaces and dashes ignored, upper-cased) for exactly one SIM record, of one
+  tenant and one brand, on every write path: batch publication,
+  `POST /v1/sim-inventory/imports` and `POST /v1/sims`. An ICCID held by another
+  tenant, or another brand of the tenant, is refused on import
+  (`refused_held_by_another_tenant`, which does not say which) and on
+  `POST /v1/sims` (`422`, "this ICCID is already registered"). Concurrent imports
+  of one ICCID wait for each other; the second finds the first. Imports write in
+  ascending ICCID order, so they never deadlock, and take no per-ICCID lock, so
+  their size is not bounded by PostgreSQL's lock table.
 - **SIM stock** is an import of an approved MVNO-C export: imported SIMs are
   `UNVERIFIED` and not reservable until each is recorded `VERIFIED` with an
   evidence reference. A SIM released after a provider rejection returns

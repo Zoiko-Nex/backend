@@ -32,11 +32,12 @@ type Publisher interface {
 	ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, jurisdiction string, sims []actdom.InventorySIM) (*ucactivation.ImportResult, error)
 }
 
-// Ownership tells which ICCIDs another tenant holds, after locking them so a
-// concurrent import cannot slip in between.
+// Ownership tells which ICCIDs another tenant, or another brand of the tenant,
+// holds. It classifies a staged batch; the database's one-holder-per-ICCID
+// rule (migration 000011) decides again, authoritatively, when the batch is
+// published.
 type Ownership interface {
-	LockICCIDs(ctx context.Context, iccids []string) error
-	HeldByAnotherTenant(ctx context.Context, tenantID string, iccids []string) ([]string, error)
+	HeldElsewhere(ctx context.Context, tenantID, brandID string, iccids []string) (otherTenant, otherBrand []string, err error)
 }
 
 // Deps are the usecase's collaborators.
@@ -79,7 +80,7 @@ const zeroBrand = "00000000-0000-0000-0000-000000000000"
 // under the same reference again returns the batch already staged; another
 // file under that reference is refused.
 func (u *Usecase) Stage(ctx context.Context, in StageInput) (*dom.Batch, bool, error) {
-	if in.BrandID == "" || in.BrandID == zeroBrand {
+	if !hasBrand(in.BrandID) {
 		return nil, false, dom.ErrBrandRequired
 	}
 	b := &dom.Batch{TenantID: in.TenantID, BrandID: in.BrandID, BatchReference: in.BatchReference,
@@ -94,12 +95,12 @@ func (u *Usecase) Stage(ctx context.Context, in StageInput) (*dom.Batch, bool, e
 	}
 	var replay bool
 	err := u.d.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
-		existing, err := u.d.Repo.GetByReference(ctx, in.TenantID, b.BatchReference)
+		existing, err := u.d.Repo.GetByReference(ctx, in.TenantID, b.BrandID, b.BatchReference)
 		if err != nil {
 			return err
 		}
 		if existing != nil {
-			if existing.SourceFileSHA256 != b.SourceFileSHA256 || existing.BrandID != b.BrandID {
+			if existing.SourceFileSHA256 != b.SourceFileSHA256 {
 				return dom.ErrReferenceConflict
 			}
 			*b, replay = *existing, true
@@ -111,20 +112,22 @@ func (u *Usecase) Stage(ctx context.Context, in StageInput) (*dom.Batch, bool, e
 				iccids = append(iccids, d)
 			}
 		}
-		other := map[string]bool{}
+		otherTenant, otherBrand := map[string]bool{}, map[string]bool{}
 		if len(iccids) > 0 {
-			if err := u.d.Ownership.LockICCIDs(ctx, iccids); err != nil {
-				return err
-			}
-			held, err := u.d.Ownership.HeldByAnotherTenant(ctx, in.TenantID, iccids)
+			// No lock: staging writes no stock. A SIM taken elsewhere after
+			// this check is refused when the batch is published.
+			tenants, brands, err := u.d.Ownership.HeldElsewhere(ctx, in.TenantID, in.BrandID, iccids)
 			if err != nil {
 				return err
 			}
-			for _, h := range held {
-				other[h] = true
+			for _, h := range tenants {
+				otherTenant[h] = true
+			}
+			for _, h := range brands {
+				otherBrand[h] = true
 			}
 		}
-		rows := dom.Classify(in.Rows, other)
+		rows := dom.Classify(in.Rows, otherTenant, otherBrand)
 		b.TotalRows = len(rows)
 		b.AcceptedRows, b.QuarantinedRows, b.DuplicateRows = dom.Totals(rows)
 		if err := u.d.Repo.Create(ctx, b, rows); err != nil {
@@ -140,23 +143,26 @@ func (u *Usecase) Stage(ctx context.Context, in StageInput) (*dom.Batch, bool, e
 
 // Approve publishes the batch's ACCEPTED rows through the SIM import and
 // records the decision, in one transaction. The SIMs arrive UNVERIFIED.
-func (u *Usecase) Approve(ctx context.Context, tenantID, batchID string, version int, note, actor string) (*dom.Batch, error) {
-	return u.decide(ctx, tenantID, batchID, version, note, actor, dom.StatusApproved)
+func (u *Usecase) Approve(ctx context.Context, tenantID, brandID, batchID string, version int, note, actor string) (*dom.Batch, error) {
+	return u.decide(ctx, tenantID, brandID, batchID, version, note, actor, dom.StatusApproved)
 }
 
 // Reject records the decision; nothing is published.
-func (u *Usecase) Reject(ctx context.Context, tenantID, batchID string, version int, note, actor string) (*dom.Batch, error) {
-	return u.decide(ctx, tenantID, batchID, version, note, actor, dom.StatusRejected)
+func (u *Usecase) Reject(ctx context.Context, tenantID, brandID, batchID string, version int, note, actor string) (*dom.Batch, error) {
+	return u.decide(ctx, tenantID, brandID, batchID, version, note, actor, dom.StatusRejected)
 }
 
-func (u *Usecase) decide(ctx context.Context, tenantID, batchID string, version int, note, actor, status string) (*dom.Batch, error) {
+func (u *Usecase) decide(ctx context.Context, tenantID, brandID, batchID string, version int, note, actor, status string) (*dom.Batch, error) {
+	if !hasBrand(brandID) {
+		return nil, dom.ErrBrandRequired
+	}
 	note = strings.TrimSpace(note)
 	if note == "" {
 		return nil, dom.ErrNoteRequired
 	}
 	var out *dom.Batch
 	err := u.d.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
-		b, err := u.d.Repo.GetByID(ctx, tenantID, batchID)
+		b, err := u.d.Repo.GetByID(ctx, tenantID, brandID, batchID)
 		if err != nil {
 			return err
 		}
@@ -189,16 +195,21 @@ func (u *Usecase) decide(ctx context.Context, tenantID, batchID string, version 
 	return out, err
 }
 
+// publish writes the ACCEPTED rows in ascending ICCID order, chunk by chunk,
+// so that every import writes ICCIDs in one global order and two concurrent
+// publications of overlapping ICCIDs never wait on each other in a cycle.
 func (u *Usecase) publish(ctx context.Context, b *dom.Batch) error {
 	published, held, refused := 0, 0, 0
-	for offset := 0; offset < b.AcceptedRows; offset += publishChunk {
-		rows, err := u.d.Repo.Rows(ctx, b.TenantID, b.BatchID, dom.OutcomeAccepted, publishChunk, offset)
+	after := ""
+	for {
+		rows, err := u.d.Repo.AcceptedAfter(ctx, b.TenantID, b.BrandID, b.BatchID, after, publishChunk)
 		if err != nil {
 			return err
 		}
 		if len(rows) == 0 {
 			break
 		}
+		after = rows[len(rows)-1].ICCID
 		sims := make([]actdom.InventorySIM, len(rows))
 		for i, r := range rows {
 			sims[i] = actdom.InventorySIM{ICCID: r.ICCID, SIMType: r.SIMType, EID: r.EID}
@@ -215,25 +226,34 @@ func (u *Usecase) publish(ctx context.Context, b *dom.Batch) error {
 	return nil
 }
 
-// Get returns one batch.
-func (u *Usecase) Get(ctx context.Context, tenantID, batchID string) (*dom.Batch, error) {
-	b, err := u.d.Repo.GetByID(ctx, tenantID, batchID)
+// Get returns one batch of the brand. Another brand's batch is not found.
+func (u *Usecase) Get(ctx context.Context, tenantID, brandID, batchID string) (*dom.Batch, error) {
+	if !hasBrand(brandID) {
+		return nil, dom.ErrBrandRequired
+	}
+	b, err := u.d.Repo.GetByID(ctx, tenantID, brandID, batchID)
 	if err == nil && b == nil {
 		err = dom.ErrNotFound
 	}
 	return b, err
 }
 
+func hasBrand(brandID string) bool { return brandID != "" && brandID != zeroBrand }
+
 // List returns the brand's batches, newest first.
 func (u *Usecase) List(ctx context.Context, tenantID, brandID string, limit int) ([]dom.Batch, error) {
+	if !hasBrand(brandID) {
+		return nil, dom.ErrBrandRequired
+	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	return u.d.Repo.List(ctx, tenantID, brandID, limit)
 }
 
-// Rows returns a batch's rows, optionally of one outcome.
-func (u *Usecase) Rows(ctx context.Context, tenantID, batchID, outcome string, limit, offset int) ([]dom.Row, error) {
+// Rows returns a batch's rows, optionally of one outcome. Another brand's
+// batch is not found.
+func (u *Usecase) Rows(ctx context.Context, tenantID, brandID, batchID, outcome string, limit, offset int) ([]dom.Row, error) {
 	outcome = strings.ToUpper(strings.TrimSpace(outcome))
 	if outcome != "" && !dom.ValidOutcome(outcome) {
 		return nil, dom.ErrInvalidOutcome
@@ -244,10 +264,10 @@ func (u *Usecase) Rows(ctx context.Context, tenantID, batchID, outcome string, l
 	if offset < 0 {
 		offset = 0
 	}
-	if b, err := u.Get(ctx, tenantID, batchID); err != nil || b == nil {
+	if b, err := u.Get(ctx, tenantID, brandID, batchID); err != nil || b == nil {
 		return nil, err
 	}
-	return u.d.Repo.Rows(ctx, tenantID, batchID, outcome, limit, offset)
+	return u.d.Repo.Rows(ctx, tenantID, brandID, batchID, outcome, limit, offset)
 }
 
 func (u *Usecase) event(ctx context.Context, b *dom.Batch, eventType string) error {

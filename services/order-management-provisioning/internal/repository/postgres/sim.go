@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"zoikonex/order-management-provisioning/internal/domain/sim"
 )
@@ -47,7 +48,7 @@ func (r *simRepository) Create(ctx context.Context, s *sim.SIMRecord) error {
 			$18, $19
 		) RETURNING sim_id, created_at, updated_at
 	`
-	return db.QueryRow(ctx, query,
+	err := db.QueryRow(ctx, query,
 		s.SIMID, s.TenantID, s.BrandID,
 		s.ICCID, s.EID, s.IMSI, s.MSISDN,
 		s.SIMType, s.Status,
@@ -56,6 +57,12 @@ func (r *simRepository) Create(ctx context.Context, s *sim.SIMRecord) error {
 		s.JurisdictionCode, s.CorrelationID, s.TraceID,
 		s.CreatedAt, s.UpdatedAt,
 	).Scan(&s.SIMID, &s.CreatedAt, &s.UpdatedAt)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+		(pgErr.ConstraintName == "uq_sim_records_iccid_global" || pgErr.ConstraintName == "idx_sim_iccid_tenant") {
+		return sim.ErrICCIDAlreadyRegistered
+	}
+	return err
 }
 
 func (r *simRepository) GetByID(ctx context.Context, tenantID, simID string) (*sim.SIMRecord, error) {

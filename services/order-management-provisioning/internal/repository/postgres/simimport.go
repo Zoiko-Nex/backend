@@ -74,18 +74,20 @@ func (r *simImportRepository) Create(ctx context.Context, b *simimport.Batch, ro
 	return nil
 }
 
-func (r *simImportRepository) GetByID(ctx context.Context, tenantID, batchID string) (*simimport.Batch, error) {
-	return r.getOne(ctx, `batch_id = $2::uuid`, tenantID, batchID)
+func (r *simImportRepository) GetByID(ctx context.Context, tenantID, brandID, batchID string) (*simimport.Batch, error) {
+	return r.getOne(ctx, `batch_id = $3::uuid`, tenantID, brandID, batchID)
 }
 
-func (r *simImportRepository) GetByReference(ctx context.Context, tenantID, reference string) (*simimport.Batch, error) {
-	return r.getOne(ctx, `batch_reference = $2`, tenantID, reference)
+func (r *simImportRepository) GetByReference(ctx context.Context, tenantID, brandID, reference string) (*simimport.Batch, error) {
+	return r.getOne(ctx, `batch_reference = $3`, tenantID, brandID, reference)
 }
 
-func (r *simImportRepository) getOne(ctx context.Context, where, tenantID, key string) (*simimport.Batch, error) {
+// getOne reads one batch of the tenant's brand. Another brand's batch, even of
+// the same tenant, is not found: nothing tells the caller it exists.
+func (r *simImportRepository) getOne(ctx context.Context, where, tenantID, brandID, key string) (*simimport.Batch, error) {
 	b, err := scanBatch(GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT `+batchColumns+`
 		FROM ordering.sim_import_batches
-		WHERE tenant_id = $1::uuid AND `+where+` AND deleted_at IS NULL`, tenantID, key))
+		WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND `+where+` AND deleted_at IS NULL`, tenantID, brandID, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -115,14 +117,30 @@ func (r *simImportRepository) List(ctx context.Context, tenantID, brandID string
 	return out, rows.Err()
 }
 
-func (r *simImportRepository) Rows(ctx context.Context, tenantID, batchID, outcome string, limit, offset int) ([]simimport.Row, error) {
+func (r *simImportRepository) Rows(ctx context.Context, tenantID, brandID, batchID, outcome string, limit, offset int) ([]simimport.Row, error) {
 	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT row_id::text, row_number, iccid, eid, sim_type, provider_status, outcome, reason
 		FROM ordering.sim_import_rows
-		WHERE tenant_id = $1::uuid AND batch_id = $2::uuid AND ($3 = '' OR outcome = $3) AND deleted_at IS NULL
-		ORDER BY row_number LIMIT $4 OFFSET $5`, tenantID, batchID, outcome, limit, offset)
+		WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND batch_id = $3::uuid AND ($4 = '' OR outcome = $4) AND deleted_at IS NULL
+		ORDER BY row_number LIMIT $5 OFFSET $6`, tenantID, brandID, batchID, outcome, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list SIM import rows: %w", err)
 	}
+	return scanRows(rows)
+}
+
+func (r *simImportRepository) AcceptedAfter(ctx context.Context, tenantID, brandID, batchID, afterICCID string, limit int) ([]simimport.Row, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT row_id::text, row_number, iccid, eid, sim_type, provider_status, outcome, reason
+		FROM ordering.sim_import_rows
+		WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND batch_id = $3::uuid AND outcome = 'ACCEPTED'
+		  AND iccid > $4 AND deleted_at IS NULL
+		ORDER BY iccid LIMIT $5`, tenantID, brandID, batchID, afterICCID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list accepted SIM import rows: %w", err)
+	}
+	return scanRows(rows)
+}
+
+func scanRows(rows pgx.Rows) ([]simimport.Row, error) {
 	defer rows.Close()
 	out := []simimport.Row{}
 	for rows.Next() {
@@ -140,10 +158,10 @@ func (r *simImportRepository) Decide(ctx context.Context, b *simimport.Batch) er
 		SET status = $4, decided_by = $5, decided_at = $6, decision_note = $7,
 		    published_rows = $8, already_held_rows = $9, refused_other_tenant = $10,
 		    updated_by = $5, updated_at = NOW(), version = version + 1
-		WHERE tenant_id = $1::uuid AND batch_id = $2::uuid AND version = $3 AND status = 'STAGED' AND deleted_at IS NULL
+		WHERE tenant_id = $1::uuid AND brand_id = $11::uuid AND batch_id = $2::uuid AND version = $3 AND status = 'STAGED' AND deleted_at IS NULL
 		RETURNING version`,
 		b.TenantID, b.BatchID, b.Version, b.Status, b.DecidedBy, b.DecidedAt, b.DecisionNote,
-		b.PublishedRows, b.AlreadyHeldRows, b.RefusedOtherTenant).Scan(&b.Version)
+		b.PublishedRows, b.AlreadyHeldRows, b.RefusedOtherTenant, b.BrandID).Scan(&b.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return simimport.ErrVersionConflict
 	}

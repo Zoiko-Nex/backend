@@ -15,12 +15,14 @@ func TestClassifyGivesEveryRowAnOutcome(t *testing.T) {
 		{ICCID: "89012401871155566666", SIMType: "ESIM", EID: "E1"},                   // 6 another tenant
 		{ICCID: "89012401871155566667", SIMType: "ESIM", ProviderStatus: "AVAILABLE"}, // 7 accepted
 		{ICCID: "89012401871155566665", SIMType: "ESIM"},                              // 8 duplicate of a quarantined ICCID
+		{ICCID: "89012401871155566668", SIMType: "ESIM"},                              // 9 another brand of the tenant
 	}
-	rows := Classify(src, map[string]bool{"89012401871155566666": true})
+	rows := Classify(src, map[string]bool{"89012401871155566666": true}, map[string]bool{"89012401871155566668": true})
 	want := []struct{ outcome, reason string }{
 		{OutcomeAccepted, ""}, {OutcomeDuplicate, ReasonDuplicateICCID}, {OutcomeQuarantined, ReasonInvalidICCID},
 		{OutcomeQuarantined, ReasonInvalidICCID}, {OutcomeQuarantined, ReasonInvalidSIMType},
 		{OutcomeQuarantined, ReasonOtherTenant}, {OutcomeAccepted, ""}, {OutcomeDuplicate, ReasonDuplicateICCID},
+		{OutcomeQuarantined, ReasonOtherBrand},
 	}
 	if len(rows) != len(want) {
 		t.Fatalf("%d rows", len(rows))
@@ -37,7 +39,7 @@ func TestClassifyGivesEveryRowAnOutcome(t *testing.T) {
 		t.Fatal("a quarantined ICCID must be kept as given, for the reviewer")
 	}
 	a, q, d := Totals(rows)
-	if a != 2 || q != 4 || d != 2 || a+q+d != len(src) {
+	if a != 2 || q != 5 || d != 2 || a+q+d != len(src) {
 		t.Fatalf("totals %d %d %d", a, q, d)
 	}
 }

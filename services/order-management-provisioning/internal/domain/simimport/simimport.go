@@ -31,6 +31,7 @@ const (
 	ReasonInvalidICCID   = "INVALID_ICCID"
 	ReasonInvalidSIMType = "INVALID_SIM_TYPE"
 	ReasonOtherTenant    = "HELD_BY_ANOTHER_TENANT"
+	ReasonOtherBrand     = "HELD_BY_ANOTHER_BRAND"
 	ReasonDuplicateICCID = "DUPLICATE_IN_FILE"
 )
 
@@ -116,11 +117,11 @@ func (b *Batch) Validate(rows int) error {
 	return nil
 }
 
-// Classify gives every source row its outcome. otherTenant holds the ICCIDs
-// (digits only) another tenant already holds. The first occurrence of an ICCID
-// is judged on its merits; any later one is a DUPLICATE. Rows are numbered
-// from 1 in file order.
-func Classify(src []SourceRow, otherTenant map[string]bool) []Row {
+// Classify gives every source row its outcome. otherTenant and otherBrand hold
+// the ICCIDs (digits only) another tenant, or another brand of this tenant,
+// already holds. The first occurrence of an ICCID is judged on its merits; any
+// later one is a DUPLICATE. Rows are numbered from 1 in file order.
+func Classify(src []SourceRow, otherTenant, otherBrand map[string]bool) []Row {
 	seen := map[string]bool{}
 	out := make([]Row, 0, len(src))
 	for i, s := range src {
@@ -138,6 +139,9 @@ func Classify(src []SourceRow, otherTenant map[string]bool) []Row {
 		case otherTenant[iccid]:
 			seen[iccid] = true
 			r.ICCID, r.Outcome, r.Reason = iccid, OutcomeQuarantined, ReasonOtherTenant
+		case otherBrand[iccid]:
+			seen[iccid] = true
+			r.ICCID, r.Outcome, r.Reason = iccid, OutcomeQuarantined, ReasonOtherBrand
 		default:
 			seen[iccid] = true
 			r.ICCID, r.Outcome = iccid, OutcomeAccepted
@@ -184,15 +188,21 @@ func ValidOutcome(o string) bool {
 	return o == OutcomeAccepted || o == OutcomeQuarantined || o == OutcomeDuplicate
 }
 
-// Repository stores batches and their rows. Every method is tenant-scoped.
+// Repository stores batches and their rows. Every method is scoped to one
+// tenant and one brand: another brand's batch, even of the same tenant, is
+// not found.
 type Repository interface {
 	// Create stores a batch and its rows. ErrReferenceConflict when the
-	// reference is taken.
+	// brand has used the reference.
 	Create(ctx context.Context, b *Batch, rows []Row) error
-	GetByID(ctx context.Context, tenantID, batchID string) (*Batch, error)
-	GetByReference(ctx context.Context, tenantID, reference string) (*Batch, error)
+	GetByID(ctx context.Context, tenantID, brandID, batchID string) (*Batch, error)
+	GetByReference(ctx context.Context, tenantID, brandID, reference string) (*Batch, error)
 	List(ctx context.Context, tenantID, brandID string, limit int) ([]Batch, error)
-	Rows(ctx context.Context, tenantID, batchID, outcome string, limit, offset int) ([]Row, error)
+	Rows(ctx context.Context, tenantID, brandID, batchID, outcome string, limit, offset int) ([]Row, error)
+	// AcceptedAfter returns up to limit ACCEPTED rows of the batch whose ICCID
+	// sorts after afterICCID, in ascending ICCID order, for publication: every
+	// publication then writes ICCIDs in one global order.
+	AcceptedAfter(ctx context.Context, tenantID, brandID, batchID, afterICCID string, limit int) ([]Row, error)
 	// Decide writes the decision (and publication counts) when the stored
 	// version still equals b.Version and the batch is STAGED.
 	Decide(ctx context.Context, b *Batch) error

@@ -312,67 +312,142 @@ func (r *activationRepository) ReleaseSIM(ctx context.Context, tenantID, simID s
 	return nil
 }
 
+// iccidKeySQL is the ICCID identity uq_sim_records_iccid_global (migration
+// 000011) holds unique: the ICCID without spaces and dashes, upper-cased.
+func iccidKeySQL(col string) string {
+	return "upper(regexp_replace(" + col + ", '[[:space:]-]', '', 'g'))"
+}
+
+// ImportSIMs adds the SIMs in one statement, in ascending ICCID order, and
+// lets uq_sim_records_iccid_global decide who holds each ICCID: ON CONFLICT
+// DO NOTHING (no target, so a conflict on the per-tenant or the global index
+// is skipped, never an error). An insert that meets another transaction's
+// uncommitted insert of the same ICCID waits for it, then skips or inserts.
+// Every import inserts in ascending order, so two never wait on each other.
+// No per-ICCID lock is taken: the work is bounded by the rows, not by
+// PostgreSQL's lock table.
 func (r *activationRepository) ImportSIMs(ctx context.Context, tenantID, brandID, batchRef, jurisdiction, actor string,
-	sims []activation.InventorySIM) (int, []string, error) {
+	sims []activation.InventorySIM) (activation.ImportOutcome, error) {
+	out := activation.ImportOutcome{AlreadyHeld: []string{}, HeldElsewhere: []string{}}
+	if len(sims) == 0 {
+		return out, nil
+	}
 	db := GetQueryer(ctx, r.pool)
-	added := 0
-	var existing []string
-	for _, s := range sims {
-		var id string
-		err := db.QueryRow(ctx, `
-			INSERT INTO ordering.sim_records (
-				tenant_id, brand_id, iccid, eid, sim_type, status, jurisdiction_code,
-				provider_verification, import_batch_ref, source_system, created_by, updated_by
-			) VALUES ($1::uuid, $2::uuid, $3, $4, $5, 'INVENTORY', $6, 'UNVERIFIED', $7, 'SIM_IMPORT', $8, $8)
-			ON CONFLICT (tenant_id, iccid) DO NOTHING
-			RETURNING sim_id::text`,
-			tenantID, brandID, s.ICCID, s.EID, s.SIMType, jurisdiction, batchRef, actor).Scan(&id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			existing = append(existing, s.ICCID)
-			continue
-		}
-		if err != nil {
-			return 0, nil, fmt.Errorf("stage SIM: %w", err)
-		}
-		added++
+	iccids, eids, types := make([]string, len(sims)), make([]string, len(sims)), make([]string, len(sims))
+	for i, s := range sims {
+		iccids[i], eids[i], types[i] = s.ICCID, s.EID, s.SIMType
 	}
-	return added, existing, nil
-}
-
-// LockICCIDs takes a transaction-scoped lock per ICCID, in a fixed order, so
-// two imports of one ICCID (by any tenants) run one after the other: the
-// second sees the first's row and refuses it. ICCIDs are unique per tenant
-// only, so without it both could check, both find nothing, and both insert.
-func (r *activationRepository) LockICCIDs(ctx context.Context, iccids []string) error {
-	_, err := GetQueryer(ctx, r.pool).Exec(ctx, `
-		SELECT pg_advisory_xact_lock(hashtextextended('ordering.sim_records.iccid:' || x, 0))
-		  FROM (SELECT DISTINCT x FROM unnest($1::text[]) AS x ORDER BY x) ordered`, iccids)
+	rows, err := db.Query(ctx, `
+		INSERT INTO ordering.sim_records (
+			tenant_id, brand_id, iccid, eid, sim_type, status, jurisdiction_code,
+			provider_verification, import_batch_ref, source_system, created_by, updated_by
+		)
+		SELECT $1::uuid, $2::uuid, x.iccid, x.eid, x.sim_type, 'INVENTORY', $6, 'UNVERIFIED', $7, 'SIM_IMPORT', $8, $8
+		  FROM unnest($3::text[], $4::text[], $5::text[]) AS x(iccid, eid, sim_type)
+		 ORDER BY x.iccid
+		ON CONFLICT DO NOTHING
+		RETURNING iccid`,
+		tenantID, brandID, iccids, eids, types, jurisdiction, batchRef, actor)
 	if err != nil {
-		return fmt.Errorf("lock ICCIDs: %w", err)
+		return out, fmt.Errorf("import SIMs: %w", err)
 	}
-	return nil
+	inserted := map[string]bool{}
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			rows.Close()
+			return out, err
+		}
+		inserted[s] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, fmt.Errorf("import SIMs: %w", err)
+	}
+	out.Added = len(inserted)
+	var skipped []string
+	for _, s := range iccids {
+		if !inserted[s] {
+			skipped = append(skipped, s)
+		}
+	}
+	if len(skipped) == 0 {
+		return out, nil
+	}
+	// Every skipped ICCID now has a committed holder (or one written earlier
+	// in this transaction): the insert waited for any in-flight one.
+	mine, err := r.holders(ctx, tenantID, brandID, skipped)
+	if err != nil {
+		return out, err
+	}
+	for _, s := range skipped {
+		owner, ok := mine[s]
+		switch {
+		case !ok:
+			return out, fmt.Errorf("import SIMs: an ICCID conflict has no holder")
+		case owner == holderThisBrand:
+			out.AlreadyHeld = append(out.AlreadyHeld, s)
+		default:
+			out.HeldElsewhere = append(out.HeldElsewhere, s)
+		}
+	}
+	return out, nil
 }
 
-// HeldByAnotherTenant reports which of the ICCIDs another tenant already
-// holds. It discloses only that, never which tenant: one physical SIM must
-// not be stock for two brands.
-func (r *activationRepository) HeldByAnotherTenant(ctx context.Context, tenantID string, iccids []string) ([]string, error) {
+const (
+	holderThisBrand   = "BRAND"
+	holderOtherBrand  = "OTHER_BRAND"
+	holderOtherTenant = "OTHER_TENANT"
+)
+
+// holders maps each given ICCID that a SIM record holds (under the same
+// identity as uq_sim_records_iccid_global) to who holds it, relative to the
+// caller's tenant and brand.
+func (r *activationRepository) holders(ctx context.Context, tenantID, brandID string, iccids []string) (map[string]string, error) {
 	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
-		SELECT DISTINCT iccid FROM ordering.sim_records
-		 WHERE tenant_id <> $1::uuid AND iccid = ANY($2)`, tenantID, iccids)
+		SELECT x.iccid,
+		       CASE WHEN s.tenant_id <> $1::uuid THEN '`+holderOtherTenant+`'
+		            WHEN s.brand_id <> $2::uuid THEN '`+holderOtherBrand+`'
+		            ELSE '`+holderThisBrand+`' END
+		  FROM unnest($3::text[]) AS x(iccid)
+		  JOIN ordering.sim_records s ON `+iccidKeySQL("s.iccid")+` = `+iccidKeySQL("x.iccid"),
+		tenantID, brandID, iccids)
 	if err != nil {
 		return nil, fmt.Errorf("check SIM ownership: %w", err)
 	}
 	defer rows.Close()
-	var out []string
+	out := map[string]string{}
 	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
+		var iccid, holder string
+		if err := rows.Scan(&iccid, &holder); err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		out[iccid] = holder
 	}
 	return out, rows.Err()
+}
+
+// HeldElsewhere reports which ICCIDs another tenant holds and which another
+// brand of this tenant holds. It discloses only that, never which tenant or
+// brand: one physical SIM must not be stock for two brands.
+func (r *activationRepository) HeldElsewhere(ctx context.Context, tenantID, brandID string, iccids []string) ([]string, []string, error) {
+	if len(iccids) == 0 {
+		return nil, nil, nil
+	}
+	held, err := r.holders(ctx, tenantID, brandID, iccids)
+	if err != nil {
+		return nil, nil, err
+	}
+	var otherTenant, otherBrand []string
+	for _, s := range iccids {
+		switch held[s] {
+		case holderOtherTenant:
+			otherTenant = append(otherTenant, s)
+		case holderOtherBrand:
+			otherBrand = append(otherBrand, s)
+		}
+	}
+	return otherTenant, otherBrand, nil
 }
 
 func (r *activationRepository) VerifySIM(ctx context.Context, tenantID, brandID string, v activation.SIMVerification, actor string) (bool, error) {
