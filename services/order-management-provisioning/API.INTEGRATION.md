@@ -41,8 +41,8 @@ explain why auth may fail locally, and `ALLOWED_ORIGINS` explains CORS errors.
 | `JWT_EXPECTED_ISSUER` | No | *(empty = skip check)* | Expected `iss` claim on incoming JWTs. |
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty = skip check)* | Expected `aud` claim on incoming JWTs. |
 | `ALLOW_DEV_JWT` | No | `false` | Dev-only: self-mint/self-trust JWTs when `IDENTITY_JWKS_URL` is empty. Never enable outside isolated local/test. |
-| `TEMPORAL_HOSTPORT` | No | `temporal:7233` | Temporal server address for the `OrderFulfilmentSaga` worker (P1-5 Sagas & Compensation). |
-| `TEMPORAL_TASK_QUEUE` | No | `ORDER_TASK_QUEUE` | Task queue the saga worker polls. |
+| `TEMPORAL_HOSTPORT` | No | `temporal:7233` | Temporal server address for the `OrderFulfilmentSaga` worker. Unused: the saga is not hosted (§7, issue #113). |
+| `TEMPORAL_TASK_QUEUE` | No | `ORDER_TASK_QUEUE` | Task queue the saga worker would poll. Unused (§7). |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 | `CUSTOMER_ACCOUNT_URL` | No* | `http://customer-account:8081` | Base URL of the customer-account service. `POST /v1/orders` validates `customer_id`/`account_id` against it (§3.2). *Effectively required: if customer-account is unreachable, order creation fails. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | No* | *(empty)* | Evidence Ledger internal gRPC address. Manual task completion records evidence there (§6.2). *Required for manual fulfilment: when empty, `POST /v1/manual-tasks/{id}/complete` answers `503 EVIDENCE_UNAVAILABLE`. Uses mTLS from `GRPC_CLIENT_CERT_FILE`/`GRPC_CLIENT_KEY_FILE`. |
@@ -689,11 +689,27 @@ and `sim.record.{assigned,activated,released}.v1` events.
 ## 7. Saga / orchestration
 
 Order fulfilment crosses domains (catalog → order → provision → activate). Each
-state change emits a domain event via the transactional outbox; the Temporal
-`OrderFulfilmentSaga` (`internal/workflow/`) coordinates the steps and compensates
-on failure (no orphaned SIM, no phantom charge). The Temporal worker is not yet
-wired into the server process. The manual fulfilment queue (§6.2) does not
-depend on the saga: it drives the order and provisioning transitions itself.
+state change emits a domain event via the transactional outbox. Order state is
+written by three paths, none of which uses Temporal:
+
+| Path | Drives |
+|---|---|
+| Order lifecycle API (§6, `PATCH /v1/orders/{id}`) | The generic VALIDATE → CONFIRM → … transitions |
+| Manual fulfilment queue (§6.2) | Order and provisioning transitions for manually fulfilled products |
+| Retail order activation (§6.4) | Its own saga: SIM reservation, provider call, confirmation worker and recovery |
+
+**Temporal `OrderFulfilmentSaga` is not hosted (issue #113).** The workflow in
+`internal/workflow/` is a definition only: its activities and compensations
+hold no order, provisioning, payment or activation dependency. Each one fails
+with the non-retryable error type `ORDER_SAGA_ACTIVITY_NOT_IMPLEMENTED` instead
+of reporting work it did not do, and the server does not register the workflow
+or its activities while `workflow.Ready()` returns an error. A workflow started
+by hand on `ORDER_TASK_QUEUE` therefore stays pending (no worker polls it)
+rather than reporting an order fulfilled. `TEMPORAL_HOSTPORT` and
+`TEMPORAL_TASK_QUEUE` are read but unused until the saga is hosted. The
+`workflow_id` stored on an order is a reserved identifier; no workflow runs
+under it. Hosting the saga requires real activities with durable idempotency
+that do not duplicate the three paths above.
 
 **Outbox relay.** Events are published under the name the domain gives them
 (`domain.entity.action.vN`, e.g. `ordering.order_item.created.v1`); an event

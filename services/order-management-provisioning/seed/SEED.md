@@ -121,12 +121,14 @@ All require `Authorization: Bearer <token>`.
 
 Every order state change emits a domain event (`ordering.order.*.v1`) through the
 transactional outbox. `internal/workflow/` defines the Temporal
-`OrderFulfilmentSaga` that orchestrates order→provision→activate with compensating
-actions (Fail/Cancel). The Temporal worker is not wired into the server yet — the
-saga definition compiles and is ready to host on a Temporal cluster.
+`OrderFulfilmentSaga` (order→provision→activate with compensating Fail/Cancel),
+but its activities are not implemented: each fails with
+`ORDER_SAGA_ACTIVITY_NOT_IMPLEMENTED` and the server does not host the workflow
+(issue #113; see API.INTEGRATION.md §7).
 
 ---
 
 ## 6. ⚠️ Production note
 
-Dev/test data only. Real orders flow through the API and the saga orchestrator.
+Dev/test data only. Real orders flow through the API (order lifecycle, manual
+fulfilment queue and retail order activation), not through Temporal.

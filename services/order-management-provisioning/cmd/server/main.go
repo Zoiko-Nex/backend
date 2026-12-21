@@ -265,9 +265,17 @@ func main() {
 	pb.RegisterSIMServiceServer(grpcServer, grpcDelivery.NewSIMGRPCServer(provUsecase, logger))
 
 	// ─── Temporal Worker (Order Saga) ────────────────────────────────────────
+	// The saga is hosted only once workflow.Ready() reports its activities do
+	// their work (issue #113). Until then nothing is registered, so no workflow
+	// can report an order fulfilled that was not. Orders are driven by the
+	// lifecycle API, the manual fulfilment queue and the retail activation saga.
 	// Temporal is optional in dev: if the server is unreachable we log a warning
 	// and continue serving HTTP/gRPC without the saga worker.
-	if temporalClient, err := client.Dial(client.Options{HostPort: cfg.TemporalHostPort}); err != nil {
+	if err := workflow.Ready(); err != nil {
+		logger.Warn("order fulfilment saga not hosted: its activities are not implemented",
+			slog.String("reason", err.Error()),
+		)
+	} else if temporalClient, err := client.Dial(client.Options{HostPort: cfg.TemporalHostPort}); err != nil {
 		logger.Warn("temporal unavailable, order saga worker disabled",
 			slog.String("hostport", cfg.TemporalHostPort),
 			slog.String("error", err.Error()),
