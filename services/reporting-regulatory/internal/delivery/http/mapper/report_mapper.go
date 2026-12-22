@@ -16,6 +16,8 @@ func MapToExportResponse(e *export.RegulatoryExport) dto.ExportResponse {
 		ReportPeriod:     e.ReportPeriod,
 		Status:           e.Status,
 		SubmittedAt:      e.SubmittedAt,
+		SubmittedBy:      e.SubmittedBy,
+		FilingReference:  e.FilingReference,
 		CreatedAt:        e.CreatedAt,
 		UpdatedAt:        e.UpdatedAt,
 	}

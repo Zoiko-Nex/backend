@@ -15,8 +15,8 @@ type Usecase interface {
 	CreateExport(ctx context.Context, req CreateExportRequest) (*export.RegulatoryExport, error)
 	GetExport(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error)
 	ListExports(ctx context.Context, tenantID, exportType, status, region string, limit, offset int) ([]*export.RegulatoryExport, error)
-	MarkReady(ctx context.Context, tenantID, exportID, storageRef, signingKeyID, signature, evidenceID, policyVersionID string) (*export.RegulatoryExport, error)
-	Submit(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error)
+	MarkReady(ctx context.Context, tenantID, exportID, storageRef, evidenceID, policyVersionID string) (*export.RegulatoryExport, error)
+	Submit(ctx context.Context, tenantID, exportID, submittedBy, filingReference string) (*export.RegulatoryExport, error)
 	Acknowledge(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error)
 	Fail(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error)
 }
@@ -90,24 +90,24 @@ func (u *exportUsecase) ListExports(ctx context.Context, tenantID, exportType, s
 	return u.repo.List(ctx, tenantID, exportType, status, region, limit, offset)
 }
 
-func (u *exportUsecase) MarkReady(ctx context.Context, tenantID, exportID, storageRef, signingKeyID, signature, evidenceID, policyVersionID string) (*export.RegulatoryExport, error) {
+func (u *exportUsecase) MarkReady(ctx context.Context, tenantID, exportID, storageRef, evidenceID, policyVersionID string) (*export.RegulatoryExport, error) {
 	e, err := u.repo.GetByID(ctx, tenantID, exportID)
 	if err != nil {
 		return nil, err
 	}
-	ev, err := e.MarkReady(storageRef, signingKeyID, signature, evidenceID, policyVersionID)
+	ev, err := e.MarkReady(storageRef, evidenceID, policyVersionID)
 	if err != nil {
 		return nil, err
 	}
 	return u.persist(ctx, e, ev)
 }
 
-func (u *exportUsecase) Submit(ctx context.Context, tenantID, exportID string) (*export.RegulatoryExport, error) {
+func (u *exportUsecase) Submit(ctx context.Context, tenantID, exportID, submittedBy, filingReference string) (*export.RegulatoryExport, error) {
 	e, err := u.repo.GetByID(ctx, tenantID, exportID)
 	if err != nil {
 		return nil, err
 	}
-	ev, err := e.Submit()
+	ev, err := e.Submit(submittedBy, filingReference)
 	if err != nil {
 		return nil, err
 	}

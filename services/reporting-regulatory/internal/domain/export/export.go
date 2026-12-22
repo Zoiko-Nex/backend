@@ -3,6 +3,7 @@ package export
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -10,6 +11,7 @@ var (
 	ErrInvalidExportType = errors.New("unsupported export type")
 	ErrInvalidTransition = errors.New("invalid export status transition")
 	ErrAlreadySubmitted  = errors.New("export has already been submitted")
+	ErrFilingRequired    = errors.New("a filing needs the person who filed it and the regulator's filing reference")
 )
 
 // Lifecycle statuses — map directly to the DB CHECK constraint.
@@ -63,6 +65,8 @@ type RegulatoryExport struct {
 	PolicyVersionID     string          `json:"policy_version_id,omitempty"`
 	SourceIDs           json.RawMessage `json:"source_ids,omitempty"`
 	SubmittedAt         *time.Time      `json:"submitted_at,omitempty"`
+	SubmittedBy         string          `json:"submitted_by,omitempty"`
+	FilingReference     string          `json:"filing_reference,omitempty"`
 	CorrelationID       string          `json:"correlation_id,omitempty"`
 	CreatedAt           time.Time       `json:"created_at"`
 	UpdatedAt           time.Time       `json:"updated_at"`
@@ -101,16 +105,17 @@ func (e *RegulatoryExport) Create(
 	return &ExportEvent{ExportID: id, TenantID: tenantID, EventType: "reporting.export.created.v1", OccuredAt: now}, nil
 }
 
-// MarkReady transitions a GENERATING export to READY and records the storage ref.
-func (e *RegulatoryExport) MarkReady(storageRef, signingKeyID, signature, evidenceID, policyVersionID string) (*ExportEvent, error) {
+// MarkReady transitions a GENERATING export to READY and records the storage
+// ref. It takes no signature: a signature supplied by the caller proves
+// nothing, so exports stay unsigned until the platform signs them with its own
+// key (backend #114, #148).
+func (e *RegulatoryExport) MarkReady(storageRef, evidenceID, policyVersionID string) (*ExportEvent, error) {
 	if e.Status != StatusGenerating {
 		return nil, ErrInvalidTransition
 	}
 	now := time.Now().UTC()
 	e.Status = StatusReady
 	e.StorageRef = storageRef
-	e.SigningKeyID = signingKeyID
-	e.Signature = signature
 	e.EvidenceID = evidenceID
 	e.PolicyVersionID = policyVersionID
 	e.UpdatedAt = now
@@ -118,14 +123,23 @@ func (e *RegulatoryExport) MarkReady(storageRef, signingKeyID, signature, eviden
 	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "reporting.export.ready.v1", OccuredAt: now}, nil
 }
 
-// Submit marks a READY export as submitted to the regulatory body.
-func (e *RegulatoryExport) Submit() (*ExportEvent, error) {
+// Submit records that a READY export was filed with the regulator. ZoikoNex
+// does not send exports itself: a person files outside the platform and
+// records here who filed it and the reference the regulator issued (backend
+// #114). Both are required.
+func (e *RegulatoryExport) Submit(submittedBy, filingReference string) (*ExportEvent, error) {
 	if e.Status != StatusReady {
 		return nil, ErrInvalidTransition
+	}
+	submittedBy, filingReference = strings.TrimSpace(submittedBy), strings.TrimSpace(filingReference)
+	if submittedBy == "" || filingReference == "" {
+		return nil, ErrFilingRequired
 	}
 	now := time.Now().UTC()
 	e.Status = StatusSubmitted
 	e.SubmittedAt = &now
+	e.SubmittedBy = submittedBy
+	e.FilingReference = filingReference
 	e.UpdatedAt = now
 	e.Version++
 	return &ExportEvent{ExportID: e.ExportID, TenantID: e.TenantID, EventType: "reporting.export.submitted.v1", OccuredAt: now}, nil

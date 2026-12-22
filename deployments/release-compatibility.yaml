@@ -259,8 +259,10 @@ services:
     dir: reporting-regulatory
     table: reporting_schema_migrations
     dsn_var: REPORTING_MIGRATE_DSN
-    requires_schema: 5
-    ships_schema: 5
+    # 6 adds submitted_by and filing_reference (issue #114). The code reads
+    # and writes both columns, so requires_schema moves with ships_schema.
+    requires_schema: 6
+    ships_schema: 6
 
   # ── Domain 18 ─────────────────────────────────────────────────────────────
   integration:
