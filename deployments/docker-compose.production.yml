@@ -32,6 +32,12 @@
 
 name: zoikonex-prod
 
+# Every service checks that a token was issued by identity-tenancy for the
+# ZoikoNex API (backend #117). The values match what identity-tenancy issues.
+x-jwt-claims: &jwt-claims
+  JWT_EXPECTED_ISSUER: https://identity.zoikonex.com
+  JWT_EXPECTED_AUDIENCE: https://api.zoikonex.com
+
 x-labels: &prod-labels
   com.zoikonex.project: "zoikonex"
   com.zoikonex.environment: "production"
@@ -395,6 +401,7 @@ services:
     image: ${IMAGE_REGISTRY}/customer-account:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-customer-account
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${CUSTOMER_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8081
@@ -420,6 +427,7 @@ services:
     image: ${IMAGE_REGISTRY}/product-catalogue-commercial:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-product-catalogue-commercial
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${CATALOGUE_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8082
@@ -445,6 +453,7 @@ services:
     image: ${IMAGE_REGISTRY}/order-management-provisioning:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-order-management-provisioning
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${ORDERING_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:           :8083
@@ -473,6 +482,7 @@ services:
     image: ${IMAGE_REGISTRY}/custmr-lfc-kyc:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-custmr-lfc-kyc
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${KYC_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8091
@@ -498,6 +508,7 @@ services:
     image: ${IMAGE_REGISTRY}/usage-ingestion-mediation:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-usage-ingestion-mediation
     environment:
+      <<: *jwt-claims
       DATABASE_URL: ${USAGE_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -523,6 +534,7 @@ services:
     image: ${IMAGE_REGISTRY}/rating-charging:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-rating-charging
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${RATING_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -548,6 +560,7 @@ services:
     image: ${IMAGE_REGISTRY}/billing-invoice:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-billing-invoice
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${BILLING_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8092
@@ -578,6 +591,7 @@ services:
     image: ${IMAGE_REGISTRY}/payments:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-payments
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${PAYMENTS_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:              :8096
@@ -609,6 +623,7 @@ services:
     image: ${IMAGE_REGISTRY}/tax-jurisdiction:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-tax-jurisdiction
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${TAX_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8089
@@ -634,6 +649,7 @@ services:
     image: ${IMAGE_REGISTRY}/partner-settlement:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-partner-settlement
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${SETTLEMENT_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -661,6 +677,7 @@ services:
     image: ${IMAGE_REGISTRY}/finance-fabric-ledger:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-finance-fabric-ledger
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${FINANCE_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -686,6 +703,7 @@ services:
     image: ${IMAGE_REGISTRY}/evidence-ledger:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-evidence-ledger
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${EVIDENCE_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -715,6 +733,7 @@ services:
     image: ${IMAGE_REGISTRY}/revenue-assurance:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-revenue-assurance
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${ASSURANCE_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -740,6 +759,7 @@ services:
     image: ${IMAGE_REGISTRY}/dunning-collections-disputes:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-dunning-collections-disputes
     environment:
+      <<: *jwt-claims
       DATABASE_URL: ${DUNNING_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8095
@@ -764,6 +784,7 @@ services:
     image: ${IMAGE_REGISTRY}/fraud-risk:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-fraud-risk
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${FRAUD_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       REDIS_ADDR:        redis:6379
@@ -792,6 +813,7 @@ services:
     image: ${IMAGE_REGISTRY}/reporting-regulatory:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-reporting-regulatory
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${REPORTING_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -822,6 +844,7 @@ services:
     image: ${IMAGE_REGISTRY}/integration-ecosystem:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-integration-ecosystem
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${INTEGRATION_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8097

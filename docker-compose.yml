@@ -20,6 +20,12 @@
 name: zoikonex
 
 # ─── Shared labels ────────────────────────────────────────────────────────────
+# Every service checks that a token was issued by identity-tenancy for the
+# ZoikoNex API (backend #117). The values match what identity-tenancy issues.
+x-jwt-claims: &jwt-claims
+  JWT_EXPECTED_ISSUER: https://identity.zoikonex.com
+  JWT_EXPECTED_AUDIENCE: https://api.zoikonex.com
+
 x-labels: &common-labels
   com.zoikonex.project: "zoikonex"
   com.zoikonex.managed-by: "docker-compose"
@@ -174,6 +180,7 @@ services:
     restart: unless-stopped
     profiles: ["full"]
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN:            ${PARTNER_SETTLEMENT_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/settlement_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -226,6 +233,7 @@ services:
     container_name: zoikonex-fraud-risk
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN:        ${FRAUD_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/fraud_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       REDIS_ADDR:          redis:6379
@@ -280,6 +288,7 @@ services:
     container_name: zoikonex-rating-charging
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN:    ${RATING_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/rating_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -332,6 +341,7 @@ services:
     container_name: zoikonex-billing-invoice
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN:      ${BILLING_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/billing_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8092
@@ -384,6 +394,7 @@ services:
     container_name: zoikonex-finance-fabric-ledger
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${FINANCE_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/finance_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -436,6 +447,7 @@ services:
     container_name: zoikonex-dunning-collections-disputes
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       DATABASE_URL: "postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/dunning_db?sslmode=disable"
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:    :8095
@@ -486,6 +498,7 @@ services:
     container_name: zoikonex-tax-jurisdiction
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${TAX_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/tax_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8089
@@ -538,6 +551,7 @@ services:
     container_name: zoikonex-payments
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${PAYMENTS_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/payments_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:             :8096
@@ -591,6 +605,7 @@ services:
     container_name: zoikonex-usage-ingestion-mediation
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       DATABASE_URL: "postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/usage_db?sslmode=disable"
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -643,6 +658,7 @@ services:
     container_name: zoikonex-integration-ecosystem
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${INTEGRATION_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/integration_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8097
@@ -698,6 +714,7 @@ services:
     container_name: zoikonex-reporting-regulatory
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${REPORTING_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/reporting_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -750,6 +767,7 @@ services:
     container_name: zoikonex-custmr-lfc-kyc
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${KYC_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/kyc_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8091
@@ -802,6 +820,7 @@ services:
     container_name: zoikonex-evidence-ledger
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${EVIDENCE_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/evidence_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
@@ -852,6 +871,7 @@ services:
     container_name: zoikonex-customer-account
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${CUSTOMER_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/customer_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8081
@@ -904,6 +924,7 @@ services:
     container_name: zoikonex-product-catalogue-commercial
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${CATALOGUE_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/catalogue_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:         :8082
@@ -958,6 +979,7 @@ services:
     container_name: zoikonex-order-management-provisioning
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${ORDERING_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/ordering_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       HTTP_ADDR:          :8083
@@ -1014,6 +1036,7 @@ services:
     container_name: zoikonex-revenue-assurance
     restart: unless-stopped
     environment:
+      <<: *jwt-claims
       POSTGRES_DSN: ${ASSURANCE_DSN:-postgresql://postgres:1a69d2a9471b350860e92378a7d1262c@postgres:5432/assurance_db?sslmode=disable}
       ALLOW_INSECURE_DB: "true"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
