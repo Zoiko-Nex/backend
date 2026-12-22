@@ -14,9 +14,9 @@ import (
 // ReconciliationUsecase defines the application-level operations for reconciliation runs.
 type ReconciliationUsecase interface {
 	StartRun(ctx context.Context, tenantID, brandID, runType string, periodStart, periodEnd time.Time, createdBy string) (*domain.ReconciliationRun, error)
-	CompleteRun(ctx context.Context, tenantID, runID string, checked, matched, mismatched, missing int64, leakageCases int, notes, updatedBy string) error
+	CompleteRun(ctx context.Context, tenantID, runID string, checked, matched, mismatched, missing int64, leakageCases int, notes, evidenceID, updatedBy string) error
 	FailRun(ctx context.Context, tenantID, runID, errorDetails, updatedBy string) error
-	PartialRun(ctx context.Context, tenantID, runID string, checked, matched, mismatched, missing int64, leakageCases int, notes, errorDetails, updatedBy string) error
+	PartialRun(ctx context.Context, tenantID, runID string, checked, matched, mismatched, missing int64, leakageCases int, notes, errorDetails, evidenceID, updatedBy string) error
 	GetRun(ctx context.Context, tenantID, runID string) (*domain.ReconciliationRun, error)
 	ListRuns(ctx context.Context, tenantID, status, runType string, limit int, cursor string) ([]domain.ReconciliationRun, string, error)
 	GetDashboard(ctx context.Context, tenantID string) (map[string]int, error)
@@ -80,7 +80,7 @@ func (uc *reconciliationUsecase) StartRun(ctx context.Context, tenantID, brandID
 	return run, nil
 }
 
-func (uc *reconciliationUsecase) CompleteRun(ctx context.Context, tenantID, runID string, checked, matched, mismatched, missing int64, leakageCases int, notes, updatedBy string) error {
+func (uc *reconciliationUsecase) CompleteRun(ctx context.Context, tenantID, runID string, checked, matched, mismatched, missing int64, leakageCases int, notes, evidenceID, updatedBy string) error {
 	return uc.txManager.WithinTransaction(ctx, func(txCtx context.Context) error {
 		run, err := uc.runRepo.GetByID(txCtx, tenantID, runID)
 		if err != nil {
@@ -90,7 +90,7 @@ func (uc *reconciliationUsecase) CompleteRun(ctx context.Context, tenantID, runI
 			return domain.ErrRunNotFound
 		}
 
-		event, err := run.Complete(checked, matched, mismatched, missing, leakageCases, notes, updatedBy)
+		event, err := run.Complete(checked, matched, mismatched, missing, leakageCases, notes, evidenceID, updatedBy)
 		if err != nil {
 			return err
 		}
@@ -150,7 +150,7 @@ func (uc *reconciliationUsecase) FailRun(ctx context.Context, tenantID, runID, e
 	})
 }
 
-func (uc *reconciliationUsecase) PartialRun(ctx context.Context, tenantID, runID string, checked, matched, mismatched, missing int64, leakageCases int, notes, errorDetails, updatedBy string) error {
+func (uc *reconciliationUsecase) PartialRun(ctx context.Context, tenantID, runID string, checked, matched, mismatched, missing int64, leakageCases int, notes, errorDetails, evidenceID, updatedBy string) error {
 	return uc.txManager.WithinTransaction(ctx, func(txCtx context.Context) error {
 		run, err := uc.runRepo.GetByID(txCtx, tenantID, runID)
 		if err != nil {
@@ -160,7 +160,7 @@ func (uc *reconciliationUsecase) PartialRun(ctx context.Context, tenantID, runID
 			return domain.ErrRunNotFound
 		}
 
-		event, err := run.Partial(checked, matched, mismatched, missing, leakageCases, notes, errorDetails, updatedBy)
+		event, err := run.Partial(checked, matched, mismatched, missing, leakageCases, notes, errorDetails, evidenceID, updatedBy)
 		if err != nil {
 			return err
 		}

@@ -82,7 +82,7 @@ func TestCompleteRun(t *testing.T) {
 		uc, runRepo, outboxRepo := newUsecase()
 		run, _ := uc.StartRun(context.Background(), "tn_1", "brand_1", domain.RunTypeUsageToRating, periodStart, periodEnd, "user_1")
 
-		err := uc.CompleteRun(context.Background(), "tn_1", run.ID, 1000, 970, 20, 10, 4, "reconciled", "user_1")
+		err := uc.CompleteRun(context.Background(), "tn_1", run.ID, 1000, 970, 20, 10, 4, "reconciled", "ev_1", "user_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -103,7 +103,7 @@ func TestCompleteRun(t *testing.T) {
 
 	t.Run("returns ErrRunNotFound for unknown run and writes no additional outbox", func(t *testing.T) {
 		uc, _, outboxRepo := newUsecase()
-		err := uc.CompleteRun(context.Background(), "tn_1", "missing", 1, 1, 0, 0, 0, "notes", "user_1")
+		err := uc.CompleteRun(context.Background(), "tn_1", "missing", 1, 1, 0, 0, 0, "notes", "ev_1", "user_1")
 		if !errors.Is(err, domain.ErrRunNotFound) {
 			t.Fatalf("expected ErrRunNotFound, got %v", err)
 		}
@@ -115,10 +115,10 @@ func TestCompleteRun(t *testing.T) {
 	t.Run("returns ErrInvalidRunState on illegal transition (already completed)", func(t *testing.T) {
 		uc, runRepo, outboxRepo := newUsecase()
 		run, _ := uc.StartRun(context.Background(), "tn_1", "brand_1", domain.RunTypeUsageToRating, periodStart, periodEnd, "user_1")
-		_ = uc.CompleteRun(context.Background(), "tn_1", run.ID, 100, 100, 0, 0, 0, "notes", "user_1")
+		_ = uc.CompleteRun(context.Background(), "tn_1", run.ID, 100, 100, 0, 0, 0, "notes", "ev_1", "user_1")
 		outboxRepo.messages = nil
 
-		err := uc.CompleteRun(context.Background(), "tn_1", run.ID, 100, 100, 0, 0, 0, "notes again", "user_1")
+		err := uc.CompleteRun(context.Background(), "tn_1", run.ID, 100, 100, 0, 0, 0, "notes again", "ev_1", "user_1")
 		if !errors.Is(err, domain.ErrInvalidRunState) {
 			t.Fatalf("expected ErrInvalidRunState, got %v", err)
 		}
@@ -136,7 +136,7 @@ func TestCompleteRun(t *testing.T) {
 		run, _ := uc.StartRun(context.Background(), "tn_1", "brand_1", domain.RunTypeUsageToRating, periodStart, periodEnd, "user_1")
 		runRepo.updateErr = errors.New("db down")
 
-		err := uc.CompleteRun(context.Background(), "tn_1", run.ID, 1, 1, 0, 0, 0, "notes", "user_1")
+		err := uc.CompleteRun(context.Background(), "tn_1", run.ID, 1, 1, 0, 0, 0, "notes", "ev_1", "user_1")
 		if err == nil || err.Error() != "db down" {
 			t.Fatalf("expected repository error to propagate, got %v", err)
 		}
@@ -188,7 +188,7 @@ func TestPartialRun(t *testing.T) {
 		uc, runRepo, _ := newUsecase()
 		run, _ := uc.StartRun(context.Background(), "tn_1", "brand_1", domain.RunTypeUsageToRating, periodStart, periodEnd, "user_1")
 
-		err := uc.PartialRun(context.Background(), "tn_1", run.ID, 500, 300, 150, 50, 8, "notes", "segment 2 failed", "user_1")
+		err := uc.PartialRun(context.Background(), "tn_1", run.ID, 500, 300, 150, 50, 8, "notes", "segment 2 failed", "ev_1", "user_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -206,7 +206,7 @@ func TestPartialRun(t *testing.T) {
 
 	t.Run("returns ErrRunNotFound for unknown run", func(t *testing.T) {
 		uc, _, _ := newUsecase()
-		err := uc.PartialRun(context.Background(), "tn_1", "missing", 1, 1, 0, 0, 0, "notes", "errs", "user_1")
+		err := uc.PartialRun(context.Background(), "tn_1", "missing", 1, 1, 0, 0, 0, "notes", "errs", "ev_1", "user_1")
 		if !errors.Is(err, domain.ErrRunNotFound) {
 			t.Fatalf("expected ErrRunNotFound, got %v", err)
 		}

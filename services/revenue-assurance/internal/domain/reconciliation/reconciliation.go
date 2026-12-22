@@ -209,7 +209,10 @@ func (r *ReconciliationRun) Start(id, tenantID, brandID, runType string, periodS
 }
 
 // Complete transitions the run to COMPLETED with result counts.
-func (r *ReconciliationRun) Complete(checked, matched, mismatched, missing int64, leakageCases int, summaryNotes, updatedBy string) (*RunEvent, error) {
+func (r *ReconciliationRun) Complete(checked, matched, mismatched, missing int64, leakageCases int, summaryNotes, evidenceID, updatedBy string) (*RunEvent, error) {
+	if err := validCounts(checked, matched, mismatched, missing, leakageCases); err != nil {
+		return nil, err
+	}
 	if r.DeletedAt != nil {
 		return nil, ErrDeletedRun
 	}
@@ -225,6 +228,9 @@ func (r *ReconciliationRun) Complete(checked, matched, mismatched, missing int64
 	r.RecordsMissing = missing
 	r.LeakageCasesOpened = leakageCases
 	r.SummaryNotes = summaryNotes
+	if evidenceID != "" {
+		r.EvidenceID = evidenceID
+	}
 	r.UpdatedBy = updatedBy
 	now := time.Now().UTC()
 	r.UpdatedAt = now
@@ -274,7 +280,10 @@ func (r *ReconciliationRun) Fail(errorDetails, updatedBy string) (*RunEvent, err
 }
 
 // Partial transitions the run to PARTIAL (some segments failed).
-func (r *ReconciliationRun) Partial(checked, matched, mismatched, missing int64, leakageCases int, summaryNotes, errorDetails, updatedBy string) (*RunEvent, error) {
+func (r *ReconciliationRun) Partial(checked, matched, mismatched, missing int64, leakageCases int, summaryNotes, errorDetails, evidenceID, updatedBy string) (*RunEvent, error) {
+	if err := validCounts(checked, matched, mismatched, missing, leakageCases); err != nil {
+		return nil, err
+	}
 	if r.DeletedAt != nil {
 		return nil, ErrDeletedRun
 	}
@@ -291,6 +300,9 @@ func (r *ReconciliationRun) Partial(checked, matched, mismatched, missing int64,
 	r.LeakageCasesOpened = leakageCases
 	r.SummaryNotes = summaryNotes
 	r.ErrorDetails = errorDetails
+	if evidenceID != "" {
+		r.EvidenceID = evidenceID
+	}
 	r.UpdatedBy = updatedBy
 	now := time.Now().UTC()
 	r.UpdatedAt = now
@@ -309,4 +321,15 @@ func (r *ReconciliationRun) Partial(checked, matched, mismatched, missing int64,
 		LeakageCasesOpened: r.LeakageCasesOpened,
 		Timestamp:          r.UpdatedAt,
 	}, nil
+}
+
+// ErrNegativeCount is returned when a run result carries a negative count.
+var ErrNegativeCount = errors.New("reconciliation counts must not be negative")
+
+// validCounts refuses a run result with a negative count (backend #114).
+func validCounts(checked, matched, mismatched, missing int64, leakageCases int) error {
+	if checked < 0 || matched < 0 || mismatched < 0 || missing < 0 || leakageCases < 0 {
+		return ErrNegativeCount
+	}
+	return nil
 }
