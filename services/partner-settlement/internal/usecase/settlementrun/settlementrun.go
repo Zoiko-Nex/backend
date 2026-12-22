@@ -13,7 +13,7 @@ import (
 
 type SettlementRunUsecase interface {
 	CreateRun(ctx context.Context, tenantID, brandID, partnerID, partnerName, currencyCode, settlementCurrency, policyVersionID string, periodStart, periodEnd time.Time, createdBy string) (*domain.SettlementRun, error)
-	CloseRun(ctx context.Context, tenantID, runID string, totalCost, totalRevenue, netSettlement int64, costLineCount int, fxRateID, fxRateSource, fxRateSnapshot, updatedBy string) error
+	CloseRun(ctx context.Context, tenantID, runID, updatedBy string) error
 	GenerateStatement(ctx context.Context, tenantID, runID, statementRef, updatedBy string) error
 	ApproveRun(ctx context.Context, tenantID, runID, approvedBy, updatedBy string) error
 	InitiatePayment(ctx context.Context, tenantID, runID, updatedBy string) error
@@ -26,10 +26,10 @@ type SettlementRunUsecase interface {
 }
 
 type settlementRunUsecase struct {
-	runRepo     domain.SettlementRunRepository
-	outboxRepo  domain.OutboxRepository
+	runRepo      domain.SettlementRunRepository
+	outboxRepo   domain.OutboxRepository
 	costLineRepo costline.PartnerCostLineRepository
-	txManager   pgstore.TxManager
+	txManager    pgstore.TxManager
 }
 
 func NewSettlementRunUsecase(
@@ -68,12 +68,12 @@ func (uc *settlementRunUsecase) CreateRun(ctx context.Context, tenantID, brandID
 
 		// Evidence (ADR-006): settlement period opened — write to evidence ledger
 		evidenceEnvelope, err := pgstore.WrapEvent("evidence.settlement.period_opened.v1", tenantID, "", map[string]any{
-			"run_id":        run.ID,
-			"tenant_id":     tenantID,
-			"partner_id":    partnerID,
-			"period_start":  periodStart,
-			"period_end":    periodEnd,
-			"action":        "settlement_period_opened",
+			"run_id":       run.ID,
+			"tenant_id":    tenantID,
+			"partner_id":   partnerID,
+			"period_start": periodStart,
+			"period_end":   periodEnd,
+			"action":       "settlement_period_opened",
 		})
 		if err != nil {
 			return err
@@ -96,7 +96,7 @@ func (uc *settlementRunUsecase) CreateRun(ctx context.Context, tenantID, brandID
 	return run, nil
 }
 
-func (uc *settlementRunUsecase) transitionRun(ctx context.Context, tenantID, runID string, transitionFn func(run *domain.SettlementRun) (*domain.RunEvent, error), eventName, evidenceEventName string, evidencePayloadFn func(run *domain.SettlementRun) map[string]any) error {
+func (uc *settlementRunUsecase) transitionRun(ctx context.Context, tenantID, runID string, transitionFn func(txCtx context.Context, run *domain.SettlementRun) (*domain.RunEvent, error), eventName, evidenceEventName string, evidencePayloadFn func(run *domain.SettlementRun) map[string]any) error {
 	return uc.txManager.WithinTransaction(ctx, func(txCtx context.Context) error {
 		run, err := uc.runRepo.GetByID(txCtx, tenantID, runID)
 		if err != nil {
@@ -113,7 +113,7 @@ func (uc *settlementRunUsecase) transitionRun(ctx context.Context, tenantID, run
 			}
 		}
 
-		event, err := transitionFn(run)
+		event, err := transitionFn(txCtx, run)
 		if err != nil {
 			return err
 		}
@@ -150,26 +150,36 @@ func (uc *settlementRunUsecase) transitionRun(ctx context.Context, tenantID, run
 	})
 }
 
-func (uc *settlementRunUsecase) CloseRun(ctx context.Context, tenantID, runID string, totalCost, totalRevenue, netSettlement int64, costLineCount int, fxRateID, fxRateSource, fxRateSnapshot, updatedBy string) error {
-	return uc.transitionRun(ctx, tenantID, runID, func(run *domain.SettlementRun) (*domain.RunEvent, error) {
-		return run.Close(totalCost, totalRevenue, netSettlement, costLineCount, fxRateID, fxRateSource, fxRateSnapshot, updatedBy)
+// CloseRun closes a run with totals summed from its own cost lines inside the
+// same transaction, never from the caller (backend #114).
+func (uc *settlementRunUsecase) CloseRun(ctx context.Context, tenantID, runID, updatedBy string) error {
+	return uc.transitionRun(ctx, tenantID, runID, func(txCtx context.Context, run *domain.SettlementRun) (*domain.RunEvent, error) {
+		sum, err := uc.costLineRepo.SummariseRun(txCtx, tenantID, run.PartnerID, run.CurrencyCode, run.PeriodStart, run.PeriodEnd)
+		if err != nil {
+			return nil, err
+		}
+		return run.Close(domain.RunTotals{
+			CostMinorUnits:     sum.CostMinorUnits,
+			RevenueMinorUnits:  sum.RevenueMinorUnits,
+			Lines:              sum.Lines,
+			OtherCurrencyLines: sum.OtherCurrencyLines,
+		}, updatedBy)
 	}, "settlement.period.closed.v1", "evidence.settlement.period_closed.v1", func(run *domain.SettlementRun) map[string]any {
 		return map[string]any{
-			"run_id":        run.ID,
-			"tenant_id":     tenantID,
-			"partner_id":    run.PartnerID,
-			"total_cost":    totalCost,
-			"total_revenue": totalRevenue,
-			"net":           netSettlement,
-			"fx_rate_id":    fxRateID,
-			"fx_rate_source": fxRateSource,
-			"action":        "settlement_period_closed",
+			"run_id":          run.ID,
+			"tenant_id":       tenantID,
+			"partner_id":      run.PartnerID,
+			"total_cost":      run.TotalCostMinorUnits,
+			"total_revenue":   run.TotalRevenueMinorUnits,
+			"net":             run.NetSettlementMinorUnits,
+			"cost_line_count": run.CostLineCount,
+			"action":          "settlement_period_closed",
 		}
 	})
 }
 
 func (uc *settlementRunUsecase) GenerateStatement(ctx context.Context, tenantID, runID, statementRef, updatedBy string) error {
-	return uc.transitionRun(ctx, tenantID, runID, func(run *domain.SettlementRun) (*domain.RunEvent, error) {
+	return uc.transitionRun(ctx, tenantID, runID, func(_ context.Context, run *domain.SettlementRun) (*domain.RunEvent, error) {
 		return run.GenerateStatement(statementRef, updatedBy)
 	}, "settlement.statement.generated.v1", "evidence.settlement.statement_generated.v1", func(run *domain.SettlementRun) map[string]any {
 		return map[string]any{
@@ -187,66 +197,66 @@ func (uc *settlementRunUsecase) ApproveRun(ctx context.Context, tenantID, runID,
 	if approvedBy == "" {
 		return domain.ErrAIApprovalDenied
 	}
-	return uc.transitionRun(ctx, tenantID, runID, func(run *domain.SettlementRun) (*domain.RunEvent, error) {
+	return uc.transitionRun(ctx, tenantID, runID, func(_ context.Context, run *domain.SettlementRun) (*domain.RunEvent, error) {
 		return run.Approve(approvedBy, updatedBy)
 	}, "settlement.statement.approved.v1", "evidence.settlement.statement_approved.v1", func(run *domain.SettlementRun) map[string]any {
 		return map[string]any{
-			"run_id":       run.ID,
-			"tenant_id":    tenantID,
-			"partner_id":   run.PartnerID,
-			"approved_by":  approvedBy,
-			"approved_at":  run.ApprovedAt,
-			"action":       "statement_approved",
+			"run_id":      run.ID,
+			"tenant_id":   tenantID,
+			"partner_id":  run.PartnerID,
+			"approved_by": approvedBy,
+			"approved_at": run.ApprovedAt,
+			"action":      "statement_approved",
 		}
 	})
 }
 
 func (uc *settlementRunUsecase) InitiatePayment(ctx context.Context, tenantID, runID, updatedBy string) error {
-	return uc.transitionRun(ctx, tenantID, runID, func(run *domain.SettlementRun) (*domain.RunEvent, error) {
+	return uc.transitionRun(ctx, tenantID, runID, func(_ context.Context, run *domain.SettlementRun) (*domain.RunEvent, error) {
 		return run.InitiatePayment(updatedBy)
 	}, "settlement.payment.initiated.v1", "evidence.settlement.payment_initiated.v1", func(run *domain.SettlementRun) map[string]any {
 		return map[string]any{
-			"run_id":      run.ID,
-			"tenant_id":   tenantID,
-			"partner_id":  run.PartnerID,
-			"amount":      run.NetSettlementMinorUnits,
-			"currency":    run.SettlementCurrency,
-			"action":      "payment_initiated",
+			"run_id":     run.ID,
+			"tenant_id":  tenantID,
+			"partner_id": run.PartnerID,
+			"amount":     run.NetSettlementMinorUnits,
+			"currency":   run.SettlementCurrency,
+			"action":     "payment_initiated",
 		}
 	})
 }
 
 func (uc *settlementRunUsecase) SettleRun(ctx context.Context, tenantID, runID, updatedBy string) error {
-	return uc.transitionRun(ctx, tenantID, runID, func(run *domain.SettlementRun) (*domain.RunEvent, error) {
+	return uc.transitionRun(ctx, tenantID, runID, func(_ context.Context, run *domain.SettlementRun) (*domain.RunEvent, error) {
 		return run.Settle(updatedBy)
 	}, "settlement.payment.settled.v1", "evidence.settlement.payment_settled.v1", func(run *domain.SettlementRun) map[string]any {
 		return map[string]any{
-			"run_id":      run.ID,
-			"tenant_id":   tenantID,
-			"partner_id":  run.PartnerID,
-			"amount":      run.NetSettlementMinorUnits,
-			"currency":    run.SettlementCurrency,
-			"settled_at":  run.SettledAt,
-			"action":      "payment_settled",
+			"run_id":     run.ID,
+			"tenant_id":  tenantID,
+			"partner_id": run.PartnerID,
+			"amount":     run.NetSettlementMinorUnits,
+			"currency":   run.SettlementCurrency,
+			"settled_at": run.SettledAt,
+			"action":     "payment_settled",
 		}
 	})
 }
 
 func (uc *settlementRunUsecase) DisputeRun(ctx context.Context, tenantID, runID, reason, updatedBy string) error {
-	return uc.transitionRun(ctx, tenantID, runID, func(run *domain.SettlementRun) (*domain.RunEvent, error) {
+	return uc.transitionRun(ctx, tenantID, runID, func(_ context.Context, run *domain.SettlementRun) (*domain.RunEvent, error) {
 		return run.Dispute(reason, updatedBy)
 	}, "settlement.run.disputed.v1", "", nil)
 }
 
 func (uc *settlementRunUsecase) MarkAdjustmentPending(ctx context.Context, tenantID, runID, updatedBy string) error {
-	return uc.transitionRun(ctx, tenantID, runID, func(run *domain.SettlementRun) (*domain.RunEvent, error) {
+	return uc.transitionRun(ctx, tenantID, runID, func(_ context.Context, run *domain.SettlementRun) (*domain.RunEvent, error) {
 		return run.MarkAdjustmentPending(updatedBy)
 	}, "settlement.run.adjustment_pending.v1", "evidence.settlement.adjustment_pending.v1", func(run *domain.SettlementRun) map[string]any {
 		return map[string]any{
-			"run_id":      run.ID,
-			"tenant_id":   tenantID,
-			"partner_id":  run.PartnerID,
-			"action":      "post_settlement_adjustment",
+			"run_id":     run.ID,
+			"tenant_id":  tenantID,
+			"partner_id": run.PartnerID,
+			"action":     "post_settlement_adjustment",
 		}
 	})
 }

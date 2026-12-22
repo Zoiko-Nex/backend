@@ -1,12 +1,14 @@
 package http
 
 import (
-	"strings"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"zoikonex/partner-settlement/internal/delivery/http/mapper"
@@ -123,7 +125,7 @@ func (h *HTTPHandler) ReverseCostLine(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
 	var req struct {
-		Reason    string `json:"reason"`
+		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -239,25 +241,23 @@ func (h *HTTPHandler) GetRunDashboard(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status_counts": counts})
 }
 
+// CloseRun closes a run. The service sums the run's cost lines itself; a body
+// that sends totals, a line count or FX fields is refused (backend #114).
 func (h *HTTPHandler) CloseRun(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	id := r.PathValue("id")
 
-	var req struct {
-		TotalCost      int64  `json:"total_cost_minor_units"`
-		TotalRevenue   int64  `json:"total_revenue_minor_units"`
-		NetSettlement  int64  `json:"net_settlement_minor_units"`
-		CostLineCount  int    `json:"cost_line_count"`
-		FxRateID       string `json:"fx_rate_id"`
-		FxRateSource   string `json:"fx_rate_source"`
-		FxRateSnapshot string `json:"fx_rate_snapshot"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
-		return
+	if r.Body != nil && r.ContentLength != 0 {
+		var req struct{}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "close takes no body: totals are computed from the run's cost lines ("+err.Error()+")", false)
+			return
+		}
 	}
 
-	if err := h.runUC.CloseRun(r.Context(), tenantID, id, req.TotalCost, req.TotalRevenue, req.NetSettlement, req.CostLineCount, req.FxRateID, req.FxRateSource, req.FxRateSnapshot, actorOf(r)); err != nil {
+	if err := h.runUC.CloseRun(r.Context(), tenantID, id, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -312,7 +312,9 @@ func (h *HTTPHandler) InitiatePayment(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	id := r.PathValue("id")
 
-	var req struct{ UpdatedBy string `json:"updated_by"` }
+	var req struct {
+		UpdatedBy string `json:"updated_by"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
@@ -329,7 +331,9 @@ func (h *HTTPHandler) SettleRun(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	id := r.PathValue("id")
 
-	var req struct{ UpdatedBy string `json:"updated_by"` }
+	var req struct {
+		UpdatedBy string `json:"updated_by"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
@@ -347,7 +351,7 @@ func (h *HTTPHandler) DisputeRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
 	var req struct {
-		Reason    string `json:"reason"`
+		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
@@ -365,7 +369,9 @@ func (h *HTTPHandler) MarkAdjustmentPending(w http.ResponseWriter, r *http.Reque
 	tenantID := getTenantIDFromCtx(r.Context())
 	id := r.PathValue("id")
 
-	var req struct{ UpdatedBy string `json:"updated_by"` }
+	var req struct {
+		UpdatedBy string `json:"updated_by"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
@@ -558,6 +564,8 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 		"settlement run ID is required", "dispute reason is required",
 		"period_start must be before period_end":
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", msg, false)
+	case "settlement run spans more than one currency and there is no FX rate source":
+		writeError(w, http.StatusUnprocessableEntity, "FX_SOURCE_MISSING", msg, false)
 	case "invalid settlement run state transition", "invalid dispute state transition":
 		writeError(w, http.StatusConflict, "STATE_CONFLICT", msg, false)
 	case "cannot reverse a reversal", "cost line has already been reversed":

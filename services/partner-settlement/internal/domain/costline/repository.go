@@ -1,6 +1,9 @@
 package costline
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // PartnerCostLineRepository defines persistence for PartnerCostLine aggregates.
 type PartnerCostLineRepository interface {
@@ -11,4 +14,15 @@ type PartnerCostLineRepository interface {
 	ListByPartner(ctx context.Context, tenantID, partnerID string, limit int) ([]PartnerCostLine, error)
 	SumByPartner(ctx context.Context, tenantID, partnerID, currencyCode string) (int64, error)
 	SumBySettlementType(ctx context.Context, tenantID, currencyCode string) (map[string]int64, error)
+	// SummariseRun sums a partner's cost lines recorded in [from, to] in
+	// currencyCode, and counts its lines in that period in other currencies.
+	SummariseRun(ctx context.Context, tenantID, partnerID, currencyCode string, from, to time.Time) (RunSummary, error)
+}
+
+// RunSummary is what a settlement run's close reads from its cost lines.
+type RunSummary struct {
+	CostMinorUnits     int64
+	RevenueMinorUnits  int64
+	Lines              int
+	OtherCurrencyLines int
 }

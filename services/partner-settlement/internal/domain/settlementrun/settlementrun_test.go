@@ -61,10 +61,10 @@ func TestSettlementRun_StateTransitions(t *testing.T) {
 		wantErr bool
 	}{
 		{"close from open", StatusOpen, func(sr *SettlementRun) (*RunEvent, error) {
-			return sr.Close(10000, 2000, 8000, 5, "fx_1", "provider", "snap", "u")
+			return sr.Close(RunTotals{CostMinorUnits: 10000, RevenueMinorUnits: 2000, Lines: 5}, "u")
 		}, StatusClosed, false},
 		{"close from closed fails", StatusClosed, func(sr *SettlementRun) (*RunEvent, error) {
-			return sr.Close(10000, 2000, 8000, 5, "fx_1", "provider", "snap", "u")
+			return sr.Close(RunTotals{CostMinorUnits: 10000, RevenueMinorUnits: 2000, Lines: 5}, "u")
 		}, "", true},
 		{"generate statement from closed", StatusClosed, func(sr *SettlementRun) (*RunEvent, error) {
 			return sr.GenerateStatement("stmt_1", "u")
@@ -151,7 +151,7 @@ func TestSettlementRun_DeletedGuard(t *testing.T) {
 		action func(sr *SettlementRun) (*RunEvent, error)
 	}{
 		{"close on deleted run", func(sr *SettlementRun) (*RunEvent, error) {
-			return sr.Close(0, 0, 0, 0, "", "", "", "u")
+			return sr.Close(RunTotals{}, "u")
 		}},
 		{"generate statement on deleted run", func(sr *SettlementRun) (*RunEvent, error) {
 			return sr.GenerateStatement("stmt_1", "u")
@@ -188,31 +188,42 @@ func TestSettlementRun_DeletedGuard(t *testing.T) {
 // exact money totals passed by the caller (the aggregation itself happens in
 // the usecase/repository layer, not in this domain method).
 func TestSettlementRun_Close_CarriesFinancialTotals(t *testing.T) {
-	sr := &SettlementRun{Status: StatusOpen, Version: 1}
+	sr := &SettlementRun{Status: StatusOpen, Version: 1, CurrencyCode: "USD", SettlementCurrency: "USD"}
 
-	// Hand-traced: net = totalRevenue - totalCost is NOT computed here; Close
-	// simply stores whatever net value the caller supplies.
-	totalCost := int64(150000)    // e.g. 1500.00 in minor units
-	totalRevenue := int64(200000) // e.g. 2000.00 in minor units
-	netSettlement := totalRevenue - totalCost // 50000 == 500.00
-
-	event, err := sr.Close(totalCost, totalRevenue, netSettlement, 12, "fx_1", "ecb", "snapshot-2026-06-30", "user_1")
+	// Net settlement is total cost minus total revenue (backend #114).
+	event, err := sr.Close(RunTotals{CostMinorUnits: 150000, RevenueMinorUnits: 200000, Lines: 12}, "user_1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if sr.TotalCostMinorUnits != 150000 {
-		t.Errorf("expected total cost 150000, got %d", sr.TotalCostMinorUnits)
+	if sr.TotalCostMinorUnits != 150000 || sr.TotalRevenueMinorUnits != 200000 || sr.CostLineCount != 12 {
+		t.Errorf("totals not stored: cost %d revenue %d lines %d", sr.TotalCostMinorUnits, sr.TotalRevenueMinorUnits, sr.CostLineCount)
 	}
-	if sr.TotalRevenueMinorUnits != 200000 {
-		t.Errorf("expected total revenue 200000, got %d", sr.TotalRevenueMinorUnits)
+	if sr.NetSettlementMinorUnits != -50000 {
+		t.Errorf("expected net settlement -50000 (cost minus revenue), got %d", sr.NetSettlementMinorUnits)
 	}
-	if sr.NetSettlementMinorUnits != 50000 {
-		t.Errorf("expected net settlement 50000, got %d", sr.NetSettlementMinorUnits)
+	if event.NetSettlementMinorUnits != -50000 {
+		t.Errorf("expected event net -50000, got %d", event.NetSettlementMinorUnits)
 	}
-	if sr.CostLineCount != 12 {
-		t.Errorf("expected cost line count 12, got %d", sr.CostLineCount)
+	if sr.FxRateID != "" || sr.FxRateSource != "" || sr.FxRateSnapshot != "" {
+		t.Error("no FX source exists, so no FX fields may be set")
 	}
-	if event.NetSettlementMinorUnits != 50000 {
-		t.Errorf("expected event net settlement 50000, got %d", event.NetSettlementMinorUnits)
+}
+
+// With no FX rate source, a run across two currencies is refused.
+func TestSettlementRun_Close_RefusesCrossCurrency(t *testing.T) {
+	for name, c := range map[string]struct {
+		settlement string
+		other      int
+	}{
+		"settlement currency differs": {"EUR", 0},
+		"lines in another currency":   {"USD", 2},
+	} {
+		sr := &SettlementRun{Status: StatusOpen, Version: 1, CurrencyCode: "USD", SettlementCurrency: c.settlement}
+		if _, err := sr.Close(RunTotals{CostMinorUnits: 1, OtherCurrencyLines: c.other}, "u"); err != ErrCrossCurrencyUnsupported {
+			t.Errorf("%s: got %v, want ErrCrossCurrencyUnsupported", name, err)
+		}
+		if sr.Status != StatusOpen {
+			t.Errorf("%s: run must stay open, got %s", name, sr.Status)
+		}
 	}
 }

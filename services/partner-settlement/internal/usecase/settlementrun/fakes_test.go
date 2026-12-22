@@ -3,6 +3,7 @@ package settlementrun
 import (
 	"context"
 	"errors"
+	"time"
 
 	costlinedomain "zoikonex/partner-settlement/internal/domain/costline"
 	domain "zoikonex/partner-settlement/internal/domain/settlementrun"
@@ -122,7 +123,8 @@ func (f *fakeOutboxRepo) MarkProcessed(ctx context.Context, id string) error {
 // of its exported methods currently call it directly, but it is a required
 // constructor dependency.
 type fakeCostLineRepo struct {
-	lines map[string]*costlinedomain.PartnerCostLine
+	runSummary costlinedomain.RunSummary
+	lines      map[string]*costlinedomain.PartnerCostLine
 }
 
 func newFakeCostLineRepo() *fakeCostLineRepo {
@@ -168,4 +170,8 @@ type fakeTxManager struct{}
 
 func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	return fn(ctx)
+}
+
+func (f *fakeCostLineRepo) SummariseRun(ctx context.Context, tenantID, partnerID, currencyCode string, from, to time.Time) (costlinedomain.RunSummary, error) {
+	return f.runSummary, nil
 }

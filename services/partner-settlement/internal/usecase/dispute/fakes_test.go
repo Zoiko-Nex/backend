@@ -10,15 +10,15 @@ import (
 
 // fakeDisputeRepo is an in-memory stand-in for domain.SettlementDisputeRepository.
 type fakeDisputeRepo struct {
-	disputes       map[string]*domain.SettlementDispute
-	createErr      error
-	getErr         error
-	updateErr      error
-	listErr        error
-	listByRunErr   error
-	countErr       error
-	createCalls    int
-	updateCalls    int
+	disputes     map[string]*domain.SettlementDispute
+	createErr    error
+	getErr       error
+	updateErr    error
+	listErr      error
+	listByRunErr error
+	countErr     error
+	createCalls  int
+	updateCalls  int
 }
 
 func newFakeDisputeRepo() *fakeDisputeRepo {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 	"time"
+	costlinedomain "zoikonex/partner-settlement/internal/domain/costline"
 
 	domain "zoikonex/partner-settlement/internal/domain/settlementrun"
 )
@@ -85,17 +86,23 @@ func TestSettlementRunUsecase_CreateRun(t *testing.T) {
 func TestSettlementRunUsecase_CloseRun(t *testing.T) {
 	t.Run("closes an open run and stores financial totals", func(t *testing.T) {
 		runRepo := newFakeRunRepo()
-		runRepo.runs["run_1"] = &domain.SettlementRun{ID: "run_1", TenantID: "tn_1", Status: domain.StatusOpen, Version: 1}
+		runRepo.runs["run_1"] = &domain.SettlementRun{ID: "run_1", TenantID: "tn_1", Status: domain.StatusOpen, Version: 1, CurrencyCode: "USD"}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := newUsecase(runRepo, outboxRepo)
+		lines := newFakeCostLineRepo()
+		lines.runSummary = costlinedomain.RunSummary{CostMinorUnits: 200000, RevenueMinorUnits: 150000, Lines: 12}
+		uc := NewSettlementRunUsecase(runRepo, outboxRepo, lines, &fakeTxManager{})
 
-		err := uc.CloseRun(context.Background(), "tn_1", "run_1", 150000, 200000, 50000, 12, "fx_1", "ecb", "snap", "user_1")
+		// The totals come from the run's cost lines, not from the caller.
+		err := uc.CloseRun(context.Background(), "tn_1", "run_1", "user_1")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		stored, _ := runRepo.GetByID(context.Background(), "tn_1", "run_1")
 		if stored.Status != domain.StatusClosed {
 			t.Errorf("expected status %s, got %s", domain.StatusClosed, stored.Status)
+		}
+		if stored.TotalCostMinorUnits != 200000 || stored.TotalRevenueMinorUnits != 150000 || stored.CostLineCount != 12 {
+			t.Errorf("totals not taken from cost lines: %+v", stored)
 		}
 		if stored.NetSettlementMinorUnits != 50000 {
 			t.Errorf("expected net settlement 50000, got %d", stored.NetSettlementMinorUnits)
@@ -116,7 +123,7 @@ func TestSettlementRunUsecase_CloseRun(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		uc := newUsecase(runRepo, outboxRepo)
 
-		err := uc.CloseRun(context.Background(), "tn_1", "does_not_exist", 0, 0, 0, 0, "", "", "", "user_1")
+		err := uc.CloseRun(context.Background(), "tn_1", "does_not_exist", "user_1")
 		if !errors.Is(err, domain.ErrRunNotFound) {
 			t.Fatalf("expected ErrRunNotFound, got %v", err)
 		}
@@ -128,7 +135,7 @@ func TestSettlementRunUsecase_CloseRun(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		uc := newUsecase(runRepo, outboxRepo)
 
-		err := uc.CloseRun(context.Background(), "tn_1", "run_1", 0, 0, 0, 0, "", "", "", "user_1")
+		err := uc.CloseRun(context.Background(), "tn_1", "run_1", "user_1")
 		if !errors.Is(err, domain.ErrInvalidRunState) {
 			t.Fatalf("expected ErrInvalidRunState, got %v", err)
 		}
