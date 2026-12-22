@@ -23,10 +23,19 @@ type TxManager interface {
 
 type pgxTxManager struct {
 	pool *pgxpool.Pool
+	opts pgx.TxOptions
 }
 
 func NewTxManager(pool *pgxpool.Pool) TxManager {
 	return &pgxTxManager{pool: pool}
+}
+
+// NewRepeatableReadTxManager runs each transaction at REPEATABLE READ: every
+// statement sees one snapshot. Inside an outer transaction it joins that one,
+// whatever its level; a caller that needs the snapshot checks
+// current_setting('transaction_isolation').
+func NewRepeatableReadTxManager(pool *pgxpool.Pool) TxManager {
+	return &pgxTxManager{pool: pool, opts: pgx.TxOptions{IsoLevel: pgx.RepeatableRead}}
 }
 
 func (m *pgxTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
@@ -34,7 +43,7 @@ func (m *pgxTxManager) WithinTransaction(ctx context.Context, fn func(ctx contex
 		return fn(ctx)
 	}
 
-	tx, err := m.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := m.pool.BeginTx(ctx, m.opts)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
