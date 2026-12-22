@@ -6,7 +6,11 @@ package custody
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+	"unicode"
+
+	"github.com/google/uuid"
 )
 
 // Custody states (ordering.sim_records.custody_state).
@@ -42,7 +46,27 @@ var (
 	ErrSIMNotFound      = errors.New("no SIM with this ICCID in the brand's stock")
 	ErrTooManyChanges   = errors.New("between 1 and 5000 custody changes per upload")
 	ErrUploadRefMissing = errors.New("upload_reference is required: it names the stock count or intake the changes come from")
+	ErrBrandRequired    = errors.New("a brand is required: custody belongs to one brand's stock")
 )
+
+// ValidBrand reports whether id names a brand: a UUID other than the nil UUID.
+// Custody is read and changed only within one brand.
+func ValidBrand(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u != uuid.Nil
+}
+
+// ICCIDKey is the ICCID identity of migration 000011 (uq_sim_records_iccid_global):
+// spaces and dashes removed, upper-cased. The repository matches on the same
+// expression in SQL; this form is only what a response echoes back.
+func ICCIDKey(raw string) string {
+	return strings.ToUpper(strings.Map(func(r rune) rune {
+		if r == '-' || unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, raw))
+}
 
 // Valid reports whether s is a custody state a change may set.
 func Valid(s string) bool {
@@ -97,11 +121,14 @@ type Event struct {
 	CreatedBy       string    `json:"created_by"`
 }
 
-// Repository reads and changes custody. Every method is tenant-scoped.
+// Repository reads and changes custody. Every method is tenant-scoped. ICCIDs
+// are matched by ICCIDKey on both sides, so a SIM stored or asked for with
+// spaces or dashes is still found; stored ICCIDs are never rewritten.
 type Repository interface {
 	// GetForUpdate locks and returns the brand's SIM with this ICCID, or nil.
 	GetForUpdate(ctx context.Context, tenantID, brandID, iccid string) (*SIM, error)
 	// Apply sets the SIM's custody and appends the event.
 	Apply(ctx context.Context, tenantID string, sim *SIM, e *Event) error
+	// History returns the custody events of the brand's SIM with this ICCID.
 	History(ctx context.Context, tenantID, brandID, iccid string) ([]Event, error)
 }

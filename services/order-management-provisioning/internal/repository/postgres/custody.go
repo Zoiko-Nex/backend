@@ -23,7 +23,8 @@ func (r *custodyRepository) GetForUpdate(ctx context.Context, tenantID, brandID,
 	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT sim_id::text, brand_id::text, iccid, sim_type, status,
 		       custody_state, custody_location
 		  FROM ordering.sim_records
-		 WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND iccid = $3 AND deleted_at IS NULL
+		 WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND deleted_at IS NULL
+		   AND `+iccidKeySQL("iccid")+` = `+iccidKeySQL("$3::text")+`
 		 FOR UPDATE`, tenantID, brandID, iccid).Scan(&s.SIMID, &s.BrandID, &s.ICCID, &s.SIMType, &s.Status, &s.Custody, &s.Location)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -55,12 +56,19 @@ func (r *custodyRepository) Apply(ctx context.Context, tenantID string, sim *cus
 	return nil
 }
 
+// History finds the brand's SIM by its ICCID identity (one SIM at most:
+// uq_sim_records_iccid_global), then reads its events through
+// idx_sim_custody_events_sim. Another brand's or tenant's SIM is never matched,
+// so its history reads as empty, the same as an unknown ICCID.
 func (r *custodyRepository) History(ctx context.Context, tenantID, brandID, iccid string) ([]custody.Event, error) {
-	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT event_id::text, iccid, from_state, to_state, location, reason,
-		       upload_reference, created_at, created_by
-		  FROM ordering.sim_custody_events
-		 WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND iccid = $3 AND deleted_at IS NULL
-		 ORDER BY created_at, event_id`, tenantID, brandID, iccid)
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT e.event_id::text, e.iccid, e.from_state, e.to_state, e.location, e.reason,
+		       e.upload_reference, e.created_at, e.created_by
+		  FROM ordering.sim_custody_events e
+		 WHERE e.tenant_id = $1::uuid AND e.brand_id = $2::uuid AND e.deleted_at IS NULL
+		   AND e.sim_id IN (SELECT s.sim_id FROM ordering.sim_records s
+		                     WHERE s.tenant_id = $1::uuid AND s.brand_id = $2::uuid
+		                       AND `+iccidKeySQL("s.iccid")+` = `+iccidKeySQL("$3::text")+`)
+		 ORDER BY e.created_at, e.event_id`, tenantID, brandID, iccid)
 	if err != nil {
 		return nil, fmt.Errorf("SIM custody history: %w", err)
 	}

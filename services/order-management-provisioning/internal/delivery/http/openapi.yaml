@@ -666,9 +666,10 @@ paths:
       tags: [Retail activation]
       security: [{ BearerAuth: [] }]
       parameters:
-        - { name: iccid, in: path, required: true, schema: { type: string } }
+        - { name: iccid, in: path, required: true, description: Spaces and dashes are ignored, schema: { type: string } }
       responses:
-        "200": { description: "{data: [custody event]}" }
+        "200": { description: "{data: [custody event]}. The token's brand only: another brand's SIM, like an unknown ICCID, gives an empty list." }
+        "400": { description: "BRAND_REQUIRED: the token names no brand." }
   /v1/sim-inventory/batches:
     post:
       summary: Stage a carrier SIM export as a batch (issue #192); nothing enters stock until approval
