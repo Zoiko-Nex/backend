@@ -878,6 +878,9 @@ services:
       # Public https base the provider reaches our callback endpoints on.
       # Without it, the console shows only the callback path.
       PUBLIC_CALLBACK_BASE_URL: ${PUBLIC_CALLBACK_BASE_URL:-}
+      # Address range of our own reverse proxy, so the callback allowlist sees
+      # the provider's real address (backend #141). Comma-separated CIDRs.
+      CALLBACK_TRUSTED_PROXY_CIDRS: ${CALLBACK_TRUSTED_PROXY_CIDRS:-}
       # AI-assisted connector onboarding (paste provider docs -> proposal ->
       # human review). Opt-in like the two above: left unset, the doc-proposal
       # routes answer 503 AI_ANALYSIS_NOT_CONFIGURED and every connector is
