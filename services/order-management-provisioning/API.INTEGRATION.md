@@ -572,6 +572,11 @@ website developers is
 | `POST /v1/sim-inventory/batches/{id}/reject` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch REJECTED; nothing published |
 | `POST /v1/sim-inventory/custody` | `order:sim-inventory` | ✅ | `{upload_reference, changes[{iccid, custody_state, location?, reason}]}` (1-5000) | `200 {applied, refused, results[{iccid, applied, from_state, to_state, refusal?}]}`: each change stands alone |
 | `GET /v1/sim-inventory/custody/{iccid}` | `order:sim-inventory` | – | – | `200 {data[{from_state, to_state, location, reason, upload_reference, created_at, created_by}]}` (the token's brand only; another brand's SIM gives an empty list) / `400 BRAND_REQUIRED` |
+| `POST /v1/sim-inventory/stock-counts` | `order:sim-inventory` | ✅ | `{count_reference, location_code, counted_by, counted_at, declared_total, iccids[string]}` (1-50,000; body ≤ 2 MiB) | `201` count with totals and finding totals / `200` the stored count (same reference and payload) / `400 BRAND_REQUIRED`, `CONTROL_TOTAL_MISMATCH`, `TOO_MANY_LINES`, `INVALID_INPUT`, `INVALID_JSON` / `409 COUNT_REFERENCE_CONFLICT` / `413 PAYLOAD_TOO_LARGE` |
+| `GET /v1/sim-inventory/stock-counts` | `order:sim-inventory` | – | `?location_code&page_size&offset` | `200 {data[count]}` newest first |
+| `GET /v1/sim-inventory/stock-counts/{id}` | `order:sim-inventory` | – | – | `200` count / `404` (also another tenant's or brand's count) |
+| `GET /v1/sim-inventory/stock-counts/{id}/findings` | `order:sim-inventory` | – | `?category&scope&page_size&offset` | `200 {data[{finding_id, category, scope, iccid, line_numbers, sim_id?, observed?}]}` / `404` |
+| `GET /v1/sim-inventory/stock-counts/{id}/lines` | `order:sim-inventory` | – | `?outcome=VALID\|INVALID\|DUPLICATE&page_size&offset` | `200 {data[{line_number, submitted_iccid, iccid, outcome}]}` / `404` |
 
 Tenant and brand come from the token, never the body. `POST /v1/order-activations`
 additionally requires a **machine** token (`identity_type: Machine`, i.e. the
@@ -638,6 +643,48 @@ count), `IN_STOCK`, `DISPATCHED`, `WITH_CUSTOMER`, `RETURNED`, `LOST`, `QUARANTI
   identity (spaces and dashes removed, upper-cased, as in "One holder per ICCID"),
   so `8901 2401-...` finds the SIM stored as `89012401...` and the reverse; the
   stored ICCID is never rewritten.
+
+**Physical stock counts (issue #192).** A stock count is a **complete** count of
+one location of one brand (there are no partial counts): the ICCIDs found there,
+`counted_by`, `counted_at` and the control total `declared_total`. It is compared
+with the brand's SIM records and custody when it is submitted, and the
+differences are stored as findings. **Reconciliation is read-only:** it never
+releases, reserves, retires or reassigns a SIM and never changes status,
+provider verification, reservation or custody. A person corrects stock through
+the existing workflows (custody changes, verification); a corrected count is a
+new count with a new `count_reference`.
+
+- Tenant and brand come from the token only (body fields and headers do not
+  choose them). Without a brand every route answers `400 BRAND_REQUIRED`;
+  another tenant's or brand's count is `404`, exactly like an unknown id.
+- `location_code` is a stable code: trimmed and upper-cased, 1-100 printable
+  ASCII characters. A SIM is at the location when `upper(btrim(custody_location))`
+  equals the code; there is no separate location register.
+- ICCIDs are strings and follow the SIM import's rule (18-22 digits; spaces and
+  dashes allowed). Each line is `VALID` (first line of its ICCID), `DUPLICATE`
+  (a later line of the same ICCID) or `INVALID`. They are matched to SIMs by
+  ICCID identity, so `8901 2401-...` matches a SIM stored as `89012401...`.
+- `declared_total` must equal the number of ICCIDs; `counted_at` may not be in
+  the future. `Idempotency-Key` is required. The same `count_reference` with the
+  same payload returns the stored count (`200`); with another payload it is
+  `409 COUNT_REFERENCE_CONFLICT`.
+- Reconciliation runs in one REPEATABLE READ snapshot without locking any SIM,
+  so reservations are never blocked; findings record the SIM as observed then
+  (`observed`: status, provider verification, custody state and location, SIM
+  type, assigned, order id).
+- Counts, lines and findings are immutable: the database refuses UPDATE, DELETE
+  and TRUNCATE on all three tables. Event `ordering.sim_stock_count.reconciled.v1`
+  carries ids, location, totals and finding totals, never an ICCID.
+
+| Finding | Scope | Meaning |
+|---|---|---|
+| `INVALID_ICCID` | LOCATION | A line that is not an ICCID (as submitted, at most 64 characters) |
+| `DUPLICATE_IN_COUNT` | LOCATION | An ICCID counted on more than one line (all its line numbers) |
+| `COUNTED_NOT_REGISTERED` | LOCATION | Counted, but no SIM of this brand holds it. An ICCID held by another tenant or brand gives exactly this finding: the holder is never revealed |
+| `COUNTED_CUSTODY_MISMATCH` | LOCATION | Counted SIM of the brand that is not a physical SIM `IN_STOCK` at this location (another location, UNRECORDED, LOST, RETIRED, DISPATCHED, an eSIM, …) |
+| `REGISTERED_NOT_COUNTED` | LOCATION | Physical SIM `IN_STOCK` at this location (not deleted) that was not counted |
+| `IN_STOCK_NOT_VERIFIED` | LOCATION | SIM `IN_STOCK` at this location whose provider verification is not `VERIFIED` |
+| `LOST_OR_RETIRED_ASSIGNED` | BRAND | LOST or RETIRED SIM of the brand still `ASSIGNED`/`ACTIVATED` or linked to an order, provisioning record, customer, account or subscriber |
 
 Activation `status`:
 

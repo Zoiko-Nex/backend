@@ -142,8 +142,14 @@ services:
     # batch reads are brand-scoped and a reference reused by a sibling brand
     # needs 12. Code from 10 runs safely on 12: its imports meet the global
     # index as an error, never as a second holder.
-    requires_schema: 12
-    ships_schema: 12
+    #
+    # 13 adds physical SIM stock counts (issue #192): the immutable
+    # sim_stock_counts, sim_stock_count_lines and sim_stock_count_findings.
+    # requires_schema moves with it: the stock-count routes read and write the
+    # three tables. Code from 12 runs unchanged on 13 (new tables only;
+    # sim_records and custody are not altered).
+    requires_schema: 13
+    ships_schema: 13
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

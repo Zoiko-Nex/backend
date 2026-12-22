@@ -670,6 +670,106 @@ paths:
       responses:
         "200": { description: "{data: [custody event]}. The token's brand only: another brand's SIM, like an unknown ICCID, gives an empty list." }
         "400": { description: "BRAND_REQUIRED: the token names no brand." }
+  /v1/sim-inventory/stock-counts:
+    post:
+      summary: Submit a complete physical stock count of one location and reconcile it (issue #192)
+      description: >-
+        Tenant and brand come from the token. The count is compared, read-only and in one
+        REPEATABLE READ snapshot, with the brand's SIM records and custody; no SIM is changed,
+        locked, reserved, released or retired. Requires Idempotency-Key; body at most 2 MiB.
+        The same count_reference with the same payload returns the stored count (200);
+        with another payload, 409. Counts, lines and findings are immutable.
+      operationId: submitSIMStockCount
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [count_reference, location_code, counted_by, counted_at, declared_total, iccids]
+              properties:
+                count_reference: { type: string, maxLength: 200, description: Unique per tenant and brand }
+                location_code: { type: string, maxLength: 100, description: "Stable code: trimmed, upper-cased, printable ASCII. Matches upper(btrim(custody_location))." }
+                counted_by: { type: string, maxLength: 255, description: Who physically counted }
+                counted_at: { type: string, format: date-time, description: Not in the future }
+                declared_total: { type: integer, minimum: 1, maximum: 50000, description: Must equal the number of iccids }
+                iccids:
+                  type: array
+                  minItems: 1
+                  maxItems: 50000
+                  description: ICCIDs as strings (18-22 digits; spaces and dashes allowed). Invalid and repeated ICCIDs are kept as INVALID and DUPLICATE lines.
+                  items: { type: string }
+      responses:
+        "201": { description: "The reconciled count: {count_id, count_reference, location_code, counted_by, counted_at, declared_total, payload_sha256, totals{line_count, valid_lines, invalid_lines, duplicate_lines, distinct_iccids}, findings{category: n}, status RECONCILED, reconciled_at, created_by, created_at}" }
+        "200": { description: The count already stored under this reference with the same payload }
+        "400": { description: "BRAND_REQUIRED, CONTROL_TOTAL_MISMATCH, TOO_MANY_LINES (outside 1-50,000), INVALID_INPUT (missing field, future counted_at, bad location_code), INVALID_JSON, MISSING_IDEMPOTENCY_KEY" }
+        "409": { description: "COUNT_REFERENCE_CONFLICT: the reference holds another payload" }
+        "413": { description: "PAYLOAD_TOO_LARGE: body over 2 MiB" }
+    get:
+      summary: List the brand's stock counts, newest first
+      operationId: listSIMStockCounts
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: location_code, in: query, schema: { type: string } }
+        - { name: page_size, in: query, schema: { type: integer, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: "{data: [count]}" }
+        "400": { description: "BRAND_REQUIRED, or INVALID_INPUT for a bad location_code" }
+  /v1/sim-inventory/stock-counts/{id}:
+    get:
+      summary: Read one stock count with its totals and finding totals
+      operationId: getSIMStockCount
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The count }
+        "400": { description: "BRAND_REQUIRED" }
+        "404": { description: "Not found: no such count, or another tenant's or brand's count." }
+  /v1/sim-inventory/stock-counts/{id}/findings:
+    get:
+      summary: List a count's reconciliation findings
+      description: >-
+        LOCATION findings are about the counted location; BRAND findings (LOST_OR_RETIRED_ASSIGNED)
+        about the brand's whole stock. COUNTED_NOT_REGISTERED is identical for an unknown ICCID
+        and one held by another tenant or brand. observed is the SIM as seen when reconciled.
+      operationId: listSIMStockCountFindings
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [INVALID_ICCID, DUPLICATE_IN_COUNT, COUNTED_NOT_REGISTERED, COUNTED_CUSTODY_MISMATCH, REGISTERED_NOT_COUNTED, IN_STOCK_NOT_VERIFIED, LOST_OR_RETIRED_ASSIGNED]
+        - { name: scope, in: query, schema: { type: string, enum: [LOCATION, BRAND] } }
+        - { name: page_size, in: query, schema: { type: integer, maximum: 1000 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: "{data: [{finding_id, category, scope, iccid, line_numbers, sim_id?, observed?{status, provider_verification, custody_state, custody_location, sim_type, assigned, order_id?}}]}" }
+        "400": { description: "BRAND_REQUIRED, or INVALID_INPUT for an unknown category or scope" }
+        "404": { description: "Not found: no such count, or another tenant's or brand's count." }
+  /v1/sim-inventory/stock-counts/{id}/lines:
+    get:
+      summary: List a count's lines in line order
+      operationId: listSIMStockCountLines
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: outcome, in: query, schema: { type: string, enum: [VALID, INVALID, DUPLICATE] } }
+        - { name: page_size, in: query, schema: { type: integer, maximum: 1000 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: "{data: [{line_number, submitted_iccid, iccid, outcome}]}" }
+        "400": { description: "BRAND_REQUIRED, or INVALID_INPUT for an unknown outcome" }
+        "404": { description: "Not found: no such count, or another tenant's or brand's count." }
   /v1/sim-inventory/batches:
     post:
       summary: Stage a carrier SIM export as a batch (issue #192); nothing enters stock until approval

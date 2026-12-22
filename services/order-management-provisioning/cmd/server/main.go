@@ -10,6 +10,7 @@ import (
 	"syscall"
 	custodyUC "zoikonex/order-management-provisioning/internal/usecase/custody"
 	simimportUC "zoikonex/order-management-provisioning/internal/usecase/simimport"
+	stockcountUC "zoikonex/order-management-provisioning/internal/usecase/stockcount"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -197,7 +198,11 @@ func main() {
 
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).
 		WithActivations(activationUsecase).WithSIMImports(simImportUsecase).
-		WithCustody(custodyUC.New(pgstore.NewCustodyRepository(pool), outboxRepo, txManager))
+		WithCustody(custodyUC.New(pgstore.NewCustodyRepository(pool), outboxRepo, txManager)).
+		// Physical stock counts (#192): reconciled in one REPEATABLE READ
+		// snapshot; SIMs are only read.
+		WithStockCounts(stockcountUC.New(stockcountUC.Deps{Repo: pgstore.NewStockCountRepository(pool),
+			Outbox: outboxRepo, Tx: pgstore.NewRepeatableReadTxManager(pool)}))
 
 	// ─── Idempotency store (P1-4) ─────────────────────────────────────────────
 	idemStore := pgstore.NewIdempotencyStore(pool)

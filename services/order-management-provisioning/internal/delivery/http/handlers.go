@@ -7,6 +7,7 @@ import (
 	"strconv"
 	uccustody "zoikonex/order-management-provisioning/internal/usecase/custody"
 	ucsimimport "zoikonex/order-management-provisioning/internal/usecase/simimport"
+	ucstockcount "zoikonex/order-management-provisioning/internal/usecase/stockcount"
 
 	"time"
 
@@ -31,6 +32,9 @@ type HTTPHandler struct {
 	simImportUC *ucsimimport.Usecase
 	// custodyUC records SIM custody, attached with WithCustody.
 	custodyUC *uccustody.Usecase
+	// stockCountUC records and reconciles physical SIM stock counts (#192),
+	// attached with WithStockCounts.
+	stockCountUC *ucstockcount.Usecase
 }
 
 func NewHTTPHandler(orderUC ucorder.OrderUsecase, provUC ucprov.ProvisioningUsecase) *HTTPHandler {

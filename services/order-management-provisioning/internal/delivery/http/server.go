@@ -122,6 +122,14 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	// apart from provider and stock status; lost and returned SIMs quarantined.
 	mux.Handle("POST /v1/sim-inventory/custody", inventory(idemMW(http.HandlerFunc(handler.RecordSIMCustody))))
 	mux.Handle("GET /v1/sim-inventory/custody/{iccid}", inventory(http.HandlerFunc(handler.GetSIMCustodyHistory)))
+	// Physical stock counts (#192): a complete count of one location,
+	// reconciled read-only against the brand's SIMs and custody. The body
+	// limit applies before the idempotency middleware buffers the body.
+	mux.Handle("POST /v1/sim-inventory/stock-counts", inventory(limitBody(StockCountMaxBody, idemMW(http.HandlerFunc(handler.SubmitSIMStockCount)))))
+	mux.Handle("GET /v1/sim-inventory/stock-counts", inventory(http.HandlerFunc(handler.ListSIMStockCounts)))
+	mux.Handle("GET /v1/sim-inventory/stock-counts/{id}", inventory(http.HandlerFunc(handler.GetSIMStockCount)))
+	mux.Handle("GET /v1/sim-inventory/stock-counts/{id}/findings", inventory(http.HandlerFunc(handler.ListSIMStockCountFindings)))
+	mux.Handle("GET /v1/sim-inventory/stock-counts/{id}/lines", inventory(http.HandlerFunc(handler.ListSIMStockCountLines)))
 
 	// Manual fulfilment queue (issue #68). Internal staff only: the chain
 	// requires the EXACT orders:fulfil_manual permission on a human token
