@@ -70,21 +70,9 @@ VALUES
      'C', 6500, 'USD', 'Clear AR on payment')
 ON CONFLICT (ledger_line_id) DO NOTHING;
 
--- ── 3. Outbox event ────────────────────────────────────────────────────────────
-INSERT INTO finance.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id)
-VALUES (
-    'c0bf0001-0000-4000-8000-000000000001',
-    'JournalEntry', 'ce000001-0000-4000-8000-000000000001',
-    'finance.journal_entry.posted.v1',
-    '{"journal_entry_id":"ce000001-0000-4000-8000-000000000001","entry_type":"INVOICE","total_debit_minor_units":6500,"currency_code":"USD"}'::jsonb,
-    'PENDING', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification (psql only) ───────────────────────────────────────────────────
 \echo 'Seed applied. Row counts:'
 SELECT 'journal_entries' AS entity, count(*) FROM finance.journal_entries WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'ledger_lines', count(*) FROM finance.ledger_lines        WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'outbox',       count(*) FROM finance.outbox               WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+UNION ALL SELECT 'ledger_lines', count(*) FROM finance.ledger_lines        WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

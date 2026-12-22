@@ -91,22 +91,10 @@ VALUES (
     FALSE, 'RECORDED', 'seed-corr-dec-1')
 ON CONFLICT (tax_decision_id) DO NOTHING;
 
--- ── 5. Outbox event for the recorded decision ─────────────────────────────────
-INSERT INTO tax.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id)
-VALUES (
-    'c0ba0010-0000-4000-8000-000000000001',
-    'tax_decision', 'dec00001-0000-4000-8000-000000000001',
-    'tax.decision.recorded.v1',
-    '{"tax_decision_id":"dec00001-0000-4000-8000-000000000001","tax_amount_minor_units":1025,"currency_code":"USD","jurisdiction_code":"US-CA"}'::jsonb,
-    'PENDING', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification (psql only) ───────────────────────────────────────────────────
 \echo 'Seed applied. Row counts:'
 SELECT 'jurisdiction_policies' AS entity, count(*) FROM tax.jurisdiction_policies WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'decisions',  count(*) FROM tax.decisions   WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'exemptions', count(*) FROM tax.exemptions  WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'outbox',     count(*) FROM tax.outbox      WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+UNION ALL SELECT 'exemptions', count(*) FROM tax.exemptions  WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

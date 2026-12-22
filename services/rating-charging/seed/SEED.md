@@ -1,5 +1,9 @@
 # rating-charging — Seed Data Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 This directory contains the baseline data required to verify the rating engine in a local or staging environment.
 
 ## 1. How to apply

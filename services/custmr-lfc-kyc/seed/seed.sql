@@ -2,7 +2,7 @@
 -- custmr-lfc-kyc — deterministic seed
 --
 -- Seeds one fully-formed tenant (Acme Telecom) with KYC cases, documents, an
--- immutable lifecycle audit trail and a couple of outbox events. All IDs are
+-- immutable lifecycle audit trail. No outbox rows (backend #115). All IDs are
 -- FIXED so the frontend and smoke tests can hard-code them.
 --
 -- The tenant/brand are deliberately the SAME ones an identity-tenancy admin
@@ -115,25 +115,6 @@ VALUES
      'CUSTOMER_ACTIVATED', 'APPROVED', 'ACTIVE', 'system', NULL, NOW() - INTERVAL '30 days')
 ON CONFLICT (event_id) DO NOTHING;
 
--- ── Outbox (ADR-010 transactional outbox) ─────────────────────────────────────
-INSERT INTO kyc.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status,
-     tenant_id, brand_id, created_at, processed_at)
-VALUES
-    ('0b000001-0000-4000-8000-000000000001',
-     'KYCCase', 'ca000001-0000-4000-8000-000000000001', 'kyc.case.approved.v1',
-     '{"case_id":"ca000001-0000-4000-8000-000000000001","customer_id":"cc000001-0000-4000-8000-000000000001","tenant_id":"1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d","brand_id":"9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c","event_type":"KYCApproved","risk_level":"LOW"}'::jsonb,
-     'PROCESSED',
-     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
-     NOW() - INTERVAL '30 days', NOW() - INTERVAL '30 days'),
-    ('0b000002-0000-4000-8000-000000000002',
-     'KYCCase', 'ca000002-0000-4000-8000-000000000002', 'kyc.case.submitted.v1',
-     '{"case_id":"ca000002-0000-4000-8000-000000000002","customer_id":"cc000002-0000-4000-8000-000000000002","tenant_id":"1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d","brand_id":"9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c","event_type":"KYCCaseSubmitted"}'::jsonb,
-     'PENDING',
-     '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
-     NOW() - INTERVAL '2 days', NULL)
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification (psql only — the Go seed runner stops reading at the first \echo)
@@ -143,6 +124,4 @@ SELECT 'cases'            AS entity, count(*) FROM kyc.cases            WHERE te
 UNION ALL
 SELECT 'documents',       count(*) FROM kyc.documents       WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL
-SELECT 'lifecycle_events', count(*) FROM kyc.lifecycle_events WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL
-SELECT 'outbox',          count(*) FROM kyc.outbox          WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+SELECT 'lifecycle_events', count(*) FROM kyc.lifecycle_events WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

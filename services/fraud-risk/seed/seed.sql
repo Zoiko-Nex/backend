@@ -94,24 +94,10 @@ VALUES (
     75, 'RISK_SCORE')
 ON CONFLICT (rule_id) DO UPDATE SET status = EXCLUDED.status;
 
--- ── 4. Outbox event (for the OPEN case — pending relay) ───────────────────────
-INSERT INTO fraud.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json,
-     status, tenant_id, brand_id)
-VALUES (
-    'c0ba0003-0000-4000-8000-000000000001',
-    'FraudCase', 'fc110001-0000-4000-8000-000000000001',
-    'fraud.case.opened.v1',
-    '{"case_type":"SIM_SWAP_FRAUD","risk_level":"HIGH","risk_score":88}'::jsonb,
-    'PENDING',
-    '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification (psql only) ───────────────────────────────────────────────────
 \echo 'Seed applied. Row counts:'
 SELECT 'fraud_cases'   AS entity, count(*) FROM fraud.cases        WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'risk_signals', count(*) FROM fraud.risk_signals  WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'fraud_rules',  count(*) FROM fraud.fraud_rules   WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'outbox',       count(*) FROM fraud.outbox        WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+UNION ALL SELECT 'fraud_rules',  count(*) FROM fraud.fraud_rules   WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

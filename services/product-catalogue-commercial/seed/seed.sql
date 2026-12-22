@@ -9,7 +9,7 @@
 --
 -- Seeds the commercial catalog: products (prepaid ONLINE + postpaid OFFLINE +
 -- enterprise pooled), offers, and Class A price rules (exact money, integer minor
--- units), plus a couple of outbox events. Every row uses a FIXED UUID for
+-- units). No outbox rows (backend #115). Every row uses a FIXED UUID for
 -- deterministic frontend/test reference (see SEED.md).
 --
 -- ZN-ADR-011 (Exact money): price_rules.amount_minor_units is integer minor units.
@@ -142,37 +142,10 @@ VALUES (
     400000, 0, 400000)
 ON CONFLICT (price_rule_id) DO NOTHING;
 
--- ── 4. Outbox events (ZN-ADR-010) ─────────────────────────────────────────────
-INSERT INTO catalogue.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status,
-     schema_version, tenant_id, brand_id, processed_at)
-VALUES (
-    'c0b00001-0000-4000-8000-000000000001',
-    'Product', 'b0000001-0000-4000-8000-000000000001',
-    'product.activated.v1',
-    '{"product_id":"b0000001-0000-4000-8000-000000000001","status":"ACTIVE"}'::jsonb,
-    'PROCESSED', 'v1',
-    '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
-    CURRENT_TIMESTAMP)
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO catalogue.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status,
-     schema_version, tenant_id, brand_id)
-VALUES (
-    'c0b00002-0000-4000-8000-000000000002',
-    'PriceRule', 'a0000002-0000-4000-8000-000000000002',
-    'pricerule.created.v1',
-    '{"price_rule_id":"a0000002-0000-4000-8000-000000000002","amount_minor_units":6500,"currency_code":"USD"}'::jsonb,
-    'PENDING', 'v1',
-    '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification summary (psql only) ──────────────────────────────────────────
 \echo 'Seed applied. Row counts:'
 SELECT 'products'    AS entity, count(*) FROM catalogue.products    WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'offers',      count(*) FROM catalogue.offers      WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'price_rules', count(*) FROM catalogue.price_rules WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'outbox',      count(*) FROM catalogue.outbox      WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+UNION ALL SELECT 'price_rules', count(*) FROM catalogue.price_rules WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

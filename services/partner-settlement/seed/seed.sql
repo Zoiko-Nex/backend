@@ -98,23 +98,10 @@ VALUES (
     20000, 'GBP', 'seed-corr-disp-1', 'seed')
 ON CONFLICT (dispute_id) DO UPDATE SET status = EXCLUDED.status;
 
--- ── 5. Outbox event ────────────────────────────────────────────────────────────
-INSERT INTO settlement.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status,
-     tenant_id, brand_id)
-VALUES (
-    'c0b50001-0000-4000-8000-000000000001',
-    'PartnerCostLine', 'c0571001-0000-4000-8000-000000000001',
-    'settlement.cost_line.recorded.v1',
-    '{"cost_line_id":"c0571001-0000-4000-8000-000000000001","cost_amount_minor_units":1250000,"currency_code":"USD"}'::jsonb,
-    'PENDING', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification (psql only) ───────────────────────────────────────────────────
 \echo 'Seed applied. Row counts:'
 SELECT 'cost_lines' AS entity, count(*) FROM settlement.partner_cost_lines WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'runs',       count(*) FROM settlement.settlement_runs     WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'disputes',   count(*) FROM settlement.settlement_disputes WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'outbox',     count(*) FROM settlement.outbox              WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+UNION ALL SELECT 'disputes',   count(*) FROM settlement.settlement_disputes WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

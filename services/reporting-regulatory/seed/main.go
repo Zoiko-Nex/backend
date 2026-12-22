@@ -3,7 +3,7 @@
 // Covers:
 //   - All 5 export lifecycle statuses (GENERATING, READY, SUBMITTED, ACKNOWLEDGED, FAILED)
 //   - 5 export types across 4 jurisdictions
-//   - Corresponding outbox events with full ADR-010 event envelope
+//   - No outbox rows: a seed must never publish events (backend #115)
 //
 // Run: go run ./seed
 // Env: POSTGRES_DSN or DATABASE_URL
@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/configguard"
 	"log/slog"
 	"os"
 	"time"
@@ -23,6 +24,11 @@ import (
 
 func main() {
 	_ = godotenv.Load()
+
+	if err := configguard.RequireDevEnvironment(os.Getenv("APP_ENV")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
@@ -69,7 +75,6 @@ func main() {
 		evidenceID      *string
 		policyVersionID *string
 		submittedAt     *time.Time
-		eventType       string
 	}
 
 	strPtr := func(s string) *string { return &s }
@@ -90,7 +95,6 @@ func main() {
 			evidenceID:      strPtr("EV-001-GBR-Q1-2026"),
 			policyVersionID: strPtr("policy/reporting/v1.2"),
 			submittedAt:     timePtr(submitted),
-			eventType:       "reporting.export.acknowledged.v1",
 		},
 		{
 			id:              "e0000000-0000-0000-0000-000000000002",
@@ -104,7 +108,6 @@ func main() {
 			evidenceID:      strPtr("EV-002-NGA-01-2026"),
 			policyVersionID: strPtr("policy/reporting/v1.2"),
 			submittedAt:     timePtr(submitted),
-			eventType:       "reporting.export.submitted.v1",
 		},
 		{
 			id:              "e0000000-0000-0000-0000-000000000003",
@@ -117,7 +120,6 @@ func main() {
 			signingKeyID:    strPtr("key/reporting/signing/v1"),
 			evidenceID:      strPtr("EV-003-KEN-Q1-2026"),
 			policyVersionID: strPtr("policy/reporting/v1.1"),
-			eventType:       "reporting.export.ready.v1",
 		},
 		{
 			id:           "e0000000-0000-0000-0000-000000000004",
@@ -126,7 +128,6 @@ func main() {
 			exportType:   "REVENUE_REPORT",
 			reportPeriod: "2026-Q1",
 			status:       "GENERATING",
-			eventType:    "reporting.export.created.v1",
 		},
 		{
 			id:           "e0000000-0000-0000-0000-000000000005",
@@ -135,7 +136,6 @@ func main() {
 			exportType:   "FRAUD_REPORT",
 			reportPeriod: "2026-02",
 			status:       "FAILED",
-			eventType:    "reporting.export.failed.v1",
 		},
 	}
 
@@ -163,64 +163,10 @@ func main() {
 			slog.String("type", ex.exportType),
 			slog.String("status", ex.status),
 		)
-
-		// Seed corresponding outbox event with full ADR-010 envelope
-		envelope := map[string]any{
-			"event_id":         fmt.Sprintf("ev-seed-%s", ex.id[len(ex.id)-8:]),
-			"event_name":       ex.eventType,
-			"event_version":    "v1",
-			"occurred_at":      time.Now().UTC().Format(time.RFC3339),
-			"producer_service": "reporting-regulatory",
-			"tenant_id":        tenantID,
-			"brand_id":         brandID,
-			"jurisdiction_code": ex.jurisdiction,
-			"correlation_id":   "seed-corr-" + ex.id,
-			"schema_version":   "v1",
-			"aggregate_type":   "RegulatoryExport",
-			"aggregate_id":     ex.id,
-			"payload": map[string]string{
-				"export_id":    ex.id,
-				"export_type":  ex.exportType,
-				"jurisdiction": ex.jurisdiction,
-				"status":       ex.status,
-			},
-		}
-		envelopeJSON, _ := json.Marshal(envelope)
-
-		// Only PROCESSED outbox entries for terminal statuses; PENDING for active ones
-		outboxStatus := "PROCESSED"
-		if ex.status == "GENERATING" {
-			outboxStatus = "PENDING"
-		}
-		var processedAt any
-		if outboxStatus == "PROCESSED" {
-			processedAt = time.Now().UTC()
-		}
-
-		_, err = pool.Exec(ctx, `
-			INSERT INTO reporting.outbox (
-				id, aggregate_type, aggregate_id, event_type,
-				payload_json, status, schema_version, created_at, processed_at
-			) VALUES (
-				gen_random_uuid(), 'RegulatoryExport', $1::uuid, $2,
-				$3, $4, 'v1', NOW(), $5
-			)
-			ON CONFLICT DO NOTHING`,
-			ex.id, ex.eventType, envelopeJSON, outboxStatus, processedAt,
-		)
-		if err != nil {
-			logger.Error("outbox insert failed", slog.String("export_id", ex.id), slog.String("error", err.Error()))
-			os.Exit(1)
-		}
-		logger.Info("outbox event seeded",
-			slog.String("event_type", ex.eventType),
-			slog.String("status", outboxStatus),
-		)
 	}
 
 	fmt.Println("\nreporting-regulatory seed complete")
 	fmt.Println("  exports:  5 (GENERATING, READY, SUBMITTED, ACKNOWLEDGED, FAILED)")
-	fmt.Println("  outbox:   5 events (1 PENDING, 4 PROCESSED)")
 	fmt.Println("  regions:  eu-west-2, af-south-1")
 	fmt.Println("  types:    TELECOM_REG_REPORT, TAX_FILING, KYC_REGISTER, REVENUE_REPORT, FRAUD_REPORT")
 }

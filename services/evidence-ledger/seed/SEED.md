@@ -1,5 +1,9 @@
 # evidence-ledger — Seed Data Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 Seeds five evidence records across three aggregate types for one tenant (Acme Telecom),
 giving the frontend and integration tests a real, deterministic chain to query and verify.
 
