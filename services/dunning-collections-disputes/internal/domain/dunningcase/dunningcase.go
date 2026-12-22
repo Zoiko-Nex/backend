@@ -15,6 +15,7 @@ var (
 	ErrMissingTenantID     = errors.New("tenant_id is required")
 	ErrMissingInvoiceID    = errors.New("invoice_id is required")
 	ErrMissingCurrency     = errors.New("currency_code is required")
+	ErrUnknownJurisdiction = errors.New("no dunning policy for this jurisdiction: its legal timings must be approved before a dunning case can be opened")
 	ErrNegativeAmount      = errors.New("overdue_amount_minor_units must be positive")
 	ErrTerminalCase        = errors.New("case is in a terminal state")
 	ErrConcurrencyConflict = errors.New("concurrency conflict: case version mismatch")
@@ -138,7 +139,10 @@ func Open(tenantID, brandID, jurisdictionCode, invoiceID, customerID, accountID,
 		return nil, nil, ErrNegativeAmount
 	}
 
-	p := policy.Resolve(jurisdictionCode)
+	p, ok := policy.Lookup(jurisdictionCode)
+	if !ok {
+		return nil, nil, ErrUnknownJurisdiction
+	}
 
 	dc := &DunningCase{
 		TenantID:                tenantID,

@@ -107,7 +107,7 @@ SUSPENDED → COLLECTIONS → RESOLVED | WRITTEN_OFF`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/dunning-cases` | Open a case for an overdue invoice |
+| POST | `/v1/dunning-cases` | Open a case for an overdue invoice. Refused (422 `JURISDICTION_POLICY_MISSING`) when the jurisdiction has no dunning policy |
 | GET | `/v1/dunning-cases` | List (filters: `status`, `invoice_id`, `limit`, `offset`) |
 | GET | `/v1/dunning-cases/{id}` | Fetch one |
 | POST | `/v1/dunning-cases/{id}/grace-period` | Start grace period |
