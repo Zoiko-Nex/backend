@@ -43,7 +43,7 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	// RequireTenantID is a defensive guard for a tokenless claim.
 	tenant := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
-		scope := RequireScope("order")
+		scope := RequireDomain("order")
 		return standard(auth(scope(RequireTenantID(h))))
 	}
 

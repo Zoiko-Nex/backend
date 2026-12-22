@@ -190,3 +190,15 @@ func authenticatedTenant(ctx context.Context, bodyTenant string) (string, error)
 	}
 	return tenantID, nil
 }
+
+// OrderAction names the permission an order RPC needs, matching the HTTP rule
+// (backend #117): Get and List methods read ("order:read"), every other
+// method writes ("order:write"). An unknown method is treated as a write.
+func OrderAction(ctx context.Context) string {
+	full, _ := grpc.Method(ctx)
+	name := full[strings.LastIndex(full, "/")+1:]
+	if strings.HasPrefix(name, "Get") || strings.HasPrefix(name, "List") {
+		return "order:read"
+	}
+	return "order:write"
+}

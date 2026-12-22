@@ -53,3 +53,25 @@ func TestRequireAction(t *testing.T) {
 		}
 	}
 }
+
+func TestMethodAction(t *testing.T) {
+	for _, c := range []struct{ method, want string }{
+		{http.MethodGet, "billing:read"},
+		{http.MethodHead, "billing:read"},
+		{http.MethodPost, "billing:write"},
+		{http.MethodPut, "billing:write"},
+		{http.MethodPatch, "billing:write"},
+		{http.MethodDelete, "billing:write"},
+	} {
+		if got := MethodAction("billing", c.method); got != c.want {
+			t.Errorf("MethodAction(%s) = %q, want %q", c.method, got, c.want)
+		}
+	}
+	// A read grant does not pass a write route; the domain wildcard passes both.
+	if Allows([]string{"billing:read"}, MethodAction("billing", http.MethodPost)) {
+		t.Error("billing:read must not pass a write")
+	}
+	if !Allows([]string{"billing:*"}, MethodAction("billing", http.MethodPost)) {
+		t.Error("billing:* must pass a write")
+	}
+}

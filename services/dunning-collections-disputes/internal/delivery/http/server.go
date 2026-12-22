@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	dcUC "zoikonex/dunning-collections-disputes/internal/usecase/dunningcase"
 	dispUC "zoikonex/dunning-collections-disputes/internal/usecase/dispute"
+	dcUC "zoikonex/dunning-collections-disputes/internal/usecase/dunningcase"
 	evUC "zoikonex/dunning-collections-disputes/internal/usecase/evidence"
 )
 
@@ -54,7 +54,7 @@ func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedO
 	// is taken from the token claims, then RequireTenantID guards against a token
 	// that somehow carries no tenant. The dunning-write scope gates mutations.
 	auth := AuthMiddleware(verifier)
-	tenantChain := auth(RequireScope("dunning")(RequireTenantID(tenantMux)))
+	tenantChain := auth(RequireDomain("dunning")(RequireTenantID(tenantMux)))
 
 	root := http.NewServeMux()
 	root.Handle("GET /health", health)

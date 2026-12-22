@@ -120,7 +120,7 @@ func sign(t *testing.T, v *JWTVerifier, tenant string, roles ...string) string {
 func TestAuthenticateBearerResolvesTheTenantFromTheVerifiedClaim(t *testing.T) {
 	v := devVerifier(t)
 
-	tenant, brand, err := AuthenticateBearer(v, sign(t, v, "ten_a", "order_manager"), "order", "tn_b", "br_b")
+	tenant, brand, err := AuthenticateBearer(v, sign(t, v, "ten_a", "order:*"), "order:read", "tn_b", "br_b")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestAuthenticateBearerResolvesTheTenantFromTheVerifiedClaim(t *testing.T) {
 func TestAuthenticateBearerKeepsThePlatformAdminOverride(t *testing.T) {
 	v := devVerifier(t)
 
-	tenant, _, err := AuthenticateBearer(v, sign(t, v, "ten_a", "role_platform_admin"), "order", "ten_b", "")
+	tenant, _, err := AuthenticateBearer(v, sign(t, v, "ten_a", "role_platform_admin"), "order:read", "ten_b", "")
 	if err != nil || tenant != "b" {
 		t.Fatalf("expected the platform-admin override to tenant b, got %q, %v", tenant, err)
 	}
@@ -147,15 +147,19 @@ func TestAuthenticateBearerRefusals(t *testing.T) {
 		token    string
 		want     error
 	}{
-		"no verifier":         {nil, sign(t, v, "ten_a", "order_manager"), nil},
+		"no verifier":         {nil, sign(t, v, "ten_a", "order:*"), nil},
 		"garbage token":       {v, "not-a-jwt", ErrMalformed},
-		"wrong signing key":   {v, sign(t, other, "ten_a", "order_manager"), ErrInvalidSig},
+		"wrong signing key":   {v, sign(t, other, "ten_a", "order:*"), ErrInvalidSig},
 		"missing order scope": {v, sign(t, v, "ten_a", "billing_viewer"), ErrMissingScope},
-		"no tenant claim":     {v, sign(t, v, "", "order_manager"), ErrMissingTenantClaim},
+		"no tenant claim":     {v, sign(t, v, "", "order:*"), ErrMissingTenantClaim},
+		// A role whose name only mentions the domain no longer passes (#117).
+		"role name only": {v, sign(t, v, "ten_a", "order_manager"), ErrMissingScope},
+		// A read grant does not pass a call that needs order:write.
+		"read grant on a write": {v, sign(t, v, "ten_a", "order:read"), ErrMissingScope},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			tenant, _, err := AuthenticateBearer(tc.verifier, tc.token, "order", "tn_b", "")
+			tenant, _, err := AuthenticateBearer(tc.verifier, tc.token, "order:write", "tn_b", "")
 			if err == nil || tenant != "" {
 				t.Fatalf("expected a refusal, got tenant %q, err %v", tenant, err)
 			}

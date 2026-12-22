@@ -69,8 +69,12 @@ services:
     # #68). requires_schema stays at 16: the catalog is display metadata for the
     # role-permission picker, grants live in access policies, and no identity
     # code reads the new row. Expand-only, so it lags by design.
+    #
+    # 19 adds the <domain>:read and <domain>:write catalog entries the 11
+    # domain services now check exactly (issue #117, A6). Catalog metadata
+    # only, like 17 and 18, so requires_schema stays at 16.
     requires_schema: 16
-    ships_schema: 18
+    ships_schema: 19
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
