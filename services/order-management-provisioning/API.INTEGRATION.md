@@ -571,7 +571,7 @@ website developers is
 | `POST /v1/sim-inventory/batches/{id}/approve` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch APPROVED with `published_rows`, `already_held_rows`, `refused_other_tenant` / `409` not STAGED or stale version |
 | `POST /v1/sim-inventory/batches/{id}/reject` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch REJECTED; nothing published |
 | `POST /v1/sim-inventory/custody` | `order:sim-inventory` | ✅ | `{upload_reference, changes[{iccid, custody_state, location?, reason}]}` (1-5000) | `200 {applied, refused, results[{iccid, applied, from_state, to_state, refusal?}]}`: each change stands alone |
-| `GET /v1/sim-inventory/custody/{iccid}` | `order:sim-inventory` | – | – | `200 {data[{from_state, to_state, location, reason, upload_reference, created_at, created_by}]}` |
+| `GET /v1/sim-inventory/custody/{iccid}` | `order:sim-inventory` | – | – | `200 {data[{from_state, to_state, location, reason, upload_reference, created_at, created_by}]}` (the token's brand only; another brand's SIM gives an empty list) / `400 BRAND_REQUIRED` |
 
 Tenant and brand come from the token, never the body. `POST /v1/order-activations`
 additionally requires a **machine** token (`identity_type: Machine`, i.e. the
@@ -633,6 +633,11 @@ count), `IN_STOCK`, `DISPATCHED`, `WITH_CUSTOMER`, `RETURNED`, `LOST`, `QUARANTI
 - Every change needs a reason and the upload's reference (the stock count or
   intake it comes from), and is kept in `sim_custody_events` (append-only) with
   `ordering.sim_custody.changed.v1`.
+- Custody is read and changed only within the token's brand; a token without a
+  brand gets `400 BRAND_REQUIRED` on both custody routes. An ICCID is matched by its
+  identity (spaces and dashes removed, upper-cased, as in "One holder per ICCID"),
+  so `8901 2401-...` finds the SIM stored as `89012401...` and the reverse; the
+  stored ICCID is never rewritten.
 
 Activation `status`:
 

@@ -49,6 +49,9 @@ func New(repo dom.Repository, ob outbox.OutboxRepository, tx pgstore.TxManager) 
 // Record applies an upload of custody changes. Each change is its own
 // transaction, so one refused or failed change leaves the others applied.
 func (u *Usecase) Record(ctx context.Context, tenantID, brandID, uploadRef, actor string, changes []Change) ([]Outcome, error) {
+	if !dom.ValidBrand(brandID) {
+		return nil, dom.ErrBrandRequired
+	}
 	uploadRef = strings.TrimSpace(uploadRef)
 	if uploadRef == "" {
 		return nil, dom.ErrUploadRefMissing
@@ -58,7 +61,7 @@ func (u *Usecase) Record(ctx context.Context, tenantID, brandID, uploadRef, acto
 	}
 	out := make([]Outcome, 0, len(changes))
 	for _, c := range changes {
-		o := Outcome{ICCID: digits(c.ICCID), ToState: strings.ToUpper(strings.TrimSpace(c.CustodyState))}
+		o := Outcome{ICCID: dom.ICCIDKey(c.ICCID), ToState: strings.ToUpper(strings.TrimSpace(c.CustodyState))}
 		err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
 			if strings.TrimSpace(c.Reason) == "" {
 				return dom.ErrReasonRequired
@@ -95,9 +98,13 @@ func (u *Usecase) Record(ctx context.Context, tenantID, brandID, uploadRef, acto
 	return out, nil
 }
 
-// History returns a SIM's custody changes, oldest first.
+// History returns the custody changes of the brand's SIM, oldest first. It
+// needs a brand: without one it reads nothing.
 func (u *Usecase) History(ctx context.Context, tenantID, brandID, iccid string) ([]dom.Event, error) {
-	return u.repo.History(ctx, tenantID, brandID, digits(iccid))
+	if !dom.ValidBrand(brandID) {
+		return nil, dom.ErrBrandRequired
+	}
+	return u.repo.History(ctx, tenantID, brandID, dom.ICCIDKey(iccid))
 }
 
 // refusal shows a rule's refusal as it is and hides anything unexpected.
@@ -109,16 +116,6 @@ func refusal(err error) string {
 		}
 	}
 	return "the change could not be recorded; try it again"
-}
-
-func digits(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r >= '0' && r <= '9' {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
 }
 
 func last4(s string) string {
