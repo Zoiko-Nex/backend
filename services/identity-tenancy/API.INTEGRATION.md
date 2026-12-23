@@ -249,7 +249,7 @@ environment missing the platform tenant).
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | No | *(empty)* | SMTP auth credentials. Never commit a real password. |
 | `SMTP_FROM_ADDRESS` | No | `info@zoikonex.com` | Envelope + header `From` address. |
 | `SMTP_FROM_NAME` | No | `ZoikoNex` | Display name on outbound mail; also the org name shown in invite emails. |
-| `APP_BASE_URL` | No | `http://localhost:3000` | Frontend origin used to build invite links (`{APP_BASE_URL}/accept-invite?token=...`). |
+| `APP_BASE_URL` | Yes in deployments | `http://localhost:3000` | Console origin used to build invite links (`{APP_BASE_URL}/accept-invite?token=...`). Production compose sets `https://app.zoikonex.com`. |
 | `INVITE_TTL` | No | `72h` | How long an issued invite stays valid (Go duration). |
 
 A ready-to-copy template with placeholder values lives at
@@ -266,10 +266,8 @@ A ready-to-copy template with placeholder values lives at
 2. **`X-Tenant-ID` must be a UUID** — sending a friendly string (e.g. `acme`) → `400`.
 3. **Refresh rotates** — store the new `refresh_token` from every refresh response.
 4. **`device_fingerprint` is optional** on login but recommended (ties the session to a device).
-5. **MFA is a demo stub** right now: only codes `123456` and `564890` are accepted, and
-   `engineer@acme.com` always triggers the MFA branch. Real TOTP is not wired yet.
-6. **`GET /v1/sessions` returns a single mocked session** today — treat its shape as
-   stable but its contents as a stub until session listing is fully implemented.
+5. **MFA is TOTP** (authenticator app) with one-time recovery codes; a user with MFA enrolled gets `401 MFA_REQUIRED` and a step-up token at login.
+6. **`GET /v1/sessions`** lists the signed-in user's own sessions.
 7. **OAuth `/oauth/v1/token`** expects **form-encoded** bodies
    (`application/x-www-form-urlencoded`), not JSON, for `client_credentials`.
 8. **`POST /v1/policies` rejects wildcard grants from non-admins.** A rule with
