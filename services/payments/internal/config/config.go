@@ -82,12 +82,6 @@ func (c Config) Validate() error {
 	if c.SimulatedGatewayRequested && isProductionEnv(os.Getenv("APP_ENV")) {
 		return errors.New("PAYMENTS_ALLOW_SIMULATED_GATEWAY was removed and must not be set when APP_ENV is production")
 	}
-	// Every payment action records evidence. Production must name the evidence
-	// ledger: with no address the service would record nothing, and a localhost
-	// default pointed inside the payments container itself (backend #116).
-	if strings.TrimSpace(c.EvidenceLedgerGRPCAddr) == "" && isProductionEnv(os.Getenv("APP_ENV")) {
-		return errors.New("EVIDENCE_LEDGER_GRPC_ADDR is required when APP_ENV is production")
-	}
 	return nil
 }
 
