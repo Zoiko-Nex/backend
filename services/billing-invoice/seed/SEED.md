@@ -1,7 +1,11 @@
 # billing-invoice — Seed Data & Frontend Integration Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 Seeds one fully-formed tenant (Acme Telecom) with bill cycles, an **ISSUED**
-invoice (line items + a credit note), a **DRAFT** invoice, and outbox events, so
+invoice (line items + a credit note) and a **DRAFT** invoice, so
 the frontend and tests integrate against **real, deterministic data**.
 
 All IDs below are **fixed** and safe to hard-code in dev/test config.

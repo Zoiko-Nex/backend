@@ -51,7 +51,7 @@ func (f *fakeRuns) StartRun(_ context.Context, _, _, runType string, _, _ time.T
 	}
 	return &reconciliation.ReconciliationRun{ID: "run1"}, nil
 }
-func (f *fakeRuns) CompleteRun(_ context.Context, _, _ string, c, m, mm, miss int64, cases int, _, _ string) error {
+func (f *fakeRuns) CompleteRun(_ context.Context, _, _ string, c, m, mm, miss int64, cases int, _, _, _ string) error {
 	f.status, f.checked, f.matched, f.mismatched, f.missing, f.cases = "COMPLETED", c, m, mm, miss, cases
 	return nil
 }
@@ -59,7 +59,7 @@ func (f *fakeRuns) FailRun(context.Context, string, string, string, string) erro
 	f.status = "FAILED"
 	return nil
 }
-func (f *fakeRuns) PartialRun(_ context.Context, _, _ string, c, m, mm, miss int64, cases int, _, _, _ string) error {
+func (f *fakeRuns) PartialRun(_ context.Context, _, _ string, c, m, mm, miss int64, cases int, _, _, _, _ string) error {
 	f.status, f.checked, f.matched, f.mismatched, f.missing, f.cases = "PARTIAL", c, m, mm, miss, cases
 	return nil
 }

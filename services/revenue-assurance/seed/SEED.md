@@ -1,5 +1,9 @@
 # revenue-assurance — Seed Data & Integration Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 Seeds reconciliation runs, a leakage case and an assurance rule for the Acme
 tenant, aligned with the identity-tenancy seed.
 

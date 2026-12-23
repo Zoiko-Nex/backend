@@ -102,6 +102,17 @@ var jurisdictionPolicies = map[string]JurisdictionPolicy{
 
 // Resolve returns the policy for the given jurisdiction code.
 // Falls back to the default policy if the code is not registered.
+// Lookup returns the policy for a jurisdiction and whether one exists. A new
+// dunning case needs one: legal timings are never guessed for a jurisdiction
+// without a policy (backend #114).
+func Lookup(jurisdictionCode string) (JurisdictionPolicy, bool) {
+	p, ok := jurisdictionPolicies[jurisdictionCode]
+	return p, ok
+}
+
+// Resolve returns the policy for a stored case. A case already stored under a
+// jurisdiction without a policy keeps loading with the default; new cases are
+// refused for such jurisdictions (see Lookup).
 func Resolve(jurisdictionCode string) JurisdictionPolicy {
 	if p, ok := jurisdictionPolicies[jurisdictionCode]; ok {
 		return p

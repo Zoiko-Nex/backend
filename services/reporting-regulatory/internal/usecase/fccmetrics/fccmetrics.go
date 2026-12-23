@@ -196,7 +196,7 @@ func (u *usecase) Generate(ctx context.Context, in GenerateInput) (*export.Regul
 			return err
 		}
 		// Not signed: the platform has no export signing key yet (#196).
-		ready, err := e.MarkReady("reporting.export_contents/"+e.ExportID, "", "", "", "")
+		ready, err := e.MarkReady("reporting.export_contents/"+e.ExportID, "", "")
 		if err != nil {
 			return err
 		}

@@ -78,12 +78,67 @@ func (u *usecase) checkSIMChange(ctx context.Context, conn *connector.Connector,
 	}
 	for _, msisdn := range numbers {
 		answer, err := u.opts.SIMChanges.CheckSIMChange(ctx, conn.TenantID, conn.ConnectorID, msisdn)
+		decision := "ALLOWED"
+		switch {
+		case err != nil:
+			decision = "UNCHECKED"
+		case !answer.Allowed:
+			decision = "REFUSED"
+		}
+		// The customer is alerted to every SIM-change request, refused ones
+		// included, before anything is sent to the carrier.
+		if alertErr := u.alertSIMChange(ctx, conn, interpreter, req, decision); alertErr != nil && err == nil && answer.Allowed {
+			return alertErr
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrSIMChangeCheckUnavailable, err)
 		}
 		if !answer.Allowed {
 			return fmt.Errorf("%w (%s)", ErrSIMChangeDenied, answer.Reason)
 		}
+	}
+	return nil
+}
+
+// SIMChangeAlerts queues the customer alert for a SIM-change request (D08,
+// #196). The linealert usecase implements it.
+type SIMChangeAlerts interface {
+	AlertSIMChange(ctx context.Context, tenantID, brandID, connectorID, sourceRef, decision, msisdn, iccid string) error
+}
+
+// SIMChangeLineReader reads the number and current ICCID a SIM-change body is
+// for, which the alert is sent to.
+type SIMChangeLineReader interface {
+	SIMChangeLine(body []byte) (msisdn, iccid string, ok bool)
+}
+
+// ErrSIMChangeAlertUnavailable: the customer alert could not be queued, so the
+// SIM change is not sent (an alert must go out before the change).
+var ErrSIMChangeAlertUnavailable = errors.New("SIM change refused: the customer alert could not be queued")
+
+func (u *usecase) alertSIMChange(ctx context.Context, conn *connector.Connector, interpreter ResponseInterpreter,
+	req Request, decision string) error {
+	if u.opts.LineAlerts == nil {
+		return fmt.Errorf("%w: no line alert queue is configured", ErrSIMChangeAlertUnavailable)
+	}
+	reader, ok := interpreter.(SIMChangeLineReader)
+	if !ok {
+		return fmt.Errorf("%w: this provider's SIM-change request cannot be read for an alert", ErrSIMChangeAlertUnavailable)
+	}
+	msisdn, iccid, ok := reader.SIMChangeLine(req.Body)
+	if !ok {
+		return fmt.Errorf("%w: the request does not name the line's msisdn and iccid", ErrSIMChangeAlertUnavailable)
+	}
+	// One alert per request: a retry with the same Idempotency-Key is the same
+	// request. Without a key every call is its own request.
+	sourceRef := strings.TrimSpace(req.IdempotencyKey)
+	if sourceRef == "" {
+		sourceRef = u.newID()
+	}
+	if err := u.opts.LineAlerts.AlertSIMChange(ctx, conn.TenantID, conn.BrandID, conn.ConnectorID, sourceRef, decision, msisdn, iccid); err != nil {
+		u.logger.ErrorContext(ctx, "SIM-change customer alert could not be queued",
+			"connector_id", conn.ConnectorID, "error", err.Error())
+		return fmt.Errorf("%w: %v", ErrSIMChangeAlertUnavailable, err)
 	}
 	return nil
 }

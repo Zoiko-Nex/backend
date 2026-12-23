@@ -25,3 +25,18 @@ func ValidateDSN(dsn string, allowInsecure bool) error {
 	}
 	return nil
 }
+
+// devEnvironments are the APP_ENV values that name a dev or test environment.
+var devEnvironments = map[string]bool{"development": true, "dev": true, "local": true, "test": true, "sandbox": true}
+
+// RequireDevEnvironment refuses anything but a dev or test environment. Demo
+// seed data (the "Acme Telecom" tenant, sample customers, payments and
+// invoices) must never reach a real database, so every seed runner calls this
+// first (backend #115). It fails closed: an unset or unknown APP_ENV counts as
+// production.
+func RequireDevEnvironment(appEnv string) error {
+	if devEnvironments[strings.ToLower(strings.TrimSpace(appEnv))] {
+		return nil
+	}
+	return fmt.Errorf("refusing to load demo seed data: APP_ENV=%q is not a dev/test environment (development, dev, local, test or sandbox)", appEnv)
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"io"
 	"log/slog"
 	"net/http"
@@ -152,8 +153,21 @@ func GetClaims(ctx context.Context) *JWTClaims {
 	return v
 }
 
-// RequireScope asserts the authenticated subject holds the required scope/role.
-func RequireScope(requiredScope string) func(http.Handler) http.Handler {
+// RequireScope lets a request through only when its verified roles grant
+// action exactly or by wildcard ("prefix:*", "*"); tenant and platform admins
+// pass. It uses the shared platform check (backend #117), so a role that only
+// mentions a word, or a read grant on a write route, no longer passes.
+func RequireScope(action string) func(http.Handler) http.Handler {
+	return requirePermission(func(*http.Request) string { return action })
+}
+
+// RequireDomain needs "<domain>:read" for GET and HEAD and "<domain>:write"
+// for every other method.
+func RequireDomain(domain string) func(http.Handler) http.Handler {
+	return requirePermission(func(r *http.Request) string { return authz.MethodAction(domain, r.Method) })
+}
+
+func requirePermission(action func(*http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims := GetClaims(r.Context())
@@ -161,8 +175,8 @@ func RequireScope(requiredScope string) func(http.Handler) http.Handler {
 				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.")
 				return
 			}
-			if !claimsHaveScope(claims, requiredScope) {
-				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required scope: %s", requiredScope))
+			if need := action(r); !claimsAllow(claims, need) {
+				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required permission: %s", need))
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -170,20 +184,10 @@ func RequireScope(requiredScope string) func(http.Handler) http.Handler {
 	}
 }
 
-// claimsHaveScope is RequireScope's access rule, shared with AuthenticateBearer
-// so HTTP and gRPC grant exactly the same access.
-func claimsHaveScope(claims *JWTClaims, requiredScope string) bool {
-	for _, role := range claims.Roles {
-		if role == "role_tenant_admin" || role == "role_platform_admin" || role == "Platform Owner" || role == "Tenant Admin" {
-			return true
-		}
-	}
-	for _, role := range claims.Roles {
-		if strings.Contains(strings.ToLower(role), strings.ToLower(requiredScope)) {
-			return true
-		}
-	}
-	return false
+// claimsAllow is the access rule shared by HTTP and gRPC (AuthenticateBearer),
+// so both grant exactly the same access.
+func claimsAllow(claims *JWTClaims, action string) bool {
+	return authz.Allows(claims.Roles, action)
 }
 
 // PermissionFulfilManual is the identity-tenancy permission (action pattern)
@@ -196,8 +200,8 @@ const PermissionFulfilManual = "orders:fulfil_manual"
 // user. Machine (service-account) tokens carry "Machine".
 const humanIdentityType = "Human"
 
-// claimsHavePermission is an EXACT permission check, deliberately unlike
-// claimsHaveScope:
+// claimsHavePermission is an EXACT permission check, stricter than
+// claimsAllow:
 //
 //   - The permission must appear verbatim in the roles claim. A role whose name
 //     merely contains a fragment of it ("order_viewer", "orders:fulfil") does
@@ -256,7 +260,7 @@ var (
 // resolves the tenant/brand with resolveTenantAndBrand, so the same rules apply:
 // the tenant is the verified claim, and headerTenant/headerBrand are honoured only
 // for a verified platform-level role (the existing platform-admin override).
-func AuthenticateBearer(verifier *JWTVerifier, token, requiredScope, headerTenant, headerBrand string) (tenantID, brandID string, err error) {
+func AuthenticateBearer(verifier *JWTVerifier, token, action, headerTenant, headerBrand string) (tenantID, brandID string, err error) {
 	if verifier == nil {
 		return "", "", errors.New("no token verifier configured")
 	}
@@ -264,7 +268,7 @@ func AuthenticateBearer(verifier *JWTVerifier, token, requiredScope, headerTenan
 	if err != nil {
 		return "", "", err
 	}
-	if !claimsHaveScope(claims, requiredScope) {
+	if !claimsAllow(claims, action) {
 		return "", "", ErrMissingScope
 	}
 	tenantID, brandID = resolveTenantAndBrand(claims, headerTenant, headerBrand)

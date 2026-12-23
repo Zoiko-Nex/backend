@@ -3,6 +3,7 @@ package costline
 import (
 	"context"
 	"errors"
+	"time"
 
 	domain "zoikonex/partner-settlement/internal/domain/costline"
 	srun "zoikonex/partner-settlement/internal/domain/settlementrun"
@@ -10,15 +11,16 @@ import (
 
 // fakeCostLineRepo is an in-memory stand-in for domain.PartnerCostLineRepository.
 type fakeCostLineRepo struct {
-	lines       map[string]*domain.PartnerCostLine
-	createErr   error
-	getErr      error
-	updateErr   error
-	listErr     error
-	sumErr      error
+	runSummary   domain.RunSummary
+	lines        map[string]*domain.PartnerCostLine
+	createErr    error
+	getErr       error
+	updateErr    error
+	listErr      error
+	sumErr       error
 	sumByTypeErr error
-	createCalls int
-	updateCalls int
+	createCalls  int
+	updateCalls  int
 }
 
 func newFakeCostLineRepo() *fakeCostLineRepo {
@@ -139,4 +141,8 @@ type fakeTxManager struct{}
 
 func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	return fn(ctx)
+}
+
+func (f *fakeCostLineRepo) SummariseRun(ctx context.Context, tenantID, partnerID, currencyCode string, from, to time.Time) (domain.RunSummary, error) {
+	return f.runSummary, nil
 }

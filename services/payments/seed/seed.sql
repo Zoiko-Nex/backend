@@ -10,7 +10,6 @@
 --   • an AUTHORISED card payment intent (capturable / voidable)
 --   • a CREATED mobile-money intent (async rail; webhook-confirmable)
 --   • the payment_events trail for the captured intent
---   • one PENDING outbox event
 --
 -- PCI: only tokenised references (payment_method_token). No raw card data.
 -- ZN-ADR-011 exact money: all amounts are integer minor units.
@@ -93,17 +92,6 @@ VALUES
      'sim_ea1000010000', 10000, 'USD', 'ev_sim_seed_0001', 'seed-corr-pay-1')
 ON CONFLICT (event_id) DO NOTHING;
 
--- ── 5. Outbox event for the captured payment ──────────────────────────────────
-INSERT INTO payments.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id)
-VALUES (
-    'c0ba0020-0000-4000-8000-000000000001',
-    'payment_intent', 'ea100001-0000-4000-8000-000000000001',
-    'payment.capture.succeeded.v1',
-    '{"payment_intent_id":"ea100001-0000-4000-8000-000000000001","status":"CAPTURED","amount_minor_units":10000,"currency_code":"USD","provider_name":"STRIPE"}'::jsonb,
-    'PENDING', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification (psql only) ───────────────────────────────────────────────────
@@ -111,5 +99,4 @@ COMMIT;
 SELECT 'payment_intents'    AS entity, count(*) FROM payments.payment_intents    WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'payment_events',     count(*) FROM payments.payment_events     WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'refunds',            count(*) FROM payments.refunds            WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'settlement_records', count(*) FROM payments.settlement_records WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'outbox',             count(*) FROM payments.outbox             WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+UNION ALL SELECT 'settlement_records', count(*) FROM payments.settlement_records WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

@@ -1,5 +1,9 @@
 # integration-ecosystem — Seed Data & Frontend Integration Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 Seeds one tenant (Acme Telecom) with a connector registry across provider types
 and a few DLQ records, so the frontend and tests integrate against **real,
 deterministic data**. All IDs below are **fixed**.

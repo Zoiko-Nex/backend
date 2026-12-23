@@ -789,6 +789,49 @@ shown to be off. Until #193 brings the lines over, expect most requests in the
 agent queue.
 Quick check: `GET /v1/protection-requests?review_status=OPEN` on customer-account.
 
+**Customer alerts (D08, 47 CFR 64.2010(h) and 52.37).** Every port-out
+validation and every SIM-change request queues an SMS to the line when it is
+received, before the carrier acts, refused and held requests included. The alert
+is sent once through Nexus admin SMS (`nexus_notification_sms`, which reaches a
+suspended line too) by the line alert sender, which checks every 5 s.
+
+- A port-out is answered `7A` only if its alert is stored in the same
+  transaction; otherwise the carrier gets the fallback code and asks again. A
+  request that does not name the line's number and ICCID is still answered, so a
+  lawful port is never held for that.
+- A SIM change is not sent unless its alert is queued (`SIM change refused: the
+  customer alert could not be queued`).
+- An alert is never resent: the carrier does not deduplicate and a duplicate is
+  visible to the customer. FAILED, UNKNOWN (timeout, or the sender stopped
+  mid-call) and alerts still queued after 60 s each open an incident titled
+  `Customer port-out|SIM-change alert ... (line ending NNNN)`. Contact the
+  customer another way, then close the incident.
+- The full number and ICCID are kept only until the alert is finished; after
+  that only the last four digits remain.
+
+**Setup, per MVNO-C connector:**
+1. Register the operation `nexus_notification_sms` on the connector (it is in
+   the Nexus catalogue).
+2. `PUT /v1/connectors/{id}/line-alert-settings` with `service_grade` (the admin
+   SMS code MVNO-C configured for the account; not in the swagger, ask MVNO-C),
+   `language` (the carrier's language code) and the two messages, written and
+   approved by the brand, each containing `{last4}`.
+3. Check: readiness G3 no longer lists `no line alert settings`, and
+   `GET /v1/line-alerts` shows new requests reaching SENT.
+
+**Diagnosing:** `GET /v1/line-alerts?connector_id=` and the alert's `detail`.
+`line alert settings` in the detail means step 2 was not done; `not sent:` means
+the gateway refused before calling (operation not registered, connector not
+active, UAT confinement); `carrier refused: ... GENS-...` is the Nexus result code
+(an invalid service grade is a wrong `service_grade`). Startup logs `line alerts
+are queued but NOT sent` when the provider gateway is off.
+
+**Not covered yet:** an alert to the customer's other verified contacts (email,
+a second number), and DriverX data-only lines, which may not receive SMS at all
+(asked of MVNO-C). Other US carriers (GoLite on BlueConnects) need their own SMS
+route (Twilio, per the founder's 2026-12-20 decision).
+Quick check: `GET /v1/line-alerts?limit=20`, every row SENT.
+
 ---
 
 ### 8.9 MVNOC SFTP file server (SIM inventory, #191)
@@ -827,13 +870,20 @@ Quick check without logging in:
 `ssh -o BatchMode=yes -o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=none -p 10022 probe@cdr.mvnoc.ai true`
 then compare the key it records.
 
-**Lesson (2026-12-19):** the logins are refused ("Permission denied") from a
-developer machine, while the server is reachable. The likely cause (not yet
-confirmed by MVNO-C) is that logins are only allowed from the whitelisted
-backend IP, as for the Nexus API; reading from inside ZoikoNex runs from that IP.
+**Lesson (2026-12-21), SFTP has its own IP allowlist:** both logins were
+refused ("Permission denied", in ZoikoNex `502 SFTP_FAILED` "unable to
+authenticate") although the passwords were right. MVNO-C confirmed the cause:
+the backend IP had been whitelisted for the Nexus API only, and SFTP access is a
+separate whitelist entry. A non-allowed address is not refused at connection: it
+reaches the server and fails at the password step, so "the server is reachable"
+proves nothing about the allowlist. Fix: ask MVNO-C to whitelist the backend IP
+for SFTP explicitly, for each account (their IT takes up to 5 days; requested
+2026-12-21). When a backend IP changes, request API and SFTP separately.
 Quick check: `GET /v1/connectors/{id}/sftp/files` from the deployed backend; a
 `502 SFTP_FAILED` with "unable to authenticate" means the login or the IP
-allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`).
+allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`). Before
+suspecting the password, confirm with MVNO-C that the calling IP is on the SFTP
+allowlist.
 
 ### 8.10 Manual changes in the provider portal (business flows section 6)
 

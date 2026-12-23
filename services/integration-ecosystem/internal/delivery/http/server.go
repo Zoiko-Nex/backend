@@ -225,6 +225,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/connectors/{id}/manual-changes", idem(scoped("integration:manual-change:write", handler.RecordManualChange)))
 	mux.HandleFunc("GET /v1/manual-changes", handler.ListManualChanges)
 	mux.Handle("POST /v1/manual-changes/{id}/reconcile", scoped("integration:manual-change:write", handler.ReconcileManualChange))
+	// Port-out and SIM-change customer alerts (D08, #196).
+	mux.HandleFunc("GET /v1/connectors/{id}/line-alert-settings", handler.GetLineAlertSettings)
+	mux.Handle("PUT /v1/connectors/{id}/line-alert-settings", scoped("integration:connector:write", handler.PutLineAlertSettings))
+	mux.HandleFunc("GET /v1/line-alerts", handler.ListLineAlerts)
 	mux.HandleFunc("GET /v1/reconciliation/profiles", handler.ListReconciliationProfiles)
 	mux.HandleFunc("GET /v1/reconciliation/runs", handler.ListReconciliationRuns)
 	// INT-REC-003: breaks are worked by a person. Resolving one says what was

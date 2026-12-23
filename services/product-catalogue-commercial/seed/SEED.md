@@ -1,5 +1,9 @@
 # product-catalogue-commercial — Seed Data & Integration Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 Seeds the commercial catalog for one tenant ("Acme Telecom") aligned with the
 identity-tenancy seed, so a JWT minted by identity-tenancy resolves to this data.
 All IDs are fixed and safe to hard-code in dev/test.

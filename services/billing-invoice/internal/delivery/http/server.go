@@ -44,7 +44,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// is populated by AuthMiddleware from the verified JWT claims.
 	authed := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
-		scope := RequireScope("billing")
+		scope := RequireDomain("billing")
 		return standardChain(auth(scope(RequireTenantID(h))))
 	}
 

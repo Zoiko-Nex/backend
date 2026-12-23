@@ -78,10 +78,10 @@ func TestReconciliationRun_StateTransitions(t *testing.T) {
 		wantErr error
 	}{
 		{"complete from running", StatusRunning, false, func(r *ReconciliationRun) (*RunEvent, error) {
-			return r.Complete(100, 95, 3, 2, 2, "notes", "u")
+			return r.Complete(100, 95, 3, 2, 2, "notes", "", "u")
 		}, StatusCompleted, nil},
 		{"complete from completed fails (terminal)", StatusCompleted, false, func(r *ReconciliationRun) (*RunEvent, error) {
-			return r.Complete(100, 95, 3, 2, 2, "notes", "u")
+			return r.Complete(100, 95, 3, 2, 2, "notes", "", "u")
 		}, "", ErrInvalidRunState},
 		{"fail from running", StatusRunning, false, func(r *ReconciliationRun) (*RunEvent, error) {
 			return r.Fail("boom", "u")
@@ -90,13 +90,13 @@ func TestReconciliationRun_StateTransitions(t *testing.T) {
 			return r.Fail("boom", "u")
 		}, "", ErrInvalidRunState},
 		{"partial from running", StatusRunning, false, func(r *ReconciliationRun) (*RunEvent, error) {
-			return r.Partial(100, 50, 30, 20, 5, "notes", "errs", "u")
+			return r.Partial(100, 50, 30, 20, 5, "notes", "errs", "", "u")
 		}, StatusPartial, nil},
 		{"partial from partial fails (terminal)", StatusPartial, false, func(r *ReconciliationRun) (*RunEvent, error) {
-			return r.Partial(100, 50, 30, 20, 5, "notes", "errs", "u")
+			return r.Partial(100, 50, 30, 20, 5, "notes", "errs", "", "u")
 		}, "", ErrInvalidRunState},
 		{"complete on deleted run fails", StatusRunning, true, func(r *ReconciliationRun) (*RunEvent, error) {
-			return r.Complete(1, 1, 0, 0, 0, "notes", "u")
+			return r.Complete(1, 1, 0, 0, 0, "notes", "", "u")
 		}, "", ErrDeletedRun},
 		{"fail on deleted run fails", StatusRunning, true, func(r *ReconciliationRun) (*RunEvent, error) {
 			return r.Fail("boom", "u")
@@ -154,7 +154,7 @@ func TestReconciliationRun_Complete_RecordCounts(t *testing.T) {
 		t.Fatalf("test fixture inconsistent: %d+%d+%d != %d", matched, mismatched, missing, checked)
 	}
 
-	event, err := r.Complete(checked, matched, mismatched, missing, leakageCases, "reconciled", "user_1")
+	event, err := r.Complete(checked, matched, mismatched, missing, leakageCases, "reconciled", "ev_1", "user_1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -178,16 +178,16 @@ func TestReconciliationRun_Complete_RecordCounts(t *testing.T) {
 	// this pass-through.
 }
 
-func TestReconciliationRun_Complete_NegativeCountsNotRejected(t *testing.T) {
-	// Documents current behavior: Complete does not guard against negative
-	// or nonsensical counts. This is not asserted as "correct", only as the
-	// present contract — flagged in the test report for the orchestrator.
+func TestReconciliationRun_RejectsNegativeCounts(t *testing.T) {
+	// A negative count cannot be a real result (backend #114).
 	r := &ReconciliationRun{Status: StatusRunning, Version: 1}
-	_, err := r.Complete(-5, -5, 0, 0, 0, "notes", "user_1")
-	if err != nil {
-		t.Fatalf("expected no validation error for negative counts (documenting current behavior), got %v", err)
+	if _, err := r.Complete(-5, -5, 0, 0, 0, "notes", "", "user_1"); err != ErrNegativeCount {
+		t.Fatalf("Complete: got %v, want ErrNegativeCount", err)
 	}
-	if r.RecordsChecked != -5 {
-		t.Errorf("expected negative count to be stored as-is, got %d", r.RecordsChecked)
+	if _, err := r.Partial(1, 0, 0, -1, 0, "notes", "errs", "", "user_1"); err != ErrNegativeCount {
+		t.Fatalf("Partial: got %v, want ErrNegativeCount", err)
+	}
+	if r.Status != StatusRunning {
+		t.Errorf("run must stay RUNNING, got %s", r.Status)
 	}
 }

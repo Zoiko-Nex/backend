@@ -15,7 +15,7 @@
 --     product_id  = b0000001-0000-4000-8000-000000000001  (prepaid 5GB)
 --
 -- Seeds the Order → OrderItem → Provisioning → SIM chain at several lifecycle
--- stages, plus outbox events. Fixed UUIDs (see SEED.md).
+-- stages. No outbox rows (backend #115). Fixed UUIDs (see SEED.md).
 --
 -- ZN-ADR-011 exact money: order_items.amount_minor_units is integer minor units.
 -- Idempotent: safe to re-run.
@@ -125,27 +125,6 @@ VALUES (
     'US-CA', 'seed-corr-sim-2')
 ON CONFLICT (tenant_id, iccid) DO UPDATE SET status = EXCLUDED.status;
 
--- ── 5. Outbox events (ZN-ADR-010) ──────────────────────────────────────────────
-INSERT INTO ordering.outbox
-    (outbox_id, aggregate_id, aggregate_type, event_type, payload_json, status)
-VALUES (
-    'c0b00001-0000-4000-8000-000000000001',
-    'd0000001-0000-4000-8000-000000000001', 'Order',
-    'ordering.order.activated.v1',
-    '{"order_id":"d0000001-0000-4000-8000-000000000001","status":"ACTIVE"}'::jsonb,
-    'PROCESSED')
-ON CONFLICT (outbox_id) DO NOTHING;
-
-INSERT INTO ordering.outbox
-    (outbox_id, aggregate_id, aggregate_type, event_type, payload_json, status)
-VALUES (
-    'c0b00002-0000-4000-8000-000000000002',
-    'b9000001-0000-4000-8000-000000000001', 'ProvisioningRecord',
-    'provisioning.record.activated.v1',
-    '{"provisioning_id":"b9000001-0000-4000-8000-000000000001","status":"ACTIVATED"}'::jsonb,
-    'PENDING')
-ON CONFLICT (outbox_id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification summary (psql only) ──────────────────────────────────────────
@@ -153,5 +132,4 @@ COMMIT;
 SELECT 'orders'       AS entity, count(*) FROM ordering.orders               WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'order_items',  count(*) FROM ordering.order_items          WHERE order_id IN ('d0000001-0000-4000-8000-000000000001','d0000002-0000-4000-8000-000000000002')
 UNION ALL SELECT 'provisioning', count(*) FROM ordering.provisioning_records WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'sims',         count(*) FROM ordering.sim_records          WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'outbox',       count(*) FROM ordering.outbox;
+UNION ALL SELECT 'sims',         count(*) FROM ordering.sim_records          WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

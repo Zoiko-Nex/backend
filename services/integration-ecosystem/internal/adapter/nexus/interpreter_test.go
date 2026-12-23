@@ -268,3 +268,16 @@ func TestChangesSIMByNameAndByPath(t *testing.T) {
 		}
 	}
 }
+
+func TestUnitSIMChangeLineIsTheCurrentSIM(t *testing.T) {
+	i := &Interpreter{}
+	m, c, ok := i.SIMChangeLine([]byte(`{"msisdn":"6465550100","iccid":"8901240187144820000","newIccid":"8901240187144829999"}`))
+	if !ok || m != "6465550100" || c != "8901240187144820000" {
+		t.Fatalf("%q %q %v", m, c, ok)
+	}
+	for _, body := range []string{`{"msisdn":"6465550100"}`, `{`, `{"msisdn":"1","msisdn":"2","iccid":"3"}`} {
+		if _, _, ok := i.SIMChangeLine([]byte(body)); ok {
+			t.Fatalf("read %s", body)
+		}
+	}
+}

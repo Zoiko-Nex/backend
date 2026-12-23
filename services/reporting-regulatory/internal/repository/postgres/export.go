@@ -22,17 +22,17 @@ const exportColumns = `
 	export_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
 	export_type, report_period, status, storage_ref, signing_key_id, signature,
 	evidence_id, policy_version_id, source_ids, submitted_at, correlation_id,
-	created_at, updated_at, version`
+	created_at, updated_at, version, submitted_by, filing_reference`
 
 func scanExport(row pgx.Row) (*export.RegulatoryExport, error) {
 	e := &export.RegulatoryExport{}
-	var storageRef, signingKeyID, signature, evidenceID, policyVersionID, correlationID *string
+	var storageRef, signingKeyID, signature, evidenceID, policyVersionID, correlationID, submittedBy, filingReference *string
 	err := row.Scan(
 		&e.ExportID, &e.TenantID, &e.BrandID, &e.DataResidencyRegion, &e.JurisdictionCode,
 		&e.ExportType, &e.ReportPeriod, &e.Status,
 		&storageRef, &signingKeyID, &signature, &evidenceID, &policyVersionID,
 		&e.SourceIDs, &e.SubmittedAt, &correlationID,
-		&e.CreatedAt, &e.UpdatedAt, &e.Version,
+		&e.CreatedAt, &e.UpdatedAt, &e.Version, &submittedBy, &filingReference,
 	)
 	if err != nil {
 		return nil, err
@@ -54,6 +54,12 @@ func scanExport(row pgx.Row) (*export.RegulatoryExport, error) {
 	}
 	if correlationID != nil {
 		e.CorrelationID = *correlationID
+	}
+	if submittedBy != nil {
+		e.SubmittedBy = *submittedBy
+	}
+	if filingReference != nil {
+		e.FilingReference = *filingReference
 	}
 	return e, nil
 }
@@ -133,11 +139,13 @@ func (r *ExportRepository) Update(ctx context.Context, e *export.RegulatoryExpor
 		UPDATE reporting.regulatory_exports SET
 			status=$1, storage_ref=$2, signing_key_id=$3, signature=$4,
 			evidence_id=$5, policy_version_id=$6, submitted_at=$7,
-			updated_at=$8, version=version+1
+			updated_at=$8, version=version+1,
+			submitted_by=NULLIF($12, ''), filing_reference=NULLIF($13, '')
 		WHERE export_id=$9::uuid AND tenant_id=$10::uuid AND version=$11`,
 		e.Status, e.StorageRef, e.SigningKeyID, e.Signature,
 		e.EvidenceID, e.PolicyVersionID, e.SubmittedAt,
 		e.UpdatedAt, e.ExportID, e.TenantID, e.Version-1,
+		e.SubmittedBy, e.FilingReference,
 	)
 	if err != nil {
 		return err

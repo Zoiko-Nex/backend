@@ -103,19 +103,21 @@ func (h *HTTPHandler) GetExport(w http.ResponseWriter, r *http.Request) {
 // POST /v1/exports/{id}/ready
 func (h *HTTPHandler) MarkReady(w http.ResponseWriter, r *http.Request) {
 	exportID := extractPathID(r.URL.Path, "exports")
+	// No signature or signing key from the caller: a caller-supplied signature
+	// proves nothing, so it is refused as an unknown field (backend #114).
 	var req struct {
 		StorageRef      string `json:"storage_ref"`
-		SigningKeyID    string `json:"signing_key_id"`
-		Signature       string `json:"signature"`
 		EvidenceID      string `json:"evidence_id"`
 		PolicyVersionID string `json:"policy_version_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid JSON body", false)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "invalid body (signature and signing_key_id are not accepted): "+err.Error(), false)
 		return
 	}
 	e, err := h.exportUC.MarkReady(r.Context(), GetTenantID(r.Context()), exportID,
-		req.StorageRef, req.SigningKeyID, req.Signature, req.EvidenceID, req.PolicyVersionID)
+		req.StorageRef, req.EvidenceID, req.PolicyVersionID)
 	if err != nil {
 		writeError(w, r, http.StatusUnprocessableEntity, "TRANSITION_FAILED", err.Error(), false)
 		return
@@ -126,7 +128,18 @@ func (h *HTTPHandler) MarkReady(w http.ResponseWriter, r *http.Request) {
 // POST /v1/exports/{id}/submit
 func (h *HTTPHandler) Submit(w http.ResponseWriter, r *http.Request) {
 	exportID := extractPathID(r.URL.Path, "exports")
-	e, err := h.exportUC.Submit(r.Context(), GetTenantID(r.Context()), exportID)
+	// Records a filing made outside ZoikoNex: the filer comes from the token,
+	// the regulator's reference from the body (backend #114).
+	var req struct {
+		FilingReference string `json:"filing_reference"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_REQUEST", `body must be {"filing_reference": "..."}: `+err.Error(), false)
+		return
+	}
+	e, err := h.exportUC.Submit(r.Context(), GetTenantID(r.Context()), exportID, actorOf(r), req.FilingReference)
 	if err != nil {
 		writeError(w, r, http.StatusUnprocessableEntity, "TRANSITION_FAILED", err.Error(), false)
 		return

@@ -237,11 +237,11 @@ func main() {
 		grpcDelivery.RecoveryInterceptor(logger),
 		grpcDelivery.LoggingInterceptor(logger),
 		// The tenant comes from the same identity-tenancy JWT verification and
-		// "order" scope rule as the HTTP chain, never from bare x-tenant-id
-		// metadata. A call without a valid bearer token is refused.
+		// order:read / order:write rule as the HTTP chain, never from bare
+		// x-tenant-id metadata. A call without a valid bearer token is refused.
 		grpcDelivery.TenantInterceptor(
-			func(_ context.Context, token, headerTenant, headerBrand string) (string, string, error) {
-				return httpDelivery.AuthenticateBearer(jwtVerifier, token, "order", headerTenant, headerBrand)
+			func(ctx context.Context, token, headerTenant, headerBrand string) (string, string, error) {
+				return httpDelivery.AuthenticateBearer(jwtVerifier, token, grpcDelivery.OrderAction(ctx), headerTenant, headerBrand)
 			},
 			func(_ context.Context, token string) (string, error) {
 				claims, err := jwtVerifier.VerifyToken(token)

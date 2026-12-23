@@ -69,8 +69,12 @@ services:
     # #68). requires_schema stays at 16: the catalog is display metadata for the
     # role-permission picker, grants live in access policies, and no identity
     # code reads the new row. Expand-only, so it lags by design.
+    #
+    # 19 adds the <domain>:read and <domain>:write catalog entries the 11
+    # domain services now check exactly (issue #117, A6). Catalog metadata
+    # only, like 17 and 18, so requires_schema stays at 16.
     requires_schema: 16
-    ships_schema: 18
+    ships_schema: 19
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
@@ -261,8 +265,10 @@ services:
     dir: reporting-regulatory
     table: reporting_schema_migrations
     dsn_var: REPORTING_MIGRATE_DSN
-    requires_schema: 5
-    ships_schema: 5
+    # 6 adds submitted_by and filing_reference (issue #114). The code reads
+    # and writes both columns, so requires_schema moves with ships_schema.
+    requires_schema: 6
+    ships_schema: 6
 
   # ── Domain 18 ─────────────────────────────────────────────────────────────
   integration:
@@ -389,5 +395,8 @@ services:
     #
     # 000037 adds manual_provider_changes. requires_schema moves: every guarded
     # write now checks for an open manual change on its line.
-    requires_schema: 37
-    ships_schema: 37
+    #
+    # 000038 adds line_alerts and line_alert_settings. requires_schema moves:
+    # every port-out answer and SIM change now queues a customer alert.
+    requires_schema: 38
+    ships_schema: 38

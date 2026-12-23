@@ -290,10 +290,14 @@ func (r *costLineRepository) ListByPartner(ctx context.Context, tenantID, partne
 	return lines, rows.Err()
 }
 
+// Sums cover every line, whatever its status: a reversal is an ACTIVE line
+// with the negated amount beside its REVERSED original, so the two cancel.
+// Summing ACTIVE lines only would subtract a reversed amount twice.
+
 func (r *costLineRepository) SumByPartner(ctx context.Context, tenantID, partnerID, currencyCode string) (int64, error) {
 	db := GetQueryer(ctx, r.pool)
 	query := `SELECT COALESCE(SUM(cost_amount_minor_units), 0) FROM settlement.partner_cost_lines
-	          WHERE tenant_id = $1::uuid AND partner_id = $2::uuid AND currency_code = $3 AND status = 'ACTIVE'`
+	          WHERE tenant_id = $1::uuid AND partner_id = $2::uuid AND currency_code = $3`
 	var total int64
 	err := db.QueryRow(ctx, query, tenantID, partnerID, currencyCode).Scan(&total)
 	return total, err
@@ -303,7 +307,7 @@ func (r *costLineRepository) SumBySettlementType(ctx context.Context, tenantID, 
 	db := GetQueryer(ctx, r.pool)
 	query := `SELECT settlement_type, COALESCE(SUM(cost_amount_minor_units), 0) as total
 	          FROM settlement.partner_cost_lines
-	          WHERE tenant_id = $1::uuid AND currency_code = $2 AND status = 'ACTIVE'
+	          WHERE tenant_id = $1::uuid AND currency_code = $2
 	          GROUP BY settlement_type`
 	rows, err := db.Query(ctx, query, tenantID, currencyCode)
 	if err != nil {
@@ -344,4 +348,23 @@ func ptrToStr(p *string) string {
 		return ""
 	}
 	return *p
+}
+
+// SummariseRun sums the partner's lines recorded within [from, to] in
+// currencyCode (every status, so reversals cancel), and counts the partner's
+// lines in that period in any other currency.
+func (r *costLineRepository) SummariseRun(ctx context.Context, tenantID, partnerID, currencyCode string, from, to time.Time) (costline.RunSummary, error) {
+	db := GetQueryer(ctx, r.pool)
+	query := `SELECT
+	              COALESCE(SUM(cost_amount_minor_units) FILTER (WHERE currency_code = $3), 0)::bigint,
+	              COALESCE(SUM(revenue_amount_minor_units) FILTER (WHERE currency_code = $3), 0)::bigint,
+	              COUNT(*) FILTER (WHERE currency_code = $3),
+	              COUNT(*) FILTER (WHERE currency_code <> $3)
+	          FROM settlement.partner_cost_lines
+	          WHERE tenant_id = $1::uuid AND partner_id = $2::uuid
+	            AND recorded_at BETWEEN $4 AND $5`
+	var s costline.RunSummary
+	err := db.QueryRow(ctx, query, tenantID, partnerID, currencyCode, from, to).
+		Scan(&s.CostMinorUnits, &s.RevenueMinorUnits, &s.Lines, &s.OtherCurrencyLines)
+	return s, err
 }

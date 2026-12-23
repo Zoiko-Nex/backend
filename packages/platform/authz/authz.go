@@ -70,6 +70,18 @@ func Allows(roles []string, action string) bool {
 	return false
 }
 
+// MethodAction names the action an HTTP route of a domain needs from its
+// method: GET and HEAD read ("<domain>:read"); every other method writes
+// ("<domain>:write"). A "<domain>:*" grant passes both.
+func MethodAction(domain, method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		return domain + ":read"
+	default:
+		return domain + ":write"
+	}
+}
+
 // RequireAction wraps next so it runs only when the request's roles claim
 // allows action. roles reads the claim from the request (each service keeps
 // its verified claims its own way); deny writes the 403 in the service's

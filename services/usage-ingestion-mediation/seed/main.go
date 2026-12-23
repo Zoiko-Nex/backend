@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/configguard"
 	"log/slog"
 	"os"
 	"time"
@@ -22,10 +23,10 @@ const (
 	tenantID = "10000000-0000-0000-0000-000000000001"
 	brandID  = "20000000-0000-0000-0000-000000000001"
 
-	rawID1  = "a1000000-0000-0000-0000-000000000001"
-	rawID2  = "a1000000-0000-0000-0000-000000000002"
-	rawID3  = "a1000000-0000-0000-0000-000000000003"
-	rawID4  = "a1000000-0000-0000-0000-000000000004"
+	rawID1 = "a1000000-0000-0000-0000-000000000001"
+	rawID2 = "a1000000-0000-0000-0000-000000000002"
+	rawID3 = "a1000000-0000-0000-0000-000000000003"
+	rawID4 = "a1000000-0000-0000-0000-000000000004"
 
 	normID1 = "b2000000-0000-0000-0000-000000000001"
 	normID2 = "b2000000-0000-0000-0000-000000000002"
@@ -42,6 +43,11 @@ const (
 
 func main() {
 	_ = godotenv.Load()
+
+	if err := configguard.RequireDevEnvironment(os.Getenv("APP_ENV")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	dsn := os.Getenv("POSTGRES_DSN")

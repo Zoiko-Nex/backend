@@ -569,3 +569,18 @@ func scalarString(v any) string {
 	}
 	return ""
 }
+
+// SIMChangeLine reads the line a SIM change is for: its number and its current
+// ICCID (not newIccid), which the customer alert is sent to before the SIM is
+// replaced. ok is false when either is missing or the body cannot be read.
+func (i *Interpreter) SIMChangeLine(body []byte) (msisdn, iccid string, ok bool) {
+	var req struct {
+		MSISDN string `json:"msisdn"`
+		ICCID  string `json:"iccid"`
+	}
+	if rejectDuplicateKeys(bytes.TrimSpace(body)) != nil || json.Unmarshal(body, &req) != nil {
+		return "", "", false
+	}
+	msisdn, iccid = strings.TrimSpace(req.MSISDN), strings.TrimSpace(req.ICCID)
+	return msisdn, iccid, msisdn != "" && iccid != ""
+}

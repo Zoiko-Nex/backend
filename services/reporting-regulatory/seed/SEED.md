@@ -1,5 +1,9 @@
 # reporting-regulatory — Seed Data & Testing Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 This folder seeds the database with deterministic test fixtures representing different regulatory export states. These exports can be queried, updated, and validated in development and testing.
 
 ---
@@ -34,8 +38,6 @@ The seed populates 5 distinct exports covering all possible states and major rep
 | `e0000000-0000-0000-0000-000000000003` | `READY` | `KEN` | `KYC_REGISTER` | `2026-Q1` | `gs://zoikonex-reports/KEN/2026-Q1/kyc-register.json.gz` |
 | `e0000000-0000-0000-0000-000000000004` | `GENERATING` | `GBR` | `REVENUE_REPORT` | `2026-Q1` | *None* |
 | `e0000000-0000-0000-0000-000000000005` | `FAILED` | `ZAF` | `FRAUD_REPORT` | `2026-02` | *None* |
-
-Each export has a corresponding outbox event in the database outbox table.
 
 ---
 

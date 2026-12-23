@@ -9,7 +9,7 @@
 --     brand_id  = 9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c
 --
 -- It seeds the full Party → Customer → Account graph plus contacts, addresses,
--- a customer relationship, preferences and a couple of outbox events — every row
+-- a customer relationship and preferences (no outbox rows, backend #115) — every row
 -- on a FIXED UUID so the frontend and tests can reference them deterministically
 -- (see SEED.md).
 --
@@ -201,34 +201,6 @@ VALUES
      'communication_channel', 'EMAIL')
 ON CONFLICT (customer_id, preference_key) DO UPDATE SET preference_value = EXCLUDED.preference_value;
 
--- ── 8. Outbox events (ZN-ADR-010 transactional outbox) ────────────────────────
--- A couple of PROCESSED domain events so a downstream consumer / outbox poller
--- has realistic history to read.
-INSERT INTO customer.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status,
-     schema_version, tenant_id, brand_id, processed_at)
-VALUES (
-    'ce0b0001-0000-4000-8000-000000000001',
-    'Customer', 'cc000001-0000-4000-8000-000000000001',
-    'customer.activated.v1',
-    '{"customer_id":"cc000001-0000-4000-8000-000000000001","lifecycle_status":"ACTIVE"}'::jsonb,
-    'PROCESSED', 'v1',
-    '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c',
-    CURRENT_TIMESTAMP)
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO customer.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status,
-     schema_version, tenant_id, brand_id)
-VALUES (
-    'ce0b0002-0000-4000-8000-000000000002',
-    'Account', 'ac000001-0000-4000-8000-000000000001',
-    'account.opened.v1',
-    '{"account_id":"ac000001-0000-4000-8000-000000000001","account_number":"ACC-1001"}'::jsonb,
-    'PENDING', 'v1',
-    '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification summary (psql only) ──────────────────────────────────────────
@@ -239,5 +211,4 @@ UNION ALL SELECT 'accounts',       count(*) FROM customer.accounts              
 UNION ALL SELECT 'contact_methods',count(*) FROM customer.contact_methods          WHERE party_id IN ('aa000001-0000-4000-8000-000000000001','aa000002-0000-4000-8000-000000000002')
 UNION ALL SELECT 'addresses',      count(*) FROM customer.addresses                WHERE party_id IN ('aa000001-0000-4000-8000-000000000001','aa000002-0000-4000-8000-000000000002')
 UNION ALL SELECT 'relationships',  count(*) FROM customer.customer_relationships   WHERE source_customer_id = 'cc000002-0000-4000-8000-000000000002'
-UNION ALL SELECT 'preferences',    count(*) FROM customer.customer_preferences     WHERE customer_id IN ('cc000001-0000-4000-8000-000000000001','cc000002-0000-4000-8000-000000000002')
-UNION ALL SELECT 'outbox',         count(*) FROM customer.outbox                   WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+UNION ALL SELECT 'preferences',    count(*) FROM customer.customer_preferences     WHERE customer_id IN ('cc000001-0000-4000-8000-000000000001','cc000002-0000-4000-8000-000000000002');

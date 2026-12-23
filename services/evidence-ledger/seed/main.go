@@ -1,33 +1,40 @@
 // Evidence Ledger seed — inserts deterministic dev chain records via HTTP API.
 //
 // Records are appended in sequence to build a verifiable chain:
-//   1. Invoice created       (billing-invoice)
-//   2. Payment captured      (payment-processing)
-//   3. KYC approval          (kyc-onboarding)
-//   4. Export signed         (reporting-regulatory)
-//   5. Charge rated          (billing-rating)
+//  1. Invoice created       (billing-invoice)
+//  2. Payment captured      (payment-processing)
+//  3. KYC approval          (kyc-onboarding)
+//  4. Export signed         (reporting-regulatory)
+//  5. Charge rated          (billing-rating)
 //
 // Run:
-//   TOKEN=<jwt> BASE_URL=http://localhost:8093 go run ./seed
-//   (defaults to http://localhost:8093)
+//
+//	TOKEN=<jwt> BASE_URL=http://localhost:8093 go run ./seed
+//	(defaults to http://localhost:8093)
 //
 // Auth: set TOKEN to a JWT from an identity-tenancy login with evidence:write
 // (or tenant admin). The service no longer mints its own tokens.
 package main
 
 import (
-	"strings"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/configguard"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
 func main() {
+	if err := configguard.RequireDevEnvironment(os.Getenv("APP_ENV")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	baseURL := os.Getenv("BASE_URL")
@@ -85,12 +92,12 @@ func main() {
 			DataResidencyRegion: "eu-west-2",
 			PolicyVersionID:     "policy/payments/v2.0",
 			Payload: map[string]any{
-				"payment_id":  "PAY-2026-001",
-				"invoice_id":  "INV-2026-001",
-				"amount":      15000,
-				"currency":    "GBP",
-				"method":      "BANK_TRANSFER",
-				"status":      "CAPTURED",
+				"payment_id": "PAY-2026-001",
+				"invoice_id": "INV-2026-001",
+				"amount":     15000,
+				"currency":   "GBP",
+				"method":     "BANK_TRANSFER",
+				"status":     "CAPTURED",
 			},
 		},
 		{

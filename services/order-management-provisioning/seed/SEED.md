@@ -1,5 +1,9 @@
 # order-management-provisioning — Seed Data & Integration Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 Seeds the order fulfilment graph (Order → OrderItem → Provisioning → SIM) for the
 Acme tenant, aligned with the identity-tenancy, customer-account and
 product-catalogue seeds so the cross-service story is consistent. All IDs fixed.

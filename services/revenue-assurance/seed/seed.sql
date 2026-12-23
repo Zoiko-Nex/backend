@@ -66,22 +66,10 @@ VALUES (
     'Flags usage records not rated within 24h as potential leakage.')
 ON CONFLICT (rule_id) DO UPDATE SET status = EXCLUDED.status;
 
--- ── 4. Outbox event ────────────────────────────────────────────────────────────
-INSERT INTO assurance.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id)
-VALUES (
-    'c0ba0001-0000-4000-8000-000000000001',
-    'LeakageCase', '1eac0001-0000-4000-8000-000000000001',
-    'assurance.leakage_case.opened.v1',
-    '{"leakage_type":"UNRATED_USAGE","severity":"HIGH","leakage_amount_minor_units":45000,"currency_code":"USD"}'::jsonb,
-    'PENDING', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c')
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification (psql only) ───────────────────────────────────────────────────
 \echo 'Seed applied. Row counts:'
 SELECT 'reconciliation_runs' AS entity, count(*) FROM assurance.reconciliation_runs WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'leakage_cases', count(*) FROM assurance.leakage_cases             WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'assurance_rules', count(*) FROM assurance.assurance_rules         WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'outbox', count(*) FROM assurance.outbox                           WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+UNION ALL SELECT 'assurance_rules', count(*) FROM assurance.assurance_rules         WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

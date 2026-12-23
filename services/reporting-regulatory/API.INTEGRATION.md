@@ -84,8 +84,8 @@ All paths are relative to the service's base URL (`http://localhost:8098`).
 | `POST /v1/exports` | ✅ | ✅ | Create a new regulatory export in `GENERATING` state | `201 Created` |
 | `GET /v1/exports` | ✅ | – | Search and list regulatory exports (paginated, with filters) | `200 OK` |
 | `GET /v1/exports/{id}` | ✅ | – | Retrieve detail of a single export by its UUID | `200 OK` |
-| `POST /v1/exports/{id}/ready` | ✅ | – | Mark export as `READY` and bind storage metadata & signatures | `200 OK` |
-| `POST /v1/exports/{id}/submit` | ✅ | – | Transition export status to `SUBMITTED` | `200 OK` |
+| `POST /v1/exports/{id}/ready` | ✅ | – | Mark export as `READY` with `{storage_ref, evidence_id, policy_version_id}`. `signature` and `signing_key_id` are refused (400): exports stay unsigned until the platform signs them (#148) | `200 OK` |
+| `POST /v1/exports/{id}/submit` | ✅ | – | Record a filing made outside ZoikoNex: body `{filing_reference}` (the regulator's reference, required); the filer is taken from the token. Nothing is sent to the regulator | `200 OK` |
 | `POST /v1/exports/{id}/acknowledge` | ✅ | – | Transition export status to `ACKNOWLEDGED` (terminal) | `200 OK` |
 | `POST /v1/exports/{id}/fail` | ✅ | – | Transition export status to `FAILED` (terminal) | `200 OK` |
 | `GET /v1/exports/{id}/content` | ✅ | – | The stored content of a generated export, byte for byte; `X-Content-SHA256` carries its hash. `reporting:read` | `200` / `404` |

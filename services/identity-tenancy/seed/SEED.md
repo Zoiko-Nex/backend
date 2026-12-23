@@ -1,5 +1,9 @@
 # identity-tenancy — Seed Data & Frontend Integration Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 This folder seeds the database with one fully-formed, production-shaped tenant so
 the frontend (and tests) can integrate against **real, deterministic data** —
 real bcrypt-hashed passwords, real RBAC, a real OAuth machine client.

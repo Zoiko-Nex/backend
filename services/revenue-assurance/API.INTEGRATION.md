@@ -114,9 +114,9 @@ resource UUID.
 | `GET /v1/reconciliation-runs/dashboard` | Yes | – | 200 `{status_counts:{…}}` |
 | `POST /v1/reconciliation-runs/carrier-to-billing` | Yes | – | 200 `{run_id, status, lines, checked, matched, mismatched, not_checked, leakage_case_ids}` (see "Carrier to billing check") |
 | `GET /v1/reconciliation-runs/{id}` | Yes | – | 200 run object |
-| `POST /v1/reconciliation-runs/{id}/complete` | Yes | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes}` | 200 `{status:"COMPLETED"}` |
+| `POST /v1/reconciliation-runs/{id}/complete` | Yes | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes, evidence_id}` (service account only; evidence_id required; counts must not be negative) | 200 `{status:"COMPLETED"}` |
 | `POST /v1/reconciliation-runs/{id}/fail` | Yes | `{error_details}` | 200 `{status:"FAILED"}` |
-| `POST /v1/reconciliation-runs/{id}/partial` | Yes | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes, error_details}` | 200 `{status:"PARTIAL"}` |
+| `POST /v1/reconciliation-runs/{id}/partial` | Yes | `{records_checked, records_matched, records_mismatched, records_missing, leakage_cases_opened, summary_notes, error_details, evidence_id}` (service account only; evidence_id required; counts must not be negative) | 200 `{status:"PARTIAL"}` |
 | `GET /v1/reconciliation-runs/{id}/leakage-cases` | Yes | query: `page_size?` | 200 `{data:[…cases]}` |
 
 ### Leakage cases

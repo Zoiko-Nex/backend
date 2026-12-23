@@ -1,13 +1,14 @@
 package main
 
 import (
-	"strings"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/configguard"
 	"log"
 	"net/http"
 	"os"
+	"strings"
 )
 
 const baseURL = "http://localhost:8085"
@@ -16,6 +17,11 @@ const tenantID = "10000000-0000-0000-0000-000000000001"
 var authToken string
 
 func main() {
+	if err := configguard.RequireDevEnvironment(os.Getenv("APP_ENV")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
 	authToken = getDevToken()
 
 	post("/v1/balance-accounts", map[string]any{

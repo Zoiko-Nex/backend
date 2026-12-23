@@ -1,10 +1,13 @@
 # customer-account — Seed Data & Frontend Integration Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 This folder seeds the database with one fully-formed, production-shaped tenant so
 the frontend (and tests) can integrate against **real, deterministic data** — a
 full **Party → Customer → Account** graph with vaulted PII references, exact-money
-credit limits, contacts, addresses, a customer relationship, preferences and a
-couple of outbox events.
+credit limits, contacts, addresses, a customer relationship and preferences.
 
 All IDs below are **fixed** and safe to hard-code in your frontend dev/test config.
 
@@ -137,8 +140,6 @@ plaintext PII.
 | Address (business) | `ad000002-…0002` | New York, NY |
 | Relationship | `ce000001-…0001` | enterprise `EMPLOYEE` → retail customer |
 | Preference | `(cc…0001, communication_channel)` → `EMAIL` | + `invoice_format=PDF` |
-| Outbox event (processed) | `ce0b0001-…0001` | `customer.activated.v1` |
-| Outbox event (pending) | `ce0b0002-…0002` | `account.opened.v1` |
 
 ---
 

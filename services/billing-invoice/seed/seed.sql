@@ -2,8 +2,8 @@
 -- billing-invoice — deterministic seed
 --
 -- Seeds one fully-formed tenant (Acme Telecom) with bill cycles, an ISSUED
--- invoice (with line items and a credit note), a DRAFT invoice, and outbox
--- events. All IDs are FIXED so the frontend and smoke tests can hard-code them.
+-- invoice (with line items and a credit note) and a DRAFT invoice. No outbox
+-- rows (backend #115): a seed must never publish events. All IDs are FIXED so the frontend and smoke tests can hard-code them.
 --
 -- Tenant/brand match the identity-tenancy admin token; account/customer IDs
 -- match the customer-account seed, so the billing view lines up with the
@@ -86,20 +86,6 @@ VALUES
      'Roaming charge applied in error', 5000, 500, 5500, 'USD', 'ISSUED', 1)
 ON CONFLICT (credit_note_id) DO NOTHING;
 
--- ── Outbox (ADR-010 transactional outbox) ─────────────────────────────────────
-INSERT INTO billing.outbox
-    (id, aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id, processed_at)
-VALUES
-    ('0b000001-0000-4000-8000-000000000001',
-     'Invoice', '1b000001-0000-4000-8000-000000000001', 'billing.invoice.issued.v1',
-     '{"invoice_id":"1b000001-0000-4000-8000-000000000001","invoice_number":"INV-2026-0001","total_minor_units":55000,"currency_code":"USD","status":"ISSUED"}'::jsonb,
-     'PROCESSED', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', NOW() - INTERVAL '30 days'),
-    ('0b000002-0000-4000-8000-000000000002',
-     'CreditNote', 'cd000001-0000-4000-8000-000000000001', 'billing.credit_note.issued.v1',
-     '{"note_id":"cd000001-0000-4000-8000-000000000001","invoice_id":"1b000001-0000-4000-8000-000000000001","total_minor_units":5500,"currency_code":"USD","reason_code":"BILLING_ERROR"}'::jsonb,
-     'PENDING', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d', '9f8e7d6c-5b4a-3f2e-1d0c-9b8a7f6e5d4c', NULL)
-ON CONFLICT (id) DO NOTHING;
-
 COMMIT;
 
 -- ── Verification (psql only — the Go seed runner stops reading at the first \echo)
@@ -111,6 +97,4 @@ SELECT 'invoices',    count(*) FROM billing.invoices    WHERE tenant_id = '1a2b3
 UNION ALL
 SELECT 'line_items',  count(*) FROM billing.invoice_line_items WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL
-SELECT 'credit_notes', count(*) FROM billing.credit_notes WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL
-SELECT 'outbox',      count(*) FROM billing.outbox      WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';
+SELECT 'credit_notes', count(*) FROM billing.credit_notes WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d';

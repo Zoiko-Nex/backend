@@ -1,9 +1,13 @@
 # custmr-lfc-kyc — Seed Data & Frontend Integration Guide
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 This folder seeds the database with one fully-formed, production-shaped tenant so
 the frontend (and tests) can integrate against **real, deterministic data** — KYC
 cases in every interesting state, identity documents, an immutable lifecycle audit
-trail, and a couple of outbox events.
+trail.
 
 All IDs below are **fixed** and safe to hard-code in your frontend dev/test config.
 
@@ -118,13 +122,6 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 
 `CUSTOMER_CREATED → KYC_SUBMITTED → KYC_APPROVED → CUSTOMER_ACTIVATED`
 (IDs `e0000001-…0001` … `e0000004-…0004`, most recent first when listed).
-
-### 4d. Outbox events
-
-| Event | ID | Status |
-|---|---|---|
-| `kyc.case.approved.v1` | `0b000001-…0001` | `PROCESSED` |
-| `kyc.case.submitted.v1` | `0b000002-…0002` | `PENDING` |
 
 ---
 

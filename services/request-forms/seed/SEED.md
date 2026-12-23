@@ -1,5 +1,9 @@
 # request-forms — Seed Data
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 `seed/seed.sql` inserts two illustrative demo requests: one delivered
 (`mail_status = SENT`) and one that failed notification
 (`mail_status = NOT_SENT` with a `mail_error`).

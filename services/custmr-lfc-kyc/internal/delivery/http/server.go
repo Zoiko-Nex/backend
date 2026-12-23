@@ -31,7 +31,7 @@ func NewHTTPServer(addr string, allowedOrigins []string, h *HTTPHandler, verifie
 	// header.
 	authed := func(handler http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
-		scope := RequireScope("kyc")
+		scope := RequireDomain("kyc")
 		return standard(auth(scope(RequireTenantID(handler))))
 	}
 

@@ -15,14 +15,15 @@ import (
 // into a statement for review, approval and settlement.
 
 var (
-	ErrInvalidRunState   = errors.New("invalid settlement run state transition")
-	ErrRunNotFound       = errors.New("settlement run not found")
-	ErrMissingTenantID   = errors.New("tenant ID is required")
-	ErrMissingPartnerID  = errors.New("partner ID is required")
-	ErrDeletedRun        = errors.New("operation not permitted on a deleted run")
-	ErrInvalidPeriod     = errors.New("period_start must be before period_end")
-	ErrImmutableStatement = errors.New("statement is immutable after STATEMENT_GENERATED")
-	ErrAIApprovalDenied  = errors.New("AI cannot approve statements; human approval required (ADR-008)")
+	ErrInvalidRunState          = errors.New("invalid settlement run state transition")
+	ErrCrossCurrencyUnsupported = errors.New("settlement run spans more than one currency and there is no FX rate source")
+	ErrRunNotFound              = errors.New("settlement run not found")
+	ErrMissingTenantID          = errors.New("tenant ID is required")
+	ErrMissingPartnerID         = errors.New("partner ID is required")
+	ErrDeletedRun               = errors.New("operation not permitted on a deleted run")
+	ErrInvalidPeriod            = errors.New("period_start must be before period_end")
+	ErrImmutableStatement       = errors.New("statement is immutable after STATEMENT_GENERATED")
+	ErrAIApprovalDenied         = errors.New("AI cannot approve statements; human approval required (ADR-008)")
 )
 
 // ─── State Machine ──────────────────────────────────────────────────────────
@@ -42,24 +43,24 @@ var (
 // ADJUSTMENT_PENDING : Post-settlement correction in progress.
 
 const (
-	StatusOpen              = "OPEN"
-	StatusClosed            = "CLOSED"
+	StatusOpen               = "OPEN"
+	StatusClosed             = "CLOSED"
 	StatusStatementGenerated = "STATEMENT_GENERATED"
-	StatusApproved          = "APPROVED"
-	StatusPaymentInitiated  = "PAYMENT_INITIATED"
-	StatusSettled           = "SETTLED"
-	StatusDisputed          = "DISPUTED"
-	StatusAdjustmentPending = "ADJUSTMENT_PENDING"
+	StatusApproved           = "APPROVED"
+	StatusPaymentInitiated   = "PAYMENT_INITIATED"
+	StatusSettled            = "SETTLED"
+	StatusDisputed           = "DISPUTED"
+	StatusAdjustmentPending  = "ADJUSTMENT_PENDING"
 )
 
 var allowedTransitions = map[string][]string{
-	StatusOpen:              {StatusClosed},
-	StatusClosed:            {StatusStatementGenerated, StatusDisputed},
+	StatusOpen:               {StatusClosed},
+	StatusClosed:             {StatusStatementGenerated, StatusDisputed},
 	StatusStatementGenerated: {StatusApproved, StatusDisputed},
-	StatusApproved:          {StatusPaymentInitiated, StatusDisputed},
-	StatusPaymentInitiated:  {StatusSettled},
-	StatusDisputed:          {StatusApproved},
-	StatusSettled:           {StatusAdjustmentPending},
+	StatusApproved:           {StatusPaymentInitiated, StatusDisputed},
+	StatusPaymentInitiated:   {StatusSettled},
+	StatusDisputed:           {StatusApproved},
+	StatusSettled:            {StatusAdjustmentPending},
 }
 
 // immutableAfterStatus defines the status after which a statement cannot be edited.
@@ -68,34 +69,34 @@ const ImmutableAfterStatus = StatusStatementGenerated
 // ─── Domain Events ──────────────────────────────────────────────────────────
 
 type RunEvent struct {
-	RunID                    string    `json:"run_id"`
-	TenantID                 string    `json:"tenant_id"`
-	EventType                string    `json:"event_type"`
-	PreviousState            string    `json:"previous_state,omitempty"`
-	NewState                 string    `json:"new_state"`
-	PartnerID                string    `json:"partner_id"`
-	TotalCostMinorUnits      int64     `json:"total_cost_minor_units"`
-	TotalRevenueMinorUnits   int64     `json:"total_revenue_minor_units"`
-	NetSettlementMinorUnits  int64     `json:"net_settlement_minor_units"`
-	CurrencyCode             string    `json:"currency_code"`
-	SettlementCurrency       string    `json:"settlement_currency,omitempty"`
-	FxRateID                 string    `json:"fx_rate_id,omitempty"`
-	FxRateSource             string    `json:"fx_rate_source,omitempty"`
-	PolicyVersionID          string    `json:"policy_version_id,omitempty"`
-	ApprovedBy               string    `json:"approved_by,omitempty"`
-	EvidenceID               string    `json:"evidence_id,omitempty"`
-	Timestamp                time.Time `json:"timestamp"`
+	RunID                   string    `json:"run_id"`
+	TenantID                string    `json:"tenant_id"`
+	EventType               string    `json:"event_type"`
+	PreviousState           string    `json:"previous_state,omitempty"`
+	NewState                string    `json:"new_state"`
+	PartnerID               string    `json:"partner_id"`
+	TotalCostMinorUnits     int64     `json:"total_cost_minor_units"`
+	TotalRevenueMinorUnits  int64     `json:"total_revenue_minor_units"`
+	NetSettlementMinorUnits int64     `json:"net_settlement_minor_units"`
+	CurrencyCode            string    `json:"currency_code"`
+	SettlementCurrency      string    `json:"settlement_currency,omitempty"`
+	FxRateID                string    `json:"fx_rate_id,omitempty"`
+	FxRateSource            string    `json:"fx_rate_source,omitempty"`
+	PolicyVersionID         string    `json:"policy_version_id,omitempty"`
+	ApprovedBy              string    `json:"approved_by,omitempty"`
+	EvidenceID              string    `json:"evidence_id,omitempty"`
+	Timestamp               time.Time `json:"timestamp"`
 }
 
 // ─── SettlementRun (PartnerStatement) Struct ────────────────────────────────
 
 type SettlementRun struct {
-	ID                  string    `json:"id"`
-	TenantID            string    `json:"tenant_id"`
-	BrandID             string    `json:"brand_id"`
-	CountryCode         string    `json:"country_code"`
-	JurisdictionCode    string    `json:"jurisdiction_code"`
-	DataResidencyRegion string    `json:"data_residency_region"`
+	ID                  string `json:"id"`
+	TenantID            string `json:"tenant_id"`
+	BrandID             string `json:"brand_id"`
+	CountryCode         string `json:"country_code"`
+	JurisdictionCode    string `json:"jurisdiction_code"`
+	DataResidencyRegion string `json:"data_residency_region"`
 
 	PartnerID   string `json:"partner_id"`
 	PartnerName string `json:"partner_name"`
@@ -108,8 +109,8 @@ type SettlementRun struct {
 	TotalCostMinorUnits     int64  `json:"total_cost_minor_units"`
 	TotalRevenueMinorUnits  int64  `json:"total_revenue_minor_units"`
 	NetSettlementMinorUnits int64  `json:"net_settlement_minor_units"`
-	CurrencyCode            string `json:"currency_code"`            // customer invoice currency
-	SettlementCurrency      string `json:"settlement_currency"`      // final settlement currency (may differ)
+	CurrencyCode            string `json:"currency_code"`       // customer invoice currency
+	SettlementCurrency      string `json:"settlement_currency"` // final settlement currency (may differ)
 
 	// FX lineage for multi-currency settlement
 	FxRateID       string `json:"fx_rate_id,omitempty"`
@@ -119,10 +120,10 @@ type SettlementRun struct {
 	// Jurisdiction policy (ADR-010)
 	PolicyVersionID string `json:"policy_version_id,omitempty"`
 
-	CostLineCount   int    `json:"cost_line_count"`
-	StatementRef    string `json:"statement_ref,omitempty"`
-	Notes           string `json:"notes,omitempty"`
-	DisputeReason   string `json:"dispute_reason,omitempty"`
+	CostLineCount int    `json:"cost_line_count"`
+	StatementRef  string `json:"statement_ref,omitempty"`
+	Notes         string `json:"notes,omitempty"`
+	DisputeReason string `json:"dispute_reason,omitempty"`
 
 	// ADR-008: must be a human actor for approval
 	ApprovedBy string `json:"approved_by,omitempty"`
@@ -135,18 +136,18 @@ type SettlementRun struct {
 	EvidenceID    string `json:"evidence_id,omitempty"`
 
 	// Lifecycle
-	Version               int        `json:"version"`
-	ClosedAt              *time.Time `json:"closed_at,omitempty"`
-	StatementGeneratedAt  *time.Time `json:"statement_generated_at,omitempty"`
-	ApprovedAt            *time.Time `json:"approved_at,omitempty"`
-	PaymentInitiatedAt    *time.Time `json:"payment_initiated_at,omitempty"`
-	SettledAt             *time.Time `json:"settled_at,omitempty"`
-	CreatedAt             time.Time  `json:"created_at"`
-	CreatedBy             string     `json:"created_by,omitempty"`
-	UpdatedAt             time.Time  `json:"updated_at"`
-	UpdatedBy             string     `json:"updated_by,omitempty"`
-	DeletedAt             *time.Time `json:"deleted_at,omitempty"`
-	DeletedBy             string     `json:"deleted_by,omitempty"`
+	Version              int        `json:"version"`
+	ClosedAt             *time.Time `json:"closed_at,omitempty"`
+	StatementGeneratedAt *time.Time `json:"statement_generated_at,omitempty"`
+	ApprovedAt           *time.Time `json:"approved_at,omitempty"`
+	PaymentInitiatedAt   *time.Time `json:"payment_initiated_at,omitempty"`
+	SettledAt            *time.Time `json:"settled_at,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	CreatedBy            string     `json:"created_by,omitempty"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+	UpdatedBy            string     `json:"updated_by,omitempty"`
+	DeletedAt            *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy            string     `json:"deleted_by,omitempty"`
 }
 
 func (sr *SettlementRun) Validate() error {
@@ -210,34 +211,52 @@ func (sr *SettlementRun) Create(id, tenantID, brandID, partnerID, partnerName, c
 	}
 
 	return &RunEvent{
-		RunID:             sr.ID,
-		TenantID:          sr.TenantID,
-		EventType:         "SettlementRunCreated",
-		NewState:          StatusOpen,
-		PartnerID:         sr.PartnerID,
-		CurrencyCode:      sr.CurrencyCode,
-		PolicyVersionID:   sr.PolicyVersionID,
-		Timestamp:         sr.CreatedAt,
+		RunID:           sr.ID,
+		TenantID:        sr.TenantID,
+		EventType:       "SettlementRunCreated",
+		NewState:        StatusOpen,
+		PartnerID:       sr.PartnerID,
+		CurrencyCode:    sr.CurrencyCode,
+		PolicyVersionID: sr.PolicyVersionID,
+		Timestamp:       sr.CreatedAt,
 	}, nil
 }
 
-func (sr *SettlementRun) Close(totalCost, totalRevenue, netSettlement int64, costLineCount int, fxRateID, fxRateSource, fxRateSnapshot, updatedBy string) (*RunEvent, error) {
+// RunTotals are the sums of a run's own cost lines (partner, currency and
+// period of the run), read by the service, never taken from the caller
+// (backend #114). A reversal is a negative line beside its REVERSED original,
+// so summing every line nets a reversal to zero.
+type RunTotals struct {
+	CostMinorUnits    int64
+	RevenueMinorUnits int64
+	Lines             int
+	// OtherCurrencyLines counts the partner's lines in the period in another
+	// currency. There is no FX source, so a run with any is refused.
+	OtherCurrencyLines int
+}
+
+// Close closes the run with totals computed from its cost lines. Net
+// settlement is total cost minus total revenue (platform definition, to be
+// confirmed by Finance). A run whose settlement currency differs from its
+// cost currency, or with cost lines in another currency, is refused: the
+// platform has no FX rate source yet.
+func (sr *SettlementRun) Close(totals RunTotals, updatedBy string) (*RunEvent, error) {
 	if sr.DeletedAt != nil {
 		return nil, ErrDeletedRun
 	}
 	if !canTransition(sr.Status, StatusClosed) {
 		return nil, ErrInvalidRunState
 	}
+	if (sr.SettlementCurrency != "" && sr.SettlementCurrency != sr.CurrencyCode) || totals.OtherCurrencyLines > 0 {
+		return nil, ErrCrossCurrencyUnsupported
+	}
 
 	previousState := sr.Status
 	sr.Status = StatusClosed
-	sr.TotalCostMinorUnits = totalCost
-	sr.TotalRevenueMinorUnits = totalRevenue
-	sr.NetSettlementMinorUnits = netSettlement
-	sr.CostLineCount = costLineCount
-	sr.FxRateID = fxRateID
-	sr.FxRateSource = fxRateSource
-	sr.FxRateSnapshot = fxRateSnapshot
+	sr.TotalCostMinorUnits = totals.CostMinorUnits
+	sr.TotalRevenueMinorUnits = totals.RevenueMinorUnits
+	sr.NetSettlementMinorUnits = totals.CostMinorUnits - totals.RevenueMinorUnits
+	sr.CostLineCount = totals.Lines
 	sr.UpdatedBy = updatedBy
 	now := time.Now().UTC()
 	sr.UpdatedAt = now
@@ -410,15 +429,15 @@ func (sr *SettlementRun) Dispute(reason, updatedBy string) (*RunEvent, error) {
 	sr.UpdatedAt = time.Now().UTC()
 
 	return &RunEvent{
-		RunID:         sr.ID,
-		TenantID:      sr.TenantID,
-		EventType:     "SettlementRunDisputed",
-		PreviousState: previousState,
-		NewState:      StatusDisputed,
-		PartnerID:     sr.PartnerID,
-		CurrencyCode:  sr.CurrencyCode,
+		RunID:           sr.ID,
+		TenantID:        sr.TenantID,
+		EventType:       "SettlementRunDisputed",
+		PreviousState:   previousState,
+		NewState:        StatusDisputed,
+		PartnerID:       sr.PartnerID,
+		CurrencyCode:    sr.CurrencyCode,
 		PolicyVersionID: sr.PolicyVersionID,
-		Timestamp:     sr.UpdatedAt,
+		Timestamp:       sr.UpdatedAt,
 	}, nil
 }
 
@@ -436,14 +455,14 @@ func (sr *SettlementRun) MarkAdjustmentPending(updatedBy string) (*RunEvent, err
 	sr.UpdatedAt = time.Now().UTC()
 
 	return &RunEvent{
-		RunID:         sr.ID,
-		TenantID:      sr.TenantID,
-		EventType:     "SettlementAdjustmentPending",
-		PreviousState: previousState,
-		NewState:      StatusAdjustmentPending,
-		PartnerID:     sr.PartnerID,
-		CurrencyCode:  sr.CurrencyCode,
+		RunID:           sr.ID,
+		TenantID:        sr.TenantID,
+		EventType:       "SettlementAdjustmentPending",
+		PreviousState:   previousState,
+		NewState:        StatusAdjustmentPending,
+		PartnerID:       sr.PartnerID,
+		CurrencyCode:    sr.CurrencyCode,
 		PolicyVersionID: sr.PolicyVersionID,
-		Timestamp:     sr.UpdatedAt,
+		Timestamp:       sr.UpdatedAt,
 	}, nil
 }

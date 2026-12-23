@@ -201,6 +201,8 @@ func (h *Handler) handleDunningError(w http.ResponseWriter, r *http.Request, err
 		respondError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, dunningcase.ErrInvalidTransition):
 		respondError(w, r, http.StatusUnprocessableEntity, "INVALID_TRANSITION", err.Error())
+	case errors.Is(err, dunningcase.ErrUnknownJurisdiction):
+		respondError(w, r, http.StatusUnprocessableEntity, "JURISDICTION_POLICY_MISSING", err.Error())
 	case errors.Is(err, dunningcase.ErrRetryLimitReached):
 		respondError(w, r, http.StatusUnprocessableEntity, "RETRY_LIMIT_REACHED", err.Error())
 	case errors.Is(err, dunningcase.ErrMissingTenantID),

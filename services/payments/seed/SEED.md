@@ -1,5 +1,9 @@
 # payments — Seed Data
 
+> **Dev and test only.** The seed refuses to run unless `APP_ENV` is
+> `development`, `dev`, `local`, `test` or `sandbox` (backend #115), and it
+> inserts no outbox rows, so it never publishes events.
+
 Aligned with the identity-tenancy seed tenant **Acme Telecom**:
 
 | | Value |

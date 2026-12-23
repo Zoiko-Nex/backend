@@ -111,11 +111,11 @@ func (u *Usecase) Run(ctx context.Context, tenantID, brandID, actor string) (*Re
 	if res.NotChecked > 0 {
 		res.Status = reconciliation.StatusPartial
 		err = u.runs.PartialRun(ctx, tenantID, run.ID, res.Checked, res.Matched, res.Mismatched, res.NotChecked,
-			len(res.LeakageCases), notes, strings.Join(reasons, "; "), actor)
+			len(res.LeakageCases), notes, strings.Join(reasons, "; "), "", actor)
 	} else {
 		res.Status = reconciliation.StatusCompleted
 		err = u.runs.CompleteRun(ctx, tenantID, run.ID, res.Checked, res.Matched, res.Mismatched, 0,
-			len(res.LeakageCases), notes, actor)
+			len(res.LeakageCases), notes, "", actor)
 	}
 	if err != nil {
 		return nil, err

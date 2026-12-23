@@ -59,7 +59,7 @@ func (rig *activationRig) do(method, path, token, idemKey, body string) *httptes
 
 func TestOrderActivationAnswers503WhenNotConfigured(t *testing.T) {
 	rig := newActivationRig(t, nil)
-	rec := rig.do("POST", "/v1/order-activations", rig.token(t, mtBrand, "order"), "k-1", `{}`)
+	rec := rig.do("POST", "/v1/order-activations", rig.token(t, mtBrand, "order:write"), "k-1", `{}`)
 	if rec.Code != http.StatusServiceUnavailable || errorCode(t, rec) != "ACTIVATION_UNAVAILABLE" {
 		t.Fatalf("status %d %s", rec.Code, rec.Body)
 	}
@@ -67,7 +67,7 @@ func TestOrderActivationAnswers503WhenNotConfigured(t *testing.T) {
 
 func TestOrderActivationRequiresAnIdempotencyKeyAndRefusesUnknownFields(t *testing.T) {
 	rig := newActivationRig(t, ucactivation.New(ucactivation.Deps{}))
-	tok := rig.token(t, mtBrand, "order")
+	tok := rig.token(t, mtBrand, "order:write")
 	if rec := rig.do("POST", "/v1/order-activations", tok, "", `{}`); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "MISSING_IDEMPOTENCY_KEY" {
 		t.Fatalf("no key: %d %s", rec.Code, rec.Body)
 	}
@@ -85,7 +85,7 @@ func TestOrderActivationRequiresAnIdempotencyKeyAndRefusesUnknownFields(t *testi
 
 func TestOrderActivationNeedsABrandBoundToken(t *testing.T) {
 	rig := newActivationRig(t, ucactivation.New(ucactivation.Deps{}))
-	rec := rig.do("POST", "/v1/order-activations", rig.token(t, "", "order"), "k-1", `{"external_order_reference":"WEB-1"}`)
+	rec := rig.do("POST", "/v1/order-activations", rig.token(t, "", "order:write"), "k-1", `{"external_order_reference":"WEB-1"}`)
 	if rec.Code != http.StatusForbidden || errorCode(t, rec) != "BRAND_REQUIRED" {
 		t.Fatalf("status %d %s", rec.Code, rec.Body)
 	}
@@ -93,7 +93,7 @@ func TestOrderActivationNeedsABrandBoundToken(t *testing.T) {
 
 func TestSIMInventoryRoutesNeedTheirOwnScope(t *testing.T) {
 	rig := newActivationRig(t, ucactivation.New(ucactivation.Deps{}))
-	retail := rig.token(t, mtBrand, "order") // a website credential
+	retail := rig.token(t, mtBrand, "order:write") // a website credential
 	for _, r := range []struct{ method, path string }{
 		{"POST", "/v1/sim-inventory/imports"},
 		{"POST", "/v1/sim-inventory/verifications"},
@@ -173,7 +173,7 @@ func TestActivationErrorsMapToTheEnvelope(t *testing.T) {
 func TestOrderActivationNeedsAMachineCredential(t *testing.T) {
 	rig := newActivationRig(t, ucactivation.New(ucactivation.Deps{}))
 	tok, err := rig.verifier.SignToken(JWTClaims{Sub: "usr-1", TenantID: mtTenant, BrandID: mtBrand,
-		IdentityType: "Human", Roles: []string{"order"}, Exp: time.Now().Add(5 * time.Minute).Unix()})
+		IdentityType: "Human", Roles: []string{"order:write"}, Exp: time.Now().Add(5 * time.Minute).Unix()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestOrderActivationNeedsAMachineCredential(t *testing.T) {
 // the contract and is refused rather than read or ignored.
 func TestOrderActivationRefusesAPaymentSuccessFlag(t *testing.T) {
 	rig := newActivationRig(t, ucactivation.New(ucactivation.Deps{}))
-	tok := rig.token(t, mtBrand, "order")
+	tok := rig.token(t, mtBrand, "order:write")
 	for i, body := range []string{
 		`{"payment":{"status":"SUCCEEDED"}}`,
 		`{"payment_succeeded":true}`,

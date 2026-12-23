@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/configguard"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +20,11 @@ import (
 
 func main() {
 	_ = godotenv.Load()
+
+	if err := configguard.RequireDevEnvironment(os.Getenv("APP_ENV")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	dsn := os.Getenv("POSTGRES_DSN")
 	if dsn == "" {
@@ -65,7 +71,6 @@ func main() {
 		{"order_items", `SELECT count(*) FROM ordering.order_items WHERE order_id IN ('d0000001-0000-4000-8000-000000000001','d0000002-0000-4000-8000-000000000002')`},
 		{"provisioning", `SELECT count(*) FROM ordering.provisioning_records WHERE tenant_id = '` + tenant + `'`},
 		{"sims", `SELECT count(*) FROM ordering.sim_records WHERE tenant_id = '` + tenant + `'`},
-		{"outbox", `SELECT count(*) FROM ordering.outbox`},
 	}
 
 	for _, c := range checks {

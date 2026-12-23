@@ -114,7 +114,7 @@ seeded example bodies see [`seed/SEED.md`](seed/SEED.md) §4.
 | `GET /v1/settlement-runs` | Yes | query `partner_id?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
 | `GET /v1/settlement-runs/dashboard` | Yes | – | 200 `{status_counts}` |
 | `GET /v1/settlement-runs/{id}` | Yes | – | 200 settlement run |
-| `POST /v1/settlement-runs/{id}/close` | Yes | `{total_cost_minor_units, total_revenue_minor_units, net_settlement_minor_units, cost_line_count, fx_rate_id?, fx_rate_source?, fx_rate_snapshot?}` | 200 `{status:"CLOSED"}` |
+| `POST /v1/settlement-runs/{id}/close` | Yes | no body: totals are summed from the run's cost lines (partner, currency, `recorded_at` within the period; reversals cancel). Net = total cost minus total revenue. A body with fields is refused (400). A run across two currencies is refused (422 `FX_SOURCE_MISSING`) until an FX rate source exists | 200 `{status:"CLOSED"}` |
 | `POST /v1/settlement-runs/{id}/generate-statement` | Yes | `{statement_ref}` | 200 `{status:"STATEMENT_GENERATED"}` |
 | `POST /v1/settlement-runs/{id}/approve` | Yes | — (approver is the caller; must be a person) | 200 `{status:"APPROVED"}` |
 | `POST /v1/settlement-runs/{id}/initiate-payment` | Yes | — | 200 `{status:"PAYMENT_INITIATED"}` |

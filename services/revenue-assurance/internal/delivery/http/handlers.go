@@ -1,6 +1,7 @@
 package http
 
 import (
+	"strings"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -120,6 +121,9 @@ func (h *HTTPHandler) GetRunDashboard(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) CompleteRun(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	runID := r.PathValue("id")
+	if !reportedByService(w, r) {
+		return
+	}
 
 	var req struct {
 		RecordsChecked     int64  `json:"records_checked"`
@@ -128,13 +132,18 @@ func (h *HTTPHandler) CompleteRun(w http.ResponseWriter, r *http.Request) {
 		RecordsMissing     int64  `json:"records_missing"`
 		LeakageCasesOpened int    `json:"leakage_cases_opened"`
 		SummaryNotes       string `json:"summary_notes"`
+		EvidenceID         string `json:"evidence_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
+	if strings.TrimSpace(req.EvidenceID) == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "evidence_id is required: the run result must name the evidence it was computed from", false)
+		return
+	}
 
-	if err := h.reconUsecase.CompleteRun(r.Context(), tenantID, runID, req.RecordsChecked, req.RecordsMatched, req.RecordsMismatched, req.RecordsMissing, req.LeakageCasesOpened, req.SummaryNotes, actorOf(r)); err != nil {
+	if err := h.reconUsecase.CompleteRun(r.Context(), tenantID, runID, req.RecordsChecked, req.RecordsMatched, req.RecordsMismatched, req.RecordsMissing, req.LeakageCasesOpened, req.SummaryNotes, req.EvidenceID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -167,6 +176,9 @@ func (h *HTTPHandler) FailRun(w http.ResponseWriter, r *http.Request) {
 func (h *HTTPHandler) PartialRun(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())
 	runID := r.PathValue("id")
+	if !reportedByService(w, r) {
+		return
+	}
 
 	var req struct {
 		RecordsChecked     int64  `json:"records_checked"`
@@ -175,14 +187,19 @@ func (h *HTTPHandler) PartialRun(w http.ResponseWriter, r *http.Request) {
 		RecordsMissing     int64  `json:"records_missing"`
 		LeakageCasesOpened int    `json:"leakage_cases_opened"`
 		SummaryNotes       string `json:"summary_notes"`
+		EvidenceID         string `json:"evidence_id"`
 		ErrorDetails       string `json:"error_details"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
 		return
 	}
+	if strings.TrimSpace(req.EvidenceID) == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "evidence_id is required: the run result must name the evidence it was computed from", false)
+		return
+	}
 
-	if err := h.reconUsecase.PartialRun(r.Context(), tenantID, runID, req.RecordsChecked, req.RecordsMatched, req.RecordsMismatched, req.RecordsMissing, req.LeakageCasesOpened, req.SummaryNotes, req.ErrorDetails, actorOf(r)); err != nil {
+	if err := h.reconUsecase.PartialRun(r.Context(), tenantID, runID, req.RecordsChecked, req.RecordsMatched, req.RecordsMismatched, req.RecordsMissing, req.LeakageCasesOpened, req.SummaryNotes, req.ErrorDetails, req.EvidenceID, actorOf(r)); err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
@@ -534,6 +551,8 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 	switch msg {
 	case "reconciliation run not found", "leakage case not found", "assurance rule not found":
 		writeError(w, http.StatusNotFound, "NOT_FOUND", msg, false)
+	case "reconciliation counts must not be negative":
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", msg, false)
 	case "invalid reconciliation run state transition", "invalid leakage case state transition",
 		"invalid assurance rule state transition",
 		"rule can only be edited when in DRAFT or DISABLED state",
@@ -566,4 +585,16 @@ func parseIntParam(s string, defaultVal int) int {
 		return defaultVal
 	}
 	return v
+}
+
+// reportedByService refuses a run result from anything but a service account.
+// Revenue assurance holds none of the records a run compares, so the counts
+// must come from the job that did the comparison, never from a person's login
+// (backend #114).
+func reportedByService(w http.ResponseWriter, r *http.Request) bool {
+	if c := GetClaims(r.Context()); c != nil && c.IdentityType == "Machine" {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "FORBIDDEN", "reconciliation results can only be reported by a service account", false)
+	return false
 }
