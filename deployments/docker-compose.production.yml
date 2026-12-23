@@ -362,6 +362,8 @@ services:
     image: ${IMAGE_REGISTRY:?required}/identity-tenancy:${IMAGE_TAG:-latest}
     container_name: zoikonex-prod-identity-tenancy
     environment:
+      # Origin of the console; invite emails link to {APP_BASE_URL}/accept-invite (backend #206).
+      APP_BASE_URL: https://app.zoikonex.com
       POSTGRES_DSN: ${IDENTITY_DSN:?required}
       ALLOW_INSECURE_DB: "true"
       REDIS_ADDR:      redis:6379
