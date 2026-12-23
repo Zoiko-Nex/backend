@@ -18,16 +18,3 @@ func TestValidateRefusesStaleSimulatedGatewayFlagInProduction(t *testing.T) {
 		t.Errorf("production without the simulated gateway should validate: %v", err)
 	}
 }
-
-// Production must name the evidence ledger; elsewhere it may be left unset.
-func TestValidateRequiresEvidenceLedgerInProduction(t *testing.T) {
-	cfg := Config{PostgresDSN: "postgres://x"}
-	t.Setenv("APP_ENV", "production")
-	if err := cfg.Validate(); err == nil {
-		t.Error("production without EVIDENCE_LEDGER_GRPC_ADDR must be refused")
-	}
-	t.Setenv("APP_ENV", "dev")
-	if err := cfg.Validate(); err != nil {
-		t.Errorf("dev without the address should validate: %v", err)
-	}
-}

@@ -1,3 +1,9 @@
+# DEPLOY NOTE (2026-12-23): the CD workflow ships images and migrations to the
+# VM, never this file. The VM keeps its own copy, updated by hand. A change here
+# reaches the VM only when someone copies it there, so no service may refuse to
+# boot because of a value that only this file adds (backend #116: payments was
+# made to require EVIDENCE_LEDGER_GRPC_ADDR, the VM copy lacked it, and the
+# rollout failed its health gate).
 # ──────────────────────────────────────────────────────────────────────────────
 # ZoikoNex · Production Docker Compose  (complete, 18 services)
 #
