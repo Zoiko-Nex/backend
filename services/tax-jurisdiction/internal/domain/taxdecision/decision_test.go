@@ -223,23 +223,26 @@ func TestDetermine_InvalidRequestPropagatesValidationError(t *testing.T) {
 	}
 }
 
-func TestDetermine_ExternalProviderFlagsFallback(t *testing.T) {
-	policy := validPolicy()
-	policy.ProviderName = jurisdiction.ProviderSureTax
-	req := validRequest()
+// An external provider that is not integrated is refused, never answered
+// from a cached table as if the provider had answered (backend #112).
+func TestDetermine_ExternalProviderNotIntegratedIsRefused(t *testing.T) {
+	for _, p := range []string{jurisdiction.ProviderSureTax, jurisdiction.ProviderCereTax} {
+		policy := validPolicy()
+		policy.ProviderName = p
+		if _, _, err := Determine("dec_7", policy, validRequest()); !errors.Is(err, ErrProviderNotIntegrated) {
+			t.Errorf("%s: got %v, want ErrProviderNotIntegrated", p, err)
+		}
+	}
+}
 
-	decision, event, err := Determine("dec_7", policy, req)
+// A locally computed decision records no provider request id or response.
+func TestDetermine_LocalRecordsNoProviderEcho(t *testing.T) {
+	decision, _, err := Determine("dec_8", validPolicy(), validRequest())
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatal(err)
 	}
-	if !decision.IsFallback {
-		t.Errorf("expected IsFallback=true for external provider without integration")
-	}
-	if decision.FallbackReason == "" {
-		t.Errorf("expected non-empty fallback reason")
-	}
-	if !event.IsFallback {
-		t.Errorf("expected event.IsFallback=true")
+	if decision.ProviderRequestID != "" || decision.ProviderRawResponse != nil {
+		t.Errorf("local decision carries provider data: %q %v", decision.ProviderRequestID, decision.ProviderRawResponse)
 	}
 }
 

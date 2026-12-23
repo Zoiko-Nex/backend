@@ -89,7 +89,7 @@ Billing/Rating  ──POST /v1/tax-decisions──▶  Tax Engine
                                 check customer exemption ─► zero-rate if valid
                                                │
                                 compute tax from policy rate table
-                                  (external provider absent ⇒ is_fallback=true)
+                                  (external provider not integrated ⇒ 501 PROVIDER_NOT_INTEGRATED)
                                                │
                                 record immutable decision + emit
                                   tax.decision.recorded.v1 (outbox)
@@ -177,8 +177,10 @@ Returns **201** with the recorded decision:
   mapped (and no `DEFAULT`).
 - If `customer_id` has a valid exemption, the decision is zero-rated and carries
   `exemption_id`.
-- If the policy's provider is external (SureTax/CereTax) and not integrated, the
-  decision is computed from the cached rate table and flagged `is_fallback: true`.
+- If the policy's provider is external (SureTax/CereTax), the request is refused
+  with `501 PROVIDER_NOT_INTEGRATED`: those providers are not called yet, and a
+  cached table is not presented as their answer (backend #112). Local decisions
+  carry no `provider_request_id` or provider response.
 
 #### `GET /v1/tax-decisions`
 List by `jurisdiction_code` (+`page_size`/`cursor`), **or** all decisions for one
@@ -225,8 +227,9 @@ Get one; revoke moves `ACTIVE → REVOKED`.
 4. **Rates are basis points, amounts are minor units** — never floats.
 5. **Decisions are immutable** — re-determining creates a new decision; correct
    by issuing a new one, never by editing.
-6. **`is_fallback: true`** means a live provider was unavailable and the cached
-   table was used — surface it; revenue assurance reviews these.
+6. **`is_fallback: true`** appears only on decisions recorded before 2026-12-23,
+   when a cached table stood in for an external provider; surface them for
+   revenue assurance review. New decisions are never fallbacks.
 
 ## 8. Smoke-test
 

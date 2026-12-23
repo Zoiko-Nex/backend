@@ -213,3 +213,5 @@ func (f *fakeEvidence) Append(_ context.Context, req *evidenceclient.AppendReque
 func (f *fakeEvidence) Verify(_ context.Context, evidenceID string) (*evidenceclient.VerifyResponse, error) {
 	return &evidenceclient.VerifyResponse{EvidenceID: evidenceID, Valid: true}, nil
 }
+
+func (f *fakePaymentRepo) CountSimulated(_ context.Context, _ string) (int, error) { return 0, nil }

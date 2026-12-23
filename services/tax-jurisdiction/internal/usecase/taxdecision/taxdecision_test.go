@@ -546,19 +546,20 @@ func TestGetDashboard_CountsByJurisdictionAndFallbacks(t *testing.T) {
 	if _, err := uc.DetermineTax(context.Background(), "t1", "b1", in1); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	if _, err := uc.DetermineTax(context.Background(), "t1", "b1", in2); err != nil {
-		t.Fatalf("setup: %v", err)
+	// An external provider is not integrated: refused, nothing recorded (#112).
+	if _, err := uc.DetermineTax(context.Background(), "t1", "b1", in2); !errors.Is(err, domain.ErrProviderNotIntegrated) {
+		t.Fatalf("SURETAX decision: got %v, want ErrProviderNotIntegrated", err)
 	}
 
 	dash, err := uc.GetDashboard(context.Background(), "t1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if dash.DecisionsByJurisdiction["US-CA"] != 1 || dash.DecisionsByJurisdiction["US-NY"] != 1 {
+	if dash.DecisionsByJurisdiction["US-CA"] != 1 || dash.DecisionsByJurisdiction["US-NY"] != 0 {
 		t.Errorf("unexpected jurisdiction counts: %+v", dash.DecisionsByJurisdiction)
 	}
-	if dash.FallbackDecisionCount != 1 {
-		t.Errorf("expected 1 fallback decision, got %d", dash.FallbackDecisionCount)
+	if dash.FallbackDecisionCount != 0 {
+		t.Errorf("expected no fallback decision, got %d", dash.FallbackDecisionCount)
 	}
 }
 

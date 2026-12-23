@@ -374,6 +374,9 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, pgstore.ErrConcurrencyConflict):
 		writeError(w, http.StatusConflict, "CONCURRENCY_CONFLICT", err.Error(), true)
 
+	case errors.Is(err, taxdecisionDomain.ErrProviderNotIntegrated):
+		writeError(w, http.StatusNotImplemented, "PROVIDER_NOT_INTEGRATED", err.Error(), false)
+
 	case errors.Is(err, taxdecisionDomain.ErrCurrencyMismatch),
 		errors.Is(err, taxdecisionDomain.ErrCategoryNotMapped):
 		writeError(w, http.StatusUnprocessableEntity, "UNPROCESSABLE", err.Error(), false)

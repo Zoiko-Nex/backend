@@ -30,6 +30,9 @@ type Repository interface {
 	// — the idempotency guard for inbound webhook reconciliation.
 	ProviderEventSeen(ctx context.Context, tenantID, providerEventID string) (bool, error)
 
-	// Dashboard counters.
+	// Dashboard counters. CountByStatus counts real payments only; payments the
+	// removed simulated gateway handled (no money moved) are counted apart by
+	// CountSimulated so they never inflate the totals (frontend #136).
 	CountByStatus(ctx context.Context, tenantID string) (map[string]int, error)
+	CountSimulated(ctx context.Context, tenantID string) (int, error)
 }
