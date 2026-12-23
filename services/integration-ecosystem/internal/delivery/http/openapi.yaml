@@ -809,6 +809,166 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   # ─── Outbound invocation ────────────────────────────────────────────────────
+  /v1/providers/broadband/addresses/search:
+    post:
+      summary: Find Openreach premises for a postcode through the active broadband wholesaler
+      description: |
+        Canonical `broadband.address.search` (FIXED_BROADBAND). Read-only: nothing
+        changes at the provider, and no `Idempotency-Key` is required. POST rather
+        than GET so the postcode travels in the body, never in a URL.
+
+        The gateway resolves the tenant's single ACTIVE FIXED_BROADBAND connector,
+        routed by the caller's brand; none, or more than one, is refused (501).
+        The tenant and brand come only from the token. The request has no tenant,
+        brand or connector field, and any such field in the body is ignored.
+
+        `technology_markers` are indicative only; line availability is the answer.
+
+        `openreach_address.district_code` may be empty: BT's address-search sample
+        has no district code, so it is returned only when BT sends one. A candidate
+        whose `district_code` is empty or not letters only **cannot currently be
+        used for line availability**, which requires it (`400 INVALID_REQUEST`).
+        The response carries postal addresses and Openreach NAD/UPRN keys: callers
+        must treat it as personal data.
+
+        The handler reads at most the first 1 MiB of the body and decodes the first
+        JSON value in it. JSON cut off at that limit is `400 INVALID_INPUT`.
+
+        Only the broadband reads are exposed. Appointment search, offering
+        qualification, address registration, appointment booking and order
+        submission have no route. Requires the `integration:provider:invoke` scope.
+      operationId: searchBroadbandAddresses
+      tags: [Providers]
+      parameters:
+        - { $ref: "#/components/parameters/XCorrelationID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BroadbandAddressSearchRequest" }
+      responses:
+        "200":
+          description: The provider answered. An empty `candidates` list means no premises matched.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BroadbandAddressSearchResponse" }
+        "400":
+          description: >-
+            Malformed JSON, or JSON cut off at the 1 MiB read limit (`INVALID_INPUT`), a missing
+            `postcode` (`INVALID_REQUEST`), or the provider refused the request as
+            invalid (`INVALID_REQUEST`).
+            Also `INVALID_TENANT_OVERRIDE` / `INVALID_BRAND_OVERRIDE` when a platform admin sends a non-UUID `X-Tenant-ID` / `X-Brand-ID` (see `InvalidTenantOverride`). That refusal is returned in the standard error envelope (`ErrorResponse`), not `CanonicalError`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: The provider holds no such resource (`RESOURCE_NOT_FOUND`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "429":
+          description: Throttled by the provider or the connector's rate policy (`RATE_LIMITED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "501":
+          description: >-
+            No usable FIXED_BROADBAND connector, an ambiguous one, or an operation
+            not registered or not certified (`UNSUPPORTED_OPERATION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "502":
+          description: >-
+            Provider fault or timeout (`PROVIDER_UNAVAILABLE`), rejected credential
+            (`AUTHENTICATION_FAILED`), or an answer the adapter could not classify
+            (`UNMAPPED_PROVIDER_ERROR`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "503":
+          description: The canonical gateway is not configured on this deployment, or does not serve fixed broadband (`GATEWAY_NOT_CONFIGURED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /v1/providers/broadband/lines/availability:
+    post:
+      summary: Which access technologies an Openreach premises can take
+      description: |
+        Canonical `broadband.line.availability` (FIXED_BROADBAND). Read-only; no
+        `Idempotency-Key`. The premises is identified by its Openreach NAD and
+        district. Both are required: an address-search candidate with an empty or
+        non-alphabetic `district_code` cannot be checked here until the supplier
+        supplies one. POST so those keys travel in the body, never in a URL.
+
+        The handler reads at most the first 1 MiB of the body and decodes the first
+        JSON value in it. JSON cut off at that limit is `400 INVALID_INPUT`.
+
+        `available` is tri-state: `YES`, `NO` or `UNKNOWN` (the provider did not
+        say). `technology` is `UNKNOWN` when the provider names a technology that
+        maps to no canonical value.
+
+        Connector resolution, tenant and brand handling are as for address search.
+        Requires the `integration:provider:invoke` scope.
+      operationId: checkBroadbandLineAvailability
+      tags: [Providers]
+      parameters:
+        - { $ref: "#/components/parameters/XCorrelationID" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BroadbandLineAvailabilityRequest" }
+      responses:
+        "200":
+          description: The provider answered.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BroadbandLineAvailabilityResponse" }
+        "400":
+          description: >-
+            Malformed JSON, or JSON cut off at the 1 MiB read limit (`INVALID_INPUT`); a missing or
+            malformed `nad_id` / `district_code`, or a `uprn` that is not 1–12
+            digits (`INVALID_REQUEST`); or the provider refused the request as
+            invalid (`INVALID_REQUEST`).
+            Also `INVALID_TENANT_OVERRIDE` / `INVALID_BRAND_OVERRIDE` when a platform admin sends a non-UUID `X-Tenant-ID` / `X-Brand-ID` (see `InvalidTenantOverride`). That refusal is returned in the standard error envelope (`ErrorResponse`), not `CanonicalError`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: The provider holds no such premises (`RESOURCE_NOT_FOUND`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "429":
+          description: Throttled by the provider or the connector's rate policy (`RATE_LIMITED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "501":
+          description: >-
+            No usable FIXED_BROADBAND connector, an ambiguous one, or an operation
+            not registered or not certified (`UNSUPPORTED_OPERATION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "502":
+          description: >-
+            Provider fault or timeout (`PROVIDER_UNAVAILABLE`), rejected credential
+            (`AUTHENTICATION_FAILED`), or an answer the adapter could not classify
+            (`UNMAPPED_PROVIDER_ERROR`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "503":
+          description: The canonical gateway is not configured on this deployment, or does not serve fixed broadband (`GATEWAY_NOT_CONFIGURED`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
   /v1/connectors/{id}/invoke:
     post:
       summary: Call a third-party provider through a connector
@@ -2694,6 +2854,114 @@ components:
         - type: object
           properties:
             response: { $ref: "#/components/schemas/DeviceLookupResult" }
+
+    BroadbandAddressSearchRequest:
+      type: object
+      required: [postcode]
+      properties:
+        postcode: { type: string, description: "Required; must not be blank.", example: "ZZ9 9ZZ" }
+        fuzzy_match: { type: boolean, description: Ask for approximate matches where the provider supports it. }
+        include_technology_markers: { type: boolean, description: Ask for per-premises technology indicators where the provider supports them. }
+
+    BroadbandAddressSearchResponse:
+      allOf:
+        - $ref: "#/components/schemas/ProviderCallMeta"
+        - type: object
+          properties:
+            response:
+              type: object
+              properties:
+                candidates:
+                  type: array
+                  items: { $ref: "#/components/schemas/BroadbandAddressCandidate" }
+
+    BroadbandAddressCandidate:
+      type: object
+      properties:
+        openreach_address: { $ref: "#/components/schemas/OpenreachAddressResult" }
+        address: { $ref: "#/components/schemas/BroadbandPostalAddress" }
+        premises_type:
+          type: string
+          description: The provider's premises classification mapped to a canonical value (e.g. RESIDENTIAL, BUSINESS) where known.
+        exchange_group_code: { type: string, description: The serving Openreach exchange group, where returned. }
+        technology_markers:
+          type: array
+          description: Indicative only. Line availability is the answer.
+          items: { $ref: "#/components/schemas/BroadbandAccessTechnology" }
+
+    OpenreachAddressRequest:
+      type: object
+      description: >-
+        An Openreach premises, as sent in a request. A NAD is only unique within
+        its district, so both are required. Identifier formats are not confirmed
+        by the supplier, so only the rules below are enforced.
+      required: [nad_id, district_code]
+      properties:
+        nad_id: { type: string, description: "Openreach NAD address key. Required; no whitespace.", example: "A00000000001" }
+        district_code: { type: string, description: "Openreach district. Required; letters only.", pattern: "^[A-Za-z]+$", example: "ZZ" }
+        uprn: { type: string, description: "Unique Property Reference Number, where known. Numeric, at most 12 digits.", pattern: "^[0-9]{1,12}$" }
+
+    OpenreachAddressResult:
+      type: object
+      description: >-
+        An Openreach premises, as returned by the provider. No format is enforced
+        on returned identifiers. In line availability it is the premises asked
+        about.
+      required: [nad_id]
+      properties:
+        nad_id: { type: string, description: Openreach NAD address key. Never empty; a candidate without one is dropped. }
+        district_code:
+          type: string
+          description: >-
+            Openreach district, when the provider returns one. May be absent or
+            empty: BT's address-search sample has none. A candidate whose
+            district code is empty or not letters only cannot currently be used
+            for line availability.
+        uprn: { type: string, description: "Unique Property Reference Number, where returned." }
+
+    BroadbandPostalAddress:
+      type: object
+      properties:
+        building_number: { type: string }
+        building_name: { type: string }
+        sub_building: { type: string }
+        street_name: { type: string }
+        sub_street: { type: string }
+        locality: { type: string }
+        sub_locality: { type: string }
+        post_town: { type: string }
+        county: { type: string }
+        po_box: { type: string }
+        postcode: { type: string }
+        country_code: { type: string }
+
+    BroadbandAccessTechnology:
+      type: string
+      description: UNKNOWN appears only in responses, when the provider names a technology that maps to none of the others.
+      enum: [FTTP, SOGEA, FTTC, SOADSL, ADSL, UNKNOWN]
+
+    BroadbandLineAvailabilityRequest:
+      type: object
+      required: [openreach_address]
+      properties:
+        openreach_address: { $ref: "#/components/schemas/OpenreachAddressRequest" }
+
+    BroadbandLineAvailabilityResponse:
+      allOf:
+        - $ref: "#/components/schemas/ProviderCallMeta"
+        - type: object
+          properties:
+            response:
+              type: object
+              properties:
+                openreach_address: { $ref: "#/components/schemas/OpenreachAddressResult" }
+                technologies:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      technology: { $ref: "#/components/schemas/BroadbandAccessTechnology" }
+                      available: { $ref: "#/components/schemas/Capable" }
 
     InvokeRequest:
       type: object
