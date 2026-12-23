@@ -249,7 +249,7 @@ environment missing the platform tenant).
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | No | *(empty)* | SMTP auth credentials. Never commit a real password. |
 | `SMTP_FROM_ADDRESS` | No | `info@zoikonex.com` | Envelope + header `From` address. |
 | `SMTP_FROM_NAME` | No | `ZoikoNex` | Display name on outbound mail; also the org name shown in invite emails. |
-| `APP_BASE_URL` | Yes in deployments | `http://localhost:3000` | Console origin used to build invite links (`{APP_BASE_URL}/accept-invite?token=...`). Production compose sets `https://app.zoikonex.com`. |
+| `APP_BASE_URL` | Yes in deployments | `http://localhost:3000` | Tenant sign-in origin used to build invite links (`{APP_BASE_URL}/accept-invite?token=...`). Production compose sets `https://zoikonex.com`; `app.zoikonex.com` serves only the super-admin console. |
 | `INVITE_TTL` | No | `72h` | How long an issued invite stays valid (Go duration). |
 
 A ready-to-copy template with placeholder values lives at
