@@ -40,7 +40,8 @@ type CreateInput struct {
 }
 
 type Dashboard struct {
-	IntentsByStatus map[string]int `json:"intents_by_status"`
+	IntentsByStatus map[string]int `json:"intents_by_status"` // real payments only
+	SimulatedIntents int           `json:"simulated_intents"`
 }
 
 type PaymentUsecase interface {
@@ -289,7 +290,11 @@ func (uc *paymentUsecase) GetDashboard(ctx context.Context, tenantID string) (*D
 	if err != nil {
 		return nil, err
 	}
-	return &Dashboard{IntentsByStatus: byStatus}, nil
+	simulated, err := uc.repo.CountSimulated(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &Dashboard{IntentsByStatus: byStatus, SimulatedIntents: simulated}, nil
 }
 
 // ─── internal helpers ─────────────────────────────────────────────────────────

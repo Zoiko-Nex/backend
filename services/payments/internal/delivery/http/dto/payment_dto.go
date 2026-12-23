@@ -60,4 +60,7 @@ type PaymentDashboardResponse struct {
 	TotalCaptured  int64 `json:"total_captured"`
 	TotalFailed    int64 `json:"total_failed"`
 	ProcessingRate int   `json:"processing_rate_pct"`
+	// Payments the removed simulated gateway handled; no money moved. Not
+	// included in the totals above.
+	TotalSimulated int64 `json:"total_simulated"`
 }

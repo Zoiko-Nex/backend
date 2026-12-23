@@ -116,5 +116,6 @@ func MapToDashboardResponse(dash *paymentUC.Dashboard) dto.PaymentDashboardRespo
 		TotalCaptured:  captured,
 		TotalFailed:    failed,
 		ProcessingRate: rate,
+		TotalSimulated: int64(dash.SimulatedIntents),
 	}
 }

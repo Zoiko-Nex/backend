@@ -260,7 +260,7 @@ func (r *paymentRepository) ListByTenant(ctx context.Context, tenantID, status s
 
 func (r *paymentRepository) CountByStatus(ctx context.Context, tenantID string) (map[string]int, error) {
 	db := GetQueryer(ctx, r.pool)
-	rows, err := db.Query(ctx, `SELECT status, COUNT(*) FROM payments.payment_intents WHERE tenant_id = $1::uuid GROUP BY status`, tenantID)
+	rows, err := db.Query(ctx, `SELECT status, COUNT(*) FROM payments.payment_intents WHERE tenant_id = $1::uuid AND NOT simulated GROUP BY status`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +275,13 @@ func (r *paymentRepository) CountByStatus(ctx context.Context, tenantID string) 
 		counts[s] = n
 	}
 	return counts, rows.Err()
+}
+
+func (r *paymentRepository) CountSimulated(ctx context.Context, tenantID string) (int, error) {
+	var n int
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx,
+		`SELECT COUNT(*) FROM payments.payment_intents WHERE tenant_id = $1::uuid AND simulated`, tenantID).Scan(&n)
+	return n, err
 }
 
 // ─── payment_events (append-only log) ─────────────────────────────────────────
