@@ -276,6 +276,8 @@ change on your side.
 | `POST /v1/providers/provisioning/sims/activate` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}, plan_reference, billing_reference?, postal_code?, emergency_address?}`. **Requires** `Idempotency-Key` (header; also the body key if that is empty) | `202 {response{subscriber{iccid_last4}, state: "PENDING", confirmed: false, provider_reference?}, provider, contract_version, invocation_id, uat?, replayed?}` |
 | `POST /v1/providers/provisioning/sims/activation-status` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}}`. Read-only, no `Idempotency-Key` | `200 {status, confirmed_by?, msisdn?, subscriber_state?, provider_transaction_id?, provider_result_code?, invocation_id?, uat?, detail?}` |
 | `POST /v1/providers/provisioning/devices/lookup` | `integration:provider:invoke` | `{imei?, tac?}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{imei_last4, tac, manufacturer, model, network_compatible, volte_capable, wifi_calling_capable, esim_capable, five_g_capable}, ...}` |
+| `POST /v1/providers/broadband/addresses/search` | `integration:provider:invoke` | `{postcode, fuzzy_match?, include_technology_markers?}` (`postcode` required). **No** `Idempotency-Key`: read-only | `200 {response{candidates[{openreach_address{nad_id, district_code?, uprn?}, address{building_number?, building_name?, sub_building?, street_name?, sub_street?, locality?, sub_locality?, post_town?, county?, po_box?, postcode, country_code?}, premises_type?, exchange_group_code?, technology_markers?}]}, provider, provider_api_version, contract_version, invocation_id, attempts, duration_ms}`. No match is `candidates: []`. `district_code` may be empty (BT's sample has none); such a candidate cannot currently be used for line availability |
+| `POST /v1/providers/broadband/lines/availability` | `integration:provider:invoke` | `{openreach_address{nad_id, district_code, uprn?}}` (`nad_id` required, without whitespace; `district_code` required, letters only; `uprn` 1–12 digits). **No** `Idempotency-Key`: read-only | `200 {response{openreach_address, technologies[{technology: FTTP|SOGEA|FTTC|SOADSL|ADSL|UNKNOWN, available: YES|NO|UNKNOWN}]}, provider, provider_api_version, contract_version, invocation_id, attempts, duration_ms}` |
 
 ```bash
 curl -X POST "$BASE/v1/providers/payments/authorize" \
@@ -392,8 +394,36 @@ it: they call OMP `POST /v1/order-activations`.
 The canonical contract for fixed-access wholesale broadband
 (`internal/domain/providercontract/broadband.go`) is served by the **BT Wholesale
 adapter** (`internal/adapter/btwholesale`, `provider_name` `bt-wholesale`). The
-gateway exposes it in-process as `providergateway.Broadband`. **No northbound HTTP
-route serves broadband yet**, and no inbound BT callback route exists.
+gateway exposes it in-process as `providergateway.Broadband`. **Only the two reads
+have a northbound HTTP route**, and no inbound BT callback route exists.
+
+| Route | Operation |
+|---|---|
+| `POST /v1/providers/broadband/addresses/search` | `broadband.address.search` |
+| `POST /v1/providers/broadband/lines/availability` | `broadband.line.availability` |
+
+Both require `integration:provider:invoke` and take no `Idempotency-Key`. The
+handler reads at most the first 1 MiB of the body and decodes the first JSON value
+in it; JSON cut off at that limit is `400 INVALID_INPUT`. POST so postcodes and
+Openreach keys never appear in a URL. The tenant and brand come only from the
+token; the request has no tenant, brand or connector field, and any such field in
+the body is ignored. The gateway
+resolves the tenant's single ACTIVE `FIXED_BROADBAND` connector for the brand;
+none or more than one is `501`. Errors use the canonical mapping (`400`
+`INVALID_REQUEST`, `429`, `501`, `502`), except that `RESOURCE_NOT_FOUND` is
+`404`. A gateway that is not configured, or does not serve broadband, is `503
+GATEWAY_NOT_CONFIGURED`. Responses carry postal addresses and NAD/UPRN keys:
+treat them as personal data. The handlers log no request or response body.
+
+**Not routed:** appointment search (the supplier has not confirmed it holds no
+slot), offering qualification, address registration, appointment booking and
+order submission. There is no order-status, service-test or callback route.
+
+**District code.** Line availability requires `openreach_address.district_code`
+(letters only). Address search returns it only when BT sends one, and BT's
+address-search sample has none, so a candidate's `district_code` may be empty. A
+candidate without a valid district code cannot currently be used for line
+availability (`400 INVALID_REQUEST`).
 
 | Operation | BT API (April 2026 DOCX) | Side effect | `idempotency_key` | Auto-retry | Gateway in `cmd/server` |
 |---|---|---|---|---|---|
@@ -1521,7 +1551,8 @@ Stated plainly so nobody discovers them in production:
   token host other than the API host) is refused, not guessed at, until its
   actual behaviour is confirmed against its sandbox.
 - **Fixed broadband (BT Wholesale) serves reads only in this deployment.** The
-  adapter implements APIs 2-7 and 9, but there is no northbound HTTP route, writes
+  adapter implements APIs 2-7 and 9, but only address search and line
+  availability have a northbound HTTP route (`/v1/providers/broadband/*`), writes
   are not enabled (`WithBroadbandWrites`), no `SiteContactResolver` is wired, and
   qualification is refused until BT confirms its side effect. Open questions for BT:
   the camelCase token response in the HTML (the DOCX is followed); whether

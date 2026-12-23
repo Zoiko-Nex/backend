@@ -167,6 +167,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// and terminate stay unrouted.
 	mux.Handle("POST /v1/providers/provisioning/sims/activate", idem(scoped("integration:provider:invoke", handler.ActivateSIM)))
 	mux.Handle("POST /v1/providers/provisioning/sims/activation-status", scoped("integration:provider:invoke", handler.GetSIMActivationStatus))
+	// Canonical fixed-broadband reads (issue #69). No idem wrapper: they have no
+	// side effect. POST so postcodes and Openreach keys never appear in a URL.
+	// Appointment search, qualification and the broadband writes stay unrouted.
+	mux.Handle("POST /v1/providers/broadband/addresses/search", scoped("integration:provider:invoke", handler.SearchBroadbandAddresses))
+	mux.Handle("POST /v1/providers/broadband/lines/availability", scoped("integration:provider:invoke", handler.CheckBroadbandLineAvailability))
 
 	// Outbound invocation — the low-level passthrough.
 	mux.Handle("POST /v1/connectors/{id}/invoke", idem(scoped("integration:connector:invoke", handler.InvokeConnector)))
