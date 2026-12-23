@@ -25,6 +25,11 @@ var (
 	ErrCurrencyMismatch    = errors.New("request currency does not match the jurisdiction policy currency")
 	ErrCategoryNotMapped   = errors.New("tax_category is not mapped in the active jurisdiction policy")
 	ErrDecisionNotFound    = errors.New("tax decision not found")
+	// ErrProviderNotIntegrated: the policy names an external tax provider
+	// (SURETAX/CERETAX) that ZoikoNex does not call yet. No decision is made:
+	// a cached table presented as the provider's answer is not a tax decision
+	// (backend #112).
+	ErrProviderNotIntegrated = errors.New("the jurisdiction policy uses an external tax provider that is not integrated yet")
 )
 
 const (
@@ -144,10 +149,10 @@ func (req Request) validate() error {
 // immutable tax decision. The usecase persists it and emits the outbox event.
 //
 // Provider routing:
-//   - Local providers (LOCAL_TABLE/MANUAL/INTERNAL) compute directly.
-//   - External providers (SURETAX/CERETAX) require a live integration; absent
-//     one, the engine uses the policy's cached rate table and flags is_fallback
-//     so revenue assurance can review (matches the schema's is_fallback intent).
+//   - Local providers (LOCAL_TABLE/MANUAL/INTERNAL) compute directly. No
+//     provider is called, so no provider request id or response is recorded.
+//   - External providers (SURETAX/CERETAX) are refused with
+//     ErrProviderNotIntegrated until the integration exists (backend #112).
 
 func Determine(id string, policy *jurisdiction.JurisdictionPolicy, req Request) (*TaxDecision, *DecisionEvent, error) {
 	if err := req.validate(); err != nil {
@@ -165,10 +170,8 @@ func Determine(id string, policy *jurisdiction.JurisdictionPolicy, req Request) 
 		return nil, nil, ErrCategoryNotMapped
 	}
 
-	isFallback := jurisdiction.IsExternalProvider(policy.ProviderName)
-	fallbackReason := ""
-	if isFallback {
-		fallbackReason = "external provider " + policy.ProviderName + " not integrated in this environment; used cached policy rate table"
+	if jurisdiction.IsExternalProvider(policy.ProviderName) {
+		return nil, nil, ErrProviderNotIntegrated
 	}
 
 	breakdown := make([]BreakdownComponent, 0, len(rule.Components))
@@ -197,15 +200,11 @@ func Determine(id string, policy *jurisdiction.JurisdictionPolicy, req Request) 
 		UsageType:               req.UsageType,
 		ProviderName:            policy.ProviderName,
 		PolicyVersionID:         policy.PolicyVersion,
-		ProviderRequestID:       id, // synthetic provider request id in dev
-		ProviderRawResponse:     buildProviderEcho(policy, req, totalTax, isFallback),
 		TaxableAmountMinorUnits: req.TaxableAmountMinorUnits,
 		TaxAmountMinorUnits:     totalTax,
 		CurrencyCode:            req.CurrencyCode,
 		RoundingPolicyID:        policy.RoundingPolicyID,
 		Breakdown:               breakdown,
-		IsFallback:              isFallback,
-		FallbackReason:          fallbackReason,
 		ImmutableAfterStatus:    statusRecorded,
 		CorrelationID:           req.CorrelationID,
 		CausationID:             req.CausationID,
@@ -244,7 +243,6 @@ func ZeroRated(id string, policy *jurisdiction.JurisdictionPolicy, req Request, 
 		UsageType:               req.UsageType,
 		ProviderName:            policy.ProviderName,
 		PolicyVersionID:         policy.PolicyVersion,
-		ProviderRequestID:       id,
 		ProviderRawResponse:     map[string]any{"exempt": true, "certificate_ref": exemptionRef},
 		TaxableAmountMinorUnits: req.TaxableAmountMinorUnits,
 		TaxAmountMinorUnits:     0,
@@ -280,18 +278,6 @@ func (d *TaxDecision) event() *DecisionEvent {
 		IsFallback:              d.IsFallback,
 		ExemptionID:             d.ExemptionID,
 		Timestamp:               d.DecidedAt,
-	}
-}
-
-func buildProviderEcho(policy *jurisdiction.JurisdictionPolicy, req Request, totalTax int64, isFallback bool) map[string]any {
-	return map[string]any{
-		"provider":         policy.ProviderName,
-		"policy_version":   policy.PolicyVersion,
-		"is_fallback":      isFallback,
-		"taxable_minor":    req.TaxableAmountMinorUnits,
-		"tax_minor":        totalTax,
-		"currency":         req.CurrencyCode,
-		"computed_locally": true,
 	}
 }
 
