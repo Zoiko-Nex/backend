@@ -1069,7 +1069,14 @@ document is supplementary). Behaviour, headers, mappings and error classes are i
 **Status: reads only.**
 
 - Address search (API 2), line availability (API 3) and appointment search (API 6)
-  are dispatched by the canonical gateway. There is no northbound HTTP route yet.
+  are dispatched by the canonical gateway. Only the first two have a northbound
+  HTTP route, both read-only and both requiring the `integration:provider:invoke`
+  scope (no `Idempotency-Key`):
+  - `POST /v1/providers/broadband/addresses/search`
+  - `POST /v1/providers/broadband/lines/availability`
+- Appointment search, qualification and the writes (address registration,
+  appointment booking, order submission) have **no HTTP route**. Appointment
+  search waits for BT to confirm it holds no slot.
 - Address registration, appointment booking and order submission (APIs 4, 7, 9) are
   implemented but **not enabled**. `cmd/server` does not build the gateway
   `WithBroadbandWrites`, and no `SiteContactResolver` exists to supply an order's
