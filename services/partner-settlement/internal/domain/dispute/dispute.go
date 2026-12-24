@@ -45,6 +45,7 @@ type DisputeEvent struct {
 	RunID         string    `json:"run_id"`
 	PartnerID     string    `json:"partner_id"`
 	Timestamp     time.Time `json:"timestamp"`
+	EvidenceID    string    `json:"evidence_id,omitempty"`
 }
 
 type SettlementDispute struct {

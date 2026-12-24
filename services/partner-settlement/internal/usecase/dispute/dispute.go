@@ -8,6 +8,7 @@ import (
 	domain "zoikonex/partner-settlement/internal/domain/dispute"
 	srun "zoikonex/partner-settlement/internal/domain/settlementrun"
 	pgstore "zoikonex/partner-settlement/internal/repository/postgres"
+	"zoikonex/partner-settlement/internal/usecase/evidence"
 )
 
 type DisputeUsecase interface {
@@ -26,14 +27,41 @@ type disputeUsecase struct {
 	disputeRepo domain.SettlementDisputeRepository
 	outboxRepo  srun.OutboxRepository
 	txManager   pgstore.TxManager
+	evidence    *evidence.Recorder
 }
 
 func NewDisputeUsecase(
 	disputeRepo domain.SettlementDisputeRepository,
 	outboxRepo srun.OutboxRepository,
 	txManager pgstore.TxManager,
+	ev *evidence.Recorder,
 ) DisputeUsecase {
-	return &disputeUsecase{disputeRepo: disputeRepo, outboxRepo: outboxRepo, txManager: txManager}
+	return &disputeUsecase{disputeRepo: disputeRepo, outboxRepo: outboxRepo, txManager: txManager, evidence: ev}
+}
+
+// record writes the dispute action to the Evidence Ledger (ZN-ADR-012) before
+// its event, which carries the evidence id.
+func (uc *disputeUsecase) record(ctx context.Context, d *domain.SettlementDispute, event *domain.DisputeEvent, eventName string) error {
+	payload := map[string]any{
+		"dispute_id":       d.ID,
+		"tenant_id":        d.TenantID,
+		"run_id":           d.RunID,
+		"partner_id":       d.PartnerID,
+		"status":           d.Status,
+		"reason":           d.Reason,
+		"resolution_notes": d.ResolutionNotes,
+		"assigned_to":      d.AssignedTo,
+		"currency":         d.CurrencyCode,
+	}
+	if d.AdjustmentAmountMinorUnits != nil {
+		payload["adjustment_minor_units"] = *d.AdjustmentAmountMinorUnits
+	}
+	id, err := uc.evidence.Record(ctx, d.TenantID, d.BrandID, evidence.AggregateSettlementDispute, d.ID, "evidence."+eventName, payload)
+	if err != nil {
+		return err
+	}
+	d.EvidenceID, event.EvidenceID = id, id
+	return nil
 }
 
 func (uc *disputeUsecase) OpenDispute(ctx context.Context, tenantID, brandID, runID, partnerID, reason, createdBy string) (*domain.SettlementDispute, error) {
@@ -50,6 +78,9 @@ func (uc *disputeUsecase) OpenDispute(ctx context.Context, tenantID, brandID, ru
 			return err
 		}
 		eventName := "settlement.dispute.opened.v1"
+		if err := uc.record(txCtx, d, event, eventName); err != nil {
+			return err
+		}
 		envelopeJSON, err := pgstore.WrapEvent(eventName, tenantID, "", event)
 		if err != nil {
 			return err
@@ -77,6 +108,9 @@ func (uc *disputeUsecase) transitionDispute(ctx context.Context, tenantID, dispu
 			return err
 		}
 		if err := uc.disputeRepo.Update(txCtx, d); err != nil {
+			return err
+		}
+		if err := uc.record(txCtx, d, event, eventName); err != nil {
 			return err
 		}
 		envelopeJSON, err := pgstore.WrapEvent(eventName, tenantID, "", event)

@@ -114,7 +114,7 @@ func main() {
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	costlineUsecase := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager, recorder)
 	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, costLineRepo, txManager, recorder)
-	disputeUsecase := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
+	disputeUsecase := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager, recorder)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)

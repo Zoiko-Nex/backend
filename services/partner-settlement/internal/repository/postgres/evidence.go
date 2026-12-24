@@ -16,8 +16,9 @@ func NewEvidenceIDRepository(pool *pgxpool.Pool) *EvidenceIDRepository {
 
 // evidenceTables maps a ledger aggregate type to its table and key column.
 var evidenceTables = map[string][2]string{
-	"SettlementRun":   {"settlement.settlement_runs", "run_id"},
-	"PartnerCostLine": {"settlement.partner_cost_lines", "cost_line_id"},
+	"SettlementRun":     {"settlement.settlement_runs", "run_id"},
+	"PartnerCostLine":   {"settlement.partner_cost_lines", "cost_line_id"},
+	"SettlementDispute": {"settlement.settlement_disputes", "dispute_id"},
 }
 
 func (r *EvidenceIDRepository) SetEvidenceID(ctx context.Context, aggregateType, tenantID, aggregateID, evidenceID string) error {

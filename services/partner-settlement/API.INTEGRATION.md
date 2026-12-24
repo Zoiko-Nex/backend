@@ -150,10 +150,11 @@ settlement-dispute (including 4 lifecycle actions: `investigate`, `resolve`,
    transitions (409/422).
 6. **Every action is evidenced** — creating, closing, generating a statement,
    approving, paying, settling, disputing or marking a run for adjustment, and
-   recording or reversing a cost line, each write one Evidence Ledger record.
+   recording or reversing a cost line, and opening, investigating, escalating,
+   resolving or rejecting a dispute, each write one Evidence Ledger record.
    Its id is on the row (`evidence_id`, the latest action's) and on the event.
    Find them with `GET /v1/evidence?aggregate_type=SettlementRun&aggregate_id=<run id>`
-   (or `PartnerCostLine`) on evidence-ledger.
+   (or `PartnerCostLine`, `SettlementDispute`) on evidence-ledger.
 
 ## 9. Smoke-test
 

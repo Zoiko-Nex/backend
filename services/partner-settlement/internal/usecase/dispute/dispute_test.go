@@ -3,16 +3,19 @@ package dispute
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	domain "zoikonex/partner-settlement/internal/domain/dispute"
+	"zoikonex/partner-settlement/internal/usecase/evidence"
+	"zoikonex/partner-settlement/internal/usecase/evidence/evidencetest"
 )
 
 func TestDisputeUsecase_OpenDispute(t *testing.T) {
 	t.Run("opens a dispute and writes outbox event", func(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		d, err := uc.OpenDispute(context.Background(), "tn_1", "brand_1", "run_1", "partner_1", "amount mismatch", "user_1")
 		if err != nil {
@@ -34,7 +37,7 @@ func TestDisputeUsecase_OpenDispute(t *testing.T) {
 	t.Run("missing reason is rejected before persistence", func(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		_, err := uc.OpenDispute(context.Background(), "tn_1", "brand_1", "run_1", "partner_1", "", "user_1")
 		if !errors.Is(err, domain.ErrMissingReason) {
@@ -52,7 +55,7 @@ func TestDisputeUsecase_OpenDispute(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.createErr = errors.New("db unavailable")
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		_, err := uc.OpenDispute(context.Background(), "tn_1", "brand_1", "run_1", "partner_1", "amount mismatch", "user_1")
 		if err == nil {
@@ -69,7 +72,7 @@ func TestDisputeUsecase_InvestigateDispute(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusOpen, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		err := uc.InvestigateDispute(context.Background(), "tn_1", "d_1", "assignee_1", "user_2")
 		if err != nil {
@@ -90,7 +93,7 @@ func TestDisputeUsecase_InvestigateDispute(t *testing.T) {
 	t.Run("errors when dispute does not exist", func(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		err := uc.InvestigateDispute(context.Background(), "tn_1", "does_not_exist", "assignee_1", "user_2")
 		if !errors.Is(err, domain.ErrDisputeNotFound) {
@@ -102,7 +105,7 @@ func TestDisputeUsecase_InvestigateDispute(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusResolved, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		err := uc.InvestigateDispute(context.Background(), "tn_1", "d_1", "assignee_1", "user_2")
 		if !errors.Is(err, domain.ErrInvalidDisputeState) {
@@ -122,7 +125,7 @@ func TestDisputeUsecase_ResolveDispute(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusOpen, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		adjustment := int64(-2500)
 		err := uc.ResolveDispute(context.Background(), "tn_1", "d_1", "partial credit issued", &adjustment, "USD", "user_2")
@@ -145,7 +148,7 @@ func TestDisputeUsecase_ResolveDispute(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusResolved, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		err := uc.ResolveDispute(context.Background(), "tn_1", "d_1", "notes", nil, "", "user_2")
 		if !errors.Is(err, domain.ErrInvalidDisputeState) {
@@ -162,7 +165,7 @@ func TestDisputeUsecase_RejectDispute(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusOpen, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		err := uc.RejectDispute(context.Background(), "tn_1", "d_1", "no evidence of overcharge", "user_2")
 		if err != nil {
@@ -180,7 +183,7 @@ func TestDisputeUsecase_RejectDispute(t *testing.T) {
 	t.Run("errors when dispute does not exist", func(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		err := uc.RejectDispute(context.Background(), "tn_1", "does_not_exist", "notes", "user_2")
 		if !errors.Is(err, domain.ErrDisputeNotFound) {
@@ -194,7 +197,7 @@ func TestDisputeUsecase_EscalateDispute(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusUnderInvestigation, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		err := uc.EscalateDispute(context.Background(), "tn_1", "d_1", "user_2")
 		if err != nil {
@@ -213,7 +216,7 @@ func TestDisputeUsecase_EscalateDispute(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusOpen, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		err := uc.EscalateDispute(context.Background(), "tn_1", "d_1", "user_2")
 		if !errors.Is(err, domain.ErrInvalidDisputeState) {
@@ -229,7 +232,7 @@ func TestDisputeUsecase_GetDispute(t *testing.T) {
 	t.Run("returns persisted dispute", func(t *testing.T) {
 		repo := newFakeDisputeRepo()
 		repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusOpen}
-		uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		got, err := uc.GetDispute(context.Background(), "tn_1", "d_1")
 		if err != nil {
@@ -242,7 +245,7 @@ func TestDisputeUsecase_GetDispute(t *testing.T) {
 
 	t.Run("errors when dispute does not exist", func(t *testing.T) {
 		repo := newFakeDisputeRepo()
-		uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		_, err := uc.GetDispute(context.Background(), "tn_1", "does_not_exist")
 		if !errors.Is(err, domain.ErrDisputeNotFound) {
@@ -255,7 +258,7 @@ func TestDisputeUsecase_ListDisputes(t *testing.T) {
 	repo := newFakeDisputeRepo()
 	repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1"}
 	repo.disputes["d_2"] = &domain.SettlementDispute{ID: "d_2", TenantID: "tn_2"}
-	uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 	got, _, err := uc.ListDisputes(context.Background(), "tn_1", "", 10, "")
 	if err != nil {
@@ -278,7 +281,7 @@ func TestDisputeUsecase_ListByRun(t *testing.T) {
 	repo.disputes["d_2"] = &domain.SettlementDispute{ID: "d_2", TenantID: "tn_1", RunID: "run_2"}
 	// Same run ID, another tenant: must never be returned to tn_1.
 	repo.disputes["d_3"] = &domain.SettlementDispute{ID: "d_3", TenantID: "tn_2", RunID: "run_1"}
-	uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 	got, err := uc.ListByRun(context.Background(), "tn_1", "run_1", 10)
 	if err != nil {
@@ -294,7 +297,7 @@ func TestDisputeUsecase_GetDashboard(t *testing.T) {
 	repo.disputes["d_1"] = &domain.SettlementDispute{ID: "d_1", TenantID: "tn_1", Status: domain.StatusOpen}
 	repo.disputes["d_2"] = &domain.SettlementDispute{ID: "d_2", TenantID: "tn_1", Status: domain.StatusOpen}
 	repo.disputes["d_3"] = &domain.SettlementDispute{ID: "d_3", TenantID: "tn_1", Status: domain.StatusResolved}
-	uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewDisputeUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 	dashboard, err := uc.GetDashboard(context.Background(), "tn_1")
 	if err != nil {
@@ -305,5 +308,41 @@ func TestDisputeUsecase_GetDashboard(t *testing.T) {
 	}
 	if dashboard[domain.StatusResolved] != 1 {
 		t.Errorf("expected 1 resolved dispute, got %d", dashboard[domain.StatusResolved])
+	}
+}
+
+// Every dispute action is recorded in the ledger before its event, and the
+// event carries the evidence id; without the ledger nothing is done.
+func TestDisputeUsecase_Evidence(t *testing.T) {
+	repo := newFakeDisputeRepo()
+	outboxRepo := &fakeOutboxRepo{}
+	ledger := evidencetest.New()
+	uc := NewDisputeUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
+
+	d, err := uc.OpenDispute(context.Background(), "tn_1", "brand_1", "run_1", "partner_1", "amount mismatch", "user_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uc.InvestigateDispute(context.Background(), "tn_1", d.ID, "user_2", "user_2"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"evidence.settlement.dispute.opened.v1", "evidence.settlement.dispute.investigating.v1"}
+	if got := ledger.EventTypes(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("ledger got %v, want %v", got, want)
+	}
+	id := ledger.Stamped[evidence.AggregateSettlementDispute+"/"+d.ID]
+	last := outboxRepo.messages[len(outboxRepo.messages)-1]
+	if id == "" || !strings.Contains(last.PayloadJSON, `"evidence_id":"`+id+`"`) {
+		t.Fatalf("evidence id %q not stamped or not on the event: %s", id, last.PayloadJSON)
+	}
+
+	ledger.Down = true
+	before := len(outboxRepo.messages)
+	err = uc.RejectDispute(context.Background(), "tn_1", d.ID, "no overcharge found", "user_2")
+	if !errors.Is(err, evidence.ErrUnavailable) {
+		t.Fatalf("err = %v, want ErrUnavailable", err)
+	}
+	if len(outboxRepo.messages) != before {
+		t.Fatal("no event may be written without evidence")
 	}
 }

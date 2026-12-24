@@ -18,8 +18,9 @@ const ProducerService = "partner-settlement"
 
 // Aggregate types in the ledger, also used to pick the row to stamp.
 const (
-	AggregateSettlementRun   = "SettlementRun"
-	AggregatePartnerCostLine = "PartnerCostLine"
+	AggregateSettlementRun     = "SettlementRun"
+	AggregatePartnerCostLine   = "PartnerCostLine"
+	AggregateSettlementDispute = "SettlementDispute"
 )
 
 // ErrUnavailable: the ledger could not record the action (HTTP 503).
