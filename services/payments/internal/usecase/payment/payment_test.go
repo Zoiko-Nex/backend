@@ -1,9 +1,10 @@
 package payment
 
 import (
-	"strings"
 	"context"
 	"errors"
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
+	"strings"
 	"testing"
 
 	domain "zoikonex/payments/internal/domain/payment"
@@ -15,7 +16,7 @@ const (
 	tBrand  = "brand_1"
 )
 
-func newUsecase(repo *fakeRepo, ob *fakeOutbox, gw *fakeGateway, ev *fakeEvidence) *paymentUsecase {
+func newUsecase(repo *fakeRepo, ob *fakeOutbox, gw *fakeGateway, ev evidenceclient.Client) *paymentUsecase {
 	return &paymentUsecase{
 		repo:      repo,
 		outbox:    ob,
@@ -636,5 +637,36 @@ func TestAuthorise_RecordsSimulatedFlag(t *testing.T) {
 		if payload := string(ob.messages[0].PayloadJSON); !strings.Contains(payload, want) {
 			t.Errorf("event payload missing %s: %s", want, payload)
 		}
+	}
+}
+
+// Backend #215: with no ledger, or a ledger answer that is not real evidence
+// (the no-op client's all-zero id), the capture is refused and nothing is
+// saved, instead of storing a made-up evidence_id.
+func TestCapture_NoRealEvidenceAbortsCapture(t *testing.T) {
+	cases := map[string]evidenceclient.Client{
+		"no ledger configured": nil,
+		"no-op client":         &evidenceclient.NoOpClient{},
+	}
+	for name, ev := range cases {
+		t.Run(name, func(t *testing.T) {
+			repo := newFakeRepo()
+			pi := authorisedIntent(t, repo)
+			gw := &fakeGateway{captureResult: provider.CaptureResult{Captured: true, ProviderPaymentID: "prov_1"}}
+			ob := &fakeOutbox{}
+			uc := newUsecase(repo, ob, gw, ev)
+
+			_, err := uc.Capture(context.Background(), tTenant, pi.ID)
+			if !errors.Is(err, evidenceclient.ErrUnavailable) {
+				t.Fatalf("err = %v, want ErrUnavailable", err)
+			}
+			if ob.count() != 0 {
+				t.Errorf("no event may be written, got %d", ob.count())
+			}
+			stored, _ := repo.GetByID(context.Background(), tTenant, pi.ID)
+			if stored.Status != domain.StatusAuthorised || stored.EvidenceID != "" {
+				t.Errorf("stored %s with evidence %q, want AUTHORISED and none", stored.Status, stored.EvidenceID)
+			}
+		})
 	}
 }

@@ -120,11 +120,11 @@ func main() {
 		evClient = c
 		logger.Info("evidence ledger gRPC client initialized", slog.String("addr", cfg.EvidenceLedgerGRPCAddr))
 	} else {
-		evClient = &evidenceclient.NoOpClient{}
 		// Not fatal: the deploy does not ship the compose file, so a VM whose
-		// copy lacks the address must still boot (backend #116). Logged as an
-		// error so the missing evidence is visible.
-		logger.Error("EVIDENCE_LEDGER_GRPC_ADDR not set: payment evidence is NOT being recorded; set it to evidence-ledger:50056 in the VM compose")
+		// copy lacks the address must still boot (backend #116). With no ledger
+		// every action that needs evidence is refused, never given a made-up
+		// evidence_id (backend #215).
+		logger.Error("EVIDENCE_LEDGER_GRPC_ADDR not set: captures, refunds and settlements will be refused; set it to evidence-ledger:50056 in the VM compose")
 	}
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────

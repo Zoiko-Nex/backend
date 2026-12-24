@@ -236,7 +236,7 @@ func (uc *refundUsecase) dispatch(ctx context.Context, tenantID string, rf *doma
 		if err := completed.MarkCompleted(res.ProviderRefundID, now); err != nil {
 			return nil, err
 		}
-		evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
+		evidenceID, err := evidenceclient.Record(ctx, uc.evidence, &evidenceclient.AppendRequest{
 			TenantID:            completed.TenantID,
 			AggregateType:       "Refund",
 			AggregateID:         completed.ID,
@@ -253,7 +253,7 @@ func (uc *refundUsecase) dispatch(ctx context.Context, tenantID string, rf *doma
 			if err := r.MarkCompleted(res.ProviderRefundID, now); err != nil {
 				return err
 			}
-			r.EvidenceID = evResp.EvidenceID
+			r.EvidenceID = evidenceID
 			return nil
 		})
 	case res.FailureReason == "":

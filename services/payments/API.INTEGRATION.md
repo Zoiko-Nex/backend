@@ -79,7 +79,7 @@ DSN).
 | `PROVIDER_GATEWAY_GRPC_ADDR` | Not yet | *(empty)* | gRPC address of the integration-ecosystem adapter fronting Stripe/Adyen/MoMo (PCI boundary — this service never talks to a rail directly). The adapter is not implemented yet; setting this only logs an error and payments are still refused. |
 | `APP_ENV` | Yes in prod | *(empty)* | Set to `production` in production. Enables production-only guards. |
 | `PAYMENTS_ALLOW_SIMULATED_GATEWAY` | Removed | — | The simulated gateway was removed (backend #107). If still set to `true`, the service logs a warning; with `APP_ENV=production` it refuses to start so a stale config is caught. |
-| `EVIDENCE_LEDGER_GRPC_ADDR` | **Yes in production** | *(none)* | gRPC address of evidence-ledger for evidence anchoring. Unset: evidence is not recorded and the service logs an error at boot. Set it in every deployed environment |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | **Yes in production** | *(none)* | gRPC address of evidence-ledger for evidence anchoring. Unset: the service starts and logs an error, but every capture, refund and settlement is refused, because none may complete without a real `evidence_id` (backend #215). Set it in every deployed environment |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated broker list the outbox poller publishes to |
 | `OUTBOX_POLL_INTERVAL` | No | `5s` | Outbox poller sweep interval |
 | `OUTBOX_BATCH_SIZE` | No | `100` | Max events relayed per poll cycle |
