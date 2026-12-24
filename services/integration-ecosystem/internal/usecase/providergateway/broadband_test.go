@@ -24,6 +24,10 @@ import (
 type stubBroadbandAdapter struct {
 	built     []pc.Operation
 	canonical []any
+	// An order answer echoes the submitted order reference, as a conforming
+	// provider's does, unless echoOverride replaces it with echo.
+	echoOverride bool
+	echo         string
 }
 
 func (s *stubBroadbandAdapter) Provider() string          { return "stub-wholesale" }
@@ -52,7 +56,14 @@ func (s *stubBroadbandAdapter) Parse(_ context.Context, op pc.Operation, _ int, 
 	case pc.OpBroadbandAppointmentBook:
 		return &pc.AppointmentBookingResult{}, nil
 	case pc.OpBroadbandOrderSubmit:
-		return &pc.OrderSubmitResponse{}, nil
+		ref := s.echo
+		if !s.echoOverride && len(s.canonical) > 0 {
+			if sub, ok := s.canonical[len(s.canonical)-1].(*pc.OrderSubmission); ok && sub.Request != nil {
+				ref = sub.Request.OrderReference
+			}
+		}
+		return &pc.OrderSubmitResponse{OrderReference: ref, ProviderOrderReference: "PRV-1",
+			State: pc.OrderAcknowledged, Accepted: true}, nil
 	}
 	return nil, pc.NewError(pc.ErrCodeUnsupported, "stub", "", "")
 }

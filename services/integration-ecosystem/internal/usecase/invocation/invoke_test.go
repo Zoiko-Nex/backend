@@ -518,3 +518,54 @@ func TestInvoke_WritingTheLedgerAppliesWaitingCallbacks(t *testing.T) {
 		t.Fatalf("waiting callbacks were not matched after the ledger write: %v", matcher.calls)
 	}
 }
+
+// referenceInterpreter answers every 2xx with a replay reference, and
+// classifies it as outcome says.
+type referenceInterpreter struct{ outcome string }
+
+func (referenceInterpreter) PrepareBody(_ string, body []byte) ([]byte, string, error) {
+	return body, "", nil
+}
+func (r referenceInterpreter) Interpret(context.Context, *connector.Connector, *capability.Operation, int, []byte, bool) resultcode.Interpretation {
+	return resultcode.Interpretation{Outcome: r.outcome, Class: resultcode.ClassSuccess}
+}
+func (referenceInterpreter) Mutates(*capability.Operation) bool { return true }
+func (referenceInterpreter) ReplayReference(_ []byte, status int, _ []byte) string {
+	if status < 200 || status >= 300 {
+		return ""
+	}
+	return "REF-1"
+}
+
+// A replay reference is kept on the result of a successful call only, and is
+// never written to the ledger or offered for notification matching.
+func TestInvoke_ReplayReferenceIsKeptForASuccessOnlyAndNeverCorrelated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	for outcome, want := range map[string]string{
+		invocation.OutcomeSuccess:          "REF-1",
+		invocation.OutcomePending:          "",
+		invocation.OutcomeProviderRejected: "",
+		invocation.OutcomeOutcomeUnknown:   "",
+	} {
+		conn := activeConnector(srv.URL)
+		matcher := &recordingMatcher{}
+		h := newHarness(t, conn, certifiedOp(false), Options{
+			Interpreters: map[string]ResponseInterpreter{conn.ProviderName: referenceInterpreter{outcome: outcome}},
+			Completions:  matcher,
+		})
+		res, _ := h.uc.Invoke(context.Background(), Request{ConnectorID: conn.ConnectorID, Operation: "calculate_tax", Body: []byte(`{}`)})
+		if res == nil || res.ReplayReference != want {
+			t.Errorf("%s: result = %+v, want replay reference %q", outcome, res, want)
+		}
+		if len(h.ledger.records) != 1 || h.ledger.records[0].ProviderTransactionID != "" {
+			t.Errorf("%s: ledger = %+v, want one row without a transaction id", outcome, h.ledger.records)
+		}
+		if len(matcher.calls) != 0 {
+			t.Errorf("%s: a replay reference was offered for matching: %v", outcome, matcher.calls)
+		}
+	}
+}

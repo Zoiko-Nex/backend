@@ -307,7 +307,8 @@ you never branch on a provider's error string:
 | `DUPLICATE_REQUEST` | `409` | no | A replay was recognised; the original took effect. |
 | `RATE_LIMITED` | `429` | yes | The provider throttled us. |
 | `AUTHENTICATION_FAILED` | `502` | no | *Our* credential was rejected — not yours. Operator action. |
-| `PROVIDER_UNAVAILABLE` | `502` | yes | Provider-side fault or timeout. |
+| `PROVIDER_UNAVAILABLE` | `502` | yes | The provider failed on a read, or nothing was sent: the connection was refused, the circuit breaker is open, or the call was refused before dispatch. For a Nexus, Transatel or BT Wholesale write it never means "may have been applied": that is `OUTCOME_UNKNOWN`. Payments are unchanged: a Stripe authorization that times out is still reported here. |
+| `OUTCOME_UNKNOWN` | `502` (SIM activation `409`) | no | A write **may have reached the provider** and its effect is unknown: the connection failed after it was sent (a timeout, a reset, an answer cut off part-way), the provider answered a write with a 5xx or an unreadable 2xx, or an earlier request with the same `Idempotency-Key` is still running or was interrupted. **Never repeat it under a new key**: that can apply it twice. Read the provider's state (SIM activation: the activation-status route), or repeat with the same key, which never sends it again. |
 | `UNMAPPED_PROVIDER_ERROR` | `502` | no | The adapter could not classify the reply. Raise it with us. |
 | `UNSUPPORTED_OPERATION` | `501` | no | No canonical adapter for the active connector's provider. |
 
@@ -387,7 +388,11 @@ it: they call OMP `POST /v1/order-activations`.
 - Specification: [`internal/delivery/http/openapi.yaml`](internal/delivery/http/openapi.yaml)
   (served at `/swagger/openapi.yaml`).
 - Errors: as the provisioning reads above, plus `409 OUTCOME_UNKNOWN`
-  (retryable: read the status, do not repeat the write).
+  (`retryable: false`): the activation may have reached the provider (a timeout
+  or dropped connection after sending, or an earlier request with the same key
+  still running or interrupted). Read the activation status; never repeat the
+  write under a new key. `PROVIDER_UNAVAILABLE` on an activation means nothing
+  was sent.
 
 #### Fixed broadband (FIXED_BROADBAND — issue #69)
 
@@ -478,8 +483,64 @@ status and service test are **not implemented**: no document describes them.
 - **Speeds are integer kbps.** Availability is `YES`/`NO`/`UNKNOWN`, never a bare
   boolean. A BT state the document does not show (anything but `done`, `approved`,
   `confirmed`, `acknowledged`) reads as `UNKNOWN`, never as success.
+- **Qualification answers (API 5) come in two documented shapes, and both are
+  read.** The DOCX answer gives a qualification `id` and `state` (`done` →
+  `COMPLETE`) and per item a `state` (`approved` → availability `YES`) and
+  `eligibilityUnavailabilityReason` codes. The HTML answer gives per item
+  `product.productCharacteristic` entries: `AccessTechnology` (`FTTP`, `SOGEA`,
+  `FTTC`, `SOADSL`; anything else, ADSL included, is `UNKNOWN`),
+  `productAdvertisedDownloadSpeed` / `productAdvertisedUploadSpeed` (Mbit/s) and
+  `AVAILABILITY_FLAG` (`Y` → `YES`, `N` → `NO`, anything else `UNKNOWN`). Each
+  answer item is one offering, the requested family's or an alternative, in BT's
+  order; BT's item ids are not read. Where an item gives both a `state` and a
+  flag, each must be definite and they must agree, or availability is `UNKNOWN`;
+  a characteristic given twice with different values is unknown. Speeds are
+  converted from decimal Mbit/s to integer kbps by shifting digits, with no
+  floating point: `0.5` is `500`. A speed that is not a plain decimal, or not a
+  whole number of kbps (`0.0625`), is not reported (`0`, "not stated"), never
+  rounded. **`product_offering_ref` is always empty in a qualification answer:**
+  no registered mapping translates BT's returned offering ids (the HTML shows
+  ids such as `SOGEA 0.5_0.5M`) back to canonical references, and `PLAN` maps
+  the other way, to order offering ids and qualification families, so it is not
+  reversed. Qualification remains refused by the gateway.
 - A `FIXED_BROADBAND` connection is resolved only when `ACTIVE`. UAT on production
   is an MVNE arrangement; the BT interpreter refuses every BT operation in that mode.
+
+**Appointments (APIs 6 and 7).**
+
+- `AccessTechnology` follows the HTML flow document's mapping. SOGEA is the only
+  technology whose value depends on `line_type`:
+
+  | Canonical | `line_type` NEW | `line_type` EXISTING |
+  |---|---|---|
+  | `FTTP` | `FTTP` | `FTTP` |
+  | `SOGEA` | `SOGEA New Line` | `SOGEA Existing Line` |
+  | `FTTC` | `FTTC` | `FTTC` |
+  | `SOADSL` | `SOADSL` | `SOADSL` |
+  | `ADSL` | `ADSL` | `ADSL` |
+
+  ADSL is not in the HTML list; it is sent as the DOCX API 6 example shows. The two
+  documents conflict on it. Order submission (API 9) still sends the canonical
+  name as `ATT_RT_AccessTechnology`; the mapping is applied to appointments only.
+- `line_type` reaches BT only through that mapping (and through
+  `ATT_RT_InstallType` on the order). `product_offering_ref` is **ignored** for
+  appointments: the product specification always comes from the
+  `bt.appointment_product_specification` mapping.
+- A booking is made by its window: both API 7 examples send `validFor` only, not
+  the slot `id` that API 6 returns. No address is sent, because the DOCX and HTML
+  API 7 examples structure it differently.
+- `directory_number` is sent when given and is **not required**. The DOCX requires
+  it for FTTC migrations, but a request cannot tell a migration from another
+  existing-line booking.
+- A booking is `CONFIRMED` only when BT says `confirmed` in `state` (the DOCX
+  example) or `status` (the HTML example). If both are present they must both say
+  `confirmed`; a disagreement is `UNKNOWN`. Any other value is `UNKNOWN`.
+- A 2xx booking without a readable `validFor` window (missing, unparsable, or
+  end not after start) is `OUTCOME_UNKNOWN`, whatever its state: BT may hold an
+  engineer, so it is never retried and must be reconciled first. No appointment
+  lookup or cancel API is documented, so reconciliation is manual.
+- API 6 sends `earliest_start` with milliseconds; API 7 sends whole seconds. The
+  DOCX and HTML API 6 examples differ in precision.
 
 **BT request headers.** The adapter and the invocation gateway add these. A
 canonical caller cannot set or override them.
@@ -493,6 +554,9 @@ canonical caller cannot set or override them.
 | `target: Enterprise-ROBT` | address registration | adapter (fixed, per the DOCX) |
 | `productFamily` | appointment search and booking | mapping `bt.appointment_product_family` |
 | `apigw-client-id` | order submission only | the connector's Vault credential (`value`) |
+| `Content-Type: application/json` | every request with a body | invocation gateway |
+| `Idempotency-Key` | address registration, appointment booking, order submission, and qualification when a key is given | invocation gateway: the canonical `idempotency_key`. **Not in BT's documents**; whether BT honours, ignores or rejects it is unconfirmed |
+| `X-Correlation-ID` | every request that has a correlation id | invocation gateway. **Not in BT's documents** |
 
 The tracking header is generated per request in the invocation layer, not by the
 adapter. Adapter headers are part of the idempotency fingerprint, so a random
@@ -555,8 +619,15 @@ not interpreted.
 | 400 / 409 / 422 | `INVALID_REQUEST` | `DECLINED`: nothing applied |
 | 404 with a code / bare | `RESOURCE_NOT_FOUND` / `UNMAPPED_PROVIDER_ERROR` | same |
 | 408 / 5xx | `PROVIDER_UNAVAILABLE` (retried) | `OUTCOME_UNKNOWN` (not retried) |
+| No answer: timeout, reset or an answer cut off after sending | `PROVIDER_UNAVAILABLE` (retried) | `OUTCOME_UNKNOWN` (not retried); a 4xx whose body was cut off is still read by its status |
+| Connection refused: nothing sent | `PROVIDER_UNAVAILABLE` (retried) | `PROVIDER_UNAVAILABLE` |
 | 1xx / 3xx | `PROVIDER_UNAVAILABLE` | `OUTCOME_UNKNOWN` |
-| 2xx that cannot be read | `UNMAPPED_PROVIDER_ERROR` | `OUTCOME_UNKNOWN` |
+| 2xx that cannot be read | `UNMAPPED_PROVIDER_ERROR` | write: `OUTCOME_UNKNOWN`; appointment search and qualification: `UNMAPPED_PROVIDER_ERROR` |
+
+A qualification answer is unreadable only when it is not a JSON object of the
+documented shape (for example an item `state` that is not text). A malformed
+product or characteristic inside a readable answer leaves that offering's values
+`UNKNOWN` or not stated instead.
 
 **Site contact resolution.** BT's order needs a primary site contact with a
 **given name, family name and email address**. The canonical order carries only
@@ -595,6 +666,42 @@ says `acknowledged`) and error `subCode`s. BT's message and reason text are drop
 **It is not wired to any route.** BT's webhook registration, the authentication it
 applies to calls it makes to us, and its source addresses are unconfirmed. The
 existing Nexus callback endpoint and its behaviour are unchanged.
+`btwholesale.CallbackParser` adapts it to the provider callback receiver but is
+**not registered** (no `WithProvider` in `cmd/server`): its `Verify` refuses every
+notification until BT's authentication is confirmed, and it sets no outcome, so it
+would complete no invocation. Its acknowledgement is a placeholder until BT's
+documented answer is recorded. Redeliveries would be recognised by body digest only;
+`eventId` deduplication waits for BT to confirm its uniqueness. An accepted order
+submission records BT's order id (`productOrder.id`) as the ledger row's
+`provider_transaction_id`, which is what a notification would be correlated on. It
+is recorded only when the request sent was a `BTProductOrder`, BT answered 2xx with
+`state` `acknowledged`, and the answer's `externalId` is exactly (after trimming
+whitespace) the `order_reference` sent. An answer with a missing or different
+`externalId` records nothing and is reported as `OUTCOME_UNKNOWN`, never as
+accepted: it may be about another order, and BT may still have placed this one.
+An `acknowledged`-less answer with the right reference is reported as not accepted
+(`state` `UNKNOWN`) and records nothing either.
+
+Repeating an order submission with the same `idempotency_key` and the same request
+sends nothing to BT. It returns the first submission's result, marked replayed,
+only when that submission succeeded and recorded BT's order id: `accepted` true,
+`state` `ACKNOWLEDGED`, the `order_reference` and BT's order id. BT's
+`requestedCompletionDate` is not kept, so a replay omits it. In every other case
+(BT refused the order, the outcome was unknown, or the answer was not recorded as
+accepted) the repeat returns `OUTCOME_UNKNOWN`; reconcile with BT before placing
+the order again under a new key. The same key with a different request is still
+refused before anything is sent, as before.
+
+Repeating an address registration (API 4) with the same `idempotency_key` and the
+same address likewise sends nothing to BT. It returns the first registration's
+`site_address`, marked replayed, only when that registration succeeded (2xx) and
+its answer carried a non-empty `id` of at most 64 characters, the id the first call
+returned. BT's postal address in that answer is not kept, so a replay returns
+`site_address` only. Every other first outcome (refused, 5xx, timeout, no or blank
+`id`, an unreadable answer) is `OUTCOME_UNKNOWN` on repeat. The site address id is
+kept only in the idempotency key's recorded result (`replay_reference`): it is not
+the ledger row's `provider_transaction_id`, is not returned by the raw invoke route,
+and is never correlated with an API 8 notification. Its `R` prefix is not checked.
 
 Order body (canonical):
 
@@ -707,6 +814,23 @@ transaction id is not deduplicated, so a repeat is a second write. Whether an
 operation is a write comes from the provider's catalogue, not from the
 operation's `is_retryable` flag: a Nexus write registered as retryable is still
 attempted once and never dead-lettered.
+
+**Writes and the HTTP client.** Go's HTTP client resends a request it considers
+idempotent when a reused keep-alive connection fails before the answer, and the
+`Idempotency-Key` header we forward makes a POST qualify. For Nexus, Transatel
+and BT Wholesale writes the gateway stops this: the provider receives the write
+at most once per attempt, still with its `Idempotency-Key` and other headers, and
+a connection that drops after sending is recorded as `OUTCOME_UNKNOWN`. A write
+with a body is sent so the client cannot rewind it. A write **with no body**
+(possible through `/invoke` with no `payload`) is sent on a connection of its own,
+closed after it (`Connection: close`), through a copy of the egress transport
+with the same dialer, address checks, TLS settings, proxy and timeouts; if the
+configured transport cannot be copied, such a write is refused with nothing sent.
+A `307` or `308` cannot submit one of these writes again: the outbound (egress)
+client refuses every redirect, a bodyless write's own client never follows one
+whatever the policy, and a write with a body cannot be rewound to follow it.
+Reads keep the configured redirect policy. Writes to providers with no interpreter
+(Stripe, operator-registered connectors) keep the client's behaviour.
 
 `Authorization`, `Cookie`, `Host`, framing headers and any `X-ZoikoNex-*` header
 supplied in `headers` are stripped: a caller must not be able to override the
@@ -1560,7 +1684,12 @@ Stated plainly so nobody discovers them in production:
   qualification is refused until BT confirms its side effect. Open questions for BT:
   the camelCase token response in the HTML (the DOCX is followed); whether
   appointment search and qualification hold anything; whether API 7 needs the
-  install address (its sample has none, so none is sent); BT's value for a business
+  install address (the DOCX and HTML examples structure it differently, so none is
+  sent); whether ADSL is valid for appointments (the DOCX API 6 example uses it,
+  the HTML mapping omits it); what counts as an FTTC migration needing
+  `DirectoryNumber`; whether API 7 reports `state` or `status`; the timestamp
+  precision API 6 requires; whether BT accepts `Idempotency-Key` and
+  `X-Correlation-ID`; BT's value for a business
   end user (only `Residential` is documented, so `BUSINESS` is refused); the
   synchronous error body shape; the `isTechonologyMarkersRequired` spelling (sent as
   documented); `districtCode` in address-search results (read if present, absent

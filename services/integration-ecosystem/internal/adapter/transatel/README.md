@@ -135,7 +135,8 @@ The code is the RFC 7807 `title`, the message is `detail`.
 | 429 | RATE_LIMITED | RATE_LIMITED |
 | 501 (not available to the account) | UNSUPPORTED_OPERATION | UNSUPPORTED_OPERATION |
 | 400, 409, 422 | UNMAPPED_PROVIDER_ERROR | DECLINED |
-| 5xx, timeout, other | PROVIDER_UNAVAILABLE | **OUTCOME_UNKNOWN**: query before retrying |
+| 5xx, a timeout, reset or cut-off answer after sending, other | PROVIDER_UNAVAILABLE | **OUTCOME_UNKNOWN**: query before retrying |
+| Connection refused (nothing sent) | PROVIDER_UNAVAILABLE | PROVIDER_UNAVAILABLE |
 
 A 404 is never read as a missing line: Transatel's gateway answers 404
 `NOT_FOUND` when the URL maps to no operation.
