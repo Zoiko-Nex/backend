@@ -171,7 +171,7 @@ func (uc *settlementRunUsecase) CloseRun(ctx context.Context, tenantID, runID, u
 			"partner_id":      run.PartnerID,
 			"total_cost":      run.TotalCostMinorUnits,
 			"total_revenue":   run.TotalRevenueMinorUnits,
-			"net":             run.NetSettlementMinorUnits,
+			"gross_margin":    run.GrossMarginMinorUnits(),
 			"cost_line_count": run.CostLineCount,
 			"action":          "settlement_period_closed",
 		}

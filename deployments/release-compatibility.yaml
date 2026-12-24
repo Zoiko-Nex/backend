@@ -209,8 +209,8 @@ services:
     dir: partner-settlement
     table: settlement_schema_migrations
     dsn_var: SETTLEMENT_MIGRATE_DSN
-    requires_schema: 3
-    ships_schema: 3
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 12 ─────────────────────────────────────────────────────────────
   finance:

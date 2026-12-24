@@ -114,10 +114,10 @@ seeded example bodies see [`seed/SEED.md`](seed/SEED.md) §4.
 | `GET /v1/settlement-runs` | Yes | query `partner_id?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
 | `GET /v1/settlement-runs/dashboard` | Yes | – | 200 `{status_counts}` |
 | `GET /v1/settlement-runs/{id}` | Yes | – | 200 settlement run |
-| `POST /v1/settlement-runs/{id}/close` | Yes | no body: totals are summed from the run's cost lines (partner, currency, `recorded_at` within the period; reversals cancel). Net = total cost minus total revenue. A body with fields is refused (400). A run across two currencies is refused (422 `FX_SOURCE_MISSING`) until an FX rate source exists | 200 `{status:"CLOSED"}` |
+| `POST /v1/settlement-runs/{id}/close` | Yes | no body: totals are summed from the run's cost lines (partner, currency, `recorded_at` within the period; reversals cancel). No net settlement is set: it stays `null` until Finance approves the settlement terms (ZN-PC-004 C04-07B). The run shows `gross_margin_minor_units` (revenue minus cost), which is not the partner payable. A body with fields is refused (400). A run across two currencies is refused (422 `FX_SOURCE_MISSING`) until an FX rate source exists | 200 `{status:"CLOSED"}` |
 | `POST /v1/settlement-runs/{id}/generate-statement` | Yes | `{statement_ref}` | 200 `{status:"STATEMENT_GENERATED"}` |
 | `POST /v1/settlement-runs/{id}/approve` | Yes | — (approver is the caller; must be a person) | 200 `{status:"APPROVED"}` |
-| `POST /v1/settlement-runs/{id}/initiate-payment` | Yes | — | 200 `{status:"PAYMENT_INITIATED"}` |
+| `POST /v1/settlement-runs/{id}/initiate-payment` | Yes | — | 200 `{status:"PAYMENT_INITIATED"}`. Refused with 422 `SETTLEMENT_TERMS_NOT_APPROVED` while `net_settlement_minor_units` is `null` |
 | `POST /v1/settlement-runs/{id}/settle` | Yes | — | 200 `{status:"SETTLED"}` |
 | `POST /v1/settlement-runs/{id}/dispute` | Yes | `{reason}` | 200 `{status:"DISPUTED"}` |
 | `POST /v1/settlement-runs/{id}/adjustment-pending` | Yes | — | 200 `{status:"ADJUSTMENT_PENDING"}` |

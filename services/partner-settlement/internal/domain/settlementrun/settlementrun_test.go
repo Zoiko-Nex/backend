@@ -82,6 +82,8 @@ func TestSettlementRun_StateTransitions(t *testing.T) {
 			return sr.Approve("approver_1", "u")
 		}, "", true},
 		{"initiate payment from approved", StatusApproved, func(sr *SettlementRun) (*RunEvent, error) {
+			net := int64(5000)
+			sr.NetSettlementMinorUnits = &net
 			return sr.InitiatePayment("u")
 		}, StatusPaymentInitiated, false},
 		{"initiate payment from open fails", StatusOpen, func(sr *SettlementRun) (*RunEvent, error) {
@@ -190,7 +192,6 @@ func TestSettlementRun_DeletedGuard(t *testing.T) {
 func TestSettlementRun_Close_CarriesFinancialTotals(t *testing.T) {
 	sr := &SettlementRun{Status: StatusOpen, Version: 1, CurrencyCode: "USD", SettlementCurrency: "USD"}
 
-	// Net settlement is total cost minus total revenue (backend #114).
 	event, err := sr.Close(RunTotals{CostMinorUnits: 150000, RevenueMinorUnits: 200000, Lines: 12}, "user_1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -198,11 +199,13 @@ func TestSettlementRun_Close_CarriesFinancialTotals(t *testing.T) {
 	if sr.TotalCostMinorUnits != 150000 || sr.TotalRevenueMinorUnits != 200000 || sr.CostLineCount != 12 {
 		t.Errorf("totals not stored: cost %d revenue %d lines %d", sr.TotalCostMinorUnits, sr.TotalRevenueMinorUnits, sr.CostLineCount)
 	}
-	if sr.NetSettlementMinorUnits != -50000 {
-		t.Errorf("expected net settlement -50000 (cost minus revenue), got %d", sr.NetSettlementMinorUnits)
+	// No settlement terms are approved, so Close sets no net amount
+	// (ZN-PC-004 C04-07B). Margin is revenue minus cost.
+	if sr.NetSettlementMinorUnits != nil || event.NetSettlementMinorUnits != nil {
+		t.Errorf("net settlement must stay unset without approved terms, got run %v event %v", sr.NetSettlementMinorUnits, event.NetSettlementMinorUnits)
 	}
-	if event.NetSettlementMinorUnits != -50000 {
-		t.Errorf("expected event net -50000, got %d", event.NetSettlementMinorUnits)
+	if got := sr.GrossMarginMinorUnits(); got != 50000 {
+		t.Errorf("expected gross margin 50000, got %d", got)
 	}
 	if sr.FxRateID != "" || sr.FxRateSource != "" || sr.FxRateSnapshot != "" {
 		t.Error("no FX source exists, so no FX fields may be set")
@@ -224,6 +227,30 @@ func TestSettlementRun_Close_RefusesCrossCurrency(t *testing.T) {
 		}
 		if sr.Status != StatusOpen {
 			t.Errorf("%s: run must stay open, got %s", name, sr.Status)
+		}
+	}
+}
+
+// TestSettlementRun_InitiatePayment_RefusedWithoutNetSettlement: an approved
+// run whose settlement terms are not approved cannot be paid (ZN-PC-004
+// C04-07B), and its state is left unchanged.
+func TestSettlementRun_InitiatePayment_RefusedWithoutNetSettlement(t *testing.T) {
+	sr := &SettlementRun{Status: StatusApproved, Version: 1, TotalCostMinorUnits: 70, TotalRevenueMinorUnits: 100}
+	if _, err := sr.InitiatePayment("u"); !errors.Is(err, ErrSettlementTermsNotApproved) {
+		t.Fatalf("expected ErrSettlementTermsNotApproved, got %v", err)
+	}
+	if sr.Status != StatusApproved || sr.PaymentInitiatedAt != nil {
+		t.Errorf("refused payment must not change the run: status %s", sr.Status)
+	}
+}
+
+// TestSettlementRun_GrossMargin covers positive, negative and zero margins,
+// using the C04-07B example (revenue 100, cost 70 gives +30).
+func TestSettlementRun_GrossMargin(t *testing.T) {
+	for _, c := range []struct{ revenue, cost, want int64 }{{100, 70, 30}, {70, 100, -30}, {100, 100, 0}} {
+		sr := &SettlementRun{TotalRevenueMinorUnits: c.revenue, TotalCostMinorUnits: c.cost}
+		if got := sr.GrossMarginMinorUnits(); got != c.want {
+			t.Errorf("revenue %d cost %d: expected margin %d, got %d", c.revenue, c.cost, c.want, got)
 		}
 	}
 }

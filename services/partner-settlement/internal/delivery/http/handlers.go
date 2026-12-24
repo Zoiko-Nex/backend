@@ -566,6 +566,8 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", msg, false)
 	case "settlement run spans more than one currency and there is no FX rate source":
 		writeError(w, http.StatusUnprocessableEntity, "FX_SOURCE_MISSING", msg, false)
+	case "net settlement is not set: settlement terms are not approved by Finance":
+		writeError(w, http.StatusUnprocessableEntity, "SETTLEMENT_TERMS_NOT_APPROVED", msg, false)
 	case "invalid settlement run state transition", "invalid dispute state transition":
 		writeError(w, http.StatusConflict, "STATE_CONFLICT", msg, false)
 	case "cannot reverse a reversal", "cost line has already been reversed":

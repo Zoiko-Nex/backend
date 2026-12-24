@@ -104,8 +104,8 @@ func TestSettlementRunUsecase_CloseRun(t *testing.T) {
 		if stored.TotalCostMinorUnits != 200000 || stored.TotalRevenueMinorUnits != 150000 || stored.CostLineCount != 12 {
 			t.Errorf("totals not taken from cost lines: %+v", stored)
 		}
-		if stored.NetSettlementMinorUnits != 50000 {
-			t.Errorf("expected net settlement 50000, got %d", stored.NetSettlementMinorUnits)
+		if stored.NetSettlementMinorUnits != nil {
+			t.Errorf("net settlement must stay unset without approved terms, got %d", *stored.NetSettlementMinorUnits)
 		}
 		if len(outboxRepo.messages) != 2 {
 			t.Fatalf("expected 2 outbox messages (event + evidence), got %d", len(outboxRepo.messages))
@@ -232,9 +232,10 @@ func TestSettlementRunUsecase_ApproveRun(t *testing.T) {
 }
 
 func TestSettlementRunUsecase_InitiatePayment(t *testing.T) {
+	approvedNet := int64(5000)
 	t.Run("initiates payment for an approved run", func(t *testing.T) {
 		runRepo := newFakeRunRepo()
-		runRepo.runs["run_1"] = &domain.SettlementRun{ID: "run_1", TenantID: "tn_1", Status: domain.StatusApproved, Version: 1, NetSettlementMinorUnits: 5000, SettlementCurrency: "USD"}
+		runRepo.runs["run_1"] = &domain.SettlementRun{ID: "run_1", TenantID: "tn_1", Status: domain.StatusApproved, Version: 1, NetSettlementMinorUnits: &approvedNet, SettlementCurrency: "USD"}
 		outboxRepo := &fakeOutboxRepo{}
 		uc := newUsecase(runRepo, outboxRepo)
 

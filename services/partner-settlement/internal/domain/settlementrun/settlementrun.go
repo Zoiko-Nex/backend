@@ -24,6 +24,11 @@ var (
 	ErrInvalidPeriod            = errors.New("period_start must be before period_end")
 	ErrImmutableStatement       = errors.New("statement is immutable after STATEMENT_GENERATED")
 	ErrAIApprovalDenied         = errors.New("AI cannot approve statements; human approval required (ADR-008)")
+	// ErrSettlementTermsNotApproved: the run has no net settlement amount
+	// because Finance has not approved the settlement terms (direction,
+	// principal/agent, commissions, refunds, chargebacks). No payout without it
+	// (ZN-PC-004 C04-07B).
+	ErrSettlementTermsNotApproved = errors.New("net settlement is not set: settlement terms are not approved by Finance")
 )
 
 // ─── State Machine ──────────────────────────────────────────────────────────
@@ -77,7 +82,7 @@ type RunEvent struct {
 	PartnerID               string    `json:"partner_id"`
 	TotalCostMinorUnits     int64     `json:"total_cost_minor_units"`
 	TotalRevenueMinorUnits  int64     `json:"total_revenue_minor_units"`
-	NetSettlementMinorUnits int64     `json:"net_settlement_minor_units"`
+	NetSettlementMinorUnits *int64    `json:"net_settlement_minor_units"`
 	CurrencyCode            string    `json:"currency_code"`
 	SettlementCurrency      string    `json:"settlement_currency,omitempty"`
 	FxRateID                string    `json:"fx_rate_id,omitempty"`
@@ -105,10 +110,13 @@ type SettlementRun struct {
 	PeriodStart time.Time `json:"period_start"`
 	PeriodEnd   time.Time `json:"period_end"`
 
-	// Multi-currency financial summary — exact money per ADR-005
+	// Multi-currency financial summary — exact money per ADR-005.
+	// Revenue and cost are kept separate. NetSettlementMinorUnits is the
+	// signed amount owed under the approved settlement agreement; it is nil
+	// until Finance approves those terms, and a run without it cannot be paid.
 	TotalCostMinorUnits     int64  `json:"total_cost_minor_units"`
 	TotalRevenueMinorUnits  int64  `json:"total_revenue_minor_units"`
-	NetSettlementMinorUnits int64  `json:"net_settlement_minor_units"`
+	NetSettlementMinorUnits *int64 `json:"net_settlement_minor_units"`
 	CurrencyCode            string `json:"currency_code"`       // customer invoice currency
 	SettlementCurrency      string `json:"settlement_currency"` // final settlement currency (may differ)
 
@@ -235,11 +243,18 @@ type RunTotals struct {
 	OtherCurrencyLines int
 }
 
-// Close closes the run with totals computed from its cost lines. Net
-// settlement is total cost minus total revenue (platform definition, to be
-// confirmed by Finance). A run whose settlement currency differs from its
-// cost currency, or with cost lines in another currency, is refused: the
-// platform has no FX rate source yet.
+// GrossMarginMinorUnits is total revenue minus total cost. It is a margin,
+// not the amount owed to or by the partner.
+func (sr *SettlementRun) GrossMarginMinorUnits() int64 {
+	return sr.TotalRevenueMinorUnits - sr.TotalCostMinorUnits
+}
+
+// Close closes the run with totals computed from its cost lines. It does not
+// set a net settlement amount: neither cost minus revenue nor revenue minus
+// cost is the partner payable, and the settlement terms that define it are not
+// approved yet (ZN-PC-004 C04-07B). A run whose settlement currency differs
+// from its cost currency, or with cost lines in another currency, is refused:
+// the platform has no FX rate source yet.
 func (sr *SettlementRun) Close(totals RunTotals, updatedBy string) (*RunEvent, error) {
 	if sr.DeletedAt != nil {
 		return nil, ErrDeletedRun
@@ -255,7 +270,6 @@ func (sr *SettlementRun) Close(totals RunTotals, updatedBy string) (*RunEvent, e
 	sr.Status = StatusClosed
 	sr.TotalCostMinorUnits = totals.CostMinorUnits
 	sr.TotalRevenueMinorUnits = totals.RevenueMinorUnits
-	sr.NetSettlementMinorUnits = totals.CostMinorUnits - totals.RevenueMinorUnits
 	sr.CostLineCount = totals.Lines
 	sr.UpdatedBy = updatedBy
 	now := time.Now().UTC()
@@ -356,6 +370,9 @@ func (sr *SettlementRun) InitiatePayment(updatedBy string) (*RunEvent, error) {
 	}
 	if !canTransition(sr.Status, StatusPaymentInitiated) {
 		return nil, ErrInvalidRunState
+	}
+	if sr.NetSettlementMinorUnits == nil {
+		return nil, ErrSettlementTermsNotApproved
 	}
 
 	previousState := sr.Status
