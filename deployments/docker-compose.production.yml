@@ -672,6 +672,7 @@ services:
       ALLOWED_ORIGINS:         "https://zoikonex.com,https://www.zoikonex.com"
       KAFKA_BROKERS:           kafka:29092
       EVIDENCE_LEDGER_URL:     http://evidence-ledger:8093
+      EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
       JURISDICTION_POLICY_URL: http://tax-jurisdiction:8089
     ports:
       - "8086:8086"

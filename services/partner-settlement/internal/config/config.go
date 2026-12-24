@@ -20,8 +20,11 @@ type Config struct {
 
 	KafkaBrokers []string
 
-	EvidenceLedgerURL     string
-	JurisdictionPolicyURL string
+	EvidenceLedgerURL string
+	// EvidenceLedgerGRPCAddr is where settlement actions are recorded. Unset,
+	// every settlement action is refused (ZN-ADR-012).
+	EvidenceLedgerGRPCAddr string
+	JurisdictionPolicyURL  string
 
 	OutboxPollInterval time.Duration
 	OutboxBatchSize    int
@@ -47,6 +50,7 @@ func Load() Config {
 		RedisDB:                 0,
 		KafkaBrokers:            strings.Split(envOrDefault("KAFKA_BROKERS", "localhost:9092"), ","),
 		EvidenceLedgerURL:       envOrDefault("EVIDENCE_LEDGER_URL", "http://evidence-ledger:8080"),
+		EvidenceLedgerGRPCAddr:  os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
 		JurisdictionPolicyURL:   envOrDefault("JURISDICTION_POLICY_URL", "http://jurisdiction-policy:8090"),
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,

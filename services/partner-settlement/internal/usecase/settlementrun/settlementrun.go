@@ -9,6 +9,7 @@ import (
 	"zoikonex/partner-settlement/internal/domain/costline"
 	domain "zoikonex/partner-settlement/internal/domain/settlementrun"
 	pgstore "zoikonex/partner-settlement/internal/repository/postgres"
+	"zoikonex/partner-settlement/internal/usecase/evidence"
 )
 
 type SettlementRunUsecase interface {
@@ -30,6 +31,7 @@ type settlementRunUsecase struct {
 	outboxRepo   domain.OutboxRepository
 	costLineRepo costline.PartnerCostLineRepository
 	txManager    pgstore.TxManager
+	evidence     *evidence.Recorder
 }
 
 func NewSettlementRunUsecase(
@@ -37,12 +39,14 @@ func NewSettlementRunUsecase(
 	outboxRepo domain.OutboxRepository,
 	costLineRepo costline.PartnerCostLineRepository,
 	txManager pgstore.TxManager,
+	ev *evidence.Recorder,
 ) SettlementRunUsecase {
 	return &settlementRunUsecase{
 		runRepo:      runRepo,
 		outboxRepo:   outboxRepo,
 		costLineRepo: costLineRepo,
 		txManager:    txManager,
+		evidence:     ev,
 	}
 }
 
@@ -59,36 +63,27 @@ func (uc *settlementRunUsecase) CreateRun(ctx context.Context, tenantID, brandID
 		if err := uc.runRepo.Create(txCtx, run); err != nil {
 			return err
 		}
+		// Evidence (ZN-ADR-012): recorded before the event, which carries its id.
+		evidenceID, err := uc.evidence.Record(txCtx, tenantID, brandID, evidence.AggregateSettlementRun, run.ID,
+			"evidence.settlement.period_opened.v1", map[string]any{
+				"run_id":       run.ID,
+				"tenant_id":    tenantID,
+				"partner_id":   partnerID,
+				"period_start": periodStart,
+				"period_end":   periodEnd,
+				"action":       "settlement_period_opened",
+			})
+		if err != nil {
+			return err
+		}
+		run.EvidenceID, event.EvidenceID = evidenceID, evidenceID
+
 		eventName := "settlement.run.created.v1"
 		envelopeJSON, err := pgstore.WrapEvent(eventName, tenantID, "", event)
 		if err != nil {
 			return err
 		}
-		outbox := &domain.Outbox{AggregateType: "settlement_run", AggregateID: run.ID, EventType: eventName, PayloadJSON: envelopeJSON}
-
-		// Evidence (ADR-006): settlement period opened — write to evidence ledger
-		evidenceEnvelope, err := pgstore.WrapEvent("evidence.settlement.period_opened.v1", tenantID, "", map[string]any{
-			"run_id":       run.ID,
-			"tenant_id":    tenantID,
-			"partner_id":   partnerID,
-			"period_start": periodStart,
-			"period_end":   periodEnd,
-			"action":       "settlement_period_opened",
-		})
-		if err != nil {
-			return err
-		}
-		evidenceOutbox := &domain.Outbox{
-			AggregateType: "evidence",
-			AggregateID:   run.ID,
-			EventType:     "evidence.settlement.period_opened.v1",
-			PayloadJSON:   evidenceEnvelope,
-		}
-
-		if err := uc.outboxRepo.Create(txCtx, outbox); err != nil {
-			return err
-		}
-		return uc.outboxRepo.Create(txCtx, evidenceOutbox)
+		return uc.outboxRepo.Create(txCtx, &domain.Outbox{AggregateType: "settlement_run", AggregateID: run.ID, EventType: eventName, PayloadJSON: envelopeJSON})
 	})
 	if err != nil {
 		return nil, err
@@ -122,31 +117,20 @@ func (uc *settlementRunUsecase) transitionRun(ctx context.Context, tenantID, run
 			return err
 		}
 
+		// Evidence (ZN-ADR-012): every material action is recorded before its
+		// event, which carries the evidence id.
+		evidenceID, err := uc.evidence.Record(txCtx, tenantID, run.BrandID, evidence.AggregateSettlementRun, run.ID,
+			evidenceEventName, evidencePayloadFn(run))
+		if err != nil {
+			return err
+		}
+		run.EvidenceID, event.EvidenceID = evidenceID, evidenceID
+
 		envelopeJSON, err := pgstore.WrapEvent(eventName, tenantID, "", event)
 		if err != nil {
 			return err
 		}
-		outbox := &domain.Outbox{AggregateType: "settlement_run", AggregateID: run.ID, EventType: eventName, PayloadJSON: envelopeJSON}
-		if err := uc.outboxRepo.Create(txCtx, outbox); err != nil {
-			return err
-		}
-
-		// Evidence (ADR-006): every material action writes evidence
-		if evidenceEventName != "" && evidencePayloadFn != nil {
-			evidencePayload := evidencePayloadFn(run)
-			evidenceEnvelope, err := pgstore.WrapEvent(evidenceEventName, tenantID, "", evidencePayload)
-			if err != nil {
-				return err
-			}
-			evidenceOutbox := &domain.Outbox{
-				AggregateType: "evidence",
-				AggregateID:   run.ID,
-				EventType:     evidenceEventName,
-				PayloadJSON:   evidenceEnvelope,
-			}
-			return uc.outboxRepo.Create(txCtx, evidenceOutbox)
-		}
-		return nil
+		return uc.outboxRepo.Create(txCtx, &domain.Outbox{AggregateType: "settlement_run", AggregateID: run.ID, EventType: eventName, PayloadJSON: envelopeJSON})
 	})
 }
 
@@ -245,7 +229,15 @@ func (uc *settlementRunUsecase) SettleRun(ctx context.Context, tenantID, runID, 
 func (uc *settlementRunUsecase) DisputeRun(ctx context.Context, tenantID, runID, reason, updatedBy string) error {
 	return uc.transitionRun(ctx, tenantID, runID, func(_ context.Context, run *domain.SettlementRun) (*domain.RunEvent, error) {
 		return run.Dispute(reason, updatedBy)
-	}, "settlement.run.disputed.v1", "", nil)
+	}, "settlement.run.disputed.v1", "evidence.settlement.run_disputed.v1", func(run *domain.SettlementRun) map[string]any {
+		return map[string]any{
+			"run_id":     run.ID,
+			"tenant_id":  tenantID,
+			"partner_id": run.PartnerID,
+			"reason":     run.DisputeReason,
+			"action":     "settlement_run_disputed",
+		}
+	})
 }
 
 func (uc *settlementRunUsecase) MarkAdjustmentPending(ctx context.Context, tenantID, runID, updatedBy string) error {

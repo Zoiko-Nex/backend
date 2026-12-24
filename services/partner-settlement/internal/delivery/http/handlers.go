@@ -14,6 +14,7 @@ import (
 	"zoikonex/partner-settlement/internal/delivery/http/mapper"
 	costlineUC "zoikonex/partner-settlement/internal/usecase/costline"
 	disputeUC "zoikonex/partner-settlement/internal/usecase/dispute"
+	"zoikonex/partner-settlement/internal/usecase/evidence"
 	settlementrunUC "zoikonex/partner-settlement/internal/usecase/settlementrun"
 )
 
@@ -554,6 +555,11 @@ func writeError(w http.ResponseWriter, status int, code, message string, retryab
 }
 
 func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
+	if errors.Is(err, evidence.ErrUnavailable) {
+		// The action was not done: its evidence could not be recorded.
+		writeError(w, http.StatusServiceUnavailable, "EVIDENCE_UNAVAILABLE", "the evidence ledger could not record this action, so it was not done; try again", true)
+		return
+	}
 	msg := err.Error()
 	switch msg {
 	case "partner cost line not found", "settlement run not found", "settlement dispute not found":

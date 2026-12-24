@@ -3,15 +3,44 @@ package settlementrun
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 	costlinedomain "zoikonex/partner-settlement/internal/domain/costline"
 
 	domain "zoikonex/partner-settlement/internal/domain/settlementrun"
+	"zoikonex/partner-settlement/internal/usecase/evidence"
+	"zoikonex/partner-settlement/internal/usecase/evidence/evidencetest"
 )
 
 func newUsecase(runRepo *fakeRunRepo, outboxRepo *fakeOutboxRepo) SettlementRunUsecase {
-	return NewSettlementRunUsecase(runRepo, outboxRepo, newFakeCostLineRepo(), &fakeTxManager{})
+	uc, _ := newUsecaseWithLedger(runRepo, outboxRepo)
+	return uc
+}
+
+func newUsecaseWithLedger(runRepo *fakeRunRepo, outboxRepo *fakeOutboxRepo) (SettlementRunUsecase, *evidencetest.Ledger) {
+	l := evidencetest.New()
+	return NewSettlementRunUsecase(runRepo, outboxRepo, newFakeCostLineRepo(), &fakeTxManager{}, l.Recorder()), l
+}
+
+// requireEvidence checks the action reached the ledger, its id was stamped on
+// the run, and the event carries it.
+func requireEvidence(t *testing.T, l *evidencetest.Ledger, outboxRepo *fakeOutboxRepo, runID, evidenceType string) {
+	t.Helper()
+	types := l.EventTypes()
+	if len(types) != 1 || types[0] != evidenceType {
+		t.Fatalf("ledger got %v, want [%s]", types, evidenceType)
+	}
+	if l.Appends[0].ProducerService != evidence.ProducerService || l.Appends[0].AggregateType != evidence.AggregateSettlementRun || l.Appends[0].EventID == "" {
+		t.Fatalf("append %+v", l.Appends[0])
+	}
+	id := l.Stamped[evidence.AggregateSettlementRun+"/"+runID]
+	if id == "" {
+		t.Fatal("evidence id not stamped on the run")
+	}
+	if len(outboxRepo.messages) != 1 || !strings.Contains(outboxRepo.messages[0].PayloadJSON, `"evidence_id":"`+id+`"`) {
+		t.Fatalf("want one event carrying evidence_id %s, got %+v", id, outboxRepo.messages)
+	}
 }
 
 func periodBounds() (time.Time, time.Time) {
@@ -19,10 +48,10 @@ func periodBounds() (time.Time, time.Time) {
 }
 
 func TestSettlementRunUsecase_CreateRun(t *testing.T) {
-	t.Run("creates a run and writes event + evidence outbox entries", func(t *testing.T) {
+	t.Run("creates a run, records its evidence and writes the event", func(t *testing.T) {
 		runRepo := newFakeRunRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := newUsecase(runRepo, outboxRepo)
+		uc, ledger := newUsecaseWithLedger(runRepo, outboxRepo)
 		start, end := periodBounds()
 
 		run, err := uc.CreateRun(context.Background(), "tn_1", "brand_1", "partner_1", "Partner One", "USD", "USD", "pv_1", start, end, "user_1")
@@ -37,14 +66,24 @@ func TestSettlementRunUsecase_CreateRun(t *testing.T) {
 		if stored == nil {
 			t.Fatalf("expected run to be persisted")
 		}
-		if len(outboxRepo.messages) != 2 {
-			t.Fatalf("expected 2 outbox messages (event + evidence), got %d", len(outboxRepo.messages))
-		}
+		requireEvidence(t, ledger, outboxRepo, run.ID, "evidence.settlement.period_opened.v1")
 		if outboxRepo.messages[0].EventType != "settlement.run.created.v1" {
 			t.Errorf("unexpected event type %s", outboxRepo.messages[0].EventType)
 		}
-		if outboxRepo.messages[1].EventType != "evidence.settlement.period_opened.v1" {
-			t.Errorf("unexpected evidence event type %s", outboxRepo.messages[1].EventType)
+	})
+
+	t.Run("ledger unavailable: the run is not created", func(t *testing.T) {
+		runRepo := newFakeRunRepo()
+		outboxRepo := &fakeOutboxRepo{}
+		uc, ledger := newUsecaseWithLedger(runRepo, outboxRepo)
+		ledger.Down = true
+		start, end := periodBounds()
+		_, err := uc.CreateRun(context.Background(), "tn_1", "brand_1", "partner_1", "Partner One", "USD", "USD", "pv_1", start, end, "user_1")
+		if !errors.Is(err, evidence.ErrUnavailable) {
+			t.Fatalf("err = %v, want ErrUnavailable", err)
+		}
+		if len(outboxRepo.messages) != 0 {
+			t.Fatalf("no event may be written without evidence, got %d", len(outboxRepo.messages))
 		}
 	})
 
@@ -90,7 +129,8 @@ func TestSettlementRunUsecase_CloseRun(t *testing.T) {
 		outboxRepo := &fakeOutboxRepo{}
 		lines := newFakeCostLineRepo()
 		lines.runSummary = costlinedomain.RunSummary{CostMinorUnits: 200000, RevenueMinorUnits: 150000, Lines: 12}
-		uc := NewSettlementRunUsecase(runRepo, outboxRepo, lines, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewSettlementRunUsecase(runRepo, outboxRepo, lines, &fakeTxManager{}, ledger.Recorder())
 
 		// The totals come from the run's cost lines, not from the caller.
 		err := uc.CloseRun(context.Background(), "tn_1", "run_1", "user_1")
@@ -107,14 +147,9 @@ func TestSettlementRunUsecase_CloseRun(t *testing.T) {
 		if stored.NetSettlementMinorUnits != nil {
 			t.Errorf("net settlement must stay unset without approved terms, got %d", *stored.NetSettlementMinorUnits)
 		}
-		if len(outboxRepo.messages) != 2 {
-			t.Fatalf("expected 2 outbox messages (event + evidence), got %d", len(outboxRepo.messages))
-		}
+		requireEvidence(t, ledger, outboxRepo, "run_1", "evidence.settlement.period_closed.v1")
 		if outboxRepo.messages[0].EventType != "settlement.period.closed.v1" {
 			t.Errorf("unexpected event type %s", outboxRepo.messages[0].EventType)
-		}
-		if outboxRepo.messages[1].EventType != "evidence.settlement.period_closed.v1" {
-			t.Errorf("unexpected evidence event type %s", outboxRepo.messages[1].EventType)
 		}
 	})
 
@@ -293,11 +328,11 @@ func TestSettlementRunUsecase_SettleRun(t *testing.T) {
 }
 
 func TestSettlementRunUsecase_DisputeRun(t *testing.T) {
-	t.Run("disputes a closed run and writes only the run event (no evidence event configured)", func(t *testing.T) {
+	t.Run("disputes a closed run, records its evidence and writes the event", func(t *testing.T) {
 		runRepo := newFakeRunRepo()
 		runRepo.runs["run_1"] = &domain.SettlementRun{ID: "run_1", TenantID: "tn_1", Status: domain.StatusClosed, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := newUsecase(runRepo, outboxRepo)
+		uc, ledger := newUsecaseWithLedger(runRepo, outboxRepo)
 
 		err := uc.DisputeRun(context.Background(), "tn_1", "run_1", "amount mismatch", "user_1")
 		if err != nil {
@@ -310,9 +345,7 @@ func TestSettlementRunUsecase_DisputeRun(t *testing.T) {
 		if stored.DisputeReason != "amount mismatch" {
 			t.Errorf("expected DisputeReason to be recorded, got %s", stored.DisputeReason)
 		}
-		if len(outboxRepo.messages) != 1 {
-			t.Fatalf("expected exactly 1 outbox message (DisputeRun has no evidence event), got %d", len(outboxRepo.messages))
-		}
+		requireEvidence(t, ledger, outboxRepo, "run_1", "evidence.settlement.run_disputed.v1")
 		if outboxRepo.messages[0].EventType != "settlement.run.disputed.v1" {
 			t.Errorf("unexpected event type %s", outboxRepo.messages[0].EventType)
 		}

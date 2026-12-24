@@ -45,6 +45,7 @@ copyable template.
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty = skip check)* | Optional JWT `aud` claim validation |
 | `ALLOW_DEV_JWT` | No | `false` | Local-dev-only opt-in to self-mint/self-trust a JWT signing key when `IDENTITY_JWKS_URL` is unset |
 | `EVIDENCE_LEDGER_URL` | No | `http://evidence-ledger:8080` | Evidence Ledger (Domain 13) base URL |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | Yes, for any write | empty | Evidence Ledger gRPC address (`evidence-ledger:50056`). Every settlement action is recorded there before it is done. Unset, the service still starts but every write is refused with 503 `EVIDENCE_UNAVAILABLE` |
 | `JURISDICTION_POLICY_URL` | No | `http://jurisdiction-policy:8090` | Jurisdiction & Tax Engine (Domain 10) base URL |
 | `IDEMPOTENCY_STORE_TYPE` | No | `postgres` | Backing store for idempotency-key fingerprint/response cache |
 
@@ -78,6 +79,7 @@ Tenant is bound to the token. **No `X-Tenant-Id` header.**
 | 404 | Resource doesn't exist |
 | 409 / 422 | Illegal lifecycle transition / already-performed action |
 | 500 `INTERNAL_ERROR` | Transient (`retryable:true`) |
+| 503 `EVIDENCE_UNAVAILABLE` | The Evidence Ledger could not record the action, so it was not done (`retryable:true`). Retrying the same action is safe |
 
 ## 5. Money & corrections
 
@@ -146,6 +148,12 @@ settlement-dispute (including 4 lifecycle actions: `investigate`, `resolve`,
    a second reverse.
 5. **Lifecycle actions are order-sensitive** — a SETTLED run rejects further
    transitions (409/422).
+6. **Every action is evidenced** — creating, closing, generating a statement,
+   approving, paying, settling, disputing or marking a run for adjustment, and
+   recording or reversing a cost line, each write one Evidence Ledger record.
+   Its id is on the row (`evidence_id`, the latest action's) and on the event.
+   Find them with `GET /v1/evidence?aggregate_type=SettlementRun&aggregate_id=<run id>`
+   (or `PartnerCostLine`) on evidence-ledger.
 
 ## 9. Smoke-test
 

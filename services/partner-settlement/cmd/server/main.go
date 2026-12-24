@@ -22,8 +22,10 @@ import (
 	pgstore "zoikonex/partner-settlement/internal/repository/postgres"
 	costlineUC "zoikonex/partner-settlement/internal/usecase/costline"
 	disputeUC "zoikonex/partner-settlement/internal/usecase/dispute"
+	evidenceUC "zoikonex/partner-settlement/internal/usecase/evidence"
 	settlementrunUC "zoikonex/partner-settlement/internal/usecase/settlementrun"
 
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/partner-settlement/internal/domain/settlementrun"
 
@@ -91,9 +93,27 @@ func main() {
 	// ─── Idempotency Store ───────────────────────────────────────────────────
 	idempotencyRepo := pgstore.NewIdempotencyRepository(pool)
 
+	// ─── Evidence Ledger ─────────────────────────────────────────────────────
+	// Not fatal when unset: the deploy does not ship the compose file, so a VM
+	// whose copy lacks the address must still boot (backend #116). Every
+	// settlement action is then refused with 503 EVIDENCE_UNAVAILABLE.
+	var evClient evidenceclient.Client
+	if cfg.EvidenceLedgerGRPCAddr != "" {
+		c, conn, err := evidenceclient.Dial(cfg.EvidenceLedgerGRPCAddr)
+		if err != nil {
+			logger.Error("failed to connect to evidence ledger", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		defer conn.Close()
+		evClient = c
+	} else {
+		logger.Error("EVIDENCE_LEDGER_GRPC_ADDR not set: every settlement action will be refused; set it to evidence-ledger:50056")
+	}
+	recorder := evidenceUC.NewRecorder(evClient, pgstore.NewEvidenceIDRepository(pool))
+
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	costlineUsecase := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager)
-	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, costLineRepo, txManager)
+	costlineUsecase := costlineUC.NewCostLineUsecase(costLineRepo, outboxRepo, txManager, recorder)
+	settlementRunUsecase := settlementrunUC.NewSettlementRunUsecase(runRepo, outboxRepo, costLineRepo, txManager, recorder)
 	disputeUsecase := disputeUC.NewDisputeUsecase(disputeRepo, outboxRepo, txManager)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
