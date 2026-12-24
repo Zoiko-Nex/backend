@@ -39,6 +39,9 @@ type AccountReader interface {
 type Usecase interface {
 	ValidatePortOut(ctx context.Context, req dom.PortOutRequest) (dom.Decision, error)
 	CheckSIMChange(ctx context.Context, in SIMChangeCheck) (dom.Decision, error)
+	// ConfirmSIMChange rechecks an allowed SIM-change request right before the
+	// carrier call. Only ALLOWED lets the change be sent.
+	ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (dom.Decision, error)
 	ListOpenRequests(ctx context.Context, tenantID string, limit int) ([]dom.RequestRecord, error)
 	ResolveRequest(ctx context.Context, tenantID, requestID, note, resolvedBy string) (*dom.RequestRecord, error)
 
@@ -201,12 +204,48 @@ func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID
 		if err := u.repo.RecordRequest(ctx, rec); err != nil {
 			return err
 		}
+		decision.RequestID = rec.RequestID
 		eventType := "customer.protection_request.answered.v1"
 		if d.Review == dom.ReviewOpen {
 			// The agent alert: a held request waits for a person.
 			eventType = "customer.protection_request.held.v1"
 		}
 		return u.publish(ctx, "ProtectionRequest", rec.RequestID, eventType, requestEvent(rec))
+	})
+	if err != nil {
+		return dom.Decision{}, err
+	}
+	return decision, nil
+}
+
+// ConfirmSIMChange runs in one transaction with the request row locked, so
+// two rechecks of one request are recorded one after the other.
+func (u *usecase) ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (dom.Decision, error) {
+	var decision dom.Decision
+	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		v, err := u.repo.GetRequest(ctx, tenantID, requestID)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return dom.ErrNotFound
+		}
+		if v.RequestType != dom.TypeSIMChange || v.AnsweredCode != dom.SIMChangeAllowed {
+			return dom.ErrNotConfirmable
+		}
+		line, err := u.repo.ActiveLine(ctx, tenantID, v.MSISDN)
+		if err != nil {
+			return err
+		}
+		decision = dom.ConfirmSIMChange(v, line)
+		now := u.now().UTC()
+		v.ConfirmedAt, v.ConfirmCode, v.ConfirmReason = &now, decision.Code, decision.Reason
+		if err := u.repo.RecordConfirmation(ctx, v); err != nil {
+			return err
+		}
+		ev := requestEvent(v)
+		ev["confirm_code"], ev["confirm_reason"], ev["confirmed_at"] = v.ConfirmCode, v.ConfirmReason, now
+		return u.publish(ctx, "ProtectionRequest", v.RequestID, "customer.protection_request.confirmed.v1", ev)
 	})
 	if err != nil {
 		return dom.Decision{}, err

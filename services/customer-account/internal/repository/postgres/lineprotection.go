@@ -114,13 +114,15 @@ func (r *lineProtectionRepository) RecordRequest(ctx context.Context, rec *linep
 const requestColumns = `
 	request_id, request_type, tenant_id, COALESCE(brand_id::text,''), COALESCE(protection_id::text,''), msisdn,
 	COALESCE(connector_id::text,''), answered_code, reason, review_status, resolved_at,
-	COALESCE(resolved_by,''), COALESCE(resolution_note,''), created_at, COALESCE(correlation_id,'')`
+	COALESCE(resolved_by,''), COALESCE(resolution_note,''), created_at, COALESCE(correlation_id,''),
+	confirmed_at, COALESCE(confirm_code,''), COALESCE(confirm_reason,'')`
 
 func scanRequest(row pgx.Row) (*lineprotection.RequestRecord, error) {
 	var v lineprotection.RequestRecord
 	err := row.Scan(&v.RequestID, &v.RequestType, &v.TenantID, &v.BrandID, &v.ProtectionID, &v.MSISDN,
 		&v.ConnectorID, &v.AnsweredCode, &v.Reason, &v.ReviewStatus, &v.ResolvedAt,
-		&v.ResolvedBy, &v.ResolutionNote, &v.CreatedAt, &v.CorrelationID)
+		&v.ResolvedBy, &v.ResolutionNote, &v.CreatedAt, &v.CorrelationID,
+		&v.ConfirmedAt, &v.ConfirmCode, &v.ConfirmReason)
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +151,14 @@ func (r *lineProtectionRepository) ListOpenRequests(ctx context.Context, tenantI
 	return out, rows.Err()
 }
 
+// GetRequest locks the row for the rest of the transaction (resolve and
+// confirm change it); outside a transaction the lock ends with the statement.
 func (r *lineProtectionRepository) GetRequest(ctx context.Context, tenantID, requestID string) (*lineprotection.RequestRecord, error) {
 	db := GetQueryer(ctx, r.pool)
 	v, err := scanRequest(db.QueryRow(ctx, `SELECT `+requestColumns+`
 		FROM customer.protection_requests
-		WHERE request_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL`, requestID, tenantID))
+		WHERE request_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL
+		FOR UPDATE`, requestID, tenantID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -399,6 +404,23 @@ func (r *lineProtectionRepository) SetEvidenceID(ctx context.Context, aggregateT
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("evidence id: %s %s not found", aggregateType, aggregateID)
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) RecordConfirmation(ctx context.Context, v *lineprotection.RequestRecord) error {
+	db := GetQueryer(ctx, r.pool)
+	tag, err := db.Exec(ctx, `UPDATE customer.protection_requests
+		SET confirmed_at = $3, confirm_code = $4, confirm_reason = $5,
+		    updated_at = NOW(), updated_by = 'line-protection', version = version + 1
+		WHERE request_id = $1::uuid AND tenant_id = $2::uuid AND request_type = 'SIM_CHANGE'
+		  AND answered_code = 'ALLOWED' AND deleted_at IS NULL`,
+		v.RequestID, v.TenantID, v.ConfirmedAt, v.ConfirmCode, v.ConfirmReason)
+	if err != nil {
+		return fmt.Errorf("SIM-change confirmation: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return lineprotection.ErrNotConfirmable
 	}
 	return nil
 }

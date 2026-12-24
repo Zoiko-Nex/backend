@@ -287,6 +287,18 @@ Before integration-ecosystem sends a SIM change to a carrier it asks
 | Account closed | `DENIED` | – |
 | Number has no line protection here | `DENIED` (`LINE_NOT_REGISTERED`): it cannot be shown to be unlocked | OPEN |
 
+**Recheck right before the send (D08 A4).** Between the check and the carrier
+call, integration-ecosystem logs in to the carrier, which can take seconds; a
+lock turned on in that time must still stop the change. The check returns a
+`request_id`, and integration-ecosystem calls
+`POST /v1/sim-change-checks/{request_id}/confirm` immediately before each send
+(again before a resend after a new login). The same rules apply again, plus
+`DENIED` (`PROTECTION_CHANGED`) when the line's protection was replaced in
+between. Only `ALLOWED` lets the change go. The latest recheck is stored on the
+request (`confirmed_at`, `confirm_code`, `confirm_reason`) beside the first
+answer, and every recheck is in the Evidence Ledger. Only an allowed SIM-change
+check can be confirmed (409 otherwise).
+
 ### Both
 
 - **Evidence (D08 A6).** Every answer, lock change, PIN change, resolution and

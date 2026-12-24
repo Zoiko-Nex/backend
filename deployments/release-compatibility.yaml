@@ -81,8 +81,8 @@ services:
     dir: customer-account
     table: customer_schema_migrations
     dsn_var: CUSTOMER_MIGRATE_DSN
-    requires_schema: 6
-    ships_schema: 6
+    requires_schema: 7
+    ships_schema: 7
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

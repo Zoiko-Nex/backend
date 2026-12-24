@@ -470,7 +470,8 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 	if err != nil {
 		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}
-	if err := u.checkSIMChange(ctx, conn, interpreter, inspector, op, req); err != nil {
+	simChecks, err := u.checkSIMChange(ctx, conn, interpreter, inspector, op, req)
+	if err != nil {
 		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}
 
@@ -556,6 +557,14 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 			send.Body, txnID = prepared, id
 		}
 
+		// A SIM change is rechecked right before it is sent: the lock may have
+		// been turned on during login (D08 A4). A write has one attempt.
+		if len(simChecks) > 0 {
+			if cerr := u.confirmSIMChanges(ctx, conn, simChecks); cerr != nil {
+				return u.reject(ctx, conn, req, op.HTTPMethod, started, cerr)
+			}
+		}
+
 		// Every attempt that will reach the provider counts against its limits.
 		if rerr := u.opts.Guardrails.reserve(ctx, conn, op, inspector, callTarget, writes); rerr != nil {
 			var refusal *guardrail.Refusal
@@ -622,6 +631,11 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 				u.logger.WarnContext(ctx, "re-login after 401 failed",
 					slog.String("connector_id", conn.ConnectorID), slog.String("tenant_id", conn.TenantID),
 					slog.String("correlation_id", correlationFrom(ctx)), slog.String("error", terr.Error()))
+			} else if cerr := u.confirmSIMChanges(ctx, conn, simChecks); cerr != nil {
+				// The re-login took time too; a lock turned on meanwhile stops
+				// the resend, and the 401 (nothing done) stands.
+				u.logger.WarnContext(ctx, "re-send after re-login refused by the SIM-change recheck",
+					slog.String("connector_id", conn.ConnectorID), slog.String("error", cerr.Error()))
 			} else if rerr := u.opts.Guardrails.reserve(ctx, conn, op, inspector, callTarget, writes); rerr != nil {
 				// The resend is a provider call like any other; out of budget, the
 				// 401 stands.

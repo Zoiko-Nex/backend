@@ -18,6 +18,8 @@ type Repository interface {
 	ListOpenRequests(ctx context.Context, tenantID string, limit int) ([]RequestRecord, error)
 	GetRequest(ctx context.Context, tenantID, requestID string) (*RequestRecord, error)
 	ResolveRequest(ctx context.Context, r *RequestRecord) error
+	// RecordConfirmation stores r's latest SIM-change recheck.
+	RecordConfirmation(ctx context.Context, r *RequestRecord) error
 	// SummariseRequests counts requests of one type recorded in [from, to).
 	SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*RequestSummary, error)
 

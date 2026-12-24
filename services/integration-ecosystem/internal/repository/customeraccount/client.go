@@ -93,23 +93,33 @@ func (v *Client) ValidatePortOut(ctx context.Context, req domcb.PortOutRequest) 
 // CheckSIMChange asks customer-account whether a SIM change may be sent for
 // a line. Only an explicit ALLOWED allows it.
 func (v *Client) CheckSIMChange(ctx context.Context, tenantID, connectorID, msisdn string) (invocation.SIMChangeAnswer, error) {
-	var out struct {
-		Code   string `json:"code"`
-		Reason string `json:"reason"`
-	}
-	err := v.post(ctx, tenantID, "/v1/sim-change-checks", map[string]string{
+	return v.simChange(ctx, tenantID, "/v1/sim-change-checks", map[string]string{
 		"connector_id": connectorID, "msisdn": msisdn,
-	}, &out)
-	if err != nil {
-		return invocation.SIMChangeAnswer{}, fmt.Errorf("SIM-change check: %w", err)
+	}, "SIM-change check")
+}
+
+// ConfirmSIMChange rechecks an allowed check right before the carrier call.
+func (v *Client) ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (invocation.SIMChangeAnswer, error) {
+	return v.simChange(ctx, tenantID, "/v1/sim-change-checks/"+url.PathEscape(requestID)+"/confirm",
+		map[string]string{}, "SIM-change recheck")
+}
+
+func (v *Client) simChange(ctx context.Context, tenantID, path string, body any, what string) (invocation.SIMChangeAnswer, error) {
+	var out struct {
+		Code      string `json:"code"`
+		Reason    string `json:"reason"`
+		RequestID string `json:"request_id"`
+	}
+	if err := v.post(ctx, tenantID, path, body, &out); err != nil {
+		return invocation.SIMChangeAnswer{}, fmt.Errorf("%s: %w", what, err)
 	}
 	switch out.Code {
 	case "ALLOWED":
-		return invocation.SIMChangeAnswer{Allowed: true, Reason: out.Reason}, nil
+		return invocation.SIMChangeAnswer{Allowed: true, Reason: out.Reason, RequestID: out.RequestID}, nil
 	case "DENIED":
-		return invocation.SIMChangeAnswer{Allowed: false, Reason: out.Reason}, nil
+		return invocation.SIMChangeAnswer{Allowed: false, Reason: out.Reason, RequestID: out.RequestID}, nil
 	}
-	return invocation.SIMChangeAnswer{}, fmt.Errorf("SIM-change check: unexpected answer %q", out.Code)
+	return invocation.SIMChangeAnswer{}, fmt.Errorf("%s: unexpected answer %q", what, out.Code)
 }
 
 // post sends one service call, renewing a rejected token once.

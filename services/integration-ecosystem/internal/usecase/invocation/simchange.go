@@ -26,15 +26,21 @@ type SIMChangeScope interface {
 	ChangesSIM(op *capability.Operation) bool
 }
 
-// SIMChangeAnswer is the lock owner's answer for one line.
+// SIMChangeAnswer is the lock owner's answer for one line. RequestID names
+// the recorded check, which is confirmed right before the carrier call.
 type SIMChangeAnswer struct {
-	Allowed bool
-	Reason  string
+	Allowed   bool
+	Reason    string
+	RequestID string
 }
 
 // SIMChangeChecker asks the lock owner (customer-account) about one line.
+// ConfirmSIMChange rechecks an allowed check right before the carrier call:
+// login and other work happen between the two, and a lock turned on in that
+// time must stop the change (D08 A4).
 type SIMChangeChecker interface {
 	CheckSIMChange(ctx context.Context, tenantID, connectorID, msisdn string) (SIMChangeAnswer, error)
+	ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (SIMChangeAnswer, error)
 }
 
 var (
@@ -50,19 +56,20 @@ var (
 )
 
 // checkSIMChange runs before any credential is resolved. It is a no-op for an
-// operation that does not change a SIM.
+// operation that does not change a SIM. It returns the recorded checks, which
+// confirmSIMChanges rechecks right before each send.
 func (u *usecase) checkSIMChange(ctx context.Context, conn *connector.Connector, interpreter ResponseInterpreter,
-	inspector RequestInspector, op *capability.Operation, req Request) error {
+	inspector RequestInspector, op *capability.Operation, req Request) ([]string, error) {
 	scope, ok := interpreter.(SIMChangeScope)
 	if !ok || !scope.ChangesSIM(op) {
-		return nil
+		return nil, nil
 	}
 	if inspector == nil {
-		return ErrSIMChangeUnverifiable
+		return nil, ErrSIMChangeUnverifiable
 	}
 	refs, complete := inspector.Subscribers(req.Body)
 	if !complete {
-		return ErrSIMChangeUnverifiable
+		return nil, ErrSIMChangeUnverifiable
 	}
 	var numbers []string
 	for _, ref := range refs {
@@ -71,11 +78,12 @@ func (u *usecase) checkSIMChange(ctx context.Context, conn *connector.Connector,
 		}
 	}
 	if len(numbers) == 0 {
-		return ErrSIMChangeUnverifiable
+		return nil, ErrSIMChangeUnverifiable
 	}
 	if u.opts.SIMChanges == nil {
-		return fmt.Errorf("%w: no SIM-change checker is configured", ErrSIMChangeCheckUnavailable)
+		return nil, fmt.Errorf("%w: no SIM-change checker is configured", ErrSIMChangeCheckUnavailable)
 	}
+	var checks []string
 	for _, msisdn := range numbers {
 		answer, err := u.opts.SIMChanges.CheckSIMChange(ctx, conn.TenantID, conn.ConnectorID, msisdn)
 		decision := "ALLOWED"
@@ -88,13 +96,33 @@ func (u *usecase) checkSIMChange(ctx context.Context, conn *connector.Connector,
 		// The customer is alerted to every SIM-change request, refused ones
 		// included, before anything is sent to the carrier.
 		if alertErr := u.alertSIMChange(ctx, conn, interpreter, req, decision); alertErr != nil && err == nil && answer.Allowed {
-			return alertErr
+			return nil, alertErr
 		}
 		if err != nil {
-			return fmt.Errorf("%w: %v", ErrSIMChangeCheckUnavailable, err)
+			return nil, fmt.Errorf("%w: %v", ErrSIMChangeCheckUnavailable, err)
 		}
 		if !answer.Allowed {
-			return fmt.Errorf("%w (%s)", ErrSIMChangeDenied, answer.Reason)
+			return nil, fmt.Errorf("%w (%s)", ErrSIMChangeDenied, answer.Reason)
+		}
+		if answer.RequestID == "" {
+			// Without it the check cannot be confirmed at the send.
+			return nil, fmt.Errorf("%w: the check returned no request id", ErrSIMChangeCheckUnavailable)
+		}
+		checks = append(checks, answer.RequestID)
+	}
+	return checks, nil
+}
+
+// confirmSIMChanges rechecks every allowed check right before a send. Any
+// refusal, or no answer, means nothing is sent.
+func (u *usecase) confirmSIMChanges(ctx context.Context, conn *connector.Connector, checks []string) error {
+	for _, id := range checks {
+		answer, err := u.opts.SIMChanges.ConfirmSIMChange(ctx, conn.TenantID, id)
+		if err != nil {
+			return fmt.Errorf("%w: recheck before sending: %v", ErrSIMChangeCheckUnavailable, err)
+		}
+		if !answer.Allowed {
+			return fmt.Errorf("%w (%s, rechecked before sending)", ErrSIMChangeDenied, answer.Reason)
 		}
 	}
 	return nil

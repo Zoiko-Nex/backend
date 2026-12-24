@@ -94,7 +94,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func decisionResponse(d dom.Decision) map[string]any {
-	return map[string]any{"code": d.Code, "reason": d.Reason, "review_status": d.Review}
+	return map[string]any{"code": d.Code, "reason": d.Reason, "review_status": d.Review, "request_id": d.RequestID}
 }
 
 // ValidatePortOut answers POST /v1/port-out-validations (service only). The
@@ -139,6 +139,22 @@ func (h *HTTPHandler) CheckSIMChange(w http.ResponseWriter, r *http.Request) {
 	d, err := h.lineProtectionUC.CheckSIMChange(r.Context(), lpUC.SIMChangeCheck{
 		TenantID: GetTenantID(r.Context()), ConnectorID: req.ConnectorID, MSISDN: req.MSISDN,
 	})
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, decisionResponse(d))
+}
+
+// ConfirmSIMChange answers POST /v1/sim-change-checks/{id}/confirm (service
+// only): the recheck right before the carrier call. Only ALLOWED lets it go.
+func (h *HTTPHandler) ConfirmSIMChange(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The request id must be a UUID.")
+		return
+	}
+	d, err := h.lineProtectionUC.ConfirmSIMChange(r.Context(), GetTenantID(r.Context()), id)
 	if err != nil {
 		h.lineProtectionError(w, err)
 		return
@@ -411,6 +427,7 @@ func (h *HTTPHandler) lineProtectionError(w http.ResponseWriter, err error) {
 	case errors.Is(err, dom.ErrNotFound), errors.Is(err, dom.ErrAccountNotFound):
 		h.respondError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, dom.ErrLineTaken), errors.Is(err, dom.ErrNotOpen), errors.Is(err, dom.ErrVersionConflict),
+		errors.Is(err, dom.ErrNotConfirmable),
 		errors.Is(err, dom.ErrAlreadyRetired):
 		h.respondError(w, http.StatusConflict, "CONFLICT", err.Error())
 	case errors.Is(err, lpUC.ErrEvidenceUnavailable):
@@ -450,6 +467,7 @@ func requestResponse(v *dom.RequestRecord) map[string]any {
 		"brand_id": v.BrandID, "msisdn": v.MSISDN, "connector_id": v.ConnectorID,
 		"answered_code": v.AnsweredCode, "reason": v.Reason, "review_status": v.ReviewStatus,
 		"resolved_at": timeOrNil(v.ResolvedAt), "resolved_by": v.ResolvedBy, "resolution_note": v.ResolutionNote,
-		"created_at": v.CreatedAt.UTC().Format(time.RFC3339),
+		"created_at":   v.CreatedAt.UTC().Format(time.RFC3339),
+		"confirmed_at": timeOrNil(v.ConfirmedAt), "confirm_code": v.ConfirmCode, "confirm_reason": v.ConfirmReason,
 	}
 }

@@ -98,6 +98,15 @@ func (f *fakeRepo) GetRequest(_ context.Context, _, id string) (*dom.RequestReco
 	}
 	return nil, nil
 }
+func (f *fakeRepo) RecordConfirmation(_ context.Context, v *dom.RequestRecord) error {
+	for i := range f.recorded {
+		if f.recorded[i].RequestID == v.RequestID {
+			f.recorded[i].ConfirmedAt, f.recorded[i].ConfirmCode, f.recorded[i].ConfirmReason = v.ConfirmedAt, v.ConfirmCode, v.ConfirmReason
+			return nil
+		}
+	}
+	return dom.ErrNotConfirmable
+}
 func (f *fakeRepo) ResolveRequest(_ context.Context, v *dom.RequestRecord) error {
 	for i := range f.recorded {
 		if f.recorded[i].RequestID == v.RequestID {
@@ -396,5 +405,69 @@ func TestUnitNoEvidenceNoChange(t *testing.T) {
 		if len(ob.events) != 0 {
 			t.Errorf("%s: an event was published without evidence", name)
 		}
+	}
+}
+
+// D08 A4 simulation: the line changes between the SIM-change check and the
+// carrier call. The recheck right before the call decides; every recheck is
+// recorded on the request and in the Evidence Ledger.
+func TestUnitSIMChangeRecheckAtSend(t *testing.T) {
+	open := func(id string) *dom.Line {
+		return &dom.Line{Protection: dom.Protection{ProtectionID: id}, AccountStatus: "ACTIVE"}
+	}
+	locked := &dom.Line{Protection: dom.Protection{ProtectionID: "p1", SIMChangeLocked: true}, AccountStatus: "ACTIVE"}
+	closed := &dom.Line{Protection: dom.Protection{ProtectionID: "p1"}, AccountStatus: "CLOSED"}
+	cases := []struct {
+		name         string
+		atSend       *dom.Line
+		code, reason string
+	}{
+		{"unchanged", open("p1"), dom.SIMChangeAllowed, dom.ReasonApproved},
+		{"lock turned on before the send", locked, dom.SIMChangeDenied, dom.ReasonSIMLocked},
+		{"lock on and off again before the send", open("p1"), dom.SIMChangeAllowed, dom.ReasonApproved},
+		{"account closed before the send", closed, dom.SIMChangeDenied, dom.ReasonAccountClosed},
+		{"line no longer protected", nil, dom.SIMChangeDenied, dom.ReasonNotRegistered},
+		{"line registered again", open("p2"), dom.SIMChangeDenied, dom.ReasonProtectionChanged},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, ob, ledger := &fakeRepo{line: open("p1")}, &fakeOutbox{}, &fakeLedger{}
+			uc := newUCWithLedger(repo, ob, ledger)
+			check, err := uc.CheckSIMChange(context.Background(), SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"})
+			if err != nil || check.Code != dom.SIMChangeAllowed || check.RequestID == "" {
+				t.Fatalf("check: %+v, %v", check, err)
+			}
+			repo.recorded[0].ProtectionID = "p1"
+			repo.line = c.atSend
+			d, err := uc.ConfirmSIMChange(context.Background(), tenant, check.RequestID)
+			if err != nil || d.Code != c.code || d.Reason != c.reason {
+				t.Fatalf("confirm: %+v, %v", d, err)
+			}
+			if got := repo.recorded[0]; got.ConfirmCode != c.code || got.ConfirmedAt == nil || got.AnsweredCode != dom.SIMChangeAllowed {
+				t.Errorf("recheck not recorded beside the first answer: %+v", got)
+			}
+			if len(ledger.appended) != 2 || len(ob.events) != 2 || ob.events[1].EventType != "customer.protection_request.confirmed.v1" {
+				t.Errorf("appended %d, events %d", len(ledger.appended), len(ob.events))
+			}
+		})
+	}
+}
+
+// Only an allowed SIM-change check can be confirmed: a refused one stays
+// refused, and a port-out answer is not a SIM change.
+func TestUnitOnlyAnAllowedSIMChangeIsConfirmable(t *testing.T) {
+	locked := &dom.Line{Protection: dom.Protection{ProtectionID: "p1", SIMChangeLocked: true}, AccountStatus: "ACTIVE"}
+	repo := &fakeRepo{line: locked}
+	uc := newUC(repo, &fakeOutbox{})
+	check, err := uc.CheckSIMChange(context.Background(), SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"})
+	if err != nil || check.Code != dom.SIMChangeDenied {
+		t.Fatalf("check: %+v, %v", check, err)
+	}
+	repo.line = &dom.Line{Protection: dom.Protection{ProtectionID: "p1"}, AccountStatus: "ACTIVE"}
+	if _, err := uc.ConfirmSIMChange(context.Background(), tenant, check.RequestID); !errors.Is(err, dom.ErrNotConfirmable) {
+		t.Errorf("a refused check was confirmable: %v", err)
+	}
+	if _, err := uc.ConfirmSIMChange(context.Background(), tenant, "missing"); !errors.Is(err, dom.ErrNotFound) {
+		t.Errorf("unknown request: %v", err)
 	}
 }

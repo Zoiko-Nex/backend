@@ -355,10 +355,30 @@ paths:
                 connector_id: { type: string, format: uuid }
                 msisdn: { type: string }
       responses:
-        "200": { description: "{code: ALLOWED or DENIED, reason, review_status}" }
+        "200": { description: "{code: ALLOWED or DENIED, reason, review_status, request_id}" }
         "400": { description: No usable number, or no X-Tenant-ID }
         "403": { description: Not the platform service identity }
         "500": { description: Could not be recorded; the caller refuses the change }
+
+  /v1/sim-change-checks/{id}/confirm:
+    post:
+      summary: Recheck an allowed SIM-change check right before the carrier call (service only)
+      description: >-
+        Asked by integration-ecosystem immediately before each send of a SIM
+        change it was allowed to make, because the lock may have been turned on
+        since the check. Same identity and scope as the check. Records the
+        recheck on the request and in the Evidence Ledger; only ALLOWED lets
+        the change be sent.
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{code: ALLOWED or DENIED, reason, review_status, request_id}" }
+        "403": { description: Not the platform service identity }
+        "404": { description: No such request for this tenant }
+        "409": { description: The request is not an allowed SIM-change check }
+        "503": { description: Not recorded in the Evidence Ledger; the caller refuses the change }
 
   /v1/protection-requests:
     get:

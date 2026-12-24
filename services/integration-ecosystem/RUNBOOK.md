@@ -752,6 +752,20 @@ lock, SIM-change lock) and answers two questions from this service:
   body), `503 SIM_CHANGE_CHECK_UNAVAILABLE` (customer-account not configured or not
   answering). This applies in UAT too: register a test line's protection before a
   SIM-change test.
+- **Recheck right before the send (D08 A4).** The check is made before the
+  credential and the carrier login; a lock turned on during that time would
+  otherwise not stop the change. So the check's `request_id` is confirmed with
+  `POST /v1/sim-change-checks/{id}/confirm` immediately before the call, and
+  again before a resend after a 401 re-login. A refusal there is
+  `403 SIM_CHANGE_LOCKED` with `rechecked before sending` in the message;
+  nothing reached the carrier. If the resend after a re-login is refused, the
+  carrier's 401 stands (it did nothing). A SIM change that times out is sent
+  once, never retried, and left `OUTCOME_UNKNOWN`: look the line up
+  (`POST /subscriber/information`) before doing anything else.
+  **Lesson (2026-12-24):** a check made before slow work is not a check at the
+  commit. Quick check: on evidence-ledger,
+  `GET /v1/evidence?aggregate_type=ProtectionRequest&aggregate_id=<request id>`
+  shows the check and its recheck.
 
 The full answer tables are in customer-account's API.INTEGRATION.md.
 

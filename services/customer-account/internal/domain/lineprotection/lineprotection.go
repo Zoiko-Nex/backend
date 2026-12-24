@@ -57,6 +57,9 @@ const (
 	ReasonAccountMismatch = "ACCOUNT_NUMBER_MISMATCH"
 	ReasonPINMismatch     = "PIN_MISMATCH"
 	ReasonZIPMismatch     = "ZIP_MISMATCH"
+	// ReasonProtectionChanged: between the SIM-change check and the send, the
+	// line's protection was replaced (closed and registered again).
+	ReasonProtectionChanged = "PROTECTION_CHANGED"
 )
 
 // Review states of a validation. A held validation is OPEN until an agent
@@ -83,6 +86,7 @@ var (
 	ErrLineTaken       = errors.New("this number already has an active port-out protection")
 	ErrAccountNotFound = errors.New("account not found")
 	ErrNotOpen         = errors.New("only an open (held) validation can be resolved")
+	ErrNotConfirmable  = errors.New("only an allowed SIM-change check can be confirmed")
 	ErrVersionConflict = errors.New("the protection was changed by someone else; read it again")
 	ErrNoteRequired    = errors.New("a resolution note is required")
 	ErrInvalidPeriod   = errors.New("the period's end must be after its start")
@@ -180,6 +184,8 @@ type Decision struct {
 	Code   string
 	Reason string
 	Review string
+	// RequestID is the recorded request the decision answers.
+	RequestID string
 }
 
 // PINMatcher compares a PIN with its stored hash.
@@ -269,6 +275,23 @@ type RequestRecord struct {
 	ResolutionNote string
 	CreatedAt      time.Time
 	CorrelationID  string
+	// The SIM-change recheck right before the carrier call (D08 A4): the
+	// latest one, if any.
+	ConfirmedAt   *time.Time
+	ConfirmCode   string
+	ConfirmReason string
+}
+
+// ConfirmSIMChange rechecks an allowed SIM-change request right before it is
+// sent: the lock may have been turned on, or the line re-registered, since the
+// check. line is the line's protection now.
+func ConfirmSIMChange(req *RequestRecord, line *Line) Decision {
+	d := DecideSIMChange(line)
+	if d.Code == SIMChangeAllowed && line.Protection.ProtectionID != req.ProtectionID {
+		d = Decision{Code: SIMChangeDenied, Reason: ReasonProtectionChanged, Review: ReviewNone}
+	}
+	d.RequestID = req.RequestID
+	return d
 }
 
 // DecideSIMChange answers whether a SIM change may be sent to the carrier for
