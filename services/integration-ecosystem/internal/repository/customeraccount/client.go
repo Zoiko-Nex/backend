@@ -147,6 +147,22 @@ func (v *Client) AlertEmail(ctx context.Context, tenantID, msisdn string) (strin
 	return out.Email, nil
 }
 
+// AlertWithheld asks whether the line has a Safe Connections hold
+// (POST /v1/line-alert-hold-checks). An answer without the field is an error,
+// never "no hold".
+func (v *Client) AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error) {
+	var out struct {
+		Withhold *bool `json:"withhold"`
+	}
+	if err := v.post(ctx, tenantID, "/v1/line-alert-hold-checks", map[string]string{"msisdn": msisdn}, &out); err != nil {
+		return false, fmt.Errorf("alert hold check: %w", err)
+	}
+	if out.Withhold == nil {
+		return false, errors.New("alert hold check: the answer has no withhold field")
+	}
+	return *out.Withhold, nil
+}
+
 // post sends one service call, renewing a rejected token once.
 func (v *Client) post(ctx context.Context, tenantID, path string, body, out any) error {
 	err := v.postOnce(ctx, tenantID, path, body, out)

@@ -81,8 +81,10 @@ services:
     dir: customer-account
     table: customer_schema_migrations
     dsn_var: CUSTOMER_MIGRATE_DSN
-    requires_schema: 7
-    ships_schema: 7
+    # 000008 adds line_alert_holds (Safe Connections); the alert hold check and
+    # the email lookup read it, so this build needs it.
+    requires_schema: 8
+    ships_schema: 8
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:
@@ -402,5 +404,7 @@ services:
     # 000039 adds line_alert_email_settings and the email fallback columns on
     # line_alerts (D08 A3.3). requires_schema moves: every alert read selects
     # the fallback columns.
-    requires_schema: 39
-    ships_schema: 39
+    # 000040 allows the WITHHELD alert status (Safe Connections); the sender
+    # writes it, so this build needs it.
+    requires_schema: 40
+    ships_schema: 40

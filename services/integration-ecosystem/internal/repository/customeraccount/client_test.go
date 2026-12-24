@@ -63,6 +63,12 @@ func (f *fakeServices) server(t *testing.T) *httptest.Server {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code})
 	})
+	mux.HandleFunc("POST /v1/line-alert-hold-checks", func(w http.ResponseWriter, r *http.Request) {
+		f.lastAuth, f.tenant = r.Header.Get("Authorization"), r.Header.Get("X-Tenant-ID")
+		_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
+		w.WriteHeader(f.answer)
+		_, _ = w.Write([]byte(f.code)) // the raw answer body
+	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)
 	return s
@@ -178,5 +184,27 @@ func TestUnitAlertEmailLookup(t *testing.T) {
 	f.code = "NOT_FOUND"
 	if _, err := c.AlertEmail(context.Background(), "t-1", "6465550100"); err == nil || errors.Is(err, linealertUC.ErrNoContact) {
 		t.Fatalf("route missing must be an error, got %v", err)
+	}
+}
+
+// Safe Connections: an answer without the withhold field is an error, never
+// "no hold".
+func TestUnitAlertHoldCheck(t *testing.T) {
+	f := &fakeServices{answer: http.StatusOK, code: `{"withhold":true}`}
+	c := validator(f.server(t))
+	if held, err := c.AlertWithheld(context.Background(), "t-1", "6465550100"); err != nil || !held || f.lastBody["msisdn"] != "6465550100" {
+		t.Fatalf("held %v err %v body %v", held, err, f.lastBody)
+	}
+	f.code = `{"withhold":false}`
+	if held, err := c.AlertWithheld(context.Background(), "t-1", "6465550100"); err != nil || held {
+		t.Fatalf("not held: %v %v", held, err)
+	}
+	f.code = `{}`
+	if _, err := c.AlertWithheld(context.Background(), "t-1", "6465550100"); err == nil {
+		t.Fatal("an answer without withhold was taken as no hold")
+	}
+	f.answer, f.code = http.StatusNotFound, `{"code":"NOT_FOUND"}`
+	if _, err := c.AlertWithheld(context.Background(), "t-1", "6465550100"); err == nil {
+		t.Fatal("a missing route was taken as no hold")
 	}
 }

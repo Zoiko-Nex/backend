@@ -875,6 +875,32 @@ blocked exactly when the SMS is.
 Quick check: `GET /v1/line-alerts?limit=20`; a row with status FAILED or UNKNOWN
 has a `fallback_status`.
 
+**Safe Connections alert holds (directive ZN-PC-004-F, 2026-12-24).** Before
+every alert the sender asks customer-account `POST /v1/line-alert-hold-checks`
+whether the line has an active hold. A held line gets nothing: no SMS, no email,
+no incident; the alert is finished WITHHELD and its number cleared, so a line
+separation is never announced to an alleged abuser. If the check itself fails,
+nothing is sent either: the alert is FAILED and its incident asks a person, and
+every alert incident now says to ask a Safe Connections handler before contacting
+anyone about the line. Holds are placed and released in customer-account
+(`/v1/line-protections/{id}/alert-holds`, scope `customer:safe-connections:manage`,
+granted only to trained handlers). They are recorded in the Evidence Ledger and
+never published as events. The check is asked at send time, not queue time, so a
+hold placed after a request was queued still stops its alert. Switch-on: the same
+service client and scope as the email fallback (`platform:line-alert:contact`);
+without customer-account configured the sender logs a warning at start and sends
+without the check.
+Lesson: `line_alerts` has two checks that list statuses (`chk_line_alert_status`
+and `chk_line_alert_identifiers`, which ties a cleared number to a finished
+status). A new status must be added to both; unit tests cannot see this, the DB
+test found it (migration 000040).
+Quick check: `GET /v1/line-alerts?limit=20` shows WITHHELD rows only for held
+lines, with no SMS invocation.
+
+Not yet covered for Safe Connections: the confidential intake route and case
+record, and the statutory exceptions to SIM and port authentication and locks
+for a legitimate separation request.
+
 **Not covered yet:** a second phone number as fallback, and DriverX data-only
 lines, which may not receive SMS at all (asked of MVNO-C). Other US carriers (GoLite on BlueConnects) need their own SMS
 route (Twilio, per the founder's 2026-12-20 decision).

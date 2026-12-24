@@ -44,7 +44,19 @@ type Repository interface {
 	// was erased).
 	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
 
+	// CreateAlertHold stores an active hold. ErrHoldExists when the line
+	// already has one.
+	CreateAlertHold(ctx context.Context, h *AlertHold) error
+	GetAlertHold(ctx context.Context, tenantID, holdID string) (*AlertHold, error)
+	ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]AlertHold, error)
+	// ReleaseAlertHold records the release when the stored version still
+	// equals h.Version. ErrVersionConflict otherwise.
+	ReleaseAlertHold(ctx context.Context, h *AlertHold) error
+	// AlertWithheld reports whether any protected line with this number has an
+	// active alert hold.
+	AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error)
+
 	// SetEvidenceID stores the Evidence Ledger id of the latest change on a
-	// ProtectionRequest, LineProtection or ProtectionMeasure row.
+	// ProtectionRequest, LineProtection, ProtectionMeasure or LineAlertHold row.
 	SetEvidenceID(ctx context.Context, aggregateType, tenantID, aggregateID, evidenceID string) error
 }

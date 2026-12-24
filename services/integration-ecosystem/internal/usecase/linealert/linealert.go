@@ -93,6 +93,12 @@ type ContactFinder interface {
 	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
 }
 
+// HoldChecker asks customer-account whether a line has a Safe Connections
+// hold, in which case nothing at all is sent about it.
+type HoldChecker interface {
+	AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error)
+}
+
 // ErrNoContact: the line's customer has no verified email.
 var ErrNoContact = errors.New("the customer has no verified email")
 
@@ -116,6 +122,14 @@ type Sender struct {
 	batch     int
 	contacts  ContactFinder // nil: no email fallback
 	mailer    Mailer        // nil: no email fallback
+	holds     HoldChecker   // nil: no Safe Connections check (customer-account not wired)
+}
+
+// WithHoldCheck makes every alert ask customer-account first whether the line
+// has a Safe Connections hold (directive ZN-PC-004-F).
+func (s *Sender) WithHoldCheck(h HoldChecker) *Sender {
+	s.holds = h
+	return s
 }
 
 // WithEmailFallback turns on the email fallback (D08 A3.3): when an SMS alert
@@ -178,18 +192,37 @@ func (s *Sender) send(ctx context.Context, a dom.Alert) {
 	if a.CorrelationID != "" {
 		ctx = context.WithValue(ctx, postgres.CorrelationIDKey, a.CorrelationID)
 	}
+	if s.holds != nil {
+		held, err := s.holds.AlertWithheld(ctx, a.TenantID, a.MSISDN)
+		if err != nil {
+			// Sending could alert an abuser; not sending leaves the customer
+			// untold. Send nothing and hand it to a person.
+			detail := "Not sent: whether the line has a Safe Connections hold could not be checked (" + err.Error() + ")."
+			s.finish(ctx, a, dom.StatusFailed, "", detail)
+			s.raise(ctx, a, "failed", detail)
+			return
+		}
+		if held {
+			s.finish(ctx, a, dom.StatusWithheld, "", "Withheld: protected case.")
+			return
+		}
+	}
 	status, invocationID, detail := s.dispatch(ctx, a)
 	// The fallback runs before Finish, which clears the full number.
 	fallback := ""
 	if status != dom.StatusSent {
 		fallback = s.emailFallback(ctx, a)
 	}
+	s.finish(ctx, a, status, invocationID, detail)
+	if status != dom.StatusSent {
+		s.raise(ctx, a, strings.ToLower(status), strings.TrimSuffix(detail, ".")+". "+fallback)
+	}
+}
+
+func (s *Sender) finish(ctx context.Context, a dom.Alert, status, invocationID, detail string) {
 	if err := s.repo.Finish(ctx, a.AlertID, status, invocationID, detail, s.now()); err != nil {
 		s.logger.ErrorContext(ctx, "line alert could not be finished", slog.String("alert_id", a.AlertID),
 			slog.String("status", status), slog.String("error", err.Error()))
-	}
-	if status != dom.StatusSent {
-		s.raise(ctx, a, strings.ToLower(status), strings.TrimSuffix(detail, ".")+". "+fallback)
 	}
 }
 
@@ -297,7 +330,7 @@ func (s *Sender) raise(ctx context.Context, a dom.Alert, what, detail string) {
 		kind = "SIM-change"
 	}
 	title := fmt.Sprintf("Customer %s alert %s (line ending %s)", kind, what, a.MSISDNLast4)
-	desc := fmt.Sprintf("Alert %s for a %s request on connector %s: %s The customer must be told about this request (47 CFR 64.2010, 52.37); contact them another way if needed. Alerts: GET /v1/line-alerts.",
+	desc := fmt.Sprintf("Alert %s for a %s request on connector %s: %s The customer must be told about this request (47 CFR 64.2010, 52.37); contact them another way if needed, but first ask a Safe Connections handler whether the line is a protected case. Alerts: GET /v1/line-alerts.",
 		a.AlertID, kind, a.ConnectorID, strings.TrimSuffix(detail, ".")+".")
 	if s.incidents == nil {
 		s.logger.ErrorContext(ctx, "line alert needs attention and no incident store is wired",

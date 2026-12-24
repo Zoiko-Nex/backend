@@ -219,11 +219,12 @@ func main() {
 	var portOutValidator domcallback.PortOutValidator
 	var simChanges invocationUC.SIMChangeChecker
 	var alertContacts linealertUC.ContactFinder
+	var alertHolds linealertUC.HoldChecker
 	lineProtectionCfg := customeraccount.Config{BaseURL: cfg.CustomerAccountURL, TokenURL: cfg.IdentityTokenURL,
 		ClientID: cfg.LineProtectionClientID, ClientSecret: cfg.LineProtectionClientSecret}
 	if lineProtectionCfg.Complete() {
 		client := customeraccount.New(lineProtectionCfg, nil)
-		portOutValidator, simChanges, alertContacts = client, client, client
+		portOutValidator, simChanges, alertContacts, alertHolds = client, client, client, client
 	} else {
 		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change is refused")
 	}
@@ -572,6 +573,13 @@ func main() {
 	httpHandler.SetLineAlerts(linealertUC.NewSettings(lineAlertRepo))
 	if invocationUsecase != nil {
 		lineAlertSender := linealertUC.NewSender(lineAlertRepo, invocationUsecase, extRepo, logger)
+		// Safe Connections: every alert first asks customer-account whether the
+		// line has a hold (same service client, scope platform:line-alert:contact).
+		if alertHolds != nil {
+			lineAlertSender.WithHoldCheck(alertHolds)
+		} else {
+			logger.Warn("line alerts are sent WITHOUT the Safe Connections hold check: customer-account is not configured")
+		}
 		// Email fallback (D08 A3.3) for an SMS alert that was not delivered.
 		// Needs SMTP_HOST and SMTP_FROM_ADDRESS, the customer-account lookup
 		// (scope platform:line-alert:contact) and the brand's email text.

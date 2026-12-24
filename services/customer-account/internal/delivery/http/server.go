@@ -95,6 +95,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/sim-change-checks", service(ScopeSIMChangeCheck, handler.CheckSIMChange))
 	mux.Handle("POST /v1/sim-change-checks/{id}/confirm", service(ScopeSIMChangeCheck, handler.ConfirmSIMChange))
 	mux.Handle("POST /v1/line-alert-contact-lookups", service(ScopeLineAlertContact, handler.LookupAlertContact))
+	mux.Handle("POST /v1/line-alert-hold-checks", service(ScopeLineAlertContact, handler.CheckAlertHold))
+	// Safe Connections alert holds: restricted scope, separate from line protection.
+	mux.Handle("POST /v1/line-protections/{id}/alert-holds", authedScope(ScopeSafeConnections, http.HandlerFunc(handler.PlaceAlertHold)))
+	mux.Handle("GET /v1/line-protections/{id}/alert-holds", authedScope(ScopeSafeConnections, http.HandlerFunc(handler.ListAlertHolds)))
+	mux.Handle("POST /v1/line-alert-holds/{id}/release", authedScope(ScopeSafeConnections, http.HandlerFunc(handler.ReleaseAlertHold)))
 	mux.Handle("GET /v1/protection-requests/summary", authedScope("customer:line-protection:read", http.HandlerFunc(handler.SummariseProtectionRequests)))
 	mux.Handle("POST /v1/protection-measures", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.RecordProtectionMeasure)))
 	mux.Handle("GET /v1/protection-measures", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListProtectionMeasures)))

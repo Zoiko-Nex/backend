@@ -92,6 +92,8 @@ func (r *lineProtectionRepository) AlertEmail(ctx context.Context, tenantID, msi
 		WHERE p.tenant_id = $1::uuid AND p.msisdn = $2
 		  AND p.status = 'ACTIVE' AND p.deleted_at IS NULL AND c.erased_at IS NULL
 		  AND cm.contact_type = 'EMAIL' AND cm.is_verified
+		  AND NOT EXISTS (SELECT 1 FROM customer.line_alert_holds h
+		      WHERE h.protection_id = p.protection_id AND h.status = 'ACTIVE' AND h.deleted_at IS NULL)
 		ORDER BY cm.is_primary DESC, cm.verification_timestamp DESC NULLS LAST
 		LIMIT 1`, tenantID, msisdn).Scan(&email)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -404,9 +406,108 @@ func (r *lineProtectionRepository) RetireMeasure(ctx context.Context, m *linepro
 	return nil
 }
 
+const alertHoldColumns = `hold_id::text, COALESCE(brand_id::text,''), protection_id::text, reason_code,
+	COALESCE(case_ref,''), placed_at, placed_by, released_at, COALESCE(released_by,''), COALESCE(release_note,''),
+	status, version`
+
+func scanAlertHold(row pgx.Row) (*lineprotection.AlertHold, error) {
+	var h lineprotection.AlertHold
+	err := row.Scan(&h.HoldID, &h.BrandID, &h.ProtectionID, &h.ReasonCode, &h.CaseRef, &h.PlacedAt, &h.PlacedBy,
+		&h.ReleasedAt, &h.ReleasedBy, &h.ReleaseNote, &h.Status, &h.Version)
+	return &h, err
+}
+
+func (r *lineProtectionRepository) CreateAlertHold(ctx context.Context, h *lineprotection.AlertHold) error {
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `INSERT INTO customer.line_alert_holds
+		(tenant_id, brand_id, protection_id, reason_code, case_ref, placed_at, placed_by, created_by, updated_by,
+		 correlation_id, source_system)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $7, $7, $8, 'customer-account')
+		RETURNING hold_id::text, status, version`,
+		h.TenantID, nullStr(h.BrandID), h.ProtectionID, h.ReasonCode, nullStr(h.CaseRef), h.PlacedAt, h.PlacedBy,
+		nullStr(GetCorrelationID(ctx)),
+	).Scan(&h.HoldID, &h.Status, &h.Version)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return lineprotection.ErrHoldExists
+	}
+	if err != nil {
+		return fmt.Errorf("line alert hold create: %w", err)
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) GetAlertHold(ctx context.Context, tenantID, holdID string) (*lineprotection.AlertHold, error) {
+	h, err := scanAlertHold(GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT `+alertHoldColumns+`
+		FROM customer.line_alert_holds
+		WHERE hold_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL`, holdID, tenantID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("line alert hold get: %w", err)
+	}
+	h.TenantID = tenantID
+	return h, nil
+}
+
+func (r *lineProtectionRepository) ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]lineprotection.AlertHold, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT `+alertHoldColumns+`
+		FROM customer.line_alert_holds
+		WHERE tenant_id = $1::uuid AND protection_id = $2::uuid AND deleted_at IS NULL
+		ORDER BY placed_at DESC`, tenantID, protectionID)
+	if err != nil {
+		return nil, fmt.Errorf("line alert holds list: %w", err)
+	}
+	defer rows.Close()
+	out := []lineprotection.AlertHold{}
+	for rows.Next() {
+		h, err := scanAlertHold(rows)
+		if err != nil {
+			return nil, fmt.Errorf("line alert holds scan: %w", err)
+		}
+		h.TenantID = tenantID
+		out = append(out, *h)
+	}
+	return out, rows.Err()
+}
+
+func (r *lineProtectionRepository) ReleaseAlertHold(ctx context.Context, h *lineprotection.AlertHold) error {
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `UPDATE customer.line_alert_holds
+		SET released_at = $4, released_by = $5, release_note = $6, status = 'RELEASED', updated_by = $5,
+		    updated_at = NOW(), version = version + 1
+		WHERE hold_id = $1::uuid AND tenant_id = $2::uuid AND version = $3 AND status = 'ACTIVE'
+		  AND deleted_at IS NULL
+		RETURNING version`,
+		h.HoldID, h.TenantID, h.Version, h.ReleasedAt, h.ReleasedBy, h.ReleaseNote,
+	).Scan(&h.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lineprotection.ErrVersionConflict
+	}
+	if err != nil {
+		return fmt.Errorf("line alert hold release: %w", err)
+	}
+	return nil
+}
+
+// AlertWithheld looks at every protection row for the number, whatever its
+// status: a hold must keep working while a line is being separated or moved.
+func (r *lineProtectionRepository) AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error) {
+	var held bool
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM customer.line_alert_holds h
+		JOIN customer.line_protections p ON p.protection_id = h.protection_id AND p.tenant_id = h.tenant_id
+		WHERE h.tenant_id = $1::uuid AND p.msisdn = $2 AND h.status = 'ACTIVE' AND h.deleted_at IS NULL)`,
+		tenantID, msisdn).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("line alert hold check: %w", err)
+	}
+	return held, nil
+}
+
 // evidenceTargets maps an aggregate type to its table and id column. Only
-// these three are written; any other type is refused.
+// these are written; any other type is refused.
 var evidenceTargets = map[string][2]string{
+	"LineAlertHold":     {"customer.line_alert_holds", "hold_id"},
 	"ProtectionRequest": {"customer.protection_requests", "request_id"},
 	"LineProtection":    {"customer.line_protections", "protection_id"},
 	"ProtectionMeasure": {"customer.protection_measures", "measure_id"},

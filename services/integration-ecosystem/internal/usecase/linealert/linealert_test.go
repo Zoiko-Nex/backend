@@ -295,3 +295,53 @@ func TestUnitNoFallbackWiredIsRecordedNotAvailable(t *testing.T) {
 		t.Fatalf("fallback %q", repo.fallback["alert-key-1"])
 	}
 }
+
+type fakeHolds struct {
+	held  bool
+	err   error
+	asked []string
+}
+
+func (f *fakeHolds) AlertWithheld(_ context.Context, _, msisdn string) (bool, error) {
+	f.asked = append(f.asked, msisdn)
+	return f.held, f.err
+}
+
+// Safe Connections: a held line gets no SMS, no email and no incident; a
+// failed check sends nothing and hands the alert to a person.
+func TestUnitHeldLineIsNeverAlerted(t *testing.T) {
+	cases := []struct {
+		name      string
+		holds     *fakeHolds
+		want      string
+		incidents int
+		sms       int
+	}{
+		{"held", &fakeHolds{held: true}, dom.StatusWithheld, 0, 0},
+		{"check failed", &fakeHolds{err: errors.New("customer-account down")}, dom.StatusFailed, 1, 0},
+		{"not held", &fakeHolds{}, dom.StatusSent, 0, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo := &memRepo{settings: settings(), finished: map[string]string{}, email: emailSettings()}
+			queued(t, repo)
+			gw := &fakeGateway{res: &invocationUC.Result{InvocationID: "inv-1", Outcome: invocation.OutcomeSuccess}}
+			inc, mail := &fakeIncidents{}, &fakeMailer{}
+			NewSender(repo, gw, inc, slog.New(slog.NewTextHandler(io.Discard, nil))).
+				WithEmailFallback(&fakeContacts{email: "owner@example.com"}, mail).
+				WithHoldCheck(c.holds).RunOnce(context.Background())
+			if got := repo.finished["alert-key-1"]; got != c.want {
+				t.Fatalf("status %q, want %q", got, c.want)
+			}
+			if len(gw.calls) != c.sms || len(inc.titles) != c.incidents || len(mail.sent) != 0 {
+				t.Fatalf("sms %d incidents %d mails %d", len(gw.calls), len(inc.titles), len(mail.sent))
+			}
+			if len(c.holds.asked) != 1 || c.holds.asked[0] != "6465550100" {
+				t.Fatalf("asked %v", c.holds.asked)
+			}
+			if _, tried := repo.fallback["alert-key-1"]; tried {
+				t.Fatal("the email fallback ran for an alert that must stay silent or was sent")
+			}
+		})
+	}
+}

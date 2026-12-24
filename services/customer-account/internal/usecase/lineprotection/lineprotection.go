@@ -56,6 +56,14 @@ type Usecase interface {
 	RecordMeasure(ctx context.Context, m *dom.Measure) error
 	ListMeasures(ctx context.Context, tenantID string, from, to time.Time) ([]dom.Measure, error)
 	RetireMeasure(ctx context.Context, in RetireMeasureInput) (*dom.Measure, error)
+
+	// Safe Connections alert holds. Placing and releasing one is recorded in
+	// the Evidence Ledger but never published as an event.
+	PlaceAlertHold(ctx context.Context, in PlaceAlertHoldInput) (*dom.AlertHold, error)
+	ReleaseAlertHold(ctx context.Context, in ReleaseAlertHoldInput) (*dom.AlertHold, error)
+	ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]dom.AlertHold, error)
+	// AlertWithheld tells the alert sender whether to stay silent about a line.
+	AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error)
 }
 
 // RetireMeasureInput ends a measure. Version is the version the caller read.
@@ -437,18 +445,9 @@ func (u *usecase) setPIN(p *dom.Protection, pin string) error {
 // commit fails after the ledger recorded, the ledger keeps evidence of an
 // attempt, which is not a change of state.
 func (u *usecase) publish(ctx context.Context, aggregateType, aggregateID, eventType string, payload map[string]any) error {
-	tenantID, _ := payload["tenant_id"].(string)
-	brandID, _ := payload["brand_id"].(string)
 	payload["event_type"] = eventType
-	evidenceID, err := evidenceclient.Record(ctx, u.evidence, &evidenceclient.AppendRequest{
-		AggregateType: aggregateType, AggregateID: aggregateID, ProducerService: ProducerService,
-		OccurredAt: u.now().UTC(), Payload: payload,
-		CorrelationID: postgres.GetCorrelationID(ctx), TenantID: tenantID, BrandID: brandID,
-	})
+	evidenceID, err := u.recordEvidence(ctx, aggregateType, aggregateID, payload)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrEvidenceUnavailable, err)
-	}
-	if err := u.repo.SetEvidenceID(ctx, aggregateType, tenantID, aggregateID, evidenceID); err != nil {
 		return err
 	}
 	payload["evidence_id"] = evidenceID
@@ -460,6 +459,25 @@ func (u *usecase) publish(ctx context.Context, aggregateType, aggregateID, event
 		AggregateType: aggregateType, AggregateID: aggregateID,
 		EventType: eventType, PayloadJSON: string(body), Status: "PENDING",
 	})
+}
+
+// recordEvidence appends the change to the Evidence Ledger and stamps the
+// returned id on the row. Without a real id the change is refused.
+func (u *usecase) recordEvidence(ctx context.Context, aggregateType, aggregateID string, payload map[string]any) (string, error) {
+	tenantID, _ := payload["tenant_id"].(string)
+	brandID, _ := payload["brand_id"].(string)
+	evidenceID, err := evidenceclient.Record(ctx, u.evidence, &evidenceclient.AppendRequest{
+		AggregateType: aggregateType, AggregateID: aggregateID, ProducerService: ProducerService,
+		OccurredAt: u.now().UTC(), Payload: payload,
+		CorrelationID: postgres.GetCorrelationID(ctx), TenantID: tenantID, BrandID: brandID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrEvidenceUnavailable, err)
+	}
+	if err := u.repo.SetEvidenceID(ctx, aggregateType, tenantID, aggregateID, evidenceID); err != nil {
+		return "", err
+	}
+	return evidenceID, nil
 }
 
 // Events carry the masked number only, and never a PIN, PIN hash or the
@@ -555,4 +573,95 @@ func digitsOnly(s string, max int) string {
 		}
 	}
 	return b.String()
+}
+
+// PlaceAlertHoldInput withholds ordinary alerts on one protected line.
+type PlaceAlertHoldInput struct {
+	TenantID     string
+	ProtectionID string
+	CaseRef      string
+	Actor        string
+}
+
+// ReleaseAlertHoldInput ends a hold. Version is the version the caller read.
+type ReleaseAlertHoldInput struct {
+	TenantID string
+	HoldID   string
+	Version  int
+	Note     string
+	Actor    string
+}
+
+func (u *usecase) PlaceAlertHold(ctx context.Context, in PlaceAlertHoldInput) (*dom.AlertHold, error) {
+	in.CaseRef = strings.TrimSpace(in.CaseRef)
+	if !dom.ValidCaseRef(in.CaseRef) {
+		return nil, dom.ErrInvalidCaseRef
+	}
+	var out *dom.AlertHold
+	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		p, err := u.repo.GetProtection(ctx, in.TenantID, in.ProtectionID)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return dom.ErrNotFound
+		}
+		h := &dom.AlertHold{TenantID: in.TenantID, BrandID: p.BrandID, ProtectionID: p.ProtectionID,
+			ReasonCode: dom.HoldReasonSafeConnections, CaseRef: in.CaseRef, PlacedAt: u.now().UTC(), PlacedBy: in.Actor}
+		if err := u.repo.CreateAlertHold(ctx, h); err != nil {
+			return err
+		}
+		out = h
+		_, err = u.recordEvidence(ctx, "LineAlertHold", h.HoldID, holdEvidence(h, "PLACED"))
+		return err
+	})
+	return out, err
+}
+
+func (u *usecase) ReleaseAlertHold(ctx context.Context, in ReleaseAlertHoldInput) (*dom.AlertHold, error) {
+	var out *dom.AlertHold
+	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		h, err := u.repo.GetAlertHold(ctx, in.TenantID, in.HoldID)
+		if err != nil {
+			return err
+		}
+		if h == nil {
+			return dom.ErrNotFound
+		}
+		if h.Version != in.Version {
+			return dom.ErrVersionConflict
+		}
+		if err := h.Release(u.now().UTC(), in.Note, in.Actor); err != nil {
+			return err
+		}
+		if err := u.repo.ReleaseAlertHold(ctx, h); err != nil {
+			return err
+		}
+		out = h
+		_, err = u.recordEvidence(ctx, "LineAlertHold", h.HoldID, holdEvidence(h, "RELEASED"))
+		return err
+	})
+	return out, err
+}
+
+func (u *usecase) ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]dom.AlertHold, error) {
+	return u.repo.ListAlertHolds(ctx, tenantID, protectionID)
+}
+
+func (u *usecase) AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error) {
+	n, err := dom.NormalizeMSISDN(msisdn)
+	if err != nil {
+		return false, err
+	}
+	return u.repo.AlertWithheld(ctx, tenantID, n)
+}
+
+// holdEvidence names the hold, the line's protection and who acted. It carries
+// no number, no case detail and no release note.
+func holdEvidence(h *dom.AlertHold, action string) map[string]any {
+	return map[string]any{
+		"hold_id": h.HoldID, "tenant_id": h.TenantID, "brand_id": h.BrandID, "protection_id": h.ProtectionID,
+		"reason_code": h.ReasonCode, "case_ref": h.CaseRef, "action": action, "status": h.Status,
+		"placed_at": h.PlacedAt, "placed_by": h.PlacedBy, "released_at": h.ReleasedAt, "released_by": h.ReleasedBy,
+	}
 }

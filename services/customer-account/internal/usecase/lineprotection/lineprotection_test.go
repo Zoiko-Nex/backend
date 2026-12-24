@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"strconv"
 	"testing"
 	"time"
 
@@ -46,6 +47,45 @@ type fakeRepo struct {
 	protections map[string]*dom.Protection
 	evidenceIDs map[string]string // aggregate id -> evidence id
 	emails      map[string]string // msisdn -> verified email
+	holds       map[string]*dom.AlertHold
+	heldLines   map[string]bool // msisdn -> has an active hold
+}
+
+func (f *fakeRepo) CreateAlertHold(_ context.Context, h *dom.AlertHold) error {
+	for _, x := range f.holds {
+		if x.ProtectionID == h.ProtectionID && x.Status == dom.HoldActive {
+			return dom.ErrHoldExists
+		}
+	}
+	if f.holds == nil {
+		f.holds = map[string]*dom.AlertHold{}
+	}
+	h.HoldID, h.Status, h.Version = "h"+strconv.Itoa(len(f.holds)+1), dom.HoldActive, 1
+	c := *h
+	f.holds[h.HoldID] = &c
+	return nil
+}
+func (f *fakeRepo) GetAlertHold(_ context.Context, _, id string) (*dom.AlertHold, error) {
+	if h, ok := f.holds[id]; ok {
+		c := *h
+		return &c, nil
+	}
+	return nil, nil
+}
+func (f *fakeRepo) ListAlertHolds(context.Context, string, string) ([]dom.AlertHold, error) {
+	return nil, nil
+}
+func (f *fakeRepo) ReleaseAlertHold(_ context.Context, h *dom.AlertHold) error {
+	if f.holds[h.HoldID].Version != h.Version {
+		return dom.ErrVersionConflict
+	}
+	h.Version++
+	c := *h
+	f.holds[h.HoldID] = &c
+	return nil
+}
+func (f *fakeRepo) AlertWithheld(_ context.Context, _, msisdn string) (bool, error) {
+	return f.heldLines[msisdn], nil
 }
 
 func (f *fakeRepo) AlertEmail(_ context.Context, _, msisdn string) (string, error) {
@@ -488,5 +528,70 @@ func TestUnitAlertEmailIsTheVerifiedEmailOfTheLine(t *testing.T) {
 	}
 	if _, err := uc.AlertEmail(context.Background(), "tn", "12"); !errors.Is(err, dom.ErrInvalidMSISDN) {
 		t.Fatalf("bad number: err = %v, want ErrInvalidMSISDN", err)
+	}
+}
+
+// Safe Connections: a hold is evidenced but never published, one per line, and
+// released only with a note.
+func TestUnitAlertHoldIsEvidencedNotPublished(t *testing.T) {
+	repo := &fakeRepo{protections: map[string]*dom.Protection{"p1": {ProtectionID: "p1", TenantID: tenant, BrandID: "b1"}}}
+	ob, ledger := &fakeOutbox{}, &fakeLedger{}
+	u := newUCWithLedger(repo, ob, ledger)
+	ctx := context.Background()
+	if _, err := u.PlaceAlertHold(ctx, PlaceAlertHoldInput{TenantID: tenant, ProtectionID: "p1", CaseRef: "Jane Doe"}); !errors.Is(err, dom.ErrInvalidCaseRef) {
+		t.Fatalf("a name was accepted as case_ref: %v", err)
+	}
+	if _, err := u.PlaceAlertHold(ctx, PlaceAlertHoldInput{TenantID: tenant, ProtectionID: "nope"}); !errors.Is(err, dom.ErrNotFound) {
+		t.Fatalf("unknown line: %v", err)
+	}
+	h, err := u.PlaceAlertHold(ctx, PlaceAlertHoldInput{TenantID: tenant, ProtectionID: "p1", CaseRef: "SC-2026-0001", Actor: "handler@x"})
+	if err != nil || h.Status != dom.HoldActive || h.BrandID != "b1" || h.ReasonCode != dom.HoldReasonSafeConnections {
+		t.Fatalf("place: %+v %v", h, err)
+	}
+	if _, err := u.PlaceAlertHold(ctx, PlaceAlertHoldInput{TenantID: tenant, ProtectionID: "p1"}); !errors.Is(err, dom.ErrHoldExists) {
+		t.Fatalf("second hold: %v", err)
+	}
+	if _, err := u.ReleaseAlertHold(ctx, ReleaseAlertHoldInput{TenantID: tenant, HoldID: h.HoldID, Version: 1}); !errors.Is(err, dom.ErrNoteRequired) {
+		t.Fatalf("release without a note: %v", err)
+	}
+	if _, err := u.ReleaseAlertHold(ctx, ReleaseAlertHoldInput{TenantID: tenant, HoldID: h.HoldID, Version: 7, Note: "done"}); !errors.Is(err, dom.ErrVersionConflict) {
+		t.Fatalf("stale release: %v", err)
+	}
+	r, err := u.ReleaseAlertHold(ctx, ReleaseAlertHoldInput{TenantID: tenant, HoldID: h.HoldID, Version: 1, Note: "separation complete", Actor: "handler@x"})
+	if err != nil || r.Status != dom.HoldReleased || r.ReleasedAt == nil || r.Version != 2 {
+		t.Fatalf("release: %+v %v", r, err)
+	}
+	if _, err := u.ReleaseAlertHold(ctx, ReleaseAlertHoldInput{TenantID: tenant, HoldID: h.HoldID, Version: 2, Note: "again"}); !errors.Is(err, dom.ErrHoldReleased) {
+		t.Fatalf("released twice: %v", err)
+	}
+	if len(ob.events) != 0 {
+		t.Fatalf("a hold was published as an event: %+v", ob.events)
+	}
+	if len(ledger.appended) != 2 || repo.evidenceIDs[h.HoldID] == "" {
+		t.Fatalf("evidence %d, stamped %q", len(ledger.appended), repo.evidenceIDs[h.HoldID])
+	}
+	for _, a := range ledger.appended {
+		payload, _ := a.Payload.(map[string]any)
+		if _, ok := payload["release_note"]; ok || payload["hold_id"] != h.HoldID || a.AggregateType != "LineAlertHold" {
+			t.Fatalf("evidence carries the note or the wrong type: %+v", a)
+		}
+	}
+}
+
+func TestUnitAlertHoldNeedsTheLedger(t *testing.T) {
+	repo := &fakeRepo{protections: map[string]*dom.Protection{"p1": {ProtectionID: "p1", TenantID: tenant}}}
+	u := newUCWithLedger(repo, &fakeOutbox{}, &fakeLedger{err: errors.New("down")})
+	if _, err := u.PlaceAlertHold(context.Background(), PlaceAlertHoldInput{TenantID: tenant, ProtectionID: "p1"}); !errors.Is(err, ErrEvidenceUnavailable) {
+		t.Fatalf("placed without evidence: %v", err)
+	}
+}
+
+func TestUnitAlertWithheldNormalisesTheNumber(t *testing.T) {
+	u := newUC(&fakeRepo{heldLines: map[string]bool{"6465550100": true}}, &fakeOutbox{})
+	if held, err := u.AlertWithheld(context.Background(), tenant, "+1 (646) 555-0100"); err != nil || !held {
+		t.Fatalf("held %v %v", held, err)
+	}
+	if _, err := u.AlertWithheld(context.Background(), tenant, "abc"); !errors.Is(err, dom.ErrInvalidMSISDN) {
+		t.Fatalf("no number: %v", err)
 	}
 }

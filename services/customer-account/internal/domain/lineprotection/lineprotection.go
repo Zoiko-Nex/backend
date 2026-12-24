@@ -96,6 +96,9 @@ var (
 	ErrInvalidMeasure  = errors.New("a measure needs a name, a description, applies_to (SIM_CHANGE, PORT_OUT or BOTH) and deployed_at")
 	ErrAlreadyRetired  = errors.New("the measure is already retired")
 	ErrRetiredBefore   = errors.New("retired_at cannot be before deployed_at")
+	ErrHoldExists      = errors.New("the line already has an active alert hold")
+	ErrHoldReleased    = errors.New("the alert hold is already released")
+	ErrInvalidCaseRef  = errors.New("case_ref must be 1 to 64 letters, digits, '-' or '_' (a reference, never personal data)")
 )
 
 // NormalizeMSISDN reduces a US number to its 10 digits.
@@ -375,5 +378,60 @@ func (m *Measure) Retire(at time.Time, reason, by string) error {
 		return ErrRetiredBefore
 	}
 	m.RetiredAt, m.RetirementReason, m.Status, m.UpdatedBy = &at, strings.TrimSpace(reason), "RETIRED", by
+	return nil
+}
+
+// Safe Connections (47 CFR Part 64 Subpart II). While a line has an active
+// alert hold, no ordinary SIM-change or port-out alert is sent about it, so a
+// line separation is never announced to an alleged abuser.
+const (
+	HoldReasonSafeConnections = "SAFE_CONNECTIONS"
+	HoldActive                = "ACTIVE"
+	HoldReleased              = "RELEASED"
+)
+
+// AlertHold withholds ordinary request alerts on one protected line. It holds
+// no case detail: CaseRef is an opaque reference to the restricted case.
+type AlertHold struct {
+	HoldID       string     `json:"hold_id"`
+	TenantID     string     `json:"-"`
+	BrandID      string     `json:"brand_id,omitempty"`
+	ProtectionID string     `json:"protection_id"`
+	ReasonCode   string     `json:"reason_code"`
+	CaseRef      string     `json:"case_ref,omitempty"`
+	PlacedAt     time.Time  `json:"placed_at"`
+	PlacedBy     string     `json:"placed_by"`
+	ReleasedAt   *time.Time `json:"released_at"`
+	ReleasedBy   string     `json:"released_by,omitempty"`
+	ReleaseNote  string     `json:"release_note,omitempty"`
+	Status       string     `json:"status"`
+	Version      int        `json:"version"`
+}
+
+// ValidCaseRef reports whether ref is empty or a plain reference.
+func ValidCaseRef(ref string) bool {
+	if len(ref) > 64 {
+		return false
+	}
+	for _, r := range ref {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// Release ends the hold, with a note.
+func (h *AlertHold) Release(at time.Time, note, by string) error {
+	if h.Status != HoldActive {
+		return ErrHoldReleased
+	}
+	if strings.TrimSpace(note) == "" {
+		return ErrNoteRequired
+	}
+	if at.Before(h.PlacedAt) {
+		at = h.PlacedAt
+	}
+	h.ReleasedAt, h.ReleasedBy, h.ReleaseNote, h.Status = &at, by, strings.TrimSpace(note), HoldReleased
 	return nil
 }

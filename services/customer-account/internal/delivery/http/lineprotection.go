@@ -33,6 +33,11 @@ const (
 	ScopeLineManage = "customer:line-protection:manage"
 	ScopeLineLock   = "customer:line-protection:lock"
 	ScopeLineUnlock = "customer:line-protection:unlock"
+
+	// ScopeSafeConnections places and releases Safe Connections alert holds
+	// and is the only way to see them. Grant it only to trained, restricted
+	// handlers; customer:line-protection:read does not show holds.
+	ScopeSafeConnections = "customer:safe-connections:manage"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -447,6 +452,10 @@ func (h *HTTPHandler) lineProtectionError(w http.ResponseWriter, err error) {
 		errors.Is(err, dom.ErrInvalidPeriod), errors.Is(err, dom.ErrInvalidType),
 		errors.Is(err, dom.ErrInvalidMeasure), errors.Is(err, dom.ErrRetiredBefore):
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, dom.ErrInvalidCaseRef):
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, dom.ErrHoldExists), errors.Is(err, dom.ErrHoldReleased):
+		h.respondError(w, http.StatusConflict, "CONFLICT", err.Error())
 	case errors.Is(err, dom.ErrNoAlertContact):
 		h.respondError(w, http.StatusNotFound, "NO_ALERT_CONTACT", err.Error())
 	case errors.Is(err, dom.ErrNotFound), errors.Is(err, dom.ErrAccountNotFound):
@@ -495,4 +504,78 @@ func requestResponse(v *dom.RequestRecord) map[string]any {
 		"created_at":   v.CreatedAt.UTC().Format(time.RFC3339),
 		"confirmed_at": timeOrNil(v.ConfirmedAt), "confirm_code": v.ConfirmCode, "confirm_reason": v.ConfirmReason,
 	}
+}
+
+// CheckAlertHold answers POST /v1/line-alert-hold-checks (service only):
+// whether the alert sender must stay silent about a line. The number is in
+// the body so it is not written to access logs; the answer says only yes or
+// no, never why.
+func (h *HTTPHandler) CheckAlertHold(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MSISDN string `json:"msisdn"`
+	}
+	if !decodeBody(w, r, &req) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with the line's msisdn.")
+		return
+	}
+	held, err := h.lineProtectionUC.AlertWithheld(r.Context(), GetTenantID(r.Context()), req.MSISDN)
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]bool{"withhold": held})
+}
+
+// PlaceAlertHold answers POST /v1/line-protections/{id}/alert-holds: withhold
+// ordinary SIM-change and port-out alerts on the line (Safe Connections).
+func (h *HTTPHandler) PlaceAlertHold(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CaseRef string `json:"case_ref"`
+	}
+	if !uuidPattern.MatchString(r.PathValue("id")) || !decodeBody(w, r, &req) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The line protection id must be a UUID and the body JSON (case_ref optional).")
+		return
+	}
+	hold, err := h.lineProtectionUC.PlaceAlertHold(r.Context(), lpUC.PlaceAlertHoldInput{
+		TenantID: GetTenantID(r.Context()), ProtectionID: r.PathValue("id"), CaseRef: req.CaseRef, Actor: actorOf(r.Context()),
+	})
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusCreated, hold)
+}
+
+// ListAlertHolds answers GET /v1/line-protections/{id}/alert-holds.
+func (h *HTTPHandler) ListAlertHolds(w http.ResponseWriter, r *http.Request) {
+	if !uuidPattern.MatchString(r.PathValue("id")) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The line protection id must be a UUID.")
+		return
+	}
+	list, err := h.lineProtectionUC.ListAlertHolds(r.Context(), GetTenantID(r.Context()), r.PathValue("id"))
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+// ReleaseAlertHold answers POST /v1/line-alert-holds/{id}/release.
+func (h *HTTPHandler) ReleaseAlertHold(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Version int    `json:"version"`
+		Note    string `json:"note"`
+	}
+	if !uuidPattern.MatchString(r.PathValue("id")) || !decodeBody(w, r, &req) || req.Version <= 0 {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with version and note.")
+		return
+	}
+	hold, err := h.lineProtectionUC.ReleaseAlertHold(r.Context(), lpUC.ReleaseAlertHoldInput{
+		TenantID: GetTenantID(r.Context()), HoldID: r.PathValue("id"), Version: req.Version, Note: req.Note, Actor: actorOf(r.Context()),
+	})
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, hold)
 }

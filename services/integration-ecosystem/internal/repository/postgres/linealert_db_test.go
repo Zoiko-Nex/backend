@@ -254,3 +254,28 @@ func TestLineAlertEmailSettingsAreVersioned(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+// Safe Connections (migration 000040): a withheld alert is finished and its
+// number cleared like any other.
+func TestLineAlertCanBeWithheld(t *testing.T) {
+	pool := testPool(t)
+	tenant := uuid.NewString()
+	ctx := tenantCtx(tenant)
+	conn := createTestConnector(t, pool, tenant)
+	repo := NewLineAlertRepository(pool)
+	a := &linealert.Alert{TenantID: tenant, ConnectorID: conn, RequestType: linealert.TypePortOut,
+		SourceRef: uuid.NewString(), Decision: "7A", MSISDN: "6465550100", ICCID: "8901240187144820000", MSISDNLast4: "0100"}
+	if _, err := repo.Enqueue(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Claim(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Finish(ctx, a.AlertID, linealert.StatusWithheld, "", "Withheld: protected case.", time.Now()); err != nil {
+		t.Fatalf("withhold: %v", err)
+	}
+	list, err := repo.List(ctx, tenant, conn, 10)
+	if err != nil || len(list) != 1 || list[0].Status != linealert.StatusWithheld || list[0].MSISDN != "" || list[0].SentAt != nil {
+		t.Fatalf("%+v %v", list, err)
+	}
+}

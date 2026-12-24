@@ -81,9 +81,7 @@ func (r *lineAlertRepository) Claim(ctx context.Context, limit int) ([]linealert
 }
 
 func (r *lineAlertRepository) Finish(ctx context.Context, alertID, status, invocationID, detail string, at time.Time) error {
-	if len(detail) > 500 {
-		detail = detail[:500]
-	}
+	detail = cut500(detail)
 	tag, err := r.pool.Exec(ctx, `UPDATE integration.line_alerts
 		SET status = $2::varchar, invocation_id = NULLIF($3,'')::uuid, detail = NULLIF($4,''),
 		    sent_at = CASE WHEN $2::varchar = 'SENT' THEN $5 ELSE sent_at END,
@@ -191,10 +189,7 @@ func (r *lineAlertRepository) ClaimFallback(ctx context.Context, alertID string,
 // FinishFallback records the email fallback result. NOT_AVAILABLE needs no
 // claim (no email was tried); SENT and FAILED finish a claimed one.
 func (r *lineAlertRepository) FinishFallback(ctx context.Context, alertID, status, detail string, at time.Time) error {
-	// The column holds 500 characters; cut on a character, never inside one.
-	if r := []rune(detail); len(r) > 500 {
-		detail = string(r[:500])
-	}
+	detail = cut500(detail)
 	tag, err := r.pool.Exec(ctx, `UPDATE integration.line_alerts
 		SET fallback_status = $2::varchar, fallback_detail = NULLIF($3,''), fallback_at = $4,
 		    updated_at = now(), updated_by = 'line-alert-sender'
@@ -252,4 +247,13 @@ func (r *lineAlertRepository) PutEmailSettings(ctx context.Context, s *linealert
 		return fmt.Errorf("store line alert email settings: %w", err)
 	}
 	return nil
+}
+
+// cut500 fits a detail into its VARCHAR(500) column, cutting on a character,
+// never inside one.
+func cut500(s string) string {
+	if r := []rune(s); len(r) > 500 {
+		return string(r[:500])
+	}
+	return s
 }

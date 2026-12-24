@@ -36,6 +36,9 @@ const (
 	StatusSent    = "SENT"
 	StatusFailed  = "FAILED"
 	StatusUnknown = "UNKNOWN"
+	// StatusWithheld: the line has a Safe Connections hold, so nothing was
+	// sent (no SMS, no email) and no incident was raised.
+	StatusWithheld = "WITHHELD"
 )
 
 // DispatchTarget is the internal target for the first dispatch of an alert

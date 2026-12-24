@@ -178,6 +178,9 @@ in bodies must be **UUIDs**.
 | `GET /v1/accounts/{id}/line-protections` | – | 200 `{data:[…]}`. Scope `customer:line-protection:read` |
 | `GET /v1/line-protections/{id}` | – | 200 / 404. Scope `customer:line-protection:read` |
 | `PATCH /v1/line-protections/{id}` | `{version, pin?, port_out_lock?, sim_change_lock?}` | 200 / 409 stale version. Turning a lock on needs `customer:line-protection:lock`, turning one off `customer:line-protection:unlock`, a new PIN `customer:line-protection:manage`; all that apply are required (403 names the missing one) |
+| `POST /v1/line-protections/{id}/alert-holds` | `{case_ref?}` | 201 hold / 404 line / 409 already held / 503 not recorded in the Evidence Ledger. Withholds every ordinary SIM-change and port-out alert (SMS and email) on the line, so a line separation is never announced to an alleged abuser (Safe Connections, 47 CFR Part 64 Subpart II). `case_ref` is an opaque reference (letters, digits, `-`, `_`, at most 64), never personal data. Scope `customer:safe-connections:manage` |
+| `GET /v1/line-protections/{id}/alert-holds` | | 200 `{data[hold]}`: `hold_id`, `reason_code` SAFE_CONNECTIONS, `case_ref`, `status` ACTIVE or RELEASED, `placed_at`/`by`, `released_at`/`by`, `release_note`, `version`. Scope `customer:safe-connections:manage`; `customer:line-protection:read` does not show holds |
+| `POST /v1/line-alert-holds/{id}/release` | `{version, note}` | 200 hold / 409 stale version or already released. Alerts resume for the line. Scope `customer:safe-connections:manage` |
 | `GET /v1/protection-requests?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out and SIM-change requests waiting for an agent. Scope `customer:line-protection:read` |
 | `GET /v1/protection-requests/summary?type=SIM_CHANGE|PORT_OUT&from=&to=` | – | 200 `{request_type, received, by_code, by_reason, request_ids}` for requests recorded in `[from, to)` (RFC 3339). Scope `customer:line-protection:read` |
 | `POST /v1/protection-measures` | `{name, description, applies_to: SIM_CHANGE|PORT_OUT|BOTH, deployed_at, brand_id?}` | 201. Scope `customer:line-protection:manage` |
@@ -186,7 +189,8 @@ in bodies must be **UUIDs**.
 | `POST /v1/protection-requests/{id}/resolve` | `{note}` | 200 / 409 not open. Scope `customer:line-protection:manage` |
 | `POST /v1/port-out-validations` | `{connector_id?, msisdn, account_number, pin, zip, name}` | 200 `{code, reason, review_status}`. **Service only**: platform machine token with scope `platform:port-out:validate` and `X-Tenant-ID` |
 | `POST /v1/sim-change-checks` | `{connector_id?, msisdn}` | 200 `{code: ALLOWED|DENIED, reason, review_status}`. **Service only**: scope `platform:sim-change:check` and `X-Tenant-ID` |
-| `POST /v1/line-alert-contact-lookups` | `{msisdn}` | 200 `{email}`: the verified email of the customer holding the active protected line (primary first), for the email fallback of an undelivered SMS alert (D08 A3.3). 404 `NO_ALERT_CONTACT` when there is none or the customer was erased. **Service only**: scope `platform:line-alert:contact`. The number is in the body so it is not written to access logs |
+| `POST /v1/line-alert-contact-lookups` | `{msisdn}` | 200 `{email}`: the verified email of the customer holding the active protected line (primary first), for the email fallback of an undelivered SMS alert (D08 A3.3). 404 `NO_ALERT_CONTACT` when there is none, the customer was erased, or the line has a Safe Connections hold. **Service only**: scope `platform:line-alert:contact`. The number is in the body so it is not written to access logs |
+| `POST /v1/line-alert-hold-checks` | `{msisdn}` | 200 `{withhold}`: true when any protected line with this number has an active Safe Connections hold; the alert sender then sends nothing about it. Says only yes or no. **Service only**: scope `platform:line-alert:contact` |
 
 ### Allowed enum values
 - `party_type`: `INDIVIDUAL`, `BUSINESS`, `GOVERNMENT`, `PARTNER`, `RESELLER`
