@@ -20,13 +20,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/domain/mfa"
 	"zoikonex/identity-tenancy/internal/domain/session"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
 	"zoikonex/identity-tenancy/internal/domain/user"
-	"zoikonex/identity-tenancy/internal/mailer"
+	"zoikonex/identity-tenancy/internal/mailtemplates"
 	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
@@ -874,7 +875,7 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 		if t, err := h.tenantUC.GetTenant(r.Context(), tenantID); err == nil && t != nil && t.Name != "" {
 			tenantName = t.Name
 		}
-		subject, htmlBody, textBody := mailer.TenantCredentialsEmail(req.FullName, tenantName, loginURL, tenantID, req.Email, req.Password)
+		subject, htmlBody, textBody := mailtemplates.TenantCredentialsEmail(req.FullName, tenantName, loginURL, tenantID, req.Email, req.Password)
 		if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err == nil {
 			emailSent = true
 			h.logger.Info("sent tenant admin credentials email", slog.String("email", req.Email), slog.String("tenant_id", tenantID))
@@ -939,7 +940,7 @@ func (h *HTTPHandler) SendTenantCredentials(w http.ResponseWriter, r *http.Reque
 		loginURL = fmt.Sprintf("https://%s/login", cleanDomain)
 	}
 
-	subject, htmlBody, textBody := mailer.TenantCredentialsEmail(adminName, tenantName, loginURL, tenantID, req.Email, req.Password)
+	subject, htmlBody, textBody := mailtemplates.TenantCredentialsEmail(adminName, tenantName, loginURL, tenantID, req.Email, req.Password)
 	if h.mailer != nil {
 		if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err != nil {
 			h.logger.Error("failed to send credentials email",
@@ -1254,7 +1255,7 @@ func (h *HTTPHandler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	acceptURL := h.buildAcceptURL(rawToken)
-	subject, htmlBody, textBody := mailer.InviteEmail(req.FullName, acceptURL, h.orgName)
+	subject, htmlBody, textBody := mailtemplates.InviteEmail(req.FullName, acceptURL, h.orgName)
 	if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err != nil {
 		// The invite row exists but the link never reached the invitee. Surface
 		// the failure so the operator retries rather than assuming success.

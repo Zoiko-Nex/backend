@@ -398,5 +398,9 @@ services:
     #
     # 000038 adds line_alerts and line_alert_settings. requires_schema moves:
     # every port-out answer and SIM change now queues a customer alert.
-    requires_schema: 38
-    ships_schema: 38
+    #
+    # 000039 adds line_alert_email_settings and the email fallback columns on
+    # line_alerts (D08 A3.3). requires_schema moves: every alert read selects
+    # the fallback columns.
+    requires_schema: 39
+    ships_schema: 39

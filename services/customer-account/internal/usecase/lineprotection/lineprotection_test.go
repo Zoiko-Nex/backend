@@ -45,6 +45,11 @@ type fakeRepo struct {
 	recordErr   error
 	protections map[string]*dom.Protection
 	evidenceIDs map[string]string // aggregate id -> evidence id
+	emails      map[string]string // msisdn -> verified email
+}
+
+func (f *fakeRepo) AlertEmail(_ context.Context, _, msisdn string) (string, error) {
+	return f.emails[msisdn], nil
 }
 
 func (f *fakeRepo) SetEvidenceID(_ context.Context, _, _, aggregateID, evidenceID string) error {
@@ -469,5 +474,19 @@ func TestUnitOnlyAnAllowedSIMChangeIsConfirmable(t *testing.T) {
 	}
 	if _, err := uc.ConfirmSIMChange(context.Background(), tenant, "missing"); !errors.Is(err, dom.ErrNotFound) {
 		t.Errorf("unknown request: %v", err)
+	}
+}
+
+func TestUnitAlertEmailIsTheVerifiedEmailOfTheLine(t *testing.T) {
+	repo := &fakeRepo{emails: map[string]string{"6465550100": "owner@example.com"}}
+	uc := New(repo, nil, nil, nil, nil)
+	if got, err := uc.AlertEmail(context.Background(), "tn", "+1 646 555 0100"); err != nil || got != "owner@example.com" {
+		t.Fatalf("AlertEmail = %q, %v", got, err)
+	}
+	if _, err := uc.AlertEmail(context.Background(), "tn", "6465550199"); !errors.Is(err, dom.ErrNoAlertContact) {
+		t.Fatalf("no email: err = %v, want ErrNoAlertContact", err)
+	}
+	if _, err := uc.AlertEmail(context.Background(), "tn", "12"); !errors.Is(err, dom.ErrInvalidMSISDN) {
+		t.Fatalf("bad number: err = %v, want ErrInvalidMSISDN", err)
 	}
 }

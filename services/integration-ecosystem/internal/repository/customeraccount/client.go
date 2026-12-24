@@ -26,6 +26,7 @@ import (
 
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
 	"zoikonex/integration-ecosystem/internal/usecase/invocation"
+	linealertUC "zoikonex/integration-ecosystem/internal/usecase/linealert"
 )
 
 // Config is where customer-account and the token endpoint are, and the
@@ -71,6 +72,10 @@ var (
 )
 
 var errTokenRejected = errors.New("customer-account refused the service token")
+
+// errNoAlertContact is customer-account's 404 NO_ALERT_CONTACT. Any other 404
+// (an older customer-account without the route) stays an error.
+var errNoAlertContact = errors.New("no verified email for the line")
 
 // ValidatePortOut asks customer-account for the code to answer.
 func (v *Client) ValidatePortOut(ctx context.Context, req domcb.PortOutRequest) (string, error) {
@@ -122,6 +127,26 @@ func (v *Client) simChange(ctx context.Context, tenantID, path string, body any,
 	return invocation.SIMChangeAnswer{}, fmt.Errorf("%s: unexpected answer %q", what, out.Code)
 }
 
+// AlertEmail returns the verified email of the customer holding a line, for
+// the email fallback of an undelivered SMS alert (D08 A3.3). The number goes
+// in the body, never the URL.
+func (v *Client) AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error) {
+	var out struct {
+		Email string `json:"email"`
+	}
+	err := v.post(ctx, tenantID, "/v1/line-alert-contact-lookups", map[string]string{"msisdn": msisdn}, &out)
+	if errors.Is(err, errNoAlertContact) {
+		return "", linealertUC.ErrNoContact
+	}
+	if err != nil {
+		return "", fmt.Errorf("alert contact lookup: %w", err)
+	}
+	if out.Email == "" {
+		return "", linealertUC.ErrNoContact
+	}
+	return out.Email, nil
+}
+
 // post sends one service call, renewing a rejected token once.
 func (v *Client) post(ctx context.Context, tenantID, path string, body, out any) error {
 	err := v.postOnce(ctx, tenantID, path, body, out)
@@ -159,6 +184,14 @@ func (v *Client) postOnce(ctx context.Context, tenantID, path string, body, out 
 	}()
 	if resp.StatusCode == http.StatusUnauthorized {
 		return errTokenRejected
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		var e struct {
+			Code string `json:"code"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&e) == nil && e.Code == "NO_ALERT_CONTACT" {
+			return errNoAlertContact
+		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("customer-account answered HTTP %d", resp.StatusCode)

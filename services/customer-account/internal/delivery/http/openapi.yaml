@@ -380,6 +380,33 @@ paths:
         "409": { description: The request is not an allowed SIM-change check }
         "503": { description: Not recorded in the Evidence Ledger; the caller refuses the change }
 
+  /v1/line-alert-contact-lookups:
+    post:
+      summary: Verified email of the customer holding a line, for the alert email fallback (service only)
+      description: >-
+        Asked by integration-ecosystem when the SMS alert about a port-out or
+        SIM-change request was not delivered (D08 A3.3). Platform service
+        identity with scope platform:line-alert:contact. Returns the verified
+        email of the customer holding the active protected line, primary
+        first. The number is in the body so it is not written to access logs.
+      tags: [LineProtection]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                msisdn: { type: string }
+      responses:
+        "200": { description: "{email}" }
+        "400": { description: No usable number }
+        "403": { description: Not the platform service identity }
+        "404": { description: "NO_ALERT_CONTACT: no verified email, or the customer was erased" }
+
   /v1/protection-requests:
     get:
       summary: List held port-out and SIM-change requests waiting for an agent (scope customer:line-protection:read)

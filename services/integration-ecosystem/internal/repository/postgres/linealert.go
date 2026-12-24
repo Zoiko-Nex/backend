@@ -45,7 +45,8 @@ func (r *lineAlertRepository) Enqueue(ctx context.Context, a *linealert.Alert) (
 
 const lineAlertColumns = `alert_id::text, tenant_id::text, brand_id::text, connector_id::text, request_type, source_ref,
 	COALESCE(decision,''), COALESCE(msisdn,''), COALESCE(iccid,''), msisdn_last4, status,
-	COALESCE(invocation_id::text,''), COALESCE(detail,''), COALESCE(correlation_id,''), created_at, sent_at, overdue_raised`
+	COALESCE(invocation_id::text,''), COALESCE(detail,''), COALESCE(correlation_id,''), created_at, sent_at, overdue_raised,
+	COALESCE(fallback_status,''), COALESCE(fallback_detail,''), fallback_at`
 
 func scanLineAlerts(rows pgx.Rows) ([]linealert.Alert, error) {
 	defer rows.Close()
@@ -54,7 +55,8 @@ func scanLineAlerts(rows pgx.Rows) ([]linealert.Alert, error) {
 		var a linealert.Alert
 		if err := rows.Scan(&a.AlertID, &a.TenantID, &a.BrandID, &a.ConnectorID, &a.RequestType, &a.SourceRef,
 			&a.Decision, &a.MSISDN, &a.ICCID, &a.MSISDNLast4, &a.Status, &a.InvocationID, &a.Detail,
-			&a.CorrelationID, &a.CreatedAt, &a.SentAt, &a.OverdueRaised); err != nil {
+			&a.CorrelationID, &a.CreatedAt, &a.SentAt, &a.OverdueRaised,
+			&a.FallbackStatus, &a.FallbackDetail, &a.FallbackAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -171,6 +173,82 @@ func (r *lineAlertRepository) PutSettings(ctx context.Context, s *linealert.Sett
 	}
 	if err != nil {
 		return fmt.Errorf("store line alert settings: %w", err)
+	}
+	return nil
+}
+
+// ClaimFallback takes the email fallback of an alert being sent, once.
+func (r *lineAlertRepository) ClaimFallback(ctx context.Context, alertID string, at time.Time) (bool, error) {
+	tag, err := r.pool.Exec(ctx, `UPDATE integration.line_alerts
+		SET fallback_status = 'SENDING', fallback_at = $2, updated_at = now(), updated_by = 'line-alert-sender'
+		WHERE alert_id = $1::uuid AND status = 'SENDING' AND fallback_status IS NULL`, alertID, at)
+	if err != nil {
+		return false, fmt.Errorf("claim line alert email fallback: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// FinishFallback records the email fallback result. NOT_AVAILABLE needs no
+// claim (no email was tried); SENT and FAILED finish a claimed one.
+func (r *lineAlertRepository) FinishFallback(ctx context.Context, alertID, status, detail string, at time.Time) error {
+	if len(detail) > 500 {
+		detail = detail[:500]
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE integration.line_alerts
+		SET fallback_status = $2::varchar, fallback_detail = NULLIF($3,''), fallback_at = $4,
+		    updated_at = now(), updated_by = 'line-alert-sender'
+		WHERE alert_id = $1::uuid
+		  AND ((fallback_status = 'SENDING' AND $2::varchar IN ('SENT','FAILED'))
+		    OR (fallback_status IS NULL AND $2::varchar = 'NOT_AVAILABLE'))`,
+		alertID, status, detail, at)
+	if err != nil {
+		return fmt.Errorf("finish line alert email fallback: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return linealert.ErrNotFound
+	}
+	return nil
+}
+
+func (r *lineAlertRepository) GetEmailSettings(ctx context.Context, connectorID string) (*linealert.EmailSettings, error) {
+	var s linealert.EmailSettings
+	err := r.pool.QueryRow(ctx, `SELECT connector_id::text, tenant_id::text, port_out_subject, port_out_body,
+		sim_change_subject, sim_change_body, version, COALESCE(updated_by,''), updated_at
+		FROM integration.line_alert_email_settings WHERE connector_id = $1::uuid AND deleted_at IS NULL`, connectorID).
+		Scan(&s.ConnectorID, &s.TenantID, &s.PortOutSubject, &s.PortOutBody, &s.SIMChangeSubject, &s.SIMChangeBody,
+			&s.Version, &s.UpdatedBy, &s.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, linealert.ErrNoEmailSettings
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read line alert email settings: %w", err)
+	}
+	return &s, nil
+}
+
+func (r *lineAlertRepository) PutEmailSettings(ctx context.Context, s *linealert.EmailSettings) error {
+	var row pgx.Row
+	if s.Version == 0 {
+		row = r.pool.QueryRow(ctx, `INSERT INTO integration.line_alert_email_settings
+			(connector_id, tenant_id, port_out_subject, port_out_body, sim_change_subject, sim_change_body, created_by, updated_by)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $7)
+			ON CONFLICT (connector_id) DO NOTHING
+			RETURNING version, updated_at`,
+			s.ConnectorID, s.TenantID, s.PortOutSubject, s.PortOutBody, s.SIMChangeSubject, s.SIMChangeBody, s.UpdatedBy)
+	} else {
+		row = r.pool.QueryRow(ctx, `UPDATE integration.line_alert_email_settings
+			SET port_out_subject = $3, port_out_body = $4, sim_change_subject = $5, sim_change_body = $6,
+			    updated_by = $7, updated_at = now(), version = version + 1
+			WHERE connector_id = $1::uuid AND tenant_id = $2::uuid AND version = $8 AND deleted_at IS NULL
+			RETURNING version, updated_at`,
+			s.ConnectorID, s.TenantID, s.PortOutSubject, s.PortOutBody, s.SIMChangeSubject, s.SIMChangeBody, s.UpdatedBy, s.Version)
+	}
+	err := row.Scan(&s.Version, &s.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return linealert.ErrSettingsConflict
+	}
+	if err != nil {
+		return fmt.Errorf("store line alert email settings: %w", err)
 	}
 	return nil
 }

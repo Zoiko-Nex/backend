@@ -228,6 +228,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Port-out and SIM-change customer alerts (D08, #196).
 	mux.HandleFunc("GET /v1/connectors/{id}/line-alert-settings", handler.GetLineAlertSettings)
 	mux.Handle("PUT /v1/connectors/{id}/line-alert-settings", scoped("integration:connector:write", handler.PutLineAlertSettings))
+	mux.HandleFunc("GET /v1/connectors/{id}/line-alert-email-settings", handler.GetLineAlertEmailSettings)
+	mux.Handle("PUT /v1/connectors/{id}/line-alert-email-settings", scoped("integration:connector:write", handler.PutLineAlertEmailSettings))
 	mux.HandleFunc("GET /v1/line-alerts", handler.ListLineAlerts)
 	mux.HandleFunc("GET /v1/reconciliation/profiles", handler.ListReconciliationProfiles)
 	mux.HandleFunc("GET /v1/reconciliation/runs", handler.ListReconciliationRuns)

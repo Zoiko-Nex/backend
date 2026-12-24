@@ -220,3 +220,45 @@ func TestProtectionRequestSummaryAndMeasures(t *testing.T) {
 		t.Fatal("another tenant sees the measures")
 	}
 }
+
+// D08 A3.3: the fallback email is the verified one, primary first; an
+// unverified email, another tenant's line and an erased customer give none.
+func TestLineAlertEmail(t *testing.T) {
+	pool := testPool(t)
+	repo := NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant, brand := uuid.NewString(), uuid.NewString()
+	acct := seedAccount(t, pool, tenant, brand, "ZM-DBTEST-3", "10001")
+	now := time.Now().UTC()
+	if err := repo.CreateProtection(ctx, &lineprotection.Protection{TenantID: tenant, BrandID: brand, AccountID: acct,
+		MSISDN: "6465550111", PINHash: "hash", PINSetAt: &now, CreatedBy: "agent"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var party string
+	if err := pool.QueryRow(ctx, `SELECT c.party_id FROM customer.accounts a JOIN customer.customers c ON c.customer_id = a.customer_id
+		WHERE a.account_id = $1`, acct).Scan(&party); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.AlertEmail(ctx, tenant, "6465550111"); err != nil || got != "" {
+		t.Fatalf("no contacts: %q, %v", got, err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO customer.contact_methods (party_id, contact_type, contact_value, is_primary, is_verified, verification_timestamp)
+		VALUES ($1,'EMAIL','unverified@example.com',TRUE,FALSE,NULL),
+		       ($1,'EMAIL','second@example.com',FALSE,TRUE,now()),
+		       ($1,'EMAIL','primary@example.com',TRUE,TRUE,now() - interval '1 day')`, party); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM customer.contact_methods WHERE party_id = $1`, party) })
+	if got, _ := repo.AlertEmail(ctx, tenant, "6465550111"); got != "primary@example.com" {
+		t.Fatalf("got %q, want the verified primary email", got)
+	}
+	if got, _ := repo.AlertEmail(ctx, uuid.NewString(), "6465550111"); got != "" {
+		t.Fatalf("another tenant got %q", got)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE customer.customers SET erased_at = now() WHERE party_id = $1`, party); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.AlertEmail(ctx, tenant, "6465550111"); got != "" {
+		t.Fatalf("erased customer got %q", got)
+	}
+}

@@ -79,10 +79,12 @@ const (
 )
 
 var (
-	ErrInvalidMSISDN   = errors.New("msisdn must be a 10-digit US number (a leading 1 is accepted)")
-	ErrInvalidPIN      = errors.New("pin must be 4 to 15 digits and not one digit repeated")
-	ErrInvalidReason   = errors.New("reason is required to change a port-out lock")
-	ErrNotFound        = errors.New("port-out protection not found")
+	ErrInvalidMSISDN = errors.New("msisdn must be a 10-digit US number (a leading 1 is accepted)")
+	ErrInvalidPIN    = errors.New("pin must be 4 to 15 digits and not one digit repeated")
+	ErrInvalidReason = errors.New("reason is required to change a port-out lock")
+	ErrNotFound      = errors.New("port-out protection not found")
+	// ErrNoAlertContact: the line's customer has no verified email to alert.
+	ErrNoAlertContact  = errors.New("the customer holding this line has no verified email")
 	ErrLineTaken       = errors.New("this number already has an active port-out protection")
 	ErrAccountNotFound = errors.New("account not found")
 	ErrNotOpen         = errors.New("only an open (held) validation can be resolved")

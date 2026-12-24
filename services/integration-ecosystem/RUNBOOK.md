@@ -773,8 +773,10 @@ The full answer tables are in customer-account's API.INTEGRATION.md.
 is held and every SIM change refused):
 
 1. In identity-tenancy, create a service account **in the platform tenant** with a
-   client credential whose allowed scopes are exactly `platform:port-out:validate`
-   and `platform:sim-change:check`. customer-account refuses any other identity,
+   client credential whose allowed scopes are exactly `platform:port-out:validate`,
+   `platform:sim-change:check` and `platform:line-alert:contact` (the last one
+   reads the customer's verified email for the alert email fallback, below).
+   customer-account refuses any other identity,
    including a person who is platform admin.
 2. Set on integration-ecosystem: `CUSTOMER_ACCOUNT_URL`, `IDENTITY_TOKEN_URL`
    (identity's `POST /oauth/v1/token`), `LINE_PROTECTION_CLIENT_ID`,
@@ -852,9 +854,29 @@ traces as Markdown for the evidence pack:
 `D08_TRACE_DIR=<dir> go test -count=1 ./internal/usecase/callback/ ./internal/usecase/invocation/ ./internal/usecase/linealert/ -run D08`.
 They are simulation, not live evidence.
 
-**Not covered yet:** an alert to the customer's other verified contacts (email,
-a second number), and DriverX data-only lines, which may not receive SMS at all
-(asked of MVNO-C). Other US carriers (GoLite on BlueConnects) need their own SMS
+**Email fallback (D08 A3.3).** When the SMS alert is FAILED or UNKNOWN, the
+sender emails the customer once, before the alert is finished. The address is the
+customer's verified email in customer-account (primary first; erased customers
+have none), and the text is the brand's
+(`PUT /v1/connectors/{id}/line-alert-email-settings`: a subject and a body per
+request type, each body with `{last4}`). The email is sent even when the SMS
+outcome is unknown: another channel is not a duplicate SMS. It is never resent:
+`fallback_status` is claimed SENDING before the send. The incident still opens
+and says whether the email went. `fallback_status` on `GET /v1/line-alerts` is
+SENT, FAILED or NOT_AVAILABLE (with the reason: no text, no mail server, no
+verified email). Switch-on: `SMTP_HOST` and `SMTP_FROM_ADDRESS` (an address the
+brand approved; never defaulted), the scope `platform:line-alert:contact` on the
+service client, customer-account with `POST /v1/line-alert-contact-lookups`, and
+the brand's text. An alert whose sender stopped mid-call (abandoned) gets no
+email, because its number is already cleared; its incident asks for a person.
+Lesson: the SMS settings cannot be saved until MVNO-C supplies `service_grade`,
+so the email text has its own settings; keep it that way, or the fallback would be
+blocked exactly when the SMS is.
+Quick check: `GET /v1/line-alerts?limit=20`; a row with status FAILED or UNKNOWN
+has a `fallback_status`.
+
+**Not covered yet:** a second phone number as fallback, and DriverX data-only
+lines, which may not receive SMS at all (asked of MVNO-C). Other US carriers (GoLite on BlueConnects) need their own SMS
 route (Twilio, per the founder's 2026-12-20 decision).
 Quick check: `GET /v1/line-alerts?limit=20`, every row SENT.
 

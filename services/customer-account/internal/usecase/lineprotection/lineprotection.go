@@ -40,6 +40,9 @@ type Usecase interface {
 	// ConfirmSIMChange rechecks an allowed SIM-change request right before the
 	// carrier call. Only ALLOWED lets the change be sent.
 	ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (dom.Decision, error)
+	// AlertEmail is the verified email to alert when the SMS alert for a
+	// request on this line could not be delivered (D08 A3.3).
+	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
 	ListOpenRequests(ctx context.Context, tenantID string, limit int) ([]dom.RequestRecord, error)
 	ResolveRequest(ctx context.Context, tenantID, requestID, note, resolvedBy string) (*dom.RequestRecord, error)
 
@@ -147,6 +150,21 @@ func (u *usecase) ValidatePortOut(ctx context.Context, req dom.PortOutRequest) (
 			}
 			return dom.DecidePortOut(req, line, failures, u.match), nil
 		})
+}
+
+func (u *usecase) AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error) {
+	n, err := dom.NormalizeMSISDN(msisdn)
+	if err != nil {
+		return "", err
+	}
+	email, err := u.repo.AlertEmail(ctx, tenantID, n)
+	if err != nil {
+		return "", err
+	}
+	if email == "" {
+		return "", dom.ErrNoAlertContact
+	}
+	return email, nil
 }
 
 // CheckSIMChange decides and records whether a SIM change may be sent. A
@@ -538,4 +556,3 @@ func digitsOnly(s string, max int) string {
 	}
 	return b.String()
 }
-

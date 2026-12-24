@@ -23,6 +23,9 @@ import (
 const (
 	ScopePortOutValidate = "platform:port-out:validate"
 	ScopeSIMChangeCheck  = "platform:sim-change:check"
+	// ScopeLineAlertContact reads the email to alert when a line's SMS alert
+	// could not be delivered.
+	ScopeLineAlertContact = "platform:line-alert:contact"
 
 	// Agent permissions, kept separate (D08 A2.4): registering a line, a new
 	// PIN and resolving held requests need manage; turning a lock on needs
@@ -144,6 +147,26 @@ func (h *HTTPHandler) CheckSIMChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.respondJSON(w, http.StatusOK, decisionResponse(d))
+}
+
+// LookupAlertContact answers POST /v1/line-alert-contact-lookups (service
+// only): the verified email of the customer holding a line, used when the SMS
+// alert about a port-out or SIM-change request could not be delivered. The
+// number is in the body, not the URL, so it is not written to access logs.
+func (h *HTTPHandler) LookupAlertContact(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MSISDN string `json:"msisdn"`
+	}
+	if !decodeBody(w, r, &req) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with the line's msisdn.")
+		return
+	}
+	email, err := h.lineProtectionUC.AlertEmail(r.Context(), GetTenantID(r.Context()), req.MSISDN)
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]string{"email": email})
 }
 
 // ConfirmSIMChange answers POST /v1/sim-change-checks/{id}/confirm (service
@@ -424,6 +447,8 @@ func (h *HTTPHandler) lineProtectionError(w http.ResponseWriter, err error) {
 		errors.Is(err, dom.ErrInvalidPeriod), errors.Is(err, dom.ErrInvalidType),
 		errors.Is(err, dom.ErrInvalidMeasure), errors.Is(err, dom.ErrRetiredBefore):
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, dom.ErrNoAlertContact):
+		h.respondError(w, http.StatusNotFound, "NO_ALERT_CONTACT", err.Error())
 	case errors.Is(err, dom.ErrNotFound), errors.Is(err, dom.ErrAccountNotFound):
 		h.respondError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, dom.ErrLineTaken), errors.Is(err, dom.ErrNotOpen), errors.Is(err, dom.ErrVersionConflict),

@@ -94,6 +94,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/port-out-validations", service(ScopePortOutValidate, handler.ValidatePortOut))
 	mux.Handle("POST /v1/sim-change-checks", service(ScopeSIMChangeCheck, handler.CheckSIMChange))
 	mux.Handle("POST /v1/sim-change-checks/{id}/confirm", service(ScopeSIMChangeCheck, handler.ConfirmSIMChange))
+	mux.Handle("POST /v1/line-alert-contact-lookups", service(ScopeLineAlertContact, handler.LookupAlertContact))
 	mux.Handle("GET /v1/protection-requests/summary", authedScope("customer:line-protection:read", http.HandlerFunc(handler.SummariseProtectionRequests)))
 	mux.Handle("POST /v1/protection-measures", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.RecordProtectionMeasure)))
 	mux.Handle("GET /v1/protection-measures", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListProtectionMeasures)))

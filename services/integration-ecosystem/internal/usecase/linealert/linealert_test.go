@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +20,35 @@ type memRepo struct {
 	alerts   []dom.Alert
 	settings *dom.Settings
 	finished map[string]string
+	email    *dom.EmailSettings
+	fallback map[string]string // alert id -> fallback status
+	fbDetail map[string]string // alert id -> fallback detail
 }
+
+func (m *memRepo) ClaimFallback(_ context.Context, id string, _ time.Time) (bool, error) {
+	if m.fallback == nil {
+		m.fallback, m.fbDetail = map[string]string{}, map[string]string{}
+	}
+	if _, ok := m.fallback[id]; ok {
+		return false, nil
+	}
+	m.fallback[id] = dom.FallbackSending
+	return true, nil
+}
+func (m *memRepo) FinishFallback(_ context.Context, id, status, detail string, _ time.Time) error {
+	if m.fallback == nil {
+		m.fallback, m.fbDetail = map[string]string{}, map[string]string{}
+	}
+	m.fallback[id], m.fbDetail[id] = status, detail
+	return nil
+}
+func (m *memRepo) GetEmailSettings(context.Context, string) (*dom.EmailSettings, error) {
+	if m.email == nil {
+		return nil, dom.ErrNoEmailSettings
+	}
+	return m.email, nil
+}
+func (m *memRepo) PutEmailSettings(_ context.Context, s *dom.EmailSettings) error { m.email = s; return nil }
 
 func (m *memRepo) Enqueue(_ context.Context, a *dom.Alert) (bool, error) {
 	for _, x := range m.alerts {
@@ -168,5 +197,101 @@ func TestUnitAnAlertNeedsTheLine(t *testing.T) {
 	}
 	if err := q.Enqueue(context.Background(), QueueInput{RequestType: "OTHER"}); !errors.Is(err, dom.ErrInvalidType) {
 		t.Fatalf("bad type: %v", err)
+	}
+}
+
+type fakeContacts struct {
+	email string
+	err   error
+	asked []string
+}
+
+func (f *fakeContacts) AlertEmail(_ context.Context, _, msisdn string) (string, error) {
+	f.asked = append(f.asked, msisdn)
+	return f.email, f.err
+}
+
+type fakeMailer struct {
+	err  error
+	sent []string // to|subject|text
+}
+
+func (f *fakeMailer) Send(_ context.Context, to, subject, _, text string) error {
+	f.sent = append(f.sent, to+"|"+subject+"|"+text)
+	return f.err
+}
+
+func emailSettings() *dom.EmailSettings {
+	return &dom.EmailSettings{PortOutSubject: "Port-out request on your line", PortOutBody: "Someone asked to port out your number ending {last4}.",
+		SIMChangeSubject: "SIM change request on your line", SIMChangeBody: "Someone asked for a SIM change on your number ending {last4}."}
+}
+
+// D08 A3.3: an SMS alert that was not delivered is followed by one email to
+// the customer's verified address; the incident says what happened.
+func TestUnitUndeliveredAlertIsFollowedByOneEmail(t *testing.T) {
+	cases := []struct {
+		name      string
+		email     *dom.EmailSettings
+		contacts  *fakeContacts
+		mailErr   error
+		res       *invocationUC.Result
+		want      string // fallback status
+		wantMails int
+	}{
+		{"carrier refused, email sent", emailSettings(), &fakeContacts{email: "owner@example.com"}, nil,
+			&invocationUC.Result{Outcome: invocation.OutcomeProviderError, InvocationID: "inv-1"}, dom.FallbackSent, 1},
+		{"outcome unknown, email sent", emailSettings(), &fakeContacts{email: "owner@example.com"}, nil,
+			&invocationUC.Result{Outcome: invocation.OutcomeTimeout, InvocationID: "inv-1"}, dom.FallbackSent, 1},
+		{"mail server refused", emailSettings(), &fakeContacts{email: "owner@example.com"}, errors.New("550"),
+			&invocationUC.Result{Outcome: invocation.OutcomeProviderError, InvocationID: "inv-1"}, dom.FallbackFailed, 1},
+		{"no verified email", emailSettings(), &fakeContacts{err: ErrNoContact}, nil,
+			&invocationUC.Result{Outcome: invocation.OutcomeProviderError, InvocationID: "inv-1"}, dom.FallbackNotAvailable, 0},
+		{"no email text", nil, &fakeContacts{email: "owner@example.com"}, nil,
+			&invocationUC.Result{Outcome: invocation.OutcomeProviderError, InvocationID: "inv-1"}, dom.FallbackNotAvailable, 0},
+		{"SMS delivered: no email", emailSettings(), &fakeContacts{email: "owner@example.com"}, nil,
+			&invocationUC.Result{Outcome: invocation.OutcomeSuccess, InvocationID: "inv-1"}, "", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo := &memRepo{finished: map[string]string{}, settings: settings(), email: c.email}
+			queued(t, repo)
+			mail := &fakeMailer{err: c.mailErr}
+			inc := &fakeIncidents{}
+			s := NewSender(repo, &fakeGateway{res: c.res}, inc, slog.New(slog.NewTextHandler(io.Discard, nil))).
+				WithEmailFallback(c.contacts, mail)
+			s.RunOnce(context.Background())
+			s.RunOnce(context.Background()) // never a second email
+
+			if got := repo.fallback["alert-key-1"]; got != c.want {
+				t.Fatalf("fallback %q, want %q", got, c.want)
+			}
+			if len(mail.sent) != c.wantMails {
+				t.Fatalf("emails %d, want %d", len(mail.sent), c.wantMails)
+			}
+			if c.wantMails == 1 {
+				if mail.sent[0] != "owner@example.com|Port-out request on your line|Someone asked to port out your number ending 0100." &&
+					mail.sent[0] != "owner@example.com|SIM change request on your line|Someone asked for a SIM change on your number ending 0100." {
+					t.Fatalf("email %q", mail.sent[0])
+				}
+				if c.contacts.asked[0] != "6465550100" {
+					t.Fatalf("looked up %v", c.contacts.asked)
+				}
+				if d := repo.fbDetail["alert-key-1"]; strings.Contains(d, "owner@") {
+					t.Fatalf("detail must mask the address: %q", d)
+				}
+			}
+			if c.want != "" && (len(inc.titles) != 1) {
+				t.Fatalf("incidents %v, want one", inc.titles)
+			}
+		})
+	}
+}
+
+func TestUnitNoFallbackWiredIsRecordedNotAvailable(t *testing.T) {
+	repo := &memRepo{finished: map[string]string{}, settings: settings(), email: emailSettings()}
+	queued(t, repo)
+	run(repo, &fakeGateway{res: &invocationUC.Result{Outcome: invocation.OutcomeProviderError, InvocationID: "inv-1"}}, &fakeIncidents{})
+	if repo.fallback["alert-key-1"] != dom.FallbackNotAvailable {
+		t.Fatalf("fallback %q", repo.fallback["alert-key-1"])
 	}
 }

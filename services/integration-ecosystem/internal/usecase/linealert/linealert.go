@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"strings"
 	"time"
@@ -86,6 +87,20 @@ type IncidentRaiser interface {
 	RaiseIncidentOnce(ctx context.Context, tenantID, partnerName, severity, title, description string) (bool, error)
 }
 
+// ContactFinder finds the verified email of the customer holding a line
+// (customer-account). ErrNoContact when there is none.
+type ContactFinder interface {
+	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
+}
+
+// ErrNoContact: the line's customer has no verified email.
+var ErrNoContact = errors.New("the customer has no verified email")
+
+// Mailer sends one email (packages/platform/mailer).
+type Mailer interface {
+	Send(ctx context.Context, to, subject, htmlBody, textBody string) error
+}
+
 // Invoker is the outbound gateway.
 type Invoker interface {
 	Invoke(ctx context.Context, req invocationUC.Request) (*invocationUC.Result, error)
@@ -99,6 +114,15 @@ type Sender struct {
 	logger    *slog.Logger
 	now       func() time.Time
 	batch     int
+	contacts  ContactFinder // nil: no email fallback
+	mailer    Mailer        // nil: no email fallback
+}
+
+// WithEmailFallback turns on the email fallback (D08 A3.3): when an SMS alert
+// is not delivered, one email goes to the customer's verified address.
+func (s *Sender) WithEmailFallback(contacts ContactFinder, mailer Mailer) *Sender {
+	s.contacts, s.mailer = contacts, mailer
+	return s
 }
 
 func NewSender(repo dom.Repository, gateway Invoker, incidents IncidentRaiser, logger *slog.Logger) *Sender {
@@ -155,13 +179,71 @@ func (s *Sender) send(ctx context.Context, a dom.Alert) {
 		ctx = context.WithValue(ctx, postgres.CorrelationIDKey, a.CorrelationID)
 	}
 	status, invocationID, detail := s.dispatch(ctx, a)
+	// The fallback runs before Finish, which clears the full number.
+	fallback := ""
+	if status != dom.StatusSent {
+		fallback = s.emailFallback(ctx, a)
+	}
 	if err := s.repo.Finish(ctx, a.AlertID, status, invocationID, detail, s.now()); err != nil {
 		s.logger.ErrorContext(ctx, "line alert could not be finished", slog.String("alert_id", a.AlertID),
 			slog.String("status", status), slog.String("error", err.Error()))
 	}
 	if status != dom.StatusSent {
-		s.raise(ctx, a, strings.ToLower(status), detail)
+		s.raise(ctx, a, strings.ToLower(status), strings.TrimSuffix(detail, ".")+". "+fallback)
 	}
+}
+
+// emailFallback sends at most one email for an undelivered SMS alert and
+// returns a sentence for the incident. The email is sent even when the SMS
+// outcome is unknown: a second channel is not a duplicate SMS, and the
+// customer must be told.
+func (s *Sender) emailFallback(ctx context.Context, a dom.Alert) string {
+	notAvailable := func(why string) string {
+		if err := s.repo.FinishFallback(ctx, a.AlertID, dom.FallbackNotAvailable, why, s.now()); err != nil {
+			s.logger.ErrorContext(ctx, "line alert email fallback not recorded", slog.String("alert_id", a.AlertID), slog.String("error", err.Error()))
+		}
+		return "No email was sent: " + why + "."
+	}
+	if s.contacts == nil || s.mailer == nil {
+		return notAvailable("the email fallback is not set up (SMTP or customer-account lookup missing)")
+	}
+	es, err := s.repo.GetEmailSettings(ctx, a.ConnectorID)
+	if err != nil {
+		return notAvailable("the brand has not set the email text")
+	}
+	subject, body, err := es.Email(a.RequestType, a.MSISDNLast4)
+	if err != nil {
+		return notAvailable("the brand has not set the email text")
+	}
+	email, err := s.contacts.AlertEmail(ctx, a.TenantID, a.MSISDN)
+	if errors.Is(err, ErrNoContact) {
+		return notAvailable("the customer has no verified email")
+	}
+	if err != nil {
+		return notAvailable("the customer's email could not be looked up")
+	}
+	claimed, err := s.repo.ClaimFallback(ctx, a.AlertID, s.now())
+	if err != nil || !claimed {
+		return "No email was sent: the fallback could not be claimed."
+	}
+	masked := dom.MaskEmail(email)
+	status, detail := dom.FallbackSent, "email to "+masked
+	if err := s.mailer.Send(ctx, email, subject, textToHTML(body), body); err != nil {
+		status, detail = dom.FallbackFailed, "email to "+masked+" failed"
+		s.logger.ErrorContext(ctx, "line alert email fallback failed", slog.String("alert_id", a.AlertID), slog.String("error", err.Error()))
+	}
+	if err := s.repo.FinishFallback(ctx, a.AlertID, status, detail, s.now()); err != nil {
+		s.logger.ErrorContext(ctx, "line alert email fallback not recorded", slog.String("alert_id", a.AlertID), slog.String("error", err.Error()))
+	}
+	if status == dom.FallbackSent {
+		return "An email was sent to " + masked + "."
+	}
+	return "The email to " + masked + " failed."
+}
+
+// textToHTML shows the brand's plain text as HTML, escaped, keeping lines.
+func textToHTML(text string) string {
+	return "<p>" + strings.ReplaceAll(html.EscapeString(text), "\n", "<br>") + "</p>"
 }
 
 // dispatch sends one alert once. The gateway call is made with no idempotency
@@ -255,6 +337,31 @@ func (s *Settings) Put(ctx context.Context, st *dom.Settings, actor string) erro
 		return errors.New("no tenant in the request")
 	}
 	return s.repo.PutSettings(ctx, st)
+}
+
+// GetEmail returns a connector's email fallback text.
+func (s *Settings) GetEmail(ctx context.Context, connectorID string) (*dom.EmailSettings, error) {
+	st, err := s.repo.GetEmailSettings(ctx, connectorID)
+	if err != nil {
+		return nil, err
+	}
+	if st.TenantID != postgres.GetTenantID(ctx) {
+		return nil, dom.ErrNoEmailSettings
+	}
+	return st, nil
+}
+
+// PutEmail stores a connector's email fallback text (the caller checks
+// ownership before calling).
+func (s *Settings) PutEmail(ctx context.Context, st *dom.EmailSettings, actor string) error {
+	if err := st.Validate(); err != nil {
+		return err
+	}
+	st.TenantID, st.UpdatedBy = postgres.GetTenantID(ctx), actor
+	if st.TenantID == "" {
+		return errors.New("no tenant in the request")
+	}
+	return s.repo.PutEmailSettings(ctx, st)
 }
 
 // List returns the caller's alerts, newest first.

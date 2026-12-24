@@ -1,5 +1,6 @@
-// Package mailer provides outbound email for identity-tenancy (invite links,
-// account notices). It offers an SMTP implementation (implicit TLS on 465 or
+// Package mailer provides outbound email (identity-tenancy invite links and
+// account notices, integration-ecosystem customer alert fallback). It
+// offers an SMTP implementation (implicit TLS on 465 or
 // STARTTLS) and a log-only fallback used when SMTP is not configured. The
 // fallback never logs message bodies and reports every send as not delivered.
 package mailer

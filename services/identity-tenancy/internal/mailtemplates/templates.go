@@ -1,4 +1,6 @@
-package mailer
+// Package mailtemplates renders identity-tenancy's emails (invites, tenant
+// credentials); packages/platform/mailer sends them.
+package mailtemplates
 
 import (
 	"fmt"

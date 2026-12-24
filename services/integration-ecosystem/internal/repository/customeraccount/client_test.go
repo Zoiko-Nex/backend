@@ -3,12 +3,14 @@ package customeraccount
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
+	linealertUC "zoikonex/integration-ecosystem/internal/usecase/linealert"
 )
 
 type fakeServices struct {
@@ -49,6 +51,17 @@ func (f *fakeServices) server(t *testing.T) *httptest.Server {
 		_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
 		w.WriteHeader(f.answer)
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code, "reason": "SIM_CHANGE_LOCKED"})
+	})
+	mux.HandleFunc("POST /v1/line-alert-contact-lookups", func(w http.ResponseWriter, r *http.Request) {
+		f.asks.Add(1)
+		f.lastAuth, f.tenant = r.Header.Get("Authorization"), r.Header.Get("X-Tenant-ID")
+		_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
+		w.WriteHeader(f.answer)
+		if f.answer == http.StatusOK {
+			_ = json.NewEncoder(w).Encode(map[string]string{"email": "owner@example.com"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code})
 	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)
@@ -146,5 +159,24 @@ func TestUnitSIMChangeCheckOnlyAnExplicitAllowAllows(t *testing.T) {
 				t.Fatalf("tenant %q body %v", f.tenant, f.lastBody)
 			}
 		})
+	}
+}
+
+// D08 A3.3: the lookup sends the number in the body; NO_ALERT_CONTACT means no
+// email, but any other 404 (an older customer-account) is an error.
+func TestUnitAlertEmailLookup(t *testing.T) {
+	f := &fakeServices{answer: http.StatusOK}
+	c := validator(f.server(t))
+	email, err := c.AlertEmail(context.Background(), "t-1", "6465550100")
+	if err != nil || email != "owner@example.com" || f.lastBody["msisdn"] != "6465550100" || f.tenant != "t-1" {
+		t.Fatalf("email %q err %v body %v tenant %q", email, err, f.lastBody, f.tenant)
+	}
+	f.answer, f.code = http.StatusNotFound, "NO_ALERT_CONTACT"
+	if _, err := c.AlertEmail(context.Background(), "t-1", "6465550100"); !errors.Is(err, linealertUC.ErrNoContact) {
+		t.Fatalf("no contact: err = %v", err)
+	}
+	f.code = "NOT_FOUND"
+	if _, err := c.AlertEmail(context.Background(), "t-1", "6465550100"); err == nil || errors.Is(err, linealertUC.ErrNoContact) {
+		t.Fatalf("route missing must be an error, got %v", err)
 	}
 }

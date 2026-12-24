@@ -186,6 +186,7 @@ in bodies must be **UUIDs**.
 | `POST /v1/protection-requests/{id}/resolve` | `{note}` | 200 / 409 not open. Scope `customer:line-protection:manage` |
 | `POST /v1/port-out-validations` | `{connector_id?, msisdn, account_number, pin, zip, name}` | 200 `{code, reason, review_status}`. **Service only**: platform machine token with scope `platform:port-out:validate` and `X-Tenant-ID` |
 | `POST /v1/sim-change-checks` | `{connector_id?, msisdn}` | 200 `{code: ALLOWED|DENIED, reason, review_status}`. **Service only**: scope `platform:sim-change:check` and `X-Tenant-ID` |
+| `POST /v1/line-alert-contact-lookups` | `{msisdn}` | 200 `{email}`: the verified email of the customer holding the active protected line (primary first), for the email fallback of an undelivered SMS alert (D08 A3.3). 404 `NO_ALERT_CONTACT` when there is none or the customer was erased. **Service only**: scope `platform:line-alert:contact`. The number is in the body so it is not written to access logs |
 
 ### Allowed enum values
 - `party_type`: `INDIVIDUAL`, `BUSINESS`, `GOVERNMENT`, `PARTNER`, `RESELLER`

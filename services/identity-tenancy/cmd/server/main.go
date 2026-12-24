@@ -21,7 +21,7 @@ import (
 	grpcDelivery "zoikonex/identity-tenancy/internal/delivery/grpc"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/identity-tenancy/internal/delivery/http"
-	"zoikonex/identity-tenancy/internal/mailer"
+	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	pgstore "zoikonex/identity-tenancy/internal/repository/postgres"
 	redisRepo "zoikonex/identity-tenancy/internal/repository/redis"
 	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
@@ -142,7 +142,7 @@ func main() {
 	sessionUsecase := identityUC.NewSessionUsecase(sessionRepo, outboxRepo, txManager)
 
 	// ─── Mailer ──────────────────────────────────────────────────────────────
-	// Falls back to a log-only mailer when SMTP_HOST is unset (see internal/mailer).
+	// Falls back to a log-only mailer when SMTP_HOST is unset (see packages/platform/mailer).
 	mailerSvc := mailer.New(mailer.Config{
 		Host:        cfg.SMTPHost,
 		Port:        cfg.SMTPPort,

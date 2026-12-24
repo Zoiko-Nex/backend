@@ -82,6 +82,27 @@ func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msi
 	return &l, nil
 }
 
+func (r *lineProtectionRepository) AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error) {
+	var email string
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT cm.contact_value
+		FROM customer.line_protections p
+		JOIN customer.accounts  a ON a.account_id = p.account_id AND a.tenant_id = p.tenant_id
+		JOIN customer.customers c ON c.customer_id = a.customer_id AND c.tenant_id = a.tenant_id
+		JOIN customer.contact_methods cm ON cm.party_id = c.party_id
+		WHERE p.tenant_id = $1::uuid AND p.msisdn = $2
+		  AND p.status = 'ACTIVE' AND p.deleted_at IS NULL AND c.erased_at IS NULL
+		  AND cm.contact_type = 'EMAIL' AND cm.is_verified
+		ORDER BY cm.is_primary DESC, cm.verification_timestamp DESC NULLS LAST
+		LIMIT 1`, tenantID, msisdn).Scan(&email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("line alert email: %w", err)
+	}
+	return email, nil
+}
+
 func (r *lineProtectionRepository) CountFailures(ctx context.Context, tenantID, msisdn string, since time.Time) (int, error) {
 	db := GetQueryer(ctx, r.pool)
 	var n int

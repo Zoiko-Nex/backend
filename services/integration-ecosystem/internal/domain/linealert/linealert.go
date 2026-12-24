@@ -85,6 +85,103 @@ type Alert struct {
 	SentAt        *time.Time
 	// OverdueRaised marks that the 60 s incident was already opened.
 	OverdueRaised bool
+	// Email fallback (D08 A3.3), tried once when the SMS was not delivered.
+	FallbackStatus string
+	FallbackDetail string
+	FallbackAt     *time.Time
+}
+
+// Email fallback statuses. SENDING is claimed; an email left SENDING is never
+// resent. SENT and FAILED are what the mail server answered; NOT_AVAILABLE
+// means no email could be tried (no text set, no mail server, no verified
+// address), with the reason in the detail.
+const (
+	FallbackSending      = "SENDING"
+	FallbackSent         = "SENT"
+	FallbackFailed       = "FAILED"
+	FallbackNotAvailable = "NOT_AVAILABLE"
+)
+
+// Email template limits.
+const (
+	MaxEmailSubjectRunes = 200
+	MaxEmailBodyRunes    = 2000
+)
+
+// ErrNoEmailSettings: the connector has no email fallback text.
+var ErrNoEmailSettings = errors.New("this connector has no email fallback text")
+
+// EmailSettings are a connector's email fallback text, written by the brand.
+// They are separate from Settings so the email can be set up before the
+// carrier values the SMS needs are known.
+type EmailSettings struct {
+	ConnectorID      string    `json:"connector_id"`
+	TenantID         string    `json:"-"`
+	PortOutSubject   string    `json:"port_out_subject"`
+	PortOutBody      string    `json:"port_out_body"`
+	SIMChangeSubject string    `json:"sim_change_subject"`
+	SIMChangeBody    string    `json:"sim_change_body"`
+	Version          int       `json:"version"`
+	UpdatedBy        string    `json:"updated_by,omitempty"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// Validate checks the email text: a body must name the line by its last four
+// digits; a subject is one line; {last4} is the only placeholder.
+func (s *EmailSettings) Validate() error {
+	fields := []struct {
+		name string
+		v    *string
+		max  int
+		body bool
+	}{
+		{"port_out_subject", &s.PortOutSubject, MaxEmailSubjectRunes, false},
+		{"port_out_body", &s.PortOutBody, MaxEmailBodyRunes, true},
+		{"sim_change_subject", &s.SIMChangeSubject, MaxEmailSubjectRunes, false},
+		{"sim_change_body", &s.SIMChangeBody, MaxEmailBodyRunes, true},
+	}
+	for _, f := range fields {
+		*f.v = strings.TrimSpace(*f.v)
+		bad := func(why string) error { return errors.Join(ErrInvalidSettings, errors.New(f.name+" "+why)) }
+		switch {
+		case *f.v == "":
+			return bad("is required")
+		case utf8.RuneCountInString(*f.v) > f.max:
+			return bad("is too long")
+		case !f.body && strings.ContainsAny(*f.v, "\r\n"):
+			return bad("must be one line")
+		case f.body && !strings.Contains(*f.v, LastFourPlaceholder):
+			return bad("must contain {last4} so the customer knows which line it is")
+		case strings.ContainsAny(strings.ReplaceAll(*f.v, LastFourPlaceholder, ""), "{}"):
+			return bad("may contain no placeholder other than {last4}")
+		}
+	}
+	return nil
+}
+
+// Email renders the subject and plain-text body for one alert.
+func (s *EmailSettings) Email(requestType, last4 string) (subject, body string, err error) {
+	switch requestType {
+	case TypePortOut:
+		subject, body = s.PortOutSubject, s.PortOutBody
+	case TypeSIMChange:
+		subject, body = s.SIMChangeSubject, s.SIMChangeBody
+	default:
+		return "", "", ErrInvalidType
+	}
+	if subject == "" || body == "" || last4 == "" {
+		return "", "", ErrNoEmailSettings
+	}
+	return strings.ReplaceAll(subject, LastFourPlaceholder, last4), strings.ReplaceAll(body, LastFourPlaceholder, last4), nil
+}
+
+// MaskEmail keeps the first letter and the domain: o***@example.com.
+func MaskEmail(email string) string {
+	at := strings.LastIndex(email, "@")
+	if at < 1 {
+		return "***"
+	}
+	return email[:1] + "***" + email[at:]
 }
 
 // Settings are a connector's alert settings: the carrier values the SMS needs
@@ -191,6 +288,15 @@ type Repository interface {
 	Overdue(ctx context.Context, before time.Time) ([]Alert, error)
 	// List returns a tenant's alerts, newest first.
 	List(ctx context.Context, tenantID, connectorID string, limit int) ([]Alert, error)
+
+	// ClaimFallback marks an alert's email fallback SENDING, once. It reports
+	// false when a fallback was already claimed.
+	ClaimFallback(ctx context.Context, alertID string, at time.Time) (bool, error)
+	// FinishFallback records the email fallback result.
+	FinishFallback(ctx context.Context, alertID, status, detail string, at time.Time) error
+	GetEmailSettings(ctx context.Context, connectorID string) (*EmailSettings, error)
+	// PutEmailSettings creates (Version 0) or replaces (Version = current).
+	PutEmailSettings(ctx context.Context, s *EmailSettings) error
 
 	GetSettings(ctx context.Context, connectorID string) (*Settings, error)
 	// PutSettings creates (Version 0) or replaces (Version = current) settings.

@@ -39,6 +39,11 @@ type Repository interface {
 	// equals p.Version, and bumps it. ErrVersionConflict otherwise.
 	UpdateProtection(ctx context.Context, p *Protection) error
 
+	// AlertEmail returns the verified email of the customer holding an active
+	// protected line, primary first, or "" when there is none (or the customer
+	// was erased).
+	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
+
 	// SetEvidenceID stores the Evidence Ledger id of the latest change on a
 	// ProtectionRequest, LineProtection or ProtectionMeasure row.
 	SetEvidenceID(ctx context.Context, aggregateType, tenantID, aggregateID, evidenceID string) error

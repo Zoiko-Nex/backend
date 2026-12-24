@@ -60,6 +60,7 @@ import (
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
+	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
 	"zoikonex/integration-ecosystem/internal/scheduler"
@@ -217,11 +218,12 @@ func main() {
 	// every SIM change is refused.
 	var portOutValidator domcallback.PortOutValidator
 	var simChanges invocationUC.SIMChangeChecker
+	var alertContacts linealertUC.ContactFinder
 	lineProtectionCfg := customeraccount.Config{BaseURL: cfg.CustomerAccountURL, TokenURL: cfg.IdentityTokenURL,
 		ClientID: cfg.LineProtectionClientID, ClientSecret: cfg.LineProtectionClientSecret}
 	if lineProtectionCfg.Complete() {
 		client := customeraccount.New(lineProtectionCfg, nil)
-		portOutValidator, simChanges = client, client
+		portOutValidator, simChanges, alertContacts = client, client, client
 	} else {
 		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change is refused")
 	}
@@ -570,6 +572,14 @@ func main() {
 	httpHandler.SetLineAlerts(linealertUC.NewSettings(lineAlertRepo))
 	if invocationUsecase != nil {
 		lineAlertSender := linealertUC.NewSender(lineAlertRepo, invocationUsecase, extRepo, logger)
+		// Email fallback (D08 A3.3) for an SMS alert that was not delivered.
+		// Needs SMTP_HOST and SMTP_FROM_ADDRESS, the customer-account lookup
+		// (scope platform:line-alert:contact) and the brand's email text.
+		if mailCfg, ok := mailer.ConfigFromEnv(); ok && alertContacts != nil {
+			lineAlertSender.WithEmailFallback(alertContacts, mailer.New(mailCfg, logger))
+		} else {
+			logger.Warn("line alert email fallback OFF: set SMTP_HOST and SMTP_FROM_ADDRESS and the customer-account settings; an undelivered SMS alert then opens an incident only")
+		}
 		go lineAlertSender.Start(reconciliationCtx, 5*time.Second)
 	} else {
 		logger.Warn("line alerts are queued but NOT sent: the provider gateway is off")
