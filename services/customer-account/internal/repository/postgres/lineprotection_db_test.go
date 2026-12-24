@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -260,5 +261,57 @@ func TestLineAlertEmail(t *testing.T) {
 	}
 	if got, _ := repo.AlertEmail(ctx, tenant, "6465550111"); got != "" {
 		t.Fatalf("erased customer got %q", got)
+	}
+}
+
+// The SIM-change recheck and the Evidence Ledger stamp (migrations 000006 and
+// 000007): only an allowed SIM-change check is confirmed, and every evidence
+// target's statement matches the schema.
+func TestSIMChangeConfirmationAndEvidenceID(t *testing.T) {
+	pool := testPool(t)
+	repo := NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant := uuid.NewString()
+	record := func(code, reason string) *lineprotection.RequestRecord {
+		r := &lineprotection.RequestRecord{RequestType: lineprotection.TypeSIMChange, TenantID: tenant, MSISDN: "6465550100",
+			AnsweredCode: code, Reason: reason, ReviewStatus: lineprotection.ReviewNone}
+		if err := repo.RecordRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	allowed := record("ALLOWED", lineprotection.ReasonApproved)
+	denied := record("DENIED", lineprotection.ReasonSIMLocked)
+
+	evidenceID := uuid.NewString()
+	if err := repo.SetEvidenceID(ctx, "ProtectionRequest", tenant, allowed.RequestID, evidenceID); err != nil {
+		t.Fatalf("stamp: %v", err)
+	}
+	if err := repo.SetEvidenceID(ctx, "ProtectionRequest", uuid.NewString(), allowed.RequestID, evidenceID); err == nil {
+		t.Fatal("another tenant stamped the request")
+	}
+	for aggregate := range evidenceTargets {
+		if err := repo.SetEvidenceID(ctx, aggregate, tenant, uuid.NewString(), evidenceID); err == nil || !strings.HasSuffix(err.Error(), "not found") {
+			t.Errorf("%s: %v, want not found", aggregate, err)
+		}
+	}
+
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	allowed.ConfirmedAt, allowed.ConfirmCode, allowed.ConfirmReason = &at, "ALLOWED", lineprotection.ReasonApproved
+	if err := repo.RecordConfirmation(ctx, allowed); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	denied.ConfirmedAt, denied.ConfirmCode, denied.ConfirmReason = &at, "ALLOWED", lineprotection.ReasonApproved
+	if err := repo.RecordConfirmation(ctx, denied); !errors.Is(err, lineprotection.ErrNotConfirmable) {
+		t.Fatalf("a denied check was confirmed: %v", err)
+	}
+	var gotEvidence, gotCode string
+	var gotAt time.Time
+	if err := pool.QueryRow(ctx, `SELECT evidence_id::text, confirm_code, confirmed_at FROM customer.protection_requests
+		WHERE request_id = $1::uuid`, allowed.RequestID).Scan(&gotEvidence, &gotCode, &gotAt); err != nil {
+		t.Fatal(err)
+	}
+	if gotEvidence != evidenceID || gotCode != "ALLOWED" || !gotAt.Equal(at) {
+		t.Fatalf("stored %s %s %v", gotEvidence, gotCode, gotAt)
 	}
 }

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,4 +147,110 @@ func containsAlert(list []linealert.Alert, id string) bool {
 		}
 	}
 	return false
+}
+
+// D08 A3.3 email fallback (migration 000039): claimed once, finished once, and
+// only while the alert itself is still being sent.
+func TestLineAlertEmailFallbackIsClaimedOnce(t *testing.T) {
+	pool := testPool(t)
+	tenant := uuid.NewString()
+	ctx := tenantCtx(tenant)
+	conn := createTestConnector(t, pool, tenant)
+	repo := NewLineAlertRepository(pool)
+	enqueue := func() string {
+		a := &linealert.Alert{TenantID: tenant, ConnectorID: conn, RequestType: linealert.TypeSIMChange,
+			SourceRef: uuid.NewString(), Decision: "ALLOWED", MSISDN: "6465550100", MSISDNLast4: "0100"}
+		if _, err := repo.Enqueue(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		return a.AlertID
+	}
+	failed, unavailable := enqueue(), enqueue()
+	if _, err := repo.Claim(ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+
+	if ok, err := repo.ClaimFallback(ctx, failed, now); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if ok, _ := repo.ClaimFallback(ctx, failed, now); ok {
+		t.Fatal("the email fallback was claimed twice")
+	}
+	if err := repo.FinishFallback(ctx, failed, linealert.FallbackNotAvailable, "x", now); !errors.Is(err, linealert.ErrNotFound) {
+		t.Fatalf("a claimed fallback was marked not available: %v", err)
+	}
+	if err := repo.FinishFallback(ctx, failed, linealert.FallbackSent, "Emailed o***@example.com", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishFallback(ctx, failed, linealert.FallbackFailed, "", now); !errors.Is(err, linealert.ErrNotFound) {
+		t.Fatalf("finished twice: %v", err)
+	}
+	if err := repo.FinishFallback(ctx, unavailable, linealert.FallbackSent, "", now); !errors.Is(err, linealert.ErrNotFound) {
+		t.Fatalf("an unclaimed fallback was marked sent: %v", err)
+	}
+	long := strings.Repeat("é", 600)
+	if err := repo.FinishFallback(ctx, unavailable, linealert.FallbackNotAvailable, long, now); err != nil {
+		t.Fatalf("not available (long detail): %v", err)
+	}
+	for _, id := range []string{failed, unavailable} {
+		if err := repo.Finish(ctx, id, linealert.StatusFailed, "", "not delivered", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := repo.List(ctx, tenant, conn, 10)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list %v %v", len(list), err)
+	}
+	for _, a := range list {
+		switch a.AlertID {
+		case failed:
+			if a.FallbackStatus != linealert.FallbackSent || a.FallbackDetail != "Emailed o***@example.com" || a.FallbackAt == nil {
+				t.Fatalf("sent fallback %+v", a)
+			}
+		case unavailable:
+			if a.FallbackStatus != linealert.FallbackNotAvailable || len([]rune(a.FallbackDetail)) != 500 {
+				t.Fatalf("not available fallback %q %d", a.FallbackStatus, len([]rune(a.FallbackDetail)))
+			}
+		}
+	}
+
+	late := enqueue() // never claimed for sending: no fallback either
+	if ok, _ := repo.ClaimFallback(ctx, late, now); ok {
+		t.Fatal("a fallback was claimed for an alert not being sent")
+	}
+}
+
+func TestLineAlertEmailSettingsAreVersioned(t *testing.T) {
+	pool := testPool(t)
+	tenant := uuid.NewString()
+	ctx := tenantCtx(tenant)
+	conn := createTestConnector(t, pool, tenant)
+	repo := NewLineAlertRepository(pool)
+	if _, err := repo.GetEmailSettings(ctx, conn); !errors.Is(err, linealert.ErrNoEmailSettings) {
+		t.Fatalf("none yet: %v", err)
+	}
+	s := &linealert.EmailSettings{ConnectorID: conn, TenantID: tenant, PortOutSubject: "Port-out request",
+		PortOutBody: "A port-out was asked for the line ending {last4}.", SIMChangeSubject: "SIM change",
+		SIMChangeBody: "A SIM change was asked for the line ending {last4}.", UpdatedBy: "ops"}
+	if err := repo.PutEmailSettings(ctx, s); err != nil || s.Version != 1 {
+		t.Fatalf("create: %v v%d", err, s.Version)
+	}
+	stale := *s
+	s.PortOutSubject = "Port-out request on your line"
+	if err := repo.PutEmailSettings(ctx, s); err != nil || s.Version != 2 {
+		t.Fatalf("update: %v v%d", err, s.Version)
+	}
+	if err := repo.PutEmailSettings(ctx, &stale); !errors.Is(err, linealert.ErrSettingsConflict) {
+		t.Fatalf("stale update: %v", err)
+	}
+	again := *s
+	again.Version = 0
+	if err := repo.PutEmailSettings(ctx, &again); !errors.Is(err, linealert.ErrSettingsConflict) {
+		t.Fatalf("second create: %v", err)
+	}
+	got, err := repo.GetEmailSettings(ctx, conn)
+	if err != nil || got.PortOutSubject != "Port-out request on your line" || got.Version != 2 || got.TenantID != tenant {
+		t.Fatalf("%+v %v", got, err)
+	}
 }

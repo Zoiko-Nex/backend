@@ -191,8 +191,9 @@ func (r *lineAlertRepository) ClaimFallback(ctx context.Context, alertID string,
 // FinishFallback records the email fallback result. NOT_AVAILABLE needs no
 // claim (no email was tried); SENT and FAILED finish a claimed one.
 func (r *lineAlertRepository) FinishFallback(ctx context.Context, alertID, status, detail string, at time.Time) error {
-	if len(detail) > 500 {
-		detail = detail[:500]
+	// The column holds 500 characters; cut on a character, never inside one.
+	if r := []rune(detail); len(r) > 500 {
+		detail = string(r[:500])
 	}
 	tag, err := r.pool.Exec(ctx, `UPDATE integration.line_alerts
 		SET fallback_status = $2::varchar, fallback_detail = NULLIF($3,''), fallback_at = $4,
