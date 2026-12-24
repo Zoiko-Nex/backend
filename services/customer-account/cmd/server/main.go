@@ -26,6 +26,7 @@ import (
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
@@ -104,7 +105,22 @@ func main() {
 	}
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
 	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo)
-	lineProtectionUsecase := lpUC.New(pgstore.NewLineProtectionRepository(pool), accountRepo, outboxRepo, txManager)
+	// Line protection writes go to the Evidence Ledger (D08 A6). Not fatal when
+	// unset, because the VM keeps its own compose copy (backend #116); every
+	// port-out is then held and every SIM change and lock change refused.
+	var lineEvidence evidenceclient.Client
+	if addr := strings.TrimSpace(cfg.EvidenceLedgerGRPCAddr); addr != "" {
+		c, conn, err := evidenceclient.Dial(addr)
+		if err != nil {
+			logger.Error("failed to set up evidence ledger client", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		defer conn.Close()
+		lineEvidence = c
+	} else {
+		logger.Error("EVIDENCE_LEDGER_GRPC_ADDR not set: line protection writes are REFUSED (every port-out held, every SIM change refused); set it to evidence-ledger:50056")
+	}
+	lineProtectionUsecase := lpUC.New(pgstore.NewLineProtectionRepository(pool), accountRepo, outboxRepo, txManager, lineEvidence)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)

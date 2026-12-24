@@ -5,10 +5,15 @@ package lineprotection
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"golang.org/x/crypto/bcrypt"
 
 	"zoikonex/customer-account/internal/domain/account"
@@ -16,6 +21,14 @@ import (
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
+
+// ProducerService names customer-account in the Evidence Ledger.
+const ProducerService = "customer-account"
+
+// ErrEvidenceUnavailable: the Evidence Ledger is not configured or did not
+// record the change. Nothing is written without its evidence (D08 A6), so the
+// caller holds the port-out or refuses the SIM change, as for any failure.
+var ErrEvidenceUnavailable = errors.New("the evidence ledger could not record this change")
 
 // AccountReader reads the account a protection belongs to.
 type AccountReader interface {
@@ -93,15 +106,17 @@ type usecase struct {
 	accounts AccountReader
 	outbox   outbox.OutboxRepository
 	tx       postgres.TxManager
+	evidence evidenceclient.Client // nil: every write is refused
 	now      func() time.Time
 	hash     func(pin string) (string, error)
 	match    dom.PINMatcher
 }
 
-// New builds the usecase with bcrypt for PINs.
-func New(repo dom.Repository, accounts AccountReader, ob outbox.OutboxRepository, tx postgres.TxManager) Usecase {
+// New builds the usecase with bcrypt for PINs. ev may be nil (ledger not
+// configured): reads still work, every write is refused.
+func New(repo dom.Repository, accounts AccountReader, ob outbox.OutboxRepository, tx postgres.TxManager, ev evidenceclient.Client) Usecase {
 	return &usecase{
-		repo: repo, accounts: accounts, outbox: ob, tx: tx,
+		repo: repo, accounts: accounts, outbox: ob, tx: tx, evidence: ev,
 		now: time.Now,
 		hash: func(pin string) (string, error) {
 			b, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.DefaultCost)
@@ -361,7 +376,37 @@ func (u *usecase) setPIN(p *dom.Protection, pin string) error {
 	return nil
 }
 
+// publish records the change in the Evidence Ledger, stores the evidence id
+// on the row, then writes the event to the outbox with that id. It runs inside
+// the caller's transaction: if the ledger refuses, nothing is committed. If the
+// commit fails after the ledger recorded, the ledger keeps evidence of an
+// attempt, which is not a change of state.
 func (u *usecase) publish(ctx context.Context, aggregateType, aggregateID, eventType string, payload map[string]any) error {
+	if u.evidence == nil {
+		return fmt.Errorf("%w: EVIDENCE_LEDGER_GRPC_ADDR is not set", ErrEvidenceUnavailable)
+	}
+	tenantID, _ := payload["tenant_id"].(string)
+	brandID, _ := payload["brand_id"].(string)
+	payload["event_type"] = eventType
+	eventID, err := evidenceEventID(aggregateType, aggregateID, payload)
+	if err != nil {
+		return err
+	}
+	resp, err := u.evidence.Append(ctx, &evidenceclient.AppendRequest{
+		AggregateType: aggregateType, AggregateID: aggregateID, ProducerService: ProducerService,
+		EventID: eventID, OccurredAt: u.now().UTC(), Payload: payload,
+		CorrelationID: postgres.GetCorrelationID(ctx), TenantID: tenantID, BrandID: brandID,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrEvidenceUnavailable, err)
+	}
+	if resp == nil || strings.TrimSpace(resp.EvidenceID) == "" {
+		return fmt.Errorf("%w: the ledger returned no evidence_id", ErrEvidenceUnavailable)
+	}
+	if err := u.repo.SetEvidenceID(ctx, aggregateType, tenantID, aggregateID, resp.EvidenceID); err != nil {
+		return err
+	}
+	payload["evidence_id"] = resp.EvidenceID
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -465,4 +510,19 @@ func digitsOnly(s string, max int) string {
 		}
 	}
 	return b.String()
+}
+
+// evidenceEventID derives a stable UUID (version 5 layout) from the change, so
+// the ledger refuses a different payload under the same id.
+func evidenceEventID(aggregateType, aggregateID string, payload map[string]any) (string, error) {
+	b, err := json.Marshal(payload) // map keys are marshalled in sorted order
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(append([]byte("zoikonex:customer-account:"+aggregateType+":"+aggregateID+":"), b...))
+	id := sum[:16]
+	id[6] = (id[6] & 0x0f) | 0x50
+	id[8] = (id[8] & 0x3f) | 0x80
+	h := hex.EncodeToString(id)
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32], nil
 }

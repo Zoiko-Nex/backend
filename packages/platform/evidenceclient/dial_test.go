@@ -1,4 +1,4 @@
-package evidence
+package evidenceclient
 
 import (
 	"context"
@@ -10,8 +10,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/encoding"
-
-	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 )
 
 // fakeLedger mirrors the Evidence Ledger's gRPC contract: method
@@ -72,11 +70,11 @@ func TestDialOptionsSpeakTheLedgersJSONContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	client := evidenceclient.NewGRPCClient(conn)
+	client := NewGRPCClient(conn)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	resp, err := client.Append(ctx, &evidenceclient.AppendRequest{
+	resp, err := client.Append(ctx, &AppendRequest{
 		TenantID: "11111111-1111-4111-8111-111111111111", AggregateType: "ManualFulfilmentTask",
 		AggregateID: "22222222-2222-4222-8222-222222222222", ProducerService: "order-management-provisioning",
 		EventID: "33333333-3333-5333-8333-333333333333", Payload: map[string]any{"fact": "x"},

@@ -174,10 +174,10 @@ in bodies must be **UUIDs**.
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 422 |
-| `POST /v1/accounts/{id}/line-protections` | `{msisdn, pin?, port_out_lock?: {locked, reason}, sim_change_lock?: {locked, reason}}` | 201 / 404 account / 409 number already protected. Scope `customer:line-protection:manage` |
+| `POST /v1/accounts/{id}/line-protections` | `{msisdn, pin?, port_out_lock?: {locked, reason}, sim_change_lock?: {locked, reason}}` | 201 / 404 account / 409 number already protected. Scope `customer:line-protection:manage`. A lock turned on here also needs `customer:line-protection:lock` |
 | `GET /v1/accounts/{id}/line-protections` | – | 200 `{data:[…]}`. Scope `customer:line-protection:read` |
 | `GET /v1/line-protections/{id}` | – | 200 / 404. Scope `customer:line-protection:read` |
-| `PATCH /v1/line-protections/{id}` | `{version, pin?, port_out_lock?, sim_change_lock?}` | 200 / 409 stale version. Scope `customer:line-protection:manage` |
+| `PATCH /v1/line-protections/{id}` | `{version, pin?, port_out_lock?, sim_change_lock?}` | 200 / 409 stale version. Turning a lock on needs `customer:line-protection:lock`, turning one off `customer:line-protection:unlock`, a new PIN `customer:line-protection:manage`; all that apply are required (403 names the missing one) |
 | `GET /v1/protection-requests?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out and SIM-change requests waiting for an agent. Scope `customer:line-protection:read` |
 | `GET /v1/protection-requests/summary?type=SIM_CHANGE|PORT_OUT&from=&to=` | – | 200 `{request_type, received, by_code, by_reason, request_ids}` for requests recorded in `[from, to)` (RFC 3339). Scope `customer:line-protection:read` |
 | `POST /v1/protection-measures` | `{name, description, applies_to: SIM_CHANGE|PORT_OUT|BOTH, deployed_at, brand_id?}` | 201. Scope `customer:line-protection:manage` |
@@ -288,6 +288,13 @@ Before integration-ecosystem sends a SIM change to a carrier it asks
 | Number has no line protection here | `DENIED` (`LINE_NOT_REGISTERED`): it cannot be shown to be unlocked | OPEN |
 
 ### Both
+
+- **Evidence (D08 A6).** Every answer, lock change, PIN change, resolution and
+  measure is appended to the Evidence Ledger in the same transaction, and its
+  `evidence_id` is stored on the row and carried on the event (`evidence_id`).
+  If the ledger is not configured (`EVIDENCE_LEDGER_GRPC_ADDR`) or refuses, the
+  change is not made: 503 `EVIDENCE_UNAVAILABLE`, so a port-out is held and a SIM
+  change refused, like any other failure to record.
 
 - Every request is recorded in `protection_requests`. A held one publishes
   `customer.protection_request.held.v1` (the agent alert); others publish

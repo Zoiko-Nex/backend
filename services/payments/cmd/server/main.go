@@ -30,7 +30,6 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
-	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
@@ -111,17 +110,14 @@ func main() {
 	// ─── Evidence Ledger gRPC Client (Stream 5 & Stream 6) ─────────────────────
 	var evClient evidenceclient.Client
 	if cfg.EvidenceLedgerGRPCAddr != "" {
-		creds, err := tlsconf.EnvClientConfig()
-		if err != nil {
-			logger.Error("failed to load gRPC client TLS credentials", slog.String("error", err.Error()))
-			os.Exit(1)
-		}
-		conn, err := googlegrpc.NewClient(cfg.EvidenceLedgerGRPCAddr, googlegrpc.WithTransportCredentials(creds))
+		// Dial forces the ledger's JSON codec; with grpc's default proto
+		// codec every Append failed to marshal.
+		c, _, err := evidenceclient.Dial(cfg.EvidenceLedgerGRPCAddr)
 		if err != nil {
 			logger.Error("failed to connect to evidence ledger gRPC server", slog.String("error", err.Error()))
 			os.Exit(1)
 		}
-		evClient = evidenceclient.NewGRPCClient(conn)
+		evClient = c
 		logger.Info("evidence ledger gRPC client initialized", slog.String("addr", cfg.EvidenceLedgerGRPCAddr))
 	} else {
 		evClient = &evidenceclient.NoOpClient{}

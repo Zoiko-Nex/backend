@@ -377,3 +377,28 @@ func (r *lineProtectionRepository) RetireMeasure(ctx context.Context, m *linepro
 	}
 	return nil
 }
+
+// evidenceTargets maps an aggregate type to its table and id column. Only
+// these three are written; any other type is refused.
+var evidenceTargets = map[string][2]string{
+	"ProtectionRequest": {"customer.protection_requests", "request_id"},
+	"LineProtection":    {"customer.line_protections", "protection_id"},
+	"ProtectionMeasure": {"customer.protection_measures", "measure_id"},
+}
+
+func (r *lineProtectionRepository) SetEvidenceID(ctx context.Context, aggregateType, tenantID, aggregateID, evidenceID string) error {
+	t, ok := evidenceTargets[aggregateType]
+	if !ok {
+		return fmt.Errorf("evidence id: unknown aggregate type %q", aggregateType)
+	}
+	db := GetQueryer(ctx, r.pool)
+	tag, err := db.Exec(ctx, `UPDATE `+t[0]+` SET evidence_id = $3 WHERE `+t[1]+` = $1::uuid AND tenant_id = $2::uuid`,
+		aggregateID, tenantID, evidenceID)
+	if err != nil {
+		return fmt.Errorf("evidence id: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("evidence id: %s %s not found", aggregateType, aggregateID)
+	}
+	return nil
+}

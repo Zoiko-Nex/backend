@@ -880,6 +880,7 @@ services:
       GRPC_ADDR:         :50052
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
+      EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
     ports:
       - "8081:8081"   # HTTP REST Gateway
       - "50052:50052" # gRPC

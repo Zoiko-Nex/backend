@@ -282,7 +282,7 @@ paths:
         "200": { description: Protection }
         "404": { description: Not found }
     patch:
-      summary: Set a new PIN and/or turn either lock on or off (scope customer:line-protection:manage)
+      summary: Set a new PIN and/or turn either lock on or off (lock on needs customer:line-protection:lock, off needs :unlock, a new PIN needs :manage)
       tags: [LineProtection]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }

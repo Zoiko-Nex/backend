@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
+
 	"zoikonex/customer-account/internal/domain/account"
 	dom "zoikonex/customer-account/internal/domain/lineprotection"
 	"zoikonex/customer-account/internal/domain/outbox"
@@ -42,6 +44,32 @@ type fakeRepo struct {
 	recorded    []dom.RequestRecord
 	recordErr   error
 	protections map[string]*dom.Protection
+	evidenceIDs map[string]string // aggregate id -> evidence id
+}
+
+func (f *fakeRepo) SetEvidenceID(_ context.Context, _, _, aggregateID, evidenceID string) error {
+	if f.evidenceIDs == nil {
+		f.evidenceIDs = map[string]string{}
+	}
+	f.evidenceIDs[aggregateID] = evidenceID
+	return nil
+}
+
+// fakeLedger records appends; err makes every append fail.
+type fakeLedger struct {
+	appended []evidenceclient.AppendRequest
+	err      error
+}
+
+func (f *fakeLedger) Append(_ context.Context, r *evidenceclient.AppendRequest) (*evidenceclient.AppendResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	f.appended = append(f.appended, *r)
+	return &evidenceclient.AppendResponse{EvidenceID: "ev-" + r.EventID}, nil
+}
+func (f *fakeLedger) Verify(context.Context, string) (*evidenceclient.VerifyResponse, error) {
+	return nil, errors.New("not used")
 }
 
 func (f *fakeRepo) ActiveLine(context.Context, string, string) (*dom.Line, error) {
@@ -129,7 +157,11 @@ func (f *fakeRepo) RetireMeasure(_ context.Context, m *dom.Measure) error {
 }
 
 func newUC(repo *fakeRepo, ob *fakeOutbox) *usecase {
-	u := New(repo, fakeAccounts{a: &account.Account{AccountID: "a1", BrandID: "b1"}}, ob, fakeTx{}).(*usecase)
+	return newUCWithLedger(repo, ob, &fakeLedger{})
+}
+
+func newUCWithLedger(repo *fakeRepo, ob *fakeOutbox, ledger evidenceclient.Client) *usecase {
+	u := New(repo, fakeAccounts{a: &account.Account{AccountID: "a1", BrandID: "b1"}}, ob, fakeTx{}, ledger).(*usecase)
 	u.hash = func(pin string) (string, error) { return "hash:" + pin, nil }
 	u.match = func(h, pin string) bool { return h == "hash:"+pin }
 	return u
@@ -323,5 +355,46 @@ func TestUnitSummaryNeedsATypeAndAPeriod(t *testing.T) {
 	}
 	if _, err := u.SummariseRequests(context.Background(), tenant, dom.TypeSIMChange, now, now); !errors.Is(err, dom.ErrInvalidPeriod) {
 		t.Fatal(err)
+	}
+}
+
+// D08 A6: every recorded answer and lock change is in the Evidence Ledger,
+// its id is stored on the row and carried on the event.
+func TestUnitEveryChangeIsRecordedInTheEvidenceLedger(t *testing.T) {
+	repo, ob, ledger := &fakeRepo{}, &fakeOutbox{}, &fakeLedger{}
+	if _, err := newUCWithLedger(repo, ob, ledger).CheckSIMChange(context.Background(),
+		SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ledger.appended) != 1 || len(ob.events) != 1 {
+		t.Fatalf("appended %d, events %d", len(ledger.appended), len(ob.events))
+	}
+	a := ledger.appended[0]
+	if a.ProducerService != ProducerService || a.AggregateType != "ProtectionRequest" || a.TenantID != tenant || a.EventID == "" {
+		t.Errorf("append = %+v", a)
+	}
+	want := "ev-" + a.EventID
+	if repo.evidenceIDs[a.AggregateID] != want || !strings.Contains(ob.events[0].PayloadJSON, want) {
+		t.Errorf("evidence id not stored or not on the event: %v %s", repo.evidenceIDs, ob.events[0].PayloadJSON)
+	}
+}
+
+// Without the ledger, or when it refuses, nothing is published and the
+// caller gets ErrEvidenceUnavailable: a port-out is then held, a SIM change
+// refused.
+func TestUnitNoEvidenceNoChange(t *testing.T) {
+	for name, ledger := range map[string]evidenceclient.Client{
+		"not configured": nil,
+		"ledger refuses": &fakeLedger{err: errors.New("unavailable")},
+	} {
+		ob := &fakeOutbox{}
+		_, err := newUCWithLedger(&fakeRepo{}, ob, ledger).ValidatePortOut(context.Background(),
+			dom.PortOutRequest{TenantID: tenant, MSISDN: "6465550100", AccountNumber: "A", PIN: "482913"})
+		if !errors.Is(err, ErrEvidenceUnavailable) {
+			t.Errorf("%s: expected ErrEvidenceUnavailable, got %v", name, err)
+		}
+		if len(ob.events) != 0 {
+			t.Errorf("%s: an event was published without evidence", name)
+		}
 	}
 }

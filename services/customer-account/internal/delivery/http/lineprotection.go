@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/authz"
+
 	dom "zoikonex/customer-account/internal/domain/lineprotection"
 	"zoikonex/customer-account/internal/repository/postgres"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
@@ -21,6 +23,13 @@ import (
 const (
 	ScopePortOutValidate = "platform:port-out:validate"
 	ScopeSIMChangeCheck  = "platform:sim-change:check"
+
+	// Agent permissions, kept separate (D08 A2.4): registering a line, a new
+	// PIN and resolving held requests need manage; turning a lock on needs
+	// lock; turning one off needs unlock. Read is customer:line-protection:read.
+	ScopeLineManage = "customer:line-protection:manage"
+	ScopeLineLock   = "customer:line-protection:lock"
+	ScopeLineUnlock = "customer:line-protection:unlock"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -179,6 +188,35 @@ type lockBody struct {
 	Reason string `json:"reason"`
 }
 
+// lockScopes lists the permissions a lock request needs: lock to turn one on,
+// unlock to turn one off.
+func lockScopes(locks ...*lockBody) []string {
+	var need []string
+	for _, b := range locks {
+		if b == nil {
+			continue
+		}
+		if b.Locked {
+			need = append(need, ScopeLineLock)
+		} else {
+			need = append(need, ScopeLineUnlock)
+		}
+	}
+	return need
+}
+
+// permitted answers 403 and returns false unless the caller holds every scope.
+func (h *HTTPHandler) permitted(w http.ResponseWriter, r *http.Request, scopes []string) bool {
+	claims := GetClaims(r.Context())
+	for _, s := range scopes {
+		if claims == nil || !authz.Allows(claims.Roles, s) {
+			h.respondError(w, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing required permission: "+s)
+			return false
+		}
+	}
+	return true
+}
+
 func (b *lockBody) change() *lpUC.LockChange {
 	if b == nil {
 		return nil
@@ -196,6 +234,17 @@ func (h *HTTPHandler) CreateLineProtection(w http.ResponseWriter, r *http.Reques
 	}
 	if !decodeBody(w, r, &req) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON.")
+		return
+	}
+	// A lock turned on at registration needs the lock permission; an off lock
+	// at registration changes nothing.
+	var onLocks []*lockBody
+	for _, b := range []*lockBody{req.PortOutLock, req.SIMChangeLock} {
+		if b != nil && b.Locked {
+			onLocks = append(onLocks, b)
+		}
+	}
+	if !h.permitted(w, r, lockScopes(onLocks...)) {
 		return
 	}
 	p, err := h.lineProtectionUC.CreateProtection(r.Context(), lpUC.CreateProtectionInput{
@@ -243,6 +292,13 @@ func (h *HTTPHandler) ChangeLineProtection(w http.ResponseWriter, r *http.Reques
 	}
 	if !decodeBody(w, r, &req) || req.Version <= 0 {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with the version you read.")
+		return
+	}
+	need := lockScopes(req.PortOutLock, req.SIMChangeLock)
+	if req.PIN != nil || len(need) == 0 {
+		need = append(need, ScopeLineManage)
+	}
+	if !h.permitted(w, r, need) {
 		return
 	}
 	p, err := h.lineProtectionUC.ChangeProtection(r.Context(), lpUC.ChangeProtectionInput{
@@ -357,6 +413,9 @@ func (h *HTTPHandler) lineProtectionError(w http.ResponseWriter, err error) {
 	case errors.Is(err, dom.ErrLineTaken), errors.Is(err, dom.ErrNotOpen), errors.Is(err, dom.ErrVersionConflict),
 		errors.Is(err, dom.ErrAlreadyRetired):
 		h.respondError(w, http.StatusConflict, "CONFLICT", err.Error())
+	case errors.Is(err, lpUC.ErrEvidenceUnavailable):
+		h.logger.Error("line protection change not recorded in the evidence ledger", "error", err.Error())
+		h.respondError(w, http.StatusServiceUnavailable, "EVIDENCE_UNAVAILABLE", "The change could not be recorded in the evidence ledger, so it was not made.")
 	default:
 		h.logger.Error("line protection request failed", "error", err.Error())
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "The request could not be completed.")

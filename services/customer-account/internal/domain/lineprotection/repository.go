@@ -36,4 +36,8 @@ type Repository interface {
 	// UpdateProtection writes PIN and both locks when the stored version still
 	// equals p.Version, and bumps it. ErrVersionConflict otherwise.
 	UpdateProtection(ctx context.Context, p *Protection) error
+
+	// SetEvidenceID stores the Evidence Ledger id of the latest change on a
+	// ProtectionRequest, LineProtection or ProtectionMeasure row.
+	SetEvidenceID(ctx context.Context, aggregateType, tenantID, aggregateID, evidenceID string) error
 }

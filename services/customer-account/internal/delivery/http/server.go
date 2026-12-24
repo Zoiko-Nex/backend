@@ -42,6 +42,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return standard(auth(scope(RequireTenantID(h))))
 	}
 
+	// authedTenant authenticates and needs a tenant; the handler checks the
+	// permission itself because it depends on the body (lock or unlock).
+	authedTenant := func(h http.Handler) http.Handler {
+		return standard(AuthMiddleware(verifier)(RequireTenantID(h)))
+	}
+
 	// authedScope is authed with a narrower scope (tenant admins pass too).
 	authedScope := func(scope string, h http.Handler) http.Handler {
 		return standard(AuthMiddleware(verifier)(RequireScope(scope)(RequireTenantID(h))))
@@ -93,10 +99,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/protection-measures/{id}/retire", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.RetireProtectionMeasure)))
 	mux.Handle("GET /v1/protection-requests", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListOpenProtectionRequests)))
 	mux.Handle("POST /v1/protection-requests/{id}/resolve", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.ResolveProtectionRequest)))
-	mux.Handle("POST /v1/accounts/{id}/line-protections", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.CreateLineProtection)))
+	mux.Handle("POST /v1/accounts/{id}/line-protections", authedScope(ScopeLineManage, http.HandlerFunc(handler.CreateLineProtection)))
 	mux.Handle("GET /v1/accounts/{id}/line-protections", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListLineProtections)))
 	mux.Handle("GET /v1/line-protections/{id}", authedScope("customer:line-protection:read", http.HandlerFunc(handler.GetLineProtection)))
-	mux.Handle("PATCH /v1/line-protections/{id}", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.ChangeLineProtection)))
+	// Lock on needs :lock, lock off :unlock, a new PIN :manage (D08 A2.4).
+	mux.Handle("PATCH /v1/line-protections/{id}", authedTenant(http.HandlerFunc(handler.ChangeLineProtection)))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,

@@ -766,7 +766,11 @@ is held and every SIM change refused):
    (identity's `POST /oauth/v1/token`), `LINE_PROTECTION_CLIENT_ID`,
    `LINE_PROTECTION_CLIENT_SECRET` (secret from the secret store, never committed).
 3. Apply customer-account migration 000006.
-4. Check: startup must not log `line protection DISABLED`.
+4. Set `EVIDENCE_LEDGER_GRPC_ADDR` on customer-account (`evidence-ledger:50056`).
+   Without it every answer is refused for lack of evidence, so every port-out is
+   held and every SIM change refused; customer-account logs
+   `EVIDENCE_LEDGER_GRPC_ADDR not set: line protection writes are REFUSED`.
+5. Check: startup must not log `line protection DISABLED`.
 
 **Diagnosing:** a port-out answered `6H` with a log line `port-out validator
 failed; answered with fallback` means customer-account could not be asked (down,

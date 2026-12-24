@@ -418,6 +418,9 @@ services:
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
+      # Line protection writes need the evidence ledger (D08 A6); without it
+      # every port-out is held and every SIM change and lock change refused.
+      EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
     ports:
       - "8081:8081"
     depends_on:
