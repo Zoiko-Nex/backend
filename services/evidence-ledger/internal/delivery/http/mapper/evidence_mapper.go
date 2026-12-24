@@ -59,6 +59,7 @@ func MapFromVerifyOutput(out *usecase.VerifyOutput) *dto.VerificationResponse {
 		EvidenceID:    out.EvidenceID,
 		ChainSequence: out.ChainSequence,
 		Verified:      out.Valid,
+		Result:        out.Result,
 		VerifiedAt:    time.Now().UTC(),
 	}
 }

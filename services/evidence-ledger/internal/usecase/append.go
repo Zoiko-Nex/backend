@@ -188,8 +188,16 @@ type VerifyOutput struct {
 	HashValid      bool
 	ChainValid     bool
 	SignatureValid bool
-	FailureReason  string
+	// Result is VALID, TAMPERED, CHAIN_BREAK, SIGNATURE_INVALID or
+	// SIGNING_KEY_UNAVAILABLE (the record cannot be checked, which is not
+	// evidence of tampering).
+	Result        string
+	FailureReason string
 }
+
+// ResultSigningKeyUnavailable is reported, not logged: the verification log
+// records it as SIGNATURE_INVALID with the reason in its detail.
+const ResultSigningKeyUnavailable = "SIGNING_KEY_UNAVAILABLE"
 
 // VerifySingle verifies a single evidence record by ID.
 func (uc *VerifyUseCase) VerifySingle(ctx context.Context, tenantID, evidenceID string) (*VerifyOutput, error) {
@@ -217,6 +225,11 @@ func (uc *VerifyUseCase) VerifySingle(ctx context.Context, tenantID, evidenceID 
 			out.HashValid = false
 			out.SignatureValid = false
 			logResult = "TAMPERED"
+		case errors.Is(err, evidence.ErrSigningKeyUnavailable):
+			out.HashValid = true
+			out.SignatureValid = false
+			logResult = "SIGNATURE_INVALID"
+			out.Result = ResultSigningKeyUnavailable
 		case errors.Is(err, evidence.ErrSignatureInvalid):
 			out.HashValid = true
 			out.SignatureValid = false
@@ -228,6 +241,9 @@ func (uc *VerifyUseCase) VerifySingle(ctx context.Context, tenantID, evidenceID 
 		out.HashValid = true
 		out.ChainValid = true
 		out.SignatureValid = true
+	}
+	if out.Result == "" {
+		out.Result = logResult
 	}
 
 	_ = uc.repo.LogVerification(ctx, &evidence.VerificationLogEntry{
@@ -272,7 +288,10 @@ func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, tenantID string, 
 				out.ChainSequence = r.ChainSequence
 				out.FailureReason = fmt.Sprintf("record seq=%d: %v", r.ChainSequence, err)
 				out.SignatureValid = false
-				if errors.Is(err, evidence.ErrSignatureInvalid) {
+				if errors.Is(err, evidence.ErrSigningKeyUnavailable) {
+					logResult = "SIGNATURE_INVALID"
+					out.Result = ResultSigningKeyUnavailable
+				} else if errors.Is(err, evidence.ErrSignatureInvalid) {
 					logResult = "SIGNATURE_INVALID"
 				} else {
 					out.HashValid = false
@@ -296,6 +315,10 @@ func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, tenantID string, 
 		}
 	}
 
+	if out.Result == "" {
+		out.Result = logResult
+	}
+
 	evID := ""
 	if len(records) > 0 {
 		evID = records[0].EvidenceID
@@ -313,3 +336,4 @@ func (uc *VerifyUseCase) VerifyChainRange(ctx context.Context, tenantID string, 
 
 	return out, nil
 }
+

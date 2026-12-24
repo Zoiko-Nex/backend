@@ -32,6 +32,11 @@ var (
 	ErrChainBreak             = errors.New("chain break detected: chain_sequence gap or previous_hash mismatch")
 	ErrPayloadTampered        = errors.New("payload_hash does not match computed hash — record has been tampered")
 	ErrSignatureInvalid       = errors.New("signature is invalid — KMS verification failed")
+	// ErrSigningKeyUnavailable: the key that signed the record is not loaded,
+	// for example an ephemeral dev key lost on restart or a rotated-out key
+	// missing from EVIDENCE_TRUSTED_KEYS_DIR. The record cannot be checked; it
+	// is not shown to be tampered with.
+	ErrSigningKeyUnavailable = errors.New("signing key unavailable: the key that signed this record is not loaded")
 	// ErrEventIDConflict is returned when an append reuses an event_id that this
 	// producer already recorded for a DIFFERENT fact (another aggregate or a
 	// different payload). A genuine retry of the same fact is not an error: it
@@ -208,6 +213,9 @@ func (r *Record) Verify(signer Signer) error {
 	// 2. Recompute and verify signature.
 	signingInput := fmt.Sprintf("%s|%s|%d", r.PayloadHash, r.PreviousHash, r.ChainSequence)
 	if err := signer.Verify([]byte(signingInput), r.Signature, r.SigningKeyID); err != nil {
+		if errors.Is(err, ErrSigningKeyUnavailable) {
+			return err
+		}
 		return fmt.Errorf("%w: %v", ErrSignatureInvalid, err)
 	}
 

@@ -226,7 +226,7 @@ func (s *rsaSigner) Sign(input []byte) (signature, keyID, algorithm string, err 
 func (s *rsaSigner) Verify(input []byte, signature, keyID string) error {
 	pub, ok := s.trusted[keyID]
 	if !ok {
-		return fmt.Errorf("RSA-PSS verify: no trusted key for key_id %q (rotated-out key not registered?)", keyID)
+		return fmt.Errorf("%w (key_id %q; rotated-out key not registered?)", ErrSigningKeyUnavailable, keyID)
 	}
 	sigBytes, err := base64.StdEncoding.DecodeString(signature)
 	if err != nil {

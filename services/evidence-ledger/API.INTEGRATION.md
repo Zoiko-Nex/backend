@@ -95,8 +95,13 @@ chain_signature  = HMAC-SHA256(signing_key, signing_input)
 - **Genesis hash** — the very first record uses 64 hex zeros as `previous_hash`.
 - **Chain sequence** — monotonically increasing integer (gaps are allowed; PostgreSQL
   sequences are non-transactional).
-- **Verify endpoint** — returns `hash_valid`, `chain_valid`, `signature_valid` and a
-  top-level `valid` boolean. A `false` result means the record was tampered with.
+- **Verify endpoint** — returns `verified` and a `result`. Only `TAMPERED` and
+  `CHAIN_BREAK` mean a record or the chain was changed. `SIGNATURE_INVALID` means
+  the signature does not match. `SIGNING_KEY_UNAVAILABLE` means the key that
+  signed the record is not loaded (an ephemeral key lost on restart, or a
+  rotated-out key missing from `EVIDENCE_TRUSTED_KEYS_DIR`): the record cannot
+  be checked, which is not evidence of tampering. The verification log stores
+  that case as `SIGNATURE_INVALID` with the reason in its detail.
 
 ---
 
@@ -120,7 +125,7 @@ All `/v1/evidence*` routes require `Authorization: Bearer <token>`.
 | `GET /v1/evidence/{id}` | Bearer | — | `200` Record · `404` |
 | `GET /v1/evidence?aggregate_type=X&aggregate_id=Y` | Bearer | Both params required | `200 {items:[]}` |
 | `GET /v1/evidence/{id}/verify` | Bearer | — | `200` VerifyResult |
-| `GET /v1/evidence/verify-range?from=N&to=M` | Bearer | Sequence numbers | `200 {valid,items:[]}` |
+| `GET /v1/evidence/verify-range?from=N&to=M` | Bearer | Sequence numbers | `200` VerifyResult |
 
 #### Append request body
 
@@ -183,13 +188,15 @@ does this for manual fulfilment completion. The unique index
 {
   "evidence_id":    "58802f94-2217-4081-8b74-7b99f1fd43c2",
   "chain_sequence": 7,
-  "valid":          true,
-  "hash_valid":     true,
-  "chain_valid":    true,
-  "signature_valid":true,
-  "failure_reason": ""
+  "verified":       true,
+  "result":         "VALID",
+  "verified_at":    "2026-12-24T10:00:00Z"
 }
 ```
+
+`result` is one of `VALID`, `TAMPERED`, `CHAIN_BREAK`, `SIGNATURE_INVALID`,
+`SIGNING_KEY_UNAVAILABLE`. `verify-range` returns the same shape for the first
+failing record, or the last record when the range is valid.
 
 ---
 
