@@ -457,8 +457,9 @@ type TechnologyAvailability struct {
 type OfferingQualifyRequest struct {
 	OpenreachAddress OpenreachAddressRef `json:"openreach_address"`
 	// ProductFamilyRef is a canonical product-family reference that the adapter
-	// maps to the supplier's family. When empty, the adapter uses the family in
-	// the connection's configuration. It is never a supplier catalogue code.
+	// maps to the supplier's family through a registered mapping. It is never a
+	// supplier catalogue code. There is no configured fallback family: the BT
+	// Wholesale adapter refuses a qualification without one, before dispatch.
 	ProductFamilyRef string `json:"product_family_ref,omitempty"`
 	// IncludeAlternatives asks for alternatives where the requested family is
 	// unavailable.
@@ -534,7 +535,9 @@ type UnavailabilityReason struct {
 
 // AppointmentSlot is an engineer visit window.
 type AppointmentSlot struct {
-	// SlotID is the provider's slot handle, where it issues one.
+	// SlotID is the provider's slot handle, where it issues one. Informational:
+	// a booking is made by the window, and an adapter sends SlotID only if its
+	// provider requires it.
 	SlotID string    `json:"slot_id,omitempty"`
 	Start  time.Time `json:"start"`
 	End    time.Time `json:"end"`
@@ -555,8 +558,9 @@ type AppointmentSearchRequest struct {
 	OpenreachAddress OpenreachAddressRef `json:"openreach_address"`
 	AccessTechnology AccessTechnology    `json:"access_technology"`
 	LineType         LineType            `json:"line_type"`
-	// ProductOfferingRef is the canonical offering the visit is for, mapped by
-	// the adapter. When empty, the adapter uses the connection's configuration.
+	// ProductOfferingRef is the canonical offering the visit is for. Optional,
+	// and not every adapter uses it: an adapter whose provider configures the
+	// appointment product per connection ignores it.
 	ProductOfferingRef string `json:"product_offering_ref,omitempty"`
 	// EarliestStart is the earliest acceptable appointment start.
 	EarliestStart time.Time `json:"earliest_start"`
@@ -593,7 +597,8 @@ type AppointmentBookRequest struct {
 	ProductOfferingRef string              `json:"product_offering_ref,omitempty"`
 	Slot               AppointmentSlot     `json:"slot"`
 	// DirectoryNumber identifies the existing line on a migration, where the
-	// provider needs it. Digits only.
+	// provider needs it. Digits only. Never required by validation: whether a
+	// booking is a migration cannot be told from the other fields.
 	DirectoryNumber string `json:"directory_number,omitempty"`
 }
 

@@ -3,6 +3,8 @@ package btwholesale
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,14 +158,189 @@ func parseAddressRegister(body []byte) (any, error) {
 
 // ─── API 5 ───────────────────────────────────────────────────────────────────
 
+// The two documents show different qualification answers. Both are read.
+//
+//	DOCX: {"id","state":"done","productOfferingQualificationItem":[
+//	        {"id","state":"approved","eligibilityUnavailabilityReason":[…]}]}
+//	HTML: {"productOfferingQualificationItem":[
+//	        {"id","product":{"productOffering":{"id"},"productCharacteristic":[{"name","value"}]}}]}
+//
+// Each answer item is one offering at the premises: the requested family's,
+// or with provideAlternative an alternative. An answer item's id is BT's
+// (the HTML answers id "1" to a request item "74"), so it is not read and is
+// never related to the request item.
+//
+// The answer's offering id is not translated. No registered mapping takes a
+// qualification answer's offering back to a canonical reference: PLAN maps
+// canonical references to the offering ids an order sends and to the
+// families a qualification asks about, and the HTML answer's offering ids
+// ("SOGEA 0.5_0.5M") are neither. Reversing PLAN could name the wrong
+// product, so ProductOfferingRef stays empty, which the contract reads as
+// "not mapped".
 type btPOQResponse struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
-	Items []struct {
-		ID      string            `json:"id"`
-		State   string            `json:"state"`
-		Reasons []json.RawMessage `json:"eligibilityUnavailabilityReason"`
-	} `json:"productOfferingQualificationItem"`
+	ID    string            `json:"id"`
+	State string            `json:"state"`
+	Items []btPOQAnswerItem `json:"productOfferingQualificationItem"`
+}
+
+type btPOQAnswerItem struct {
+	State   string            `json:"state"`
+	Reasons []json.RawMessage `json:"eligibilityUnavailabilityReason"`
+	// Product is read on its own, so a malformed product leaves that
+	// offering's characteristics unknown instead of failing the answer.
+	Product json.RawMessage `json:"product"`
+}
+
+// The productCharacteristic names the HTML documents for a qualification.
+const (
+	poqTechnology   = "AccessTechnology"
+	poqDownloadMbps = "productAdvertisedDownloadSpeed"
+	poqUploadMbps   = "productAdvertisedUploadSpeed"
+	poqAvailability = "AVAILABILITY_FLAG"
+)
+
+// poqValue is one characteristic as the answer gave it. ok is false when it
+// was given a value that is not text or a number, or given more than once
+// with different values: either way its value is unknown.
+type poqValue struct {
+	value string
+	ok    bool
+}
+
+// poqCharacteristics reads a product's documented characteristics. A product
+// or characteristic list that is not the documented shape reads as none.
+func poqCharacteristics(raw json.RawMessage) map[string]poqValue {
+	out := map[string]poqValue{}
+	var p struct {
+		Characteristics []json.RawMessage `json:"productCharacteristic"`
+	}
+	if len(bytes.TrimSpace(raw)) == 0 || json.Unmarshal(raw, &p) != nil {
+		return out
+	}
+	for _, c := range p.Characteristics {
+		var obj map[string]json.RawMessage
+		var name string
+		if json.Unmarshal(c, &obj) != nil || json.Unmarshal(obj["name"], &name) != nil {
+			continue
+		}
+		key := ""
+		for _, documented := range []string{poqTechnology, poqDownloadMbps, poqUploadMbps, poqAvailability} {
+			if strings.EqualFold(strings.TrimSpace(name), documented) {
+				key = documented
+			}
+		}
+		if key == "" {
+			continue
+		}
+		v, ok := characteristicValue(obj["value"])
+		if prev, seen := out[key]; seen && (!prev.ok || !ok || prev.value != v) {
+			out[key] = poqValue{}
+			continue
+		}
+		out[key] = poqValue{value: v, ok: ok}
+	}
+	return out
+}
+
+// characteristicValue reads a value given as JSON text or as a JSON number,
+// keeping a number's literal digits so no precision is lost.
+func characteristicValue(raw json.RawMessage) (string, bool) {
+	var s string
+	if len(raw) > 0 && json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s), true
+	}
+	var n json.Number
+	if len(raw) > 0 && json.Unmarshal(raw, &n) == nil {
+		return n.String(), true
+	}
+	return "", false
+}
+
+// qualificationTechnology maps the AccessTechnology values the HTML lists for
+// a qualification (FTTP, SOGEA, FTTC, SOADSL). Anything else is unknown.
+func qualificationTechnology(v poqValue) pc.AccessTechnology {
+	if !v.ok {
+		return pc.AccessUnknown
+	}
+	switch t := pc.AccessTechnology(strings.ToUpper(v.value)); t {
+	case pc.AccessFTTP, pc.AccessSOGEA, pc.AccessFTTC, pc.AccessSOADSL:
+		return t
+	default:
+		return pc.AccessUnknown
+	}
+}
+
+// availabilityFlag maps AVAILABILITY_FLAG: Y is YES, N is NO, anything else
+// is UNKNOWN.
+func availabilityFlag(v poqValue) pc.Capable {
+	switch {
+	case v.ok && strings.EqualFold(v.value, "Y"):
+		return pc.CapableYes
+	case v.ok && strings.EqualFold(v.value, "N"):
+		return pc.CapableNo
+	default:
+		return pc.CapableUnknown
+	}
+}
+
+// decimalMbps is a plain non-negative decimal: digits, optionally a point and
+// more digits. No sign, exponent, separator or bare point.
+var decimalMbps = regexp.MustCompile(`^([0-9]{1,9})(?:\.([0-9]{1,18}))?$`)
+
+// mbpsToKbps converts a decimal Mbit/s value to integer kbit/s exactly, by
+// shifting its digits: "0.5" is 500, "80" is 80000, "0.0625" is not a whole
+// number of kbit/s and is refused. A value it cannot convert exactly is
+// reported as not convertible, never rounded.
+func mbpsToKbps(v poqValue) (int64, bool) {
+	m := decimalMbps.FindStringSubmatch(v.value)
+	if !v.ok || m == nil {
+		return 0, false
+	}
+	frac := m[2]
+	if len(frac) > 3 {
+		if strings.Trim(frac[3:], "0") != "" {
+			return 0, false
+		}
+		frac = frac[:3]
+	}
+	frac += strings.Repeat("0", 3-len(frac))
+	whole, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	thousandths, err := strconv.ParseInt(frac, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return whole*1000 + thousandths, true
+}
+
+// qualificationAvailability combines what an item says about availability:
+// its state (DOCX: "approved" is the only one shown) and AVAILABILITY_FLAG
+// (HTML). Each that is present must give a definite answer, and they must
+// agree; otherwise availability is unknown. An unrecognised state is never
+// read as a refusal.
+func qualificationAvailability(state string, chars map[string]poqValue) pc.Capable {
+	var said []pc.Capable
+	if s := strings.TrimSpace(state); s != "" {
+		if strings.EqualFold(s, "approved") {
+			said = append(said, pc.CapableYes)
+		} else {
+			said = append(said, pc.CapableUnknown)
+		}
+	}
+	if flag, present := chars[poqAvailability]; present {
+		said = append(said, availabilityFlag(flag))
+	}
+	if len(said) == 0 {
+		return pc.CapableUnknown
+	}
+	for _, c := range said {
+		if c == pc.CapableUnknown || c != said[0] {
+			return pc.CapableUnknown
+		}
+	}
+	return said[0]
 }
 
 func parseQualification(body []byte) (any, error) {
@@ -181,11 +358,18 @@ func parseQualification(body []byte) (any, error) {
 		resp.State = pc.QualificationComplete
 	}
 	for _, item := range b.Items {
-		o := pc.QualifiedOffering{AccessTechnology: pc.AccessUnknown, Availability: pc.CapableUnknown}
-		// "approved" is the only item state the document shows. No other is
-		// read as a refusal: an unrecognised state is unknown.
-		if strings.EqualFold(strings.TrimSpace(item.State), "approved") {
-			o.Availability = pc.CapableYes
+		chars := poqCharacteristics(item.Product)
+		o := pc.QualifiedOffering{
+			AccessTechnology: qualificationTechnology(chars[poqTechnology]),
+			Availability:     qualificationAvailability(item.State, chars),
+		}
+		// A speed that is absent or not exactly convertible stays zero, which
+		// the contract reads as "not stated".
+		if kbps, ok := mbpsToKbps(chars[poqDownloadMbps]); ok {
+			o.AdvertisedDownloadKbps = kbps
+		}
+		if kbps, ok := mbpsToKbps(chars[poqUploadMbps]); ok {
+			o.AdvertisedUploadKbps = kbps
 		}
 		for _, raw := range item.Reasons {
 			var obj map[string]json.RawMessage
@@ -239,6 +423,7 @@ func parseAppointmentBook(body []byte) (any, error) {
 		ID               string `json:"id"`
 		BESAppointmentID string `json:"BESAppointmentId"`
 		State            string `json:"state"`
+		Status           string `json:"status"`
 		ValidFor         struct {
 			StartDateTime string `json:"startDateTime"`
 			EndDateTime   string `json:"endDateTime"`
@@ -254,24 +439,52 @@ func parseAppointmentBook(body []byte) (any, error) {
 	if id == "" {
 		return nil, acceptedButUnreadable("the appointment booking")
 	}
-	start, _ := parseTime(b.ValidFor.StartDateTime)
-	end, _ := parseTime(b.ValidFor.EndDateTime)
+	// Both API 7 examples carry validFor. A booking whose window cannot be
+	// read cannot be offered or ordered against, but BT accepted it and may
+	// hold an engineer, so it is an unknown outcome: never confirmed, never a
+	// plain failure that invites a second booking.
+	start, okS := parseTime(b.ValidFor.StartDateTime)
+	end, okE := parseTime(b.ValidFor.EndDateTime)
+	if !okS || !okE || !end.After(start) {
+		return nil, acceptedButUnreadable("the appointment booking")
+	}
 	res := &pc.AppointmentBookingResult{
 		Appointment:       pc.AppointmentRef{AppointmentID: id, Start: start},
 		Window:            pc.AppointmentSlot{Start: start, End: end},
 		State:             pc.AppointmentUnknown,
 		ProviderReference: strings.TrimSpace(b.ID),
 	}
-	// "confirmed" is the only state the document shows. Anything else is not
-	// a booked engineer.
-	if strings.EqualFold(strings.TrimSpace(b.State), "confirmed") {
+	if bookingConfirmed(b.State, b.Status) {
 		res.State = pc.AppointmentConfirmed
 		res.Confirmed = true
 	}
 	return res, nil
 }
 
+// bookingConfirmed reads API 7's confirmation. The DOCX example reports
+// state "confirmed" and the HTML example status "confirmed", so either field
+// alone may confirm. When both are present they must both say "confirmed":
+// a disagreement is not a confirmation. "confirmed" is the only value either
+// document shows; anything else is not a booked engineer.
+func bookingConfirmed(state, status string) bool {
+	state, status = strings.TrimSpace(state), strings.TrimSpace(status)
+	switch {
+	case state != "" && status != "":
+		return strings.EqualFold(state, "confirmed") && strings.EqualFold(status, "confirmed")
+	case state != "":
+		return strings.EqualFold(state, "confirmed")
+	default:
+		return strings.EqualFold(status, "confirmed")
+	}
+}
+
 // ─── API 9 ───────────────────────────────────────────────────────────────────
+
+// orderAcknowledged reports whether an order answer's state is
+// "acknowledged", the only state BT's document shows for an accepted order.
+func orderAcknowledged(state string) bool {
+	return strings.EqualFold(strings.TrimSpace(state), "acknowledged")
+}
 
 func parseOrder(body []byte) (any, error) {
 	var b struct {
@@ -290,7 +503,7 @@ func parseOrder(body []byte) (any, error) {
 	}
 	// "acknowledged" is the only state the document shows: BT took the order.
 	// It is not complete, and nothing is live.
-	if strings.EqualFold(strings.TrimSpace(b.State), "acknowledged") {
+	if orderAcknowledged(b.State) {
 		resp.State = pc.OrderAcknowledged
 		resp.Accepted = true
 	}

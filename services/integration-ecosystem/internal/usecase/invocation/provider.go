@@ -56,6 +56,29 @@ type ResponseTransactionReader interface {
 	ResponseTransactionID(status int, body []byte) string
 }
 
+// SentTransactionReader is a ResponseTransactionReader that also sees the body
+// that was sent, for a provider whose answer may be recorded only when it
+// matches what was asked: BT Wholesale echoes our order reference, and an
+// answer naming another reference must not be recorded under this call. When
+// an interpreter implements it, it is asked instead of ResponseTransactionID.
+type SentTransactionReader interface {
+	SentTransactionID(sent []byte, status int, body []byte) string
+}
+
+// ReplayReferenceReader is optionally implemented by an interpreter whose
+// provider answers a successful write with an identifier the caller needs and
+// cannot get back by repeating the write: BT Wholesale's site address id from
+// address registration. The reference is kept in the recorded result of the
+// call's idempotency key (Result.ReplayReference), so a repeat of the same
+// request can be answered with it without calling the provider again.
+//
+// It is not a provider transaction id. It is not written to the invocation
+// ledger and is never matched against provider notifications
+// (CompletionMatcher), so it cannot complete or correlate anything.
+type ReplayReferenceReader interface {
+	ReplayReference(sent []byte, status int, body []byte) string
+}
+
 // RequestDecorator adds provider-specific headers to outbound requests, for a
 // provider whose gateway requires headers that neither the adapter nor the
 // capability matrix can supply.
@@ -242,6 +265,9 @@ type providerReading struct {
 	interpreted bool
 	interp      resultcode.Interpretation
 	txnID       string
+	// replayRef is what a ReplayReferenceReader read from the answer. It is
+	// kept on the Result only for a successful outcome.
+	replayRef string
 }
 
 // describe renders an interpretation for the ledger's error summary.

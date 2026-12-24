@@ -403,6 +403,218 @@ func TestQualificationMapping(t *testing.T) {
 	}
 }
 
+// ─── API 5 answers: both documented shapes ──────────────────────────────────
+
+func parseQualify(t *testing.T, m Mappings, body string) *pc.OfferingQualifyResponse {
+	t.Helper()
+	resp, err := bound(m).Parse(context.Background(), pc.OpBroadbandOfferingQualify, 200, []byte(body))
+	if err != nil {
+		t.Fatalf("parse %s: %v", body, err)
+	}
+	return resp.(*pc.OfferingQualifyResponse)
+}
+
+// poqItem is one HTML-shaped answer item with the given characteristics.
+func poqItem(id, offering string, chars ...[2]string) string {
+	list := make([]string, 0, len(chars))
+	for _, c := range chars {
+		list = append(list, `{"name":"`+c[0]+`","value":`+c[1]+`}`)
+	}
+	return `{"id":` + id + `,"product":{"productOffering":{"id":"` + offering + `"},"productCharacteristic":[` + strings.Join(list, ",") + `]}}`
+}
+
+func TestQualificationReadsTheHTMLAnswerWithAlternatives(t *testing.T) {
+	// The requested family and two alternatives, as provideAlternative asks
+	// for. Offering ids are synthetic; one equals a PLAN mapping's value.
+	body := `{"productOfferingQualificationItem":[` +
+		poqItem(`"1"`, "OFFER-MAIN", [2]string{"AccessTechnology", `"SOGEA"`}, [2]string{"productAdvertisedDownloadSpeed", `"0.5"`},
+			[2]string{"productAdvertisedUploadSpeed", `"0.5"`}, [2]string{"AVAILABILITY_FLAG", `"Y"`}) + `,` +
+		poqItem(`"2"`, "FAMILY-1", [2]string{"AccessTechnology", `"FTTP"`}, [2]string{"productAdvertisedDownloadSpeed", `"80"`},
+			[2]string{"productAdvertisedUploadSpeed", `"20"`}, [2]string{"AVAILABILITY_FLAG", `"Y"`}) + `,` +
+		poqItem(`"3"`, "ALT-3", [2]string{"AccessTechnology", `"FTTC"`}, [2]string{"productAdvertisedDownloadSpeed", `"40.25"`},
+			[2]string{"productAdvertisedUploadSpeed", `"9.999"`}, [2]string{"AVAILABILITY_FLAG", `"N"`}) + `]}`
+	m := configured()
+	got := parseQualify(t, m, body)
+	if got.State != pc.QualificationUnknown || got.QualificationReference != "" {
+		t.Errorf("an answer without id or state = %+v", got)
+	}
+	want := []pc.QualifiedOffering{
+		{AccessTechnology: pc.AccessSOGEA, AdvertisedDownloadKbps: 500, AdvertisedUploadKbps: 500, Availability: pc.CapableYes},
+		{AccessTechnology: pc.AccessFTTP, AdvertisedDownloadKbps: 80000, AdvertisedUploadKbps: 20000, Availability: pc.CapableYes},
+		{AccessTechnology: pc.AccessFTTC, AdvertisedDownloadKbps: 40250, AdvertisedUploadKbps: 9999, Availability: pc.CapableNo},
+	}
+	if len(got.Offerings) != len(want) {
+		t.Fatalf("offerings = %+v", got.Offerings)
+	}
+	for i, w := range want {
+		g := got.Offerings[i]
+		if g.ProductOfferingRef != "" || g.AccessTechnology != w.AccessTechnology || g.AdvertisedDownloadKbps != w.AdvertisedDownloadKbps ||
+			g.AdvertisedUploadKbps != w.AdvertisedUploadKbps || g.Availability != w.Availability || len(g.UnavailabilityReasons) != 0 {
+			t.Errorf("offering %d = %+v, want %+v", i, g, w)
+		}
+	}
+	// No mapping is consulted to name a returned offering: PLAN translates
+	// the other way, and its values are not qualification answers.
+	if len(m.asked) != 0 {
+		t.Errorf("parsing consulted mappings: %v", m.asked)
+	}
+}
+
+func TestQualificationAnswerItemIDsAreNotRead(t *testing.T) {
+	// BT's item ids are its own: numeric, missing, repeated or equal to the
+	// request item's "1", they change nothing.
+	flagY := [2]string{"AVAILABILITY_FLAG", `"Y"`}
+	body := `{"productOfferingQualificationItem":[` +
+		poqItem(`74`, "A", flagY) + `,` + poqItem(`"1"`, "B", flagY) + `,` + poqItem(`"1"`, "C", flagY) + `,` +
+		`{"product":{"productCharacteristic":[{"name":"AVAILABILITY_FLAG","value":"N"}]}}]}`
+	got := parseQualify(t, nil, body)
+	if len(got.Offerings) != 4 {
+		t.Fatalf("offerings = %+v", got.Offerings)
+	}
+	for i, wantAvail := range []pc.Capable{pc.CapableYes, pc.CapableYes, pc.CapableYes, pc.CapableNo} {
+		if got.Offerings[i].Availability != wantAvail {
+			t.Errorf("offering %d availability = %s, want %s", i, got.Offerings[i].Availability, wantAvail)
+		}
+	}
+}
+
+func TestQualificationDOCXAnswerIsUnchanged(t *testing.T) {
+	got := parseQualify(t, nil, `{"id":"POQ-1","state":"done","productOfferingQualificationItem":[{"id":"1","state":"approved","eligibilityUnavailabilityReason":[]}]}`)
+	if got.State != pc.QualificationComplete || got.QualificationReference != "POQ-1" || len(got.Offerings) != 1 {
+		t.Fatalf("qualification = %+v", got)
+	}
+	o := got.Offerings[0]
+	if o.Availability != pc.CapableYes || o.AccessTechnology != pc.AccessUnknown || o.AdvertisedDownloadKbps != 0 ||
+		o.AdvertisedUploadKbps != 0 || o.ProductOfferingRef != "" {
+		t.Errorf("offering = %+v", o)
+	}
+}
+
+func TestQualificationAvailability(t *testing.T) {
+	cases := map[string]struct {
+		item string
+		want pc.Capable
+	}{
+		"flag Y":                 {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `"Y"`}), pc.CapableYes},
+		"flag lower-case y":      {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `"y"`}), pc.CapableYes},
+		"flag N":                 {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `"N"`}), pc.CapableNo},
+		"flag YES":               {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `"YES"`}), pc.CapableUnknown},
+		"flag empty":             {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `""`}), pc.CapableUnknown},
+		"flag null":              {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `null`}), pc.CapableUnknown},
+		"flag boolean":           {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `true`}), pc.CapableUnknown},
+		"flag number":            {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `1`}), pc.CapableUnknown},
+		"flag object":            {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `{"v":"Y"}`}), pc.CapableUnknown},
+		"no flag":                {poqItem(`"1"`, "X", [2]string{"AccessTechnology", `"FTTP"`}), pc.CapableUnknown},
+		"flag repeated, agrees":  {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `"Y"`}, [2]string{"AVAILABILITY_FLAG", `"Y"`}), pc.CapableYes},
+		"flag repeated, differs": {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `"Y"`}, [2]string{"AVAILABILITY_FLAG", `"N"`}), pc.CapableUnknown},
+		"flag differs, then agrees": {poqItem(`"1"`, "X", [2]string{"AVAILABILITY_FLAG", `"Y"`}, [2]string{"AVAILABILITY_FLAG", `"N"`},
+			[2]string{"AVAILABILITY_FLAG", `"Y"`}), pc.CapableUnknown},
+		"approved and Y":    {`{"state":"approved","product":{"productCharacteristic":[{"name":"AVAILABILITY_FLAG","value":"Y"}]}}`, pc.CapableYes},
+		"approved and N":    {`{"state":"approved","product":{"productCharacteristic":[{"name":"AVAILABILITY_FLAG","value":"N"}]}}`, pc.CapableUnknown},
+		"other state and Y": {`{"state":"pending","product":{"productCharacteristic":[{"name":"AVAILABILITY_FLAG","value":"Y"}]}}`, pc.CapableUnknown},
+		"other state and N": {`{"state":"pending","product":{"productCharacteristic":[{"name":"AVAILABILITY_FLAG","value":"N"}]}}`, pc.CapableUnknown},
+		"approved alone":    {`{"state":"approved"}`, pc.CapableYes},
+		"nothing":           {`{}`, pc.CapableUnknown},
+	}
+	for name, c := range cases {
+		got := parseQualify(t, nil, `{"productOfferingQualificationItem":[`+c.item+`]}`)
+		if len(got.Offerings) != 1 || got.Offerings[0].Availability != c.want {
+			t.Errorf("%s: %+v, want %s", name, got.Offerings, c.want)
+		}
+	}
+}
+
+func TestQualificationTechnology(t *testing.T) {
+	for value, want := range map[string]pc.AccessTechnology{
+		`"FTTP"`: pc.AccessFTTP, `"sogea"`: pc.AccessSOGEA, `" FTTC "`: pc.AccessFTTC, `"SOADSL"`: pc.AccessSOADSL,
+		// Not in the HTML's qualification list, or not a technology name.
+		`"ADSL"`: pc.AccessUnknown, `"SOGEA New Line"`: pc.AccessUnknown, `""`: pc.AccessUnknown,
+		`null`: pc.AccessUnknown, `5`: pc.AccessUnknown, `["FTTP"]`: pc.AccessUnknown,
+	} {
+		got := parseQualify(t, nil, `{"productOfferingQualificationItem":[`+poqItem(`"1"`, "X", [2]string{"AccessTechnology", value})+`]}`)
+		if got.Offerings[0].AccessTechnology != want {
+			t.Errorf("AccessTechnology %s = %s, want %s", value, got.Offerings[0].AccessTechnology, want)
+		}
+	}
+	repeated := poqItem(`"1"`, "X", [2]string{"AccessTechnology", `"FTTP"`}, [2]string{"AccessTechnology", `"FTTC"`})
+	if got := parseQualify(t, nil, `{"productOfferingQualificationItem":[`+repeated+`]}`); got.Offerings[0].AccessTechnology != pc.AccessUnknown {
+		t.Errorf("conflicting technologies = %s, want UNKNOWN", got.Offerings[0].AccessTechnology)
+	}
+}
+
+func TestMbpsToKbpsIsExact(t *testing.T) {
+	for in, want := range map[string]int64{
+		"0.5": 500, "80": 80000, "0": 0, "0.001": 1, "1.5000": 1500, "40.25": 40250, "9.999": 9999,
+		"007": 7000, "999999999.999": 999999999999, "0.1": 100, "0.3": 300, "1.10000000000000000": 1100,
+		// Binary floating point gives 1004.999… and 4349.999… for these, so a
+		// float conversion truncates them; digit shifting does not.
+		"1.005": 1005, "4.35": 4350, "2.675": 2675, "0.035": 35,
+	} {
+		got, ok := mbpsToKbps(poqValue{value: in, ok: true})
+		if !ok || got != want {
+			t.Errorf("%q = %d, %v; want %d", in, got, ok, want)
+		}
+	}
+	// Not a whole number of kbit/s, or not a plain decimal: never rounded.
+	for _, in := range []string{"0.0625", "0.0005", "1.0001", "0.00000000000000001", "1e3", "5e-1", "-1", "+1", ".5", "5.",
+		"1,5", "1 000", "", " ", "abc", "Infinity", "NaN", "1234567890", "1.1234567890123456789", "0x10"} {
+		if got, ok := mbpsToKbps(poqValue{value: in, ok: true}); ok {
+			t.Errorf("%q = %d, want not convertible", in, got)
+		}
+	}
+	if _, ok := mbpsToKbps(poqValue{value: "80"}); ok {
+		t.Error("a malformed characteristic value was converted")
+	}
+}
+
+func TestQualificationSpeedsFromTextOrNumbers(t *testing.T) {
+	item := poqItem(`"1"`, "X", [2]string{"productAdvertisedDownloadSpeed", `0.5`}, [2]string{"productAdvertisedUploadSpeed", `"0.0625"`})
+	got := parseQualify(t, nil, `{"productOfferingQualificationItem":[`+item+`]}`)
+	if o := got.Offerings[0]; o.AdvertisedDownloadKbps != 500 || o.AdvertisedUploadKbps != 0 {
+		t.Errorf("speeds = %d / %d, want 500 / 0 (not stated)", o.AdvertisedDownloadKbps, o.AdvertisedUploadKbps)
+	}
+	conflict := poqItem(`"1"`, "X", [2]string{"productAdvertisedDownloadSpeed", `"80"`}, [2]string{"productAdvertisedDownloadSpeed", `"40"`})
+	if got := parseQualify(t, nil, `{"productOfferingQualificationItem":[`+conflict+`]}`); got.Offerings[0].AdvertisedDownloadKbps != 0 {
+		t.Errorf("conflicting speeds = %d, want 0 (not stated)", got.Offerings[0].AdvertisedDownloadKbps)
+	}
+}
+
+func TestMalformedQualificationProductsStayUnknown(t *testing.T) {
+	for name, item := range map[string]string{
+		"product is text":              `{"state":"approved","product":"SOGEA"}`,
+		"product is a list":            `{"state":"approved","product":[{"productCharacteristic":[]}]}`,
+		"characteristics not a list":   `{"state":"approved","product":{"productCharacteristic":{"name":"AVAILABILITY_FLAG","value":"N"}}}`,
+		"characteristic not an object": `{"state":"approved","product":{"productCharacteristic":["AVAILABILITY_FLAG","N"]}}`,
+		"name not text":                `{"state":"approved","product":{"productCharacteristic":[{"name":7,"value":"N"}]}}`,
+		"no name":                      `{"state":"approved","product":{"productCharacteristic":[{"value":"N"}]}}`,
+		"undocumented name":            `{"state":"approved","product":{"productCharacteristic":[{"name":"AVAILABILITY","value":"N"}]}}`,
+		"product null":                 `{"state":"approved","product":null}`,
+	} {
+		got := parseQualify(t, nil, `{"id":"POQ-1","state":"done","productOfferingQualificationItem":[`+item+`]}`)
+		if got.State != pc.QualificationComplete || len(got.Offerings) != 1 {
+			t.Fatalf("%s: %+v", name, got)
+		}
+		o := got.Offerings[0]
+		// The state still answers; nothing is read from the malformed product.
+		if o.Availability != pc.CapableYes || o.AccessTechnology != pc.AccessUnknown ||
+			o.AdvertisedDownloadKbps != 0 || o.AdvertisedUploadKbps != 0 || o.ProductOfferingRef != "" {
+			t.Errorf("%s: offering = %+v", name, o)
+		}
+	}
+	// A malformed characteristic does not hide a well-formed one.
+	mixed := `{"product":{"productCharacteristic":[7,{"name":"AccessTechnology"},{"name":"AccessTechnology","value":{}},{"name":"productAdvertisedUploadSpeed","value":"20"}]}}`
+	got := parseQualify(t, nil, `{"productOfferingQualificationItem":[`+mixed+`]}`)
+	if o := got.Offerings[0]; o.AccessTechnology != pc.AccessUnknown || o.AdvertisedUploadKbps != 20000 || o.Availability != pc.CapableUnknown {
+		t.Errorf("mixed = %+v", o)
+	}
+	// An answer that is not an object is still unreadable, as before.
+	for _, body := range []string{`[]`, `"done"`, `{"productOfferingQualificationItem":"x"}`, ``} {
+		if _, err := bound(nil).Parse(context.Background(), pc.OpBroadbandOfferingQualify, 200, []byte(body)); codeOf(t, err) != pc.ErrCodeUnmapped {
+			t.Errorf("%q = %v, want UNMAPPED_PROVIDER_ERROR", body, err)
+		}
+	}
+}
+
 // ─── APIs 6 and 7 ────────────────────────────────────────────────────────────
 
 func TestAppointmentSearchMapping(t *testing.T) {
@@ -466,7 +678,7 @@ func TestAppointmentBookingMapping(t *testing.T) {
 		t.Errorf("characteristics = %v", chars)
 	}
 	if _, ok := at(t, b, "relatedEntity", 0, "product").(map[string]any)["place"]; ok {
-		t.Error("the API 7 sample carries no place; none is sent")
+		t.Error("no address is sent on API 7 until BT confirms its structure")
 	}
 	if at(t, b, "validFor", "startDateTime") != "2026-02-20T08:00:00Z" || at(t, b, "validFor", "endDateTime") != "2026-02-20T13:00:00Z" {
 		t.Errorf("validFor = %v", b["validFor"])
@@ -481,9 +693,136 @@ func TestAppointmentBookingMapping(t *testing.T) {
 	if !got.Confirmed || got.State != pc.AppointmentConfirmed || got.Appointment.AppointmentID != "APPT-1" {
 		t.Errorf("booking = %+v", got)
 	}
-	resp, _ = bound(nil).Parse(context.Background(), pc.OpBroadbandAppointmentBook, 201, []byte(`{"id":"APPT-2","state":"held"}`))
+	resp, err = bound(nil).Parse(context.Background(), pc.OpBroadbandAppointmentBook, 201,
+		[]byte(`{"id":"APPT-2","state":"held","validFor":{"startDateTime":"2026-02-20T08:00:00Z","endDateTime":"2026-02-20T13:00:00Z"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := resp.(*pc.AppointmentBookingResult); got.Confirmed || got.State != pc.AppointmentUnknown {
 		t.Errorf("an undocumented state must not read as confirmed: %+v", got)
+	}
+}
+
+// The AccessTechnology APIs 6 and 7 send follows the HTML flow document's
+// mapping. SOGEA is the only technology whose value depends on the line type.
+// ADSL is not in that list; it is sent as the DOCX API 6 example shows.
+func TestAppointmentTechnologyFollowsTheDocumentedMapping(t *testing.T) {
+	slot := pc.AppointmentSlot{Start: ts("2026-02-20T08:00:00Z"), End: ts("2026-02-20T13:00:00Z")}
+	for _, c := range []struct {
+		tech pc.AccessTechnology
+		line pc.LineType
+		want string
+	}{
+		{pc.AccessFTTP, pc.LineNew, "FTTP"},
+		{pc.AccessFTTP, pc.LineExisting, "FTTP"},
+		{pc.AccessSOGEA, pc.LineNew, "SOGEA New Line"},
+		{pc.AccessSOGEA, pc.LineExisting, "SOGEA Existing Line"},
+		{pc.AccessFTTC, pc.LineNew, "FTTC"},
+		{pc.AccessFTTC, pc.LineExisting, "FTTC"},
+		{pc.AccessSOADSL, pc.LineNew, "SOADSL"},
+		{pc.AccessSOADSL, pc.LineExisting, "SOADSL"},
+		{pc.AccessADSL, pc.LineExisting, "ADSL"},
+	} {
+		for op, req := range map[pc.Operation]any{
+			pc.OpBroadbandAppointmentSearch: &pc.AppointmentSearchRequest{OpenreachAddress: openreach(),
+				AccessTechnology: c.tech, LineType: c.line, EarliestStart: ts("2026-02-19T00:00:00Z")},
+			pc.OpBroadbandAppointmentBook: &pc.AppointmentBookRequest{IdempotencyKey: "idem-tech", OpenreachAddress: openreach(),
+				AccessTechnology: c.tech, LineType: c.line, Slot: slot},
+		} {
+			call, err := bound(configured()).Build(context.Background(), op, req)
+			if err != nil {
+				t.Fatalf("%s %s/%s: %v", op, c.tech, c.line, err)
+			}
+			b := decode(t, call.Body)
+			if got := at(t, b, "relatedEntity", 0, "product", "characteristic", 0, "value"); got != c.want {
+				t.Errorf("%s %s/%s: AccessTechnology = %v, want %q", op, c.tech, c.line, got, c.want)
+			}
+		}
+	}
+	// Defensive: a pairing with no documented value is refused before anything
+	// is sent. Validation already rejects these, so the mapping is total for
+	// every request that reaches it.
+	if _, err := appointmentTechnology(pc.AccessSOGEA, "MIGRATION"); codeOf(t, err) != pc.ErrCodeInvalidRequest {
+		t.Errorf("SOGEA with an unknown line type = %v", err)
+	}
+	if _, err := appointmentTechnology(pc.AccessUnknown, pc.LineNew); codeOf(t, err) != pc.ErrCodeInvalidRequest {
+		t.Errorf("UNKNOWN technology = %v", err)
+	}
+}
+
+// DirectoryNumber is sent when given and never required: the DOCX requires it
+// for FTTC migrations, and the request cannot tell a migration from any other
+// existing-line booking.
+func TestAppointmentBookingDirectoryNumberIsNotInferred(t *testing.T) {
+	req := &pc.AppointmentBookRequest{IdempotencyKey: "idem-dn", OpenreachAddress: openreach(),
+		AccessTechnology: pc.AccessFTTC, LineType: pc.LineExisting,
+		Slot: pc.AppointmentSlot{Start: ts("2026-02-20T08:00:00Z"), End: ts("2026-02-20T13:00:00Z")}}
+	call, err := bound(configured()).Build(context.Background(), pc.OpBroadbandAppointmentBook, req)
+	if err != nil {
+		t.Fatalf("an FTTC existing-line booking without a directory number was refused: %v", err)
+	}
+	chars := at(t, decode(t, call.Body), "relatedEntity", 0, "product", "characteristic").([]any)
+	if len(chars) != 1 || at(t, chars, 0, "name") != "AccessTechnology" {
+		t.Errorf("characteristics = %v, want AccessTechnology only", chars)
+	}
+}
+
+// Both API 7 examples carry validFor. Without a readable window a booking is
+// not usable, but BT accepted it, so it is OUTCOME_UNKNOWN (never retried,
+// reconcile first), whatever its state says.
+func TestAppointmentBookingWithoutAReadableWindowIsAnUnknownOutcome(t *testing.T) {
+	for name, body := range map[string]string{
+		"no validFor":        `{"id":"APPT-3","state":"confirmed"}`,
+		"empty validFor":     `{"id":"APPT-3","state":"confirmed","validFor":{}}`,
+		"no end":             `{"id":"APPT-3","status":"confirmed","validFor":{"startDateTime":"2026-02-20T08:00:00Z"}}`,
+		"no start":           `{"id":"APPT-3","state":"confirmed","validFor":{"endDateTime":"2026-02-20T13:00:00Z"}}`,
+		"unreadable start":   `{"id":"APPT-3","state":"confirmed","validFor":{"startDateTime":"morning","endDateTime":"2026-02-20T13:00:00Z"}}`,
+		"end before start":   `{"id":"APPT-3","state":"confirmed","validFor":{"startDateTime":"2026-02-20T13:00:00Z","endDateTime":"2026-02-20T08:00:00Z"}}`,
+		"zero-length window": `{"id":"APPT-3","state":"confirmed","validFor":{"startDateTime":"2026-02-20T08:00:00Z","endDateTime":"2026-02-20T08:00:00Z"}}`,
+	} {
+		resp, err := bound(nil).Parse(context.Background(), pc.OpBroadbandAppointmentBook, 201, []byte(body))
+		if codeOf(t, err) != pc.ErrCodeOutcomeUnknown || resp != nil {
+			t.Errorf("%s: resp=%v err=%v, want OUTCOME_UNKNOWN and no result", name, resp, err)
+		}
+	}
+}
+
+// The DOCX example confirms with state, the HTML example with status. Either
+// alone confirms; both present must agree.
+func TestAppointmentBookingConfirmationNeedsStateAndStatusToAgree(t *testing.T) {
+	const window = `"validFor":{"startDateTime":"2026-02-20T08:00:00Z","endDateTime":"2026-02-20T13:00:00Z"}`
+	for fields, confirmed := range map[string]bool{
+		`"state":"confirmed"`:                      true,
+		`"status":"confirmed"`:                     true,
+		`"state":"confirmed","status":"confirmed"`: true,
+		`"state":"Confirmed","status":"CONFIRMED"`: true,
+		`"state":"confirmed","status":"pending"`:   false,
+		`"state":"held","status":"confirmed"`:      false,
+		`"state":"confirmed","status":" "`:         true,
+		`"state":"held"`:                           false,
+		`"status":"held"`:                          false,
+		``:                                         false,
+	} {
+		body := `{"id":"APPT-4",` + fields
+		if fields != "" {
+			body += ","
+		}
+		body += window + `}`
+		resp, err := bound(nil).Parse(context.Background(), pc.OpBroadbandAppointmentBook, 201, []byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", fields, err)
+		}
+		got := resp.(*pc.AppointmentBookingResult)
+		wantState := pc.AppointmentUnknown
+		if confirmed {
+			wantState = pc.AppointmentConfirmed
+		}
+		if got.Confirmed != confirmed || got.State != wantState {
+			t.Errorf("%s: confirmed=%v state=%s, want %v %s", fields, got.Confirmed, got.State, confirmed, wantState)
+		}
+		if !got.Window.Start.Equal(ts("2026-02-20T08:00:00Z")) || !got.Appointment.Start.Equal(got.Window.Start) {
+			t.Errorf("%s: window = %+v", fields, got.Window)
+		}
 	}
 }
 
