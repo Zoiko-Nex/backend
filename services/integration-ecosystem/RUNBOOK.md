@@ -844,6 +844,14 @@ active, UAT confinement); `carrier refused: ... GENS-...` is the Nexus result co
 (an invalid service grade is a wrong `service_grade`). Startup logs `line alerts
 are queued but NOT sent` when the provider gateway is off.
 
+**Event traces (D08, Closure 04 C04-01).** The port-out answer, the SIM-change
+gateway and the alert sender each have a `TestD08Trace...` test that runs the
+real code with simulated edges and fails if the order is wrong (alert before
+the carrier can act; no release without an alert; no resend). To write the
+traces as Markdown for the evidence pack:
+`D08_TRACE_DIR=<dir> go test -count=1 ./internal/usecase/callback/ ./internal/usecase/invocation/ ./internal/usecase/linealert/ -run D08`.
+They are simulation, not live evidence.
+
 **Not covered yet:** an alert to the customer's other verified contacts (email,
 a second number), and DriverX data-only lines, which may not receive SMS at all
 (asked of MVNO-C). Other US carriers (GoLite on BlueConnects) need their own SMS
