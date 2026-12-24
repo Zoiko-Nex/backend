@@ -64,6 +64,9 @@ type Usecase interface {
 	ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]dom.AlertHold, error)
 	// AlertWithheld tells the alert sender whether to stay silent about a line.
 	AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error)
+	// ProtectionFor returns the id of the active protection for a number, or
+	// "" when the number is not a protected line.
+	ProtectionFor(ctx context.Context, tenantID, msisdn string) (string, error)
 }
 
 // RetireMeasureInput ends a measure. Version is the version the caller read.
@@ -664,4 +667,16 @@ func holdEvidence(h *dom.AlertHold, action string) map[string]any {
 		"reason_code": h.ReasonCode, "case_ref": h.CaseRef, "action": action, "status": h.Status,
 		"placed_at": h.PlacedAt, "placed_by": h.PlacedBy, "released_at": h.ReleasedAt, "released_by": h.ReleasedBy,
 	}
+}
+
+func (u *usecase) ProtectionFor(ctx context.Context, tenantID, msisdn string) (string, error) {
+	n, err := dom.NormalizeMSISDN(msisdn)
+	if err != nil {
+		return "", err
+	}
+	line, err := u.repo.ActiveLine(ctx, tenantID, n)
+	if err != nil || line == nil {
+		return "", err
+	}
+	return line.Protection.ProtectionID, nil
 }

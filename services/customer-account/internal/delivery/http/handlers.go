@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
+	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 
 	"zoikonex/customer-account/internal/delivery/http/mapper"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
@@ -30,7 +31,11 @@ type HTTPHandler struct {
 	customerUC       customerUC.CustomerUsecase
 	accountUC        accountUC.AccountUsecase
 	lineProtectionUC lpUC.Usecase
+	safeConnections  *scUC.Usecase // nil: the case routes answer 503
 }
+
+// SetSafeConnections turns on the Safe Connections case routes.
+func (h *HTTPHandler) SetSafeConnections(uc *scUC.Usecase) { h.safeConnections = uc }
 
 func NewHTTPHandler(
 	logger *slog.Logger,

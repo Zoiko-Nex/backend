@@ -486,6 +486,120 @@ paths:
         "409": { description: Stale version or already released }
         "503": { description: Not recorded in the Evidence Ledger; not released }
 
+  /v1/safe-connections-cases:
+    post:
+      summary: Record a line separation request (Safe Connections; scope customer:safe-connections:manage)
+      description: >-
+        47 CFR 64.6401. Holds every named protected line's alerts in the same
+        transaction. No names, contact details or documents are stored; the
+        checklist says whether each element of a complete request was given.
+      tags: [SafeConnections]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lines, checklist]
+              properties:
+                account_id: { type: string, format: uuid }
+                lines:
+                  type: array
+                  items:
+                    type: object
+                    required: [msisdn, role]
+                    properties:
+                      msisdn: { type: string }
+                      role: { type: string, enum: [SURVIVOR, IN_CARE, ABUSER] }
+                checklist: { type: object }
+                auth_status: { type: string, enum: [PENDING, VERIFIED, FAILED] }
+                auth_method: { type: string, enum: [ACCOUNT_HOLDER_STANDARD, LINE_USER_CHECK] }
+                received_at: { type: string, format: date-time }
+      responses:
+        "201": { description: The case }
+        "400": { description: Invalid lines or fields }
+        "503": { description: Not recorded in the Evidence Ledger; not opened }
+    get:
+      summary: Open cases, nearest deadline first (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: page_size, in: query, schema: { type: integer, maximum: 200 } }
+      responses:
+        "200": { description: "{data: [case]}" }
+
+  /v1/safe-connections-cases/{id}:
+    get:
+      summary: One case (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The case }
+        "404": { description: No such case }
+    patch:
+      summary: Update the checklist or authentication of an open case (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer }
+                checklist: { type: object }
+                auth_status: { type: string, enum: [PENDING, VERIFIED, FAILED] }
+                auth_method: { type: string, enum: [ACCOUNT_HOLDER_STANDARD, LINE_USER_CHECK] }
+      responses:
+        "200": { description: The case }
+        "409": { description: Stale version, closed or disposed }
+
+  /v1/safe-connections-cases/{id}/notices:
+    post:
+      summary: Record a notice given to the survivor (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, kind]
+              properties:
+                version: { type: integer }
+                kind: { type: string, enum: [SUBMISSION, OUTCOME, FORMAL_NOTICE_DATE] }
+                sent_at: { type: string, format: date-time }
+      responses:
+        "200": { description: The case }
+        "409": { description: Stale version, already recorded, or an outcome notice on an open case }
+
+  /v1/safe-connections-cases/{id}/close:
+    post:
+      summary: Close a case (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, outcome]
+              properties:
+                version: { type: integer }
+                outcome: { type: string, enum: [SEPARATED, NOT_FEASIBLE, REJECTED, WITHDRAWN] }
+                reason: { type: string, enum: [TECHNICAL, OPERATIONAL, INCOMPLETE, SUSPECTED_FRAUD, AUTHENTICATION_FAILED] }
+                alternatives_offered: { type: boolean }
+      responses:
+        "200": { description: The closed case }
+        "409": { description: Not allowed for this case (see the rules), stale or closed }
+
   /v1/protection-requests:
     get:
       summary: List held port-out and SIM-change requests waiting for an agent (scope customer:line-protection:read)

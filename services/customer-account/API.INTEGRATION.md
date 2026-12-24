@@ -121,6 +121,19 @@ body.credit_limit_currency_code = "USD";
 ```
 Never send a decimal `credit_limit`. The float column was removed (ADR-011).
 
+
+### 3c. Safe Connections cases (47 CFR Part 64 Subpart II)
+The case record holds no names, contact details or documents (ZN-ADR-013), and
+no PII vault is implemented yet, so those stay with the handler outside
+ZoikoNex until one is. `due_at` is close of business (17:00 America/New_York)
+on the second business day after receipt, then after completion; weekends are
+skipped. The company has not named its time zone or holidays, so the earliest
+US close of business is used and no holiday is skipped: the deadline is never
+later than the rule allows. Submitted detail (the checklist and the lines) is
+disposed of 90 days after receipt by an hourly sweep, even when the Evidence
+Ledger is down; the status, dates, authentication result and outcome stay.
+Nothing is published as an event.
+
 ---
 
 ## 5. Error handling — one consistent envelope
@@ -181,6 +194,12 @@ in bodies must be **UUIDs**.
 | `POST /v1/line-protections/{id}/alert-holds` | `{case_ref?}` | 201 hold / 404 line / 409 already held / 503 not recorded in the Evidence Ledger. Withholds every ordinary SIM-change and port-out alert (SMS and email) on the line, so a line separation is never announced to an alleged abuser (Safe Connections, 47 CFR Part 64 Subpart II). `case_ref` is an opaque reference (letters, digits, `-`, `_`, at most 64), never personal data. Scope `customer:safe-connections:manage` |
 | `GET /v1/line-protections/{id}/alert-holds` | | 200 `{data[hold]}`: `hold_id`, `reason_code` SAFE_CONNECTIONS, `case_ref`, `status` ACTIVE or RELEASED, `placed_at`/`by`, `released_at`/`by`, `release_note`, `version`. Scope `customer:safe-connections:manage`; `customer:line-protection:read` does not show holds |
 | `POST /v1/line-alert-holds/{id}/release` | `{version, note}` | 200 hold / 409 stale version or already released. Alerts resume for the line. Scope `customer:safe-connections:manage` |
+| `POST /v1/safe-connections-cases` | `{account_id?, lines: [{msisdn, role}], checklist, auth_status?, auth_method?, received_at?}` | 201 case. Records a line separation request (47 CFR 64.6401). `role` SURVIVOR, IN_CARE or ABUSER. Every named line that is a protected line gets an alert hold in the same transaction. `checklist` says whether each element of a complete request was provided, never the element: `relief_requested`, `names_provided`, `contact_method` (PHONE_CALL, SMS, EMAIL, MAIL, IN_PERSON), `contact_language`, `represented`, `representative_info_provided`, `in_care_affidavit`, `evidence_type` (PROFESSIONAL_AFFIDAVIT, POLICE_REPORT, STATEMENT_TO_COURT, CHARGING_DOCUMENT, PROTECTIVE_ORDER, MILITARY_PROTECTIVE_ORDER, OTHER_OFFICIAL_RECORD). 400 / 503 not recorded in the Evidence Ledger. Scope `customer:safe-connections:manage` |
+| `GET /v1/safe-connections-cases` | `?page_size` (max 200) | 200 `{data[case]}`: open cases, nearest `due_at` first. A case carries `status` (RECEIVED, COMPLETE, SEPARATED, NOT_FEASIBLE, REJECTED, WITHDRAWN), `missing` (what a complete request still lacks), `due_at`, `overdue`, the notices sent, `dispose_after` and `disposed_at`. Scope `customer:safe-connections:manage` |
+| `GET /v1/safe-connections-cases/{id}` | | 200 case / 404. Scope `customer:safe-connections:manage` |
+| `PATCH /v1/safe-connections-cases/{id}` | `{version, checklist?, auth_status?, auth_method?}` | 200 case / 409 stale, closed or disposed. `auth_status` PENDING, VERIFIED or FAILED; `auth_method` ACCOUNT_HOLDER_STANDARD or LINE_USER_CHECK (64.6402(b)). A case becomes COMPLETE once nothing is missing, and `due_at` then moves to two business days after completion. Scope `customer:safe-connections:manage` |
+| `POST /v1/safe-connections-cases/{id}/notices` | `{version, kind, sent_at?}` | 200 case. Records that a notice was given by the means and in the language the survivor chose: `SUBMISSION` (64.6402(c)(1)), `OUTCOME` (after closing), `FORMAL_NOTICE_DATE` (64.6402(g)). Once per kind. Scope `customer:safe-connections:manage` |
+| `POST /v1/safe-connections-cases/{id}/close` | `{version, outcome, reason?, alternatives_offered?}` | 200 case / 409. `SEPARATED` needs a COMPLETE case and a VERIFIED survivor. `NOT_FEASIBLE` (reason TECHNICAL or OPERATIONAL) and `REJECTED` (INCOMPLETE, SUSPECTED_FRAUD or AUTHENTICATION_FAILED) need `alternatives_offered` true (64.6402(d), (e)). `WITHDRAWN` needs nothing. Closing does not release the line holds. Scope `customer:safe-connections:manage` |
 | `GET /v1/protection-requests?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out and SIM-change requests waiting for an agent. Scope `customer:line-protection:read` |
 | `GET /v1/protection-requests/summary?type=SIM_CHANGE|PORT_OUT&from=&to=` | – | 200 `{request_type, received, by_code, by_reason, request_ids}` for requests recorded in `[from, to)` (RFC 3339). Scope `customer:line-protection:read` |
 | `POST /v1/protection-measures` | `{name, description, applies_to: SIM_CHANGE|PORT_OUT|BOTH, deployed_at, brand_id?}` | 201. Scope `customer:line-protection:manage` |

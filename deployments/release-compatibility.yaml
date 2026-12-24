@@ -83,8 +83,10 @@ services:
     dsn_var: CUSTOMER_MIGRATE_DSN
     # 000008 adds line_alert_holds (Safe Connections); the alert hold check and
     # the email lookup read it, so this build needs it.
-    requires_schema: 8
-    ships_schema: 8
+    # 000009 adds the Safe Connections case tables; the case routes and the
+    # hourly disposal sweep read them.
+    requires_schema: 9
+    ships_schema: 9
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

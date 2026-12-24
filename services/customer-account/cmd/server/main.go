@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
+	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -130,6 +131,11 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, partyUsecase, customerUsecase, accountUsecase, lineProtectionUsecase)
+	// Safe Connections cases (47 CFR Part 64 Subpart II). Writes need the
+	// Evidence Ledger like line protection; submitted detail is disposed of
+	// 90 days after receipt by the hourly sweep below.
+	safeConnections := scUC.New(pgstore.NewSafeConnectionsRepository(pool), lineProtectionUsecase, txManager, lineEvidence)
+	httpHandler.SetSafeConnections(safeConnections)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("customer-account").
@@ -180,6 +186,25 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+	// 64.6401(d): submitted detail is disposed of within 90 days of receipt.
+	go func() {
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			n, err := safeConnections.DisposeDue(outboxCtx)
+			if err != nil {
+				logger.Error("safe connections disposal: some cases not disposed or not recorded", slog.Int("disposed", n), slog.String("error", err.Error()))
+			}
+			if n > 0 {
+				logger.Info("safe connections case detail disposed", slog.Int("cases", n))
+			}
+			select {
+			case <-outboxCtx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
 
 	// ─── Net Listener ────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)
