@@ -34,9 +34,10 @@ const (
 	ScopeLineLock   = "customer:line-protection:lock"
 	ScopeLineUnlock = "customer:line-protection:unlock"
 
-	// ScopeSafeConnections places and releases Safe Connections alert holds
-	// and is the only way to see them. Grant it only to trained, restricted
-	// handlers; customer:line-protection:read does not show holds.
+	// ScopeSafeConnections opens Safe Connections cases and alert holds. It
+	// must be granted by name (RequireExplicitScope): tenant and platform
+	// admins and wildcard roles do not have it. Grant it only to trained,
+	// restricted handlers; customer:line-protection:read does not show holds.
 	ScopeSafeConnections = "customer:safe-connections:manage"
 )
 

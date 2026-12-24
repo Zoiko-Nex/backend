@@ -123,6 +123,11 @@ Never send a decimal `credit_limit`. The float column was removed (ADR-011).
 
 
 ### 3c. Safe Connections cases (47 CFR Part 64 Subpart II)
+`customer:safe-connections:manage` must be granted by name to the handler's
+role. Unlike every other scope here, a tenant or platform admin does not have it
+and no wildcard (`*`, `customer:*`) grants it: being an administrator is not
+being the trained handler the rule requires. Without it every case and hold
+route answers 403.
 The case record holds no names, contact details or documents (ZN-ADR-013), and
 no PII vault is implemented yet, so those stay with the handler outside
 ZoikoNex until one is. `due_at` is close of business (17:00 America/New_York)

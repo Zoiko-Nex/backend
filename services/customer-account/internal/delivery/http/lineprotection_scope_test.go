@@ -76,3 +76,33 @@ func TestUnitRegisteringALockedLineNeedsTheLockPermission(t *testing.T) {
 		}
 	}
 }
+
+// Safe Connections records are for a chosen handler only: an administrator or
+// a customer:* role does not pass, only the permission granted by name.
+func TestUnitSafeConnectionsNeedsTheGrantByName(t *testing.T) {
+	cases := []struct {
+		roles []string
+		want  int
+	}{
+		{[]string{ScopeSafeConnections}, http.StatusOK},
+		{[]string{"role_tenant_admin"}, http.StatusForbidden},
+		{[]string{"role_platform_admin"}, http.StatusForbidden},
+		{[]string{"customer:*"}, http.StatusForbidden},
+		{[]string{"*"}, http.StatusForbidden},
+		{[]string{ScopeLineManage}, http.StatusForbidden},
+	}
+	for _, c := range cases {
+		reached := false
+		h := RequireExplicitScope(ScopeSafeConnections)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			reached = true
+			w.WriteHeader(http.StatusOK)
+		}))
+		r := httptest.NewRequest(http.MethodGet, "/v1/safe-connections-cases", nil)
+		r = r.WithContext(context.WithValue(r.Context(), claimsKey, &JWTClaims{Roles: c.roles}))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != c.want || reached != (c.want == http.StatusOK) {
+			t.Errorf("%v: status %d (reached %v), want %d", c.roles, w.Code, reached, c.want)
+		}
+	}
+}

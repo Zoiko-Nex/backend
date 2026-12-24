@@ -238,6 +238,23 @@ func RequireScope(action string) func(http.Handler) http.Handler {
 	return requirePermission(func(*http.Request) string { return action })
 }
 
+// RequireExplicitScope needs action granted by name: no admin role and no
+// wildcard passes (authz.AllowsExplicit). For Safe Connections, whose records
+// only a trained, chosen handler may see.
+func RequireExplicitScope(action string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := GetClaims(r.Context())
+			if claims == nil || !authz.AllowsExplicit(claims.Roles, action) {
+				respondMiddlewareError(w, r, http.StatusForbidden, "UNAUTHORIZED",
+					fmt.Sprintf("Access denied – this needs %s granted by name; administrator roles do not include it.", action))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // RequireDomain needs "<domain>:read" for GET and HEAD and "<domain>:write"
 // for every other method.
 func RequireDomain(domain string) func(http.Handler) http.Handler {

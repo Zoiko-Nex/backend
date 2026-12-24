@@ -75,3 +75,30 @@ func TestMethodAction(t *testing.T) {
 		t.Error("billing:* must pass a write")
 	}
 }
+
+// Safe Connections: only a person given the action itself passes.
+func TestAllowsExplicit(t *testing.T) {
+	const action = "customer:safe-connections:manage"
+	cases := []struct {
+		roles []string
+		want  bool
+	}{
+		{[]string{"customer:safe-connections:manage"}, true},
+		{[]string{" Customer:Safe-Connections:Manage "}, true},
+		{[]string{"role_tenant_admin"}, false},
+		{[]string{"role_platform_admin"}, false},
+		{[]string{"*"}, false},
+		{[]string{"customer:*"}, false},
+		{[]string{"customer:safe-connections:*"}, false},
+		{[]string{"customer:line-protection:manage"}, false},
+		{nil, false},
+	}
+	for _, c := range cases {
+		if got := AllowsExplicit(c.roles, action); got != c.want {
+			t.Errorf("%v: %v, want %v", c.roles, got, c.want)
+		}
+	}
+	if AllowsExplicit([]string{""}, "") {
+		t.Error("an empty action passed")
+	}
+}
