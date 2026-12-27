@@ -447,6 +447,7 @@ curl -s -X POST "$BASE/v1/connectors/$CID/invoke" \
 | Breaker state | `webhook_delivery_attempts.breaker_state` | sustained `OPEN` per endpoint |
 | `SECURITY` outcomes | `outcome_class='SECURITY'` | **any** — an egress refusal or TLS failure needs a human |
 | Invocation failures | `connector_invocations` by `outcome` | `RATE_LIMITED` means our own limiter is throttling; `TIMEOUT` means the provider |
+| Credential store | `credential_store` in `GET /health`; log lines with `alert=CREDENTIAL_STORE_UNAVAILABLE` (P1, every 5 minutes while it lasts) | **any** — see §7.5 |
 | Credential expiry | `connector_credentials.expires_at` where `status='ACTIVE'` | within 14 days |
 | Uncertified invocation attempts | `403 NOT_CERTIFIED` in logs | someone is trying to use an ungated operation |
 
@@ -506,6 +507,33 @@ application image runs unchanged against the new schema — redeploy it and the 
 routes simply return `503`. Do **not** run the down migrations to "roll back":
 they discard DeliveryAttempt history and the credential audit trail, which §14
 requires as evidence.
+
+---
+
+### 7.5 Credential store (Vault) sealed or unreachable
+
+**Symptom:** every connector call fails at once while Postgres and Kafka are up.
+Invocations answer `502` with "credential resolution failed ... returned status
+503", the SFTP routes answer `503 CREDENTIAL_STORE_UNAVAILABLE`, and `GET /health`
+says `degraded` with `credential_store` down.
+
+**Cause:** Vault starts sealed after every restart (its container, Docker or the
+VM) and serves nothing until someone unseals it. The stored logins are not lost:
+do not submit them again.
+
+**Quick check:** `vault status` in the Vault container; `Sealed: true` confirms it.
+
+**Fix:** the holder of the unseal key runs `vault operator unseal` in the Vault
+container, once per key share required. Never send the key over chat. No service
+restart is needed: the next call reads the login.
+
+**Lesson (2026-12-27):** connector logins could not be read (Vault answered 503)
+on the day the database on the same VM had restarted. Health still said `healthy`
+and the SFTP routes said "no SFTP login is stored", which pointed at the wrong
+problem. Both are corrected (#220).
+
+⛔ **Still open:** nothing forwards these log alerts to a person yet (as §8.6),
+and Vault has no auto-unseal, so every restart needs a manual unseal (DevOps).
 
 ---
 

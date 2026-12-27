@@ -110,7 +110,7 @@ func (crw *customResponseWriter) WriteHeader(code int) {
 
 func respondError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
 	corrID := GetCorrelationID(r.Context())
-	retryable := code == "INTERNAL_ERROR"
+	retryable := code == "INTERNAL_ERROR" || code == "CREDENTIAL_STORE_UNAVAILABLE"
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{

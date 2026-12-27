@@ -28,12 +28,16 @@ func (f fakeConnectors) Update(context.Context, *connector.Connector) error { re
 type fakeCreds struct {
 	asked string
 	cred  *domcred.Credential
+	err   error
 }
 
 func (f *fakeCreds) Resolve(_ context.Context, path string) (*domcred.Credential, error) {
 	f.asked = path
+	if f.err != nil {
+		return nil, f.err
+	}
 	if f.cred == nil {
-		return nil, errors.New("not found")
+		return nil, domcred.ErrNotFound
 	}
 	return f.cred, nil
 }
@@ -85,6 +89,7 @@ func TestUnitConnectorChecks(t *testing.T) {
 		"pointed at another host":       {func(c *connector.Connector) { c.BaseURL = "sftp://evil.example:10022" }, good, ErrNotPinned},
 		"pointed at another port":       {func(c *connector.Connector) { c.BaseURL = "sftp://cdr.mvnoc.ai:22" }, good, ErrNotPinned},
 		"no login stored":               {nil, &fakeCreds{}, ErrNoCredential},
+		"credential store sealed":       {nil, &fakeCreds{err: errors.New("vault read returned status 503")}, ErrStoreUnavailable},
 		"login without a password":      {nil, &fakeCreds{cred: &domcred.Credential{Username: "u"}}, ErrNoCredential},
 	}
 	for name, c := range cases {
@@ -97,6 +102,9 @@ func TestUnitConnectorChecks(t *testing.T) {
 			_, err := New(fakeConnectors{c: conn}, c.creds, "zoikonex", srv).PreviewFile(context.Background(), "c1", "x.csv", 5)
 			if !errors.Is(err, c.want) {
 				t.Fatalf("got %v, want %v", err, c.want)
+			}
+			if errors.Is(c.want, ErrStoreUnavailable) && errors.Is(err, ErrNoCredential) {
+				t.Fatal("a store outage was reported as a missing login")
 			}
 			if srv.ep.Host != "" {
 				t.Fatal("the server was contacted despite the refusal")

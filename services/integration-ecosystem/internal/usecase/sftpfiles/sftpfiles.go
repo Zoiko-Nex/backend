@@ -6,6 +6,7 @@ package sftpfiles
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -20,7 +21,10 @@ var (
 	ErrNotSFTP      = errors.New("this connector is not an MFT_SFTP file connector")
 	ErrNotUsable    = errors.New("this connector is suspended or retired")
 	ErrNoCredential = errors.New("no SFTP login is stored for this connector; submit it through onboarding")
-	ErrNotPinned    = errors.New("the connector's server is not in the provider catalogue with a pinned host key")
+	// ErrStoreUnavailable: the credential store could not be read, so whether a
+	// login is stored is unknown (#220).
+	ErrStoreUnavailable = errors.New("the credential store cannot be read")
+	ErrNotPinned        = errors.New("the connector's server is not in the provider catalogue with a pinned host key")
 )
 
 // FileServer is the SFTP transport (sftpfile in production).
@@ -104,6 +108,9 @@ func (u *Usecase) endpoint(ctx context.Context, connectorID string) (*sftpfile.E
 	}
 	// Only the path derived for this tenant and connector is read.
 	cred, err := u.creds.Resolve(ctx, domcred.VaultPathFor(u.vaultMount, conn.TenantID, conn.ConnectorID, "PRODUCTION"))
+	if err != nil && !errors.Is(err, domcred.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
+	}
 	if err != nil || cred == nil || cred.Username == "" || cred.Password == "" {
 		return nil, ErrNoCredential
 	}

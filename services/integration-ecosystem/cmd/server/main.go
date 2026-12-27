@@ -523,6 +523,12 @@ func main() {
 		})
 	}
 
+	// Soft: the registry and callbacks work without it, connector calls do not.
+	storeMonitor := credstore.NewStoreMonitor(cfg.VaultAddr, nil, logger)
+	if storeMonitor != nil {
+		healthHandler.AddCheck("credential_store", healthcheck.Soft, storeMonitor.Check)
+	}
+
 	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, idemStore, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
@@ -634,6 +640,11 @@ func main() {
 	if renewer := credstore.NewTokenRenewer(cfg.VaultAddr, cfg.VaultToken, nil, logger); renewer != nil {
 		go renewer.Run(dispatcherCtx)
 		logger.Info("vault token renewal started")
+	}
+
+	// ─── Credential store monitoring (#220) ───────────────────────────────────
+	if storeMonitor != nil {
+		go storeMonitor.Run(dispatcherCtx, 5*time.Minute)
 	}
 
 	// ─── Net Listener ─────────────────────────────────────────────────────────

@@ -71,6 +71,10 @@ func (h *HTTPHandler) sftpError(w http.ResponseWriter, r *http.Request, op strin
 		respondHTTPError(w, r, http.StatusConflict, "CONNECTOR_NOT_USABLE", err.Error())
 	case errors.Is(err, sftpfilesUC.ErrNoCredential), errors.Is(err, sftpfilesUC.ErrNotPinned), errors.Is(err, sftpfile.ErrNoPinnedKey):
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "NOT_CONFIGURED", err.Error())
+	case errors.Is(err, sftpfilesUC.ErrStoreUnavailable):
+		// The cause names the Vault path: logged, not returned.
+		h.logger.ErrorContext(r.Context(), op+": credential store unavailable", slog.String("connector_id", r.PathValue("id")), slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "CREDENTIAL_STORE_UNAVAILABLE", "The credential store cannot be read, so the SFTP login could not be loaded. The stored login is not affected; do not submit it again. Try later.")
 	case errors.Is(err, sftpfile.ErrHostKeyMismatch):
 		h.logger.ErrorContext(r.Context(), op+": SFTP host key mismatch", slog.String("connector_id", r.PathValue("id")))
 		respondHTTPError(w, r, http.StatusBadGateway, "HOST_KEY_MISMATCH", err.Error())
