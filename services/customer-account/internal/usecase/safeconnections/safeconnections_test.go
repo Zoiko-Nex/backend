@@ -3,6 +3,8 @@ package safeconnections
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +40,8 @@ func (m *memRepo) Get(_ context.Context, _, id string) (*sc.Case, error) {
 	}
 	return nil, nil
 }
-func (m *memRepo) ListOpen(context.Context, string, int) ([]sc.Case, error) { return nil, nil }
+func (m *memRepo) ListOpen(context.Context, string, int) ([]sc.Case, error)   { return nil, nil }
+func (m *memRepo) ListClosed(context.Context, string, int) ([]sc.Case, error) { return nil, nil }
 func (m *memRepo) Update(_ context.Context, c *sc.Case) error {
 	if m.cases[c.CaseID].Version != c.Version {
 		return sc.ErrVersionConflict
@@ -60,7 +63,7 @@ func (m *memRepo) ListAtRisk(_ context.Context, before time.Time, _ int) ([]sc.C
 func (m *memRepo) DisposeDue(_ context.Context, now time.Time, _ int) ([]sc.Case, error) {
 	out := []sc.Case{}
 	for _, c := range m.cases {
-		if c.DisposedAt == nil && !now.Before(c.DisposeAfter) {
+		if c.DisposedAt == nil && !now.Before(c.DisposeAfter) && (c.RetainUntil == nil || !now.Before(*c.RetainUntil)) {
 			c.DisposedAt, c.Checklist, c.Lines = &now, sc.Checklist{}, nil
 			out = append(out, sc.Case{CaseID: c.CaseID, TenantID: c.TenantID})
 		}
@@ -290,5 +293,60 @@ func TestUnitAtRiskFromOneDayBeforeTheDeadline(t *testing.T) {
 		if err != nil || (len(list) == 1) != s.listed || (s.listed && (!list[0].AtRisk || list[0].Overdue != s.overdue)) {
 			t.Errorf("at %v: %+v %v", s.at, list, err)
 		}
+	}
+}
+
+// 47 CFR 64.6401(d)(2): a law enforcement request keeps the record past 90 days,
+// always to a date, and the ordinary disposal applies again once it ends.
+func TestUnitRetentionForALawEnforcementRequest(t *testing.T) {
+	repo, ledger := &memRepo{}, &fakeLedger{}
+	u := newUC(repo, &fakeLines{}, ledger, monday)
+	c, _ := u.Open(context.Background(), intake())
+	due := c.DisposeAfter
+	retain := func(ref string, until time.Time) error {
+		got, err := u.Retain(context.Background(), RetainInput{TenantID: tenant, CaseID: c.CaseID, Version: c.Version, RequestRef: ref, Until: until, Actor: "handler@x"})
+		if err == nil {
+			c = got
+		}
+		return err
+	}
+	for name, bad := range map[string]struct {
+		ref   string
+		until time.Time
+	}{"no reference": {"", due.Add(time.Hour)}, "personal data as reference": {"Jane Doe", due.Add(time.Hour)},
+		"no date": {"LE-1", time.Time{}}, "not beyond 90 days": {"LE-1", due}} {
+		if err := retain(bad.ref, bad.until); !errors.Is(err, sc.ErrInvalidRetention) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := retain("LE-2026-1", due.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	last := ledger.payloads[len(ledger.payloads)-1]
+	if last["action"] != "RETAINED" || strings.Contains(fmt.Sprint(last), "LE-2026-1") {
+		t.Fatalf("evidence %v", last)
+	}
+	disposed := func(at time.Time) int {
+		u.now = func() time.Time { return at }
+		n, err := u.DisposeDue(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if disposed(due.Add(time.Hour)) != 0 {
+		t.Fatal("a retained record was disposed of")
+	}
+	end := RetainInput{TenantID: tenant, CaseID: c.CaseID, Version: c.Version, End: true, Actor: "handler@x"}
+	got, err := u.Retain(context.Background(), end)
+	if err != nil || got.RetainUntil != nil || got.RetentionRef != "" {
+		t.Fatalf("end: %+v %v", got, err)
+	}
+	end.Version = got.Version
+	if _, err := u.Retain(context.Background(), end); !errors.Is(err, sc.ErrNotRetained) {
+		t.Fatalf("ended twice: %v", err)
+	}
+	if disposed(due.Add(time.Hour)) != 1 {
+		t.Fatal("not disposed of once retention ended")
 	}
 }

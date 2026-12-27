@@ -112,6 +112,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("PATCH /v1/safe-connections-cases/{id}", restricted(http.HandlerFunc(handler.UpdateSafeConnectionsCase)))
 	mux.Handle("POST /v1/safe-connections-cases/{id}/notices", restricted(http.HandlerFunc(handler.RecordSafeConnectionsNotice)))
 	mux.Handle("POST /v1/safe-connections-cases/{id}/close", restricted(http.HandlerFunc(handler.CloseSafeConnectionsCase)))
+	mux.Handle("POST /v1/safe-connections-cases/{id}/retention", restricted(http.HandlerFunc(handler.RetainSafeConnectionsCase)))
+	mux.Handle("POST /v1/safe-connections-cases/{id}/retention/end", restricted(http.HandlerFunc(handler.EndSafeConnectionsRetention)))
 	mux.Handle("GET /v1/protection-requests/summary", authedScope("customer:line-protection:read", http.HandlerFunc(handler.SummariseProtectionRequests)))
 	mux.Handle("POST /v1/protection-measures", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.RecordProtectionMeasure)))
 	mux.Handle("GET /v1/protection-measures", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListProtectionMeasures)))

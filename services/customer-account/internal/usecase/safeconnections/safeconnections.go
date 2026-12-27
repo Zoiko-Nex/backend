@@ -80,6 +80,18 @@ type NoticeInput struct {
 	Actor    string
 }
 
+// RetainInput keeps a case's detail beyond 90 days for a law enforcement
+// request. End true returns it to the ordinary disposal.
+type RetainInput struct {
+	TenantID   string
+	CaseID     string
+	Version    int
+	End        bool
+	RequestRef string
+	Until      time.Time
+	Actor      string
+}
+
 type Usecase struct {
 	repo     sc.Repository
 	lines    Lines
@@ -161,10 +173,21 @@ func (u *Usecase) Get(ctx context.Context, tenantID, caseID string) (*sc.Case, e
 
 // ListOpen lists open cases, the nearest deadline first.
 func (u *Usecase) ListOpen(ctx context.Context, tenantID string, limit int) ([]sc.Case, error) {
+	return u.list(ctx, u.repo.ListOpen, tenantID, limit)
+}
+
+// ListClosed lists closed cases whose detail is still held, the most recently
+// closed first: the outcome notice and a law enforcement request come after
+// closing.
+func (u *Usecase) ListClosed(ctx context.Context, tenantID string, limit int) ([]sc.Case, error) {
+	return u.list(ctx, u.repo.ListClosed, tenantID, limit)
+}
+
+func (u *Usecase) list(ctx context.Context, read func(context.Context, string, int) ([]sc.Case, error), tenantID string, limit int) ([]sc.Case, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	list, err := u.repo.ListOpen(ctx, tenantID, limit)
+	list, err := read(ctx, tenantID, limit)
 	for i := range list {
 		u.mark(&list[i])
 	}
@@ -237,6 +260,21 @@ func (u *Usecase) RecordNotice(ctx context.Context, in NoticeInput) (*sc.Case, e
 	})
 }
 
+// Retain keeps a case's detail beyond 90 days for a law enforcement request
+// (64.6401(d)(2)), or ends that. The evidence shows the date, not the reference.
+func (u *Usecase) Retain(ctx context.Context, in RetainInput) (*sc.Case, error) {
+	action := "RETAINED"
+	if in.End {
+		action = "RETENTION_ENDED"
+	}
+	return u.change(ctx, in.TenantID, in.CaseID, in.Version, action, in.Actor, func(c *sc.Case) error {
+		if in.End {
+			return c.EndRetention()
+		}
+		return c.Retain(in.RequestRef, in.Until.UTC(), u.now().UTC(), lp.ValidCaseRef)
+	})
+}
+
 // AtRisk lists open cases, of every tenant, due within DeadlineWarning or
 // already overdue, for the deadline alert (64.6402(a), (e)).
 func (u *Usecase) AtRisk(ctx context.Context) ([]sc.Case, error) {
@@ -248,7 +286,7 @@ func (u *Usecase) AtRisk(ctx context.Context) ([]sc.Case, error) {
 }
 
 // DisposeDue clears the submitted detail of cases received more than 90 days
-// ago (64.6401(d)) and returns how many were disposed. Disposal is the legal
+// ago (64.6401(d)), except those kept for a law enforcement request, and returns how many were disposed. Disposal is the legal
 // duty, so it commits first and never waits on the Evidence Ledger; each
 // disposal is then recorded, and a recording failure is returned (logged by
 // the caller) without undoing the disposal.
@@ -325,7 +363,7 @@ func (u *Usecase) record(ctx context.Context, c *sc.Case, action, actor string) 
 		"auth_status": c.AuthStatus, "received_at": c.ReceivedAt, "completed_at": c.CompletedAt, "due_at": c.DueAt,
 		"closed_at": c.ClosedAt, "close_reason": c.CloseReason, "alternatives_offered": c.AlternativesOffered,
 		"line_count": len(c.Lines), "account_locked": c.LocksAccount(),
-		"sim_changes_requested": simChanges, "port_outs_requested": portOuts, "cancellations_requested": cancellations, "version": c.Version,
+		"sim_changes_requested": simChanges, "port_outs_requested": portOuts, "cancellations_requested": cancellations, "retain_until": c.RetainUntil, "version": c.Version,
 	}
 	evidenceID, err := evidenceclient.Record(ctx, u.evidence, &evidenceclient.AppendRequest{
 		AggregateType: "SafeConnectionsCase", AggregateID: c.CaseID, ProducerService: ProducerService,

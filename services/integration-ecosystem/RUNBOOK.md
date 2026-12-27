@@ -823,7 +823,7 @@ is held and every SIM change and Nexus cancellation refused):
 2. Set on integration-ecosystem: `CUSTOMER_ACCOUNT_URL`, `IDENTITY_TOKEN_URL`
    (identity's `POST /oauth/v1/token`), `LINE_PROTECTION_CLIENT_ID`,
    `LINE_PROTECTION_CLIENT_SECRET` (secret from the secret store, never committed).
-3. Apply customer-account migrations through 000011.
+3. Apply customer-account migrations through 000012.
 4. Set `EVIDENCE_LEDGER_GRPC_ADDR` on customer-account (`evidence-ledger:50056`).
    Without it every answer is refused for lack of evidence, so every port-out is
    held and every SIM change and cancellation refused; customer-account logs

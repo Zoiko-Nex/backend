@@ -89,8 +89,10 @@ services:
     # port-out validation and SIM-change check reads them.
     # 000011 adds the cancellation request type and the cancellation a
     # separation needs; every line check and case route reads the new column.
-    requires_schema: 11
-    ships_schema: 11
+    # 000012 adds retention for a law enforcement request; the case routes and
+    # the disposal sweep read it.
+    requires_schema: 12
+    ships_schema: 12
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

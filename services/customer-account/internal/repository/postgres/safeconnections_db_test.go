@@ -196,3 +196,58 @@ func TestSafeConnectionsAccountLock(t *testing.T) {
 		t.Errorf("stored %+v, %v", got, err)
 	}
 }
+
+// Closed cases are listed until disposal, and a law enforcement request holds
+// disposal back to its date (migration 000012). Needs INTEGRATION_TEST_DSN.
+func TestSafeConnectionsRetention(t *testing.T) {
+	pool := testPool(t)
+	repo := NewSafeConnectionsRepository(pool)
+	ctx := context.Background()
+	tenant := uuid.NewString()
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM customer.safe_connections_cases WHERE tenant_id = $1`, tenant)
+	})
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	received := now.Add(-sc.DisposalAfter - time.Hour)
+	c := &sc.Case{TenantID: tenant, Status: sc.StatusReceived, AuthStatus: sc.AuthPending, HandledBy: "handler",
+		ReceivedAt: received, DueAt: received.Add(time.Hour), DisposeAfter: received.Add(sc.DisposalAfter)}
+	if err := repo.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	closed := func() int {
+		list, err := repo.ListClosed(ctx, tenant, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	if closed() != 0 {
+		t.Fatal("an open case is listed as closed")
+	}
+	until := now.Add(time.Hour)
+	c.Status, c.ClosedAt, c.RetainUntil, c.RetentionRef = sc.StatusWithdrawn, &now, &until, "LE-1"
+	if err := repo.Update(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.Get(ctx, tenant, c.CaseID); err != nil || got.RetainUntil == nil || !got.RetainUntil.Equal(until) || got.RetentionRef != "LE-1" {
+		t.Fatalf("stored %+v %v", got, err)
+	}
+	disposed := func(at time.Time) bool {
+		done, err := repo.DisposeDue(ctx, at, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range done {
+			if d.CaseID == c.CaseID {
+				return true
+			}
+		}
+		return false
+	}
+	if disposed(now) || closed() != 1 {
+		t.Fatal("a retained case was disposed of or not listed")
+	}
+	if !disposed(until) || closed() != 0 {
+		t.Fatal("not disposed of at retain_until, or still listed")
+	}
+}

@@ -7,7 +7,8 @@
 // the chosen contact method and language, the authentication result
 // (64.6402(b)), the deadlines (64.6402(a), (d), (e)), the notices sent and the
 // outcome. Submitted detail is disposed of 90 days after receipt
-// (64.6401(d)); the verification record stays (64.6401(d)(3)).
+// (64.6401(d)), or later when a law enforcement request allows it
+// (64.6401(d)(2)); the verification record stays (64.6401(d)(3)).
 package safeconnections
 
 import (
@@ -102,6 +103,8 @@ var (
 	ErrVersionConflict   = errors.New("the case was changed by someone else; read it again")
 	ErrInvalidNotice     = errors.New("notice kind must be SUBMISSION, OUTCOME or FORMAL_NOTICE_DATE")
 	ErrInvalidReceivedAt = errors.New("received_at cannot be in the future")
+	ErrInvalidRetention  = errors.New("keeping a record needs request_ref (1 to 64 letters, digits, '-' or '_', never personal data) and a retain_until after the 90-day disposal date and in the future")
+	ErrNotRetained       = errors.New("the record is not being kept beyond 90 days")
 )
 
 // Line is one number the request names.
@@ -159,8 +162,11 @@ type Case struct {
 	AlternativesOffered bool       `json:"alternatives_offered"`
 	DisposeAfter        time.Time  `json:"dispose_after"`
 	DisposedAt          *time.Time `json:"disposed_at"`
-	HandledBy           string     `json:"handled_by"`
-	Version             int        `json:"version"`
+	// Kept beyond DisposeAfter for a law enforcement request (64.6401(d)(2)).
+	RetainUntil  *time.Time `json:"retain_until"`
+	RetentionRef string     `json:"retention_ref,omitempty"`
+	HandledBy    string     `json:"handled_by"`
+	Version      int        `json:"version"`
 }
 
 // Open reports whether the case still needs work.
@@ -300,6 +306,25 @@ func (c *Case) Close(outcome, reason string, alternativesOffered bool, at time.T
 	return nil
 }
 
+// Retain keeps the submitted detail until a date because of a law enforcement
+// request, known by an opaque reference. Calling it again changes the date.
+func (c *Case) Retain(ref string, until, now time.Time, validRef func(string) bool) error {
+	if ref == "" || !validRef(ref) || !until.After(c.DisposeAfter) || !until.After(now) {
+		return ErrInvalidRetention
+	}
+	c.RetentionRef, c.RetainUntil = ref, &until
+	return nil
+}
+
+// EndRetention returns the case to the ordinary 90-day disposal.
+func (c *Case) EndRetention() error {
+	if c.RetainUntil == nil {
+		return ErrNotRetained
+	}
+	c.RetentionRef, c.RetainUntil = "", nil
+	return nil
+}
+
 // Deadline is close of business on the second business day after t: the
 // day of receipt is not counted, weekends are skipped.
 func Deadline(t time.Time) time.Time {
@@ -322,14 +347,18 @@ func Deadline(t time.Time) time.Time {
 type Repository interface {
 	Create(ctx context.Context, c *Case) error
 	Get(ctx context.Context, tenantID, caseID string) (*Case, error)
+	// ListOpen lists open cases, the nearest deadline first.
 	ListOpen(ctx context.Context, tenantID string, limit int) ([]Case, error)
+	// ListClosed lists closed cases whose detail is not yet disposed of, the
+	// most recently closed first.
+	ListClosed(ctx context.Context, tenantID string, limit int) ([]Case, error)
 	// Update writes the case when the stored version still equals c.Version.
 	Update(ctx context.Context, c *Case) error
 	// ListAtRisk returns open cases of every tenant due before a time, the
 	// nearest deadline first, without their lines.
 	ListAtRisk(ctx context.Context, before time.Time, limit int) ([]Case, error)
 	// DisposeDue clears the submitted detail of up to limit cases whose
-	// dispose_after has passed, keeping the verification record, and returns
+	// dispose_after, and retain_until if set, has passed, keeping the verification record, and returns
 	// them (id and tenant).
 	DisposeDue(ctx context.Context, now time.Time, limit int) ([]Case, error)
 	SetEvidenceID(ctx context.Context, tenantID, caseID, evidenceID string) error

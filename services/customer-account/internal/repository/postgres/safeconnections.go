@@ -27,7 +27,8 @@ const scCaseColumns = `case_id::text, COALESCE(account_id::text,''), status,
 	COALESCE(contact_language,''), COALESCE(represented,FALSE), COALESCE(representative_info_provided,FALSE),
 	COALESCE(in_care_affidavit,FALSE), COALESCE(evidence_type,''), auth_status, COALESCE(auth_method,''),
 	received_at, completed_at, due_at, submission_notice_at, outcome_notice_at, formal_notice_date_at,
-	closed_at, COALESCE(close_reason,''), alternatives_offered, dispose_after, disposed_at, handled_by, version`
+	closed_at, COALESCE(close_reason,''), alternatives_offered, dispose_after, disposed_at,
+	retain_until, COALESCE(retention_ref,''), handled_by, version`
 
 func scanCase(row pgx.Row) (*sc.Case, error) {
 	var c sc.Case
@@ -36,7 +37,7 @@ func scanCase(row pgx.Row) (*sc.Case, error) {
 		&k.ContactLanguage, &k.Represented, &k.RepresentativeInfoProvided, &k.InCareAffidavit, &k.EvidenceType,
 		&c.AuthStatus, &c.AuthMethod, &c.ReceivedAt, &c.CompletedAt, &c.DueAt, &c.SubmissionNoticeAt,
 		&c.OutcomeNoticeAt, &c.FormalNoticeDateAt, &c.ClosedAt, &c.CloseReason, &c.AlternativesOffered,
-		&c.DisposeAfter, &c.DisposedAt, &c.HandledBy, &c.Version)
+		&c.DisposeAfter, &c.DisposedAt, &c.RetainUntil, &c.RetentionRef, &c.HandledBy, &c.Version)
 	return &c, err
 }
 
@@ -87,10 +88,18 @@ func (r *SafeConnectionsRepository) Get(ctx context.Context, tenantID, caseID st
 }
 
 func (r *SafeConnectionsRepository) ListOpen(ctx context.Context, tenantID string, limit int) ([]sc.Case, error) {
+	return r.list(ctx, `closed_at IS NULL AND deleted_at IS NULL ORDER BY due_at`, tenantID, limit)
+}
+
+func (r *SafeConnectionsRepository) ListClosed(ctx context.Context, tenantID string, limit int) ([]sc.Case, error) {
+	return r.list(ctx, `closed_at IS NOT NULL AND disposed_at IS NULL AND deleted_at IS NULL ORDER BY closed_at DESC`, tenantID, limit)
+}
+
+// list reads a tenant's cases; which is the rest of the WHERE and the ORDER BY.
+func (r *SafeConnectionsRepository) list(ctx context.Context, which, tenantID string, limit int) ([]sc.Case, error) {
 	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT `+scCaseColumns+`
 		FROM customer.safe_connections_cases
-		WHERE tenant_id = $1::uuid AND closed_at IS NULL AND deleted_at IS NULL
-		ORDER BY due_at LIMIT $2`, tenantID, limit)
+		WHERE tenant_id = $1::uuid AND `+which+` LIMIT $2`, tenantID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("safe connections cases list: %w", err)
 	}
@@ -153,13 +162,14 @@ func (r *SafeConnectionsRepository) Update(ctx context.Context, c *sc.Case) erro
 		    auth_status = $13, auth_method = $14, completed_at = $15, due_at = $16,
 		    submission_notice_at = $17, outcome_notice_at = $18, formal_notice_date_at = $19,
 		    closed_at = $20, close_reason = $21, alternatives_offered = $22, handled_by = $23,
-		    updated_by = $23, updated_at = NOW(), version = version + 1
+		    retain_until = $24, retention_ref = $25, updated_by = $23, updated_at = NOW(), version = version + 1
 		WHERE case_id = $1::uuid AND tenant_id = $2::uuid AND version = $3 AND disposed_at IS NULL AND deleted_at IS NULL
 		RETURNING version`,
 		c.CaseID, c.TenantID, c.Version, c.Status, k.ReliefRequested, k.NamesProvided, nullStr(k.ContactMethod),
 		nullStr(k.ContactLanguage), k.Represented, k.RepresentativeInfoProvided, k.InCareAffidavit, nullStr(k.EvidenceType),
 		c.AuthStatus, nullStr(c.AuthMethod), c.CompletedAt, c.DueAt, c.SubmissionNoticeAt, c.OutcomeNoticeAt,
 		c.FormalNoticeDateAt, c.ClosedAt, nullStr(c.CloseReason), c.AlternativesOffered, c.HandledBy,
+		c.RetainUntil, nullStr(c.RetentionRef),
 	).Scan(&c.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sc.ErrVersionConflict
@@ -209,7 +219,8 @@ func (r *SafeConnectionsRepository) DisposeDue(ctx context.Context, now time.Tim
 		    represented = NULL, representative_info_provided = NULL, in_care_affidavit = NULL, evidence_type = NULL,
 		    disposed_at = $1, updated_at = NOW(), updated_by = 'safe-connections-disposal', version = version + 1
 		WHERE case_id IN (SELECT case_id FROM customer.safe_connections_cases
-		                  WHERE dispose_after <= $1 AND disposed_at IS NULL ORDER BY dispose_after LIMIT $2
+		                  WHERE dispose_after <= $1 AND (retain_until IS NULL OR retain_until <= $1)
+		                    AND disposed_at IS NULL ORDER BY dispose_after LIMIT $2
 		                  FOR UPDATE SKIP LOCKED)
 		RETURNING case_id::text, tenant_id::text`, now, limit)
 	if err != nil {

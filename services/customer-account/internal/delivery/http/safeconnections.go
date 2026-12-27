@@ -56,13 +56,23 @@ func (h *HTTPHandler) OpenSafeConnectionsCase(w http.ResponseWriter, r *http.Req
 }
 
 // ListSafeConnectionsCases answers GET /v1/safe-connections-cases: open cases,
-// the nearest deadline first.
+// the nearest deadline first, or with ?status=CLOSED the closed ones whose
+// detail is still held.
 func (h *HTTPHandler) ListSafeConnectionsCases(w http.ResponseWriter, r *http.Request) {
 	if !h.scReady(w) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
-	list, err := h.safeConnections.ListOpen(r.Context(), GetTenantID(r.Context()), limit)
+	read := h.safeConnections.ListOpen
+	switch r.URL.Query().Get("status") {
+	case "", "OPEN":
+	case "CLOSED":
+		read = h.safeConnections.ListClosed
+	default:
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "status must be OPEN or CLOSED.")
+		return
+	}
+	list, err := read(r.Context(), GetTenantID(r.Context()), limit)
 	if err != nil {
 		h.safeConnectionsError(w, err)
 		return
@@ -157,6 +167,39 @@ func (h *HTTPHandler) CloseSafeConnectionsCase(w http.ResponseWriter, r *http.Re
 	h.respondJSON(w, http.StatusOK, c)
 }
 
+// RetainSafeConnectionsCase answers POST /v1/safe-connections-cases/{id}/retention:
+// keep the record beyond 90 days for a law enforcement request.
+func (h *HTTPHandler) RetainSafeConnectionsCase(w http.ResponseWriter, r *http.Request) {
+	h.scRetention(w, r, false)
+}
+
+// EndSafeConnectionsRetention answers POST /v1/safe-connections-cases/{id}/retention/end.
+func (h *HTTPHandler) EndSafeConnectionsRetention(w http.ResponseWriter, r *http.Request) {
+	h.scRetention(w, r, true)
+}
+
+func (h *HTTPHandler) scRetention(w http.ResponseWriter, r *http.Request, end bool) {
+	if !h.scReady(w) || !h.scID(w, r) {
+		return
+	}
+	var req struct {
+		Version     int       `json:"version"`
+		RequestRef  string    `json:"request_ref"`
+		RetainUntil time.Time `json:"retain_until"`
+	}
+	if !decodeBody(w, r, &req) || req.Version <= 0 {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with version and, to keep a record, request_ref and retain_until.")
+		return
+	}
+	c, err := h.safeConnections.Retain(r.Context(), scUC.RetainInput{TenantID: GetTenantID(r.Context()), CaseID: r.PathValue("id"),
+		Version: req.Version, End: end, RequestRef: req.RequestRef, Until: req.RetainUntil, Actor: actorOf(r.Context())})
+	if err != nil {
+		h.safeConnectionsError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, c)
+}
+
 func (h *HTTPHandler) scID(w http.ResponseWriter, r *http.Request) bool {
 	if !uuidPattern.MatchString(r.PathValue("id")) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The case id must be a UUID.")
@@ -168,11 +211,11 @@ func (h *HTTPHandler) scID(w http.ResponseWriter, r *http.Request) bool {
 func (h *HTTPHandler) safeConnectionsError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sc.ErrInvalidCase), errors.Is(err, sc.ErrInvalidField), errors.Is(err, sc.ErrInvalidReceivedAt), errors.Is(err, sc.ErrInvalidLineChange),
-		errors.Is(err, sc.ErrInvalidNotice), errors.Is(err, lp.ErrInvalidMSISDN):
+		errors.Is(err, sc.ErrInvalidNotice), errors.Is(err, sc.ErrInvalidRetention), errors.Is(err, lp.ErrInvalidMSISDN):
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 	case errors.Is(err, sc.ErrNotFound):
 		h.respondError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
-	case errors.Is(err, sc.ErrClosed), errors.Is(err, sc.ErrCannotClose), errors.Is(err, sc.ErrVersionConflict):
+	case errors.Is(err, sc.ErrClosed), errors.Is(err, sc.ErrCannotClose), errors.Is(err, sc.ErrVersionConflict), errors.Is(err, sc.ErrNotRetained):
 		h.respondError(w, http.StatusConflict, "CONFLICT", err.Error())
 	case errors.Is(err, scUC.ErrEvidenceUnavailable), errors.Is(err, lpUC.ErrEvidenceUnavailable):
 		h.logger.Error("safe connections change not recorded in the evidence ledger", "error", err.Error())
