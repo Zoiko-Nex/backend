@@ -250,7 +250,9 @@ func TestLineAlertEmail(t *testing.T) {
 		       ($1,'EMAIL','primary@example.com',TRUE,TRUE,now() - interval '1 day')`, party); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM customer.contact_methods WHERE party_id = $1`, party) })
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM customer.contact_methods WHERE party_id = $1`, party)
+	})
 	if got, _ := repo.AlertEmail(ctx, tenant, "6465550111"); got != "primary@example.com" {
 		t.Fatalf("got %q, want the verified primary email", got)
 	}
@@ -339,7 +341,9 @@ func TestLineAlertHolds(t *testing.T) {
 		VALUES ($1,'EMAIL','owner@example.com',TRUE,TRUE,now())`, party); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM customer.contact_methods WHERE party_id = $1`, party) })
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM customer.contact_methods WHERE party_id = $1`, party)
+	})
 
 	if held, err := repo.AlertWithheld(ctx, tenant, "6465550122"); err != nil || held {
 		t.Fatalf("no hold yet: %v %v", held, err)

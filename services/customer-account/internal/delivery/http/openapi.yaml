@@ -511,6 +511,8 @@ paths:
                     properties:
                       msisdn: { type: string }
                       role: { type: string, enum: [SURVIVOR, IN_CARE, ABUSER] }
+                      sim_change_requested: { type: boolean, description: The separation needs a SIM change on this line; not for ABUSER }
+                      port_out_requested: { type: boolean, description: The separation needs a port-out of this line; not for ABUSER }
                 checklist: { type: object }
                 auth_status: { type: string, enum: [PENDING, VERIFIED, FAILED] }
                 auth_method: { type: string, enum: [ACCOUNT_HOLDER_STANDARD, LINE_USER_CHECK] }
@@ -553,8 +555,19 @@ paths:
                 checklist: { type: object }
                 auth_status: { type: string, enum: [PENDING, VERIFIED, FAILED] }
                 auth_method: { type: string, enum: [ACCOUNT_HOLDER_STANDARD, LINE_USER_CHECK] }
+                line_changes:
+                  type: array
+                  description: Changes named SURVIVOR or IN_CARE lines need as part of the separation; they pass every lock once the survivor is VERIFIED
+                  items:
+                    type: object
+                    required: [msisdn, sim_change_requested, port_out_requested]
+                    properties:
+                      msisdn: { type: string }
+                      sim_change_requested: { type: boolean }
+                      port_out_requested: { type: boolean }
       responses:
         "200": { description: The case }
+        "400": { description: Invalid fields, or a change for a line that cannot have one }
         "409": { description: Stale version, closed or disposed }
 
   /v1/safe-connections-cases/{id}/notices:

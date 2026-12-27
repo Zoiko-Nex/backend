@@ -90,17 +90,19 @@ func (h *HTTPHandler) UpdateSafeConnectionsCase(w http.ResponseWriter, r *http.R
 		return
 	}
 	var req struct {
-		Version    int           `json:"version"`
-		Checklist  *sc.Checklist `json:"checklist"`
-		AuthStatus *string       `json:"auth_status"`
-		AuthMethod *string       `json:"auth_method"`
+		Version     int             `json:"version"`
+		Checklist   *sc.Checklist   `json:"checklist"`
+		AuthStatus  *string         `json:"auth_status"`
+		AuthMethod  *string         `json:"auth_method"`
+		LineChanges []sc.LineChange `json:"line_changes"`
 	}
 	if !decodeBody(w, r, &req) || req.Version <= 0 {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with version and any of checklist, auth_status, auth_method.")
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with version and any of checklist, auth_status, auth_method, line_changes.")
 		return
 	}
 	c, err := h.safeConnections.Update(r.Context(), scUC.UpdateInput{TenantID: GetTenantID(r.Context()), CaseID: r.PathValue("id"),
-		Version: req.Version, Checklist: req.Checklist, AuthStatus: req.AuthStatus, AuthMethod: req.AuthMethod, Actor: actorOf(r.Context())})
+		Version: req.Version, Checklist: req.Checklist, AuthStatus: req.AuthStatus, AuthMethod: req.AuthMethod,
+		LineChanges: req.LineChanges, Actor: actorOf(r.Context())})
 	if err != nil {
 		h.safeConnectionsError(w, err)
 		return
@@ -165,7 +167,7 @@ func (h *HTTPHandler) scID(w http.ResponseWriter, r *http.Request) bool {
 
 func (h *HTTPHandler) safeConnectionsError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sc.ErrInvalidCase), errors.Is(err, sc.ErrInvalidField), errors.Is(err, sc.ErrInvalidReceivedAt),
+	case errors.Is(err, sc.ErrInvalidCase), errors.Is(err, sc.ErrInvalidField), errors.Is(err, sc.ErrInvalidReceivedAt), errors.Is(err, sc.ErrInvalidLineChange),
 		errors.Is(err, sc.ErrInvalidNotice), errors.Is(err, lp.ErrInvalidMSISDN):
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 	case errors.Is(err, sc.ErrNotFound):

@@ -79,6 +79,10 @@ const (
 // DisposalAfter is how long submitted detail may be kept (64.6401(d)).
 const DisposalAfter = 90 * 24 * time.Hour
 
+// DeadlineWarning is how long before due_at an open case is raised as at risk:
+// half of the shortest time the rule allows.
+const DeadlineWarning = 24 * time.Hour
+
 // DeadlineZone and close of business set the two-business-day deadline. The
 // company has not named its zone or its holidays: until it does, the earliest
 // US close of business is used and no holiday is skipped, so the deadline is
@@ -91,6 +95,7 @@ const (
 var (
 	ErrInvalidCase       = errors.New("a case needs at least one line, each with a US number and a role (SURVIVOR, IN_CARE or ABUSER)")
 	ErrInvalidField      = errors.New("unknown evidence_type, contact_method, contact_language, auth_status or auth_method")
+	ErrInvalidLineChange = errors.New("a SIM change or port-out can be part of the separation only for a line named in the case as SURVIVOR or IN_CARE")
 	ErrClosed            = errors.New("the case is closed")
 	ErrCannotClose       = errors.New("the case cannot be closed this way")
 	ErrNotFound          = errors.New("Safe Connections case not found")
@@ -104,6 +109,10 @@ type Line struct {
 	MSISDN       string `json:"msisdn"`
 	Role         string `json:"role"`
 	ProtectionID string `json:"protection_id,omitempty"` // the protected line, when registered
+	// The changes this line needs as part of the separation. Once the survivor
+	// is verified they go through whatever lock is on (64.6402(l)).
+	SIMChangeRequested bool `json:"sim_change_requested"`
+	PortOutRequested   bool `json:"port_out_requested"`
 }
 
 // Checklist is what a complete request must contain (64.6401(a)): whether
@@ -128,7 +137,9 @@ type Case struct {
 	Lines               []Line     `json:"lines"`
 	Checklist           Checklist  `json:"checklist"`
 	Missing             []string   `json:"missing"`
-	Overdue             bool       `json:"overdue"` // open past due_at (computed, not stored)
+	Overdue             bool       `json:"overdue"`        // open past due_at (computed, not stored)
+	AtRisk              bool       `json:"at_risk"`        // open and due within DeadlineWarning, or overdue (computed)
+	AccountLocked       bool       `json:"account_locked"` // SIM changes and port-outs on the account are refused (computed)
 	AuthStatus          string     `json:"auth_status"`
 	AuthMethod          string     `json:"auth_method,omitempty"`
 	ReceivedAt          time.Time  `json:"received_at"`
@@ -149,6 +160,39 @@ type Case struct {
 // Open reports whether the case still needs work.
 func (c *Case) Open() bool { return c.Status == StatusReceived || c.Status == StatusComplete }
 
+// LocksAccount reports whether the case locks the affected account against SIM
+// changes and port-outs (64.6402(k)): from a complete request until it is
+// processed or denied. A disposed case locks nothing, since it can no longer be
+// closed. The repository applies the same rule in SQL when a line is read.
+func (c *Case) LocksAccount() bool { return c.Status == StatusComplete && c.DisposedAt == nil }
+
+// LineChange says which changes a named line needs as part of the separation.
+type LineChange struct {
+	MSISDN    string `json:"msisdn"`
+	SIMChange bool   `json:"sim_change_requested"`
+	PortOut   bool   `json:"port_out_requested"`
+}
+
+// SetLineChanges records them. Every line must be named in the case.
+func (c *Case) SetLineChanges(changes []LineChange, normalize func(string) (string, error)) error {
+	for _, ch := range changes {
+		n, err := normalize(ch.MSISDN)
+		if err != nil {
+			return ErrInvalidLineChange
+		}
+		found := false
+		for i := range c.Lines {
+			if c.Lines[i].MSISDN == n {
+				c.Lines[i].SIMChangeRequested, c.Lines[i].PortOutRequested, found = ch.SIMChange, ch.PortOut, true
+			}
+		}
+		if !found {
+			return ErrInvalidLineChange
+		}
+	}
+	return nil
+}
+
 // Validate checks the lines and the enumerated fields.
 func (c *Case) Validate(normalize func(string) (string, error)) error {
 	if len(c.Lines) == 0 || len(c.Lines) > 20 {
@@ -160,6 +204,9 @@ func (c *Case) Validate(normalize func(string) (string, error)) error {
 		r := c.Lines[i].Role
 		if err != nil || seen[n] || (r != RoleSurvivor && r != RoleInCare && r != RoleAbuser) {
 			return ErrInvalidCase
+		}
+		if r == RoleAbuser && (c.Lines[i].SIMChangeRequested || c.Lines[i].PortOutRequested) {
+			return ErrInvalidLineChange
 		}
 		seen[n], c.Lines[i].MSISDN = true, n
 	}
@@ -269,6 +316,9 @@ type Repository interface {
 	ListOpen(ctx context.Context, tenantID string, limit int) ([]Case, error)
 	// Update writes the case when the stored version still equals c.Version.
 	Update(ctx context.Context, c *Case) error
+	// ListAtRisk returns open cases of every tenant due before a time, the
+	// nearest deadline first, without their lines.
+	ListAtRisk(ctx context.Context, before time.Time, limit int) ([]Case, error)
 	// DisposeDue clears the submitted detail of up to limit cases whose
 	// dispose_after has passed, keeping the verification record, and returns
 	// them (id and tenant).

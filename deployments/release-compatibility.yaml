@@ -85,8 +85,10 @@ services:
     # the email lookup read it, so this build needs it.
     # 000009 adds the Safe Connections case tables; the case routes and the
     # hourly disposal sweep read them.
-    requires_schema: 9
-    ships_schema: 9
+    # 000010 adds the changes a line needs as part of a separation; every
+    # port-out validation and SIM-change check reads them.
+    requires_schema: 10
+    ships_schema: 10
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

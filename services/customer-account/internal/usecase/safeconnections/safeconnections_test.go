@@ -33,6 +33,7 @@ func (m *memRepo) Create(_ context.Context, c *sc.Case) error {
 func (m *memRepo) Get(_ context.Context, _, id string) (*sc.Case, error) {
 	if c, ok := m.cases[id]; ok {
 		cp := *c
+		cp.Lines = append([]sc.Line(nil), c.Lines...) // a read never shares the stored lines
 		return &cp, nil
 	}
 	return nil, nil
@@ -46,6 +47,15 @@ func (m *memRepo) Update(_ context.Context, c *sc.Case) error {
 	cp := *c
 	m.cases[c.CaseID] = &cp
 	return nil
+}
+func (m *memRepo) ListAtRisk(_ context.Context, before time.Time, _ int) ([]sc.Case, error) {
+	out := []sc.Case{}
+	for _, c := range m.cases {
+		if c.Open() && c.DueAt.Before(before) {
+			out = append(out, *c)
+		}
+	}
+	return out, nil
 }
 func (m *memRepo) DisposeDue(_ context.Context, now time.Time, _ int) ([]sc.Case, error) {
 	out := []sc.Case{}
@@ -78,7 +88,9 @@ func (f *fakeLines) PlaceAlertHold(_ context.Context, in lpUC.PlaceAlertHoldInpu
 
 type fakeTx struct{}
 
-func (fakeTx) WithinTransaction(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
+func (fakeTx) WithinTransaction(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
 
 type fakeLedger struct {
 	payloads []map[string]any
@@ -229,5 +241,54 @@ func TestUnitDisposalDoesNotWaitOnTheLedger(t *testing.T) {
 	}
 	if _, err := u.Update(context.Background(), UpdateInput{TenantID: tenant, CaseID: c.CaseID, Version: repo.cases[c.CaseID].Version}); !errors.Is(err, sc.ErrClosed) {
 		t.Fatalf("a disposed case changed: %v", err)
+	}
+}
+
+// The changes a separation needs are recorded on the case, by count only in the
+// evidence, and only for a survivor's or in-care line.
+func TestUnitLineChangesArePartOfTheCase(t *testing.T) {
+	repo, ledger := &memRepo{}, &fakeLedger{}
+	u := newUC(repo, &fakeLines{}, ledger, monday)
+	c, _ := u.Open(context.Background(), intake())
+	if !c.AccountLocked {
+		t.Fatal("a complete request does not lock the account")
+	}
+	for _, bad := range []string{"6465550101", "6465550199", "x"} { // the abuser's, not named, not a number
+		if _, err := u.Update(context.Background(), UpdateInput{TenantID: tenant, CaseID: c.CaseID, Version: 1,
+			LineChanges: []sc.LineChange{{MSISDN: bad, PortOut: true}}}); !errors.Is(err, sc.ErrInvalidLineChange) {
+			t.Fatalf("line change on %s: %v", bad, err)
+		}
+	}
+	c, err := u.Update(context.Background(), UpdateInput{TenantID: tenant, CaseID: c.CaseID, Version: 1,
+		LineChanges: []sc.LineChange{{MSISDN: "+1 646 555 0100", SIMChange: true}}})
+	if err != nil || !c.Lines[0].SIMChangeRequested || c.Lines[0].PortOutRequested || c.Lines[2].SIMChangeRequested {
+		t.Fatalf("line changes %+v %v", c, err)
+	}
+	last := ledger.payloads[len(ledger.payloads)-1]
+	if last["sim_changes_requested"] != 1 || last["port_outs_requested"] != 0 || last["account_locked"] != true {
+		t.Fatalf("evidence %+v", last)
+	}
+	c, err = u.Close(context.Background(), CloseInput{TenantID: tenant, CaseID: c.CaseID, Version: c.Version, Outcome: sc.StatusWithdrawn})
+	if err != nil || c.AccountLocked {
+		t.Fatalf("the lock outlived the case: %+v %v", c, err)
+	}
+}
+
+func TestUnitAtRiskFromOneDayBeforeTheDeadline(t *testing.T) {
+	u := newUC(&memRepo{}, &fakeLines{}, &fakeLedger{}, monday)
+	c, _ := u.Open(context.Background(), intake())
+	for _, s := range []struct {
+		at              time.Time
+		listed, overdue bool
+	}{
+		{c.DueAt.Add(-sc.DeadlineWarning - time.Minute), false, false},
+		{c.DueAt.Add(-sc.DeadlineWarning + time.Minute), true, false},
+		{c.DueAt.Add(time.Minute), true, true},
+	} {
+		u.now = func() time.Time { return s.at }
+		list, err := u.AtRisk(context.Background())
+		if err != nil || (len(list) == 1) != s.listed || (s.listed && (!list[0].AtRisk || list[0].Overdue != s.overdue)) {
+			t.Errorf("at %v: %+v %v", s.at, list, err)
+		}
 	}
 }

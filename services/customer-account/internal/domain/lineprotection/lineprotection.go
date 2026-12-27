@@ -53,6 +53,10 @@ const (
 	ReasonAccountClosed   = "ACCOUNT_CLOSED"
 	ReasonLocked          = "PORT_OUT_LOCKED"
 	ReasonSIMLocked       = "SIM_CHANGE_LOCKED"
+	// ReasonAccountLocked: every line on the account is locked for now. It is
+	// deliberately neutral: it is recorded, published and seen by agents, who
+	// must not learn of a line separation request from it (64.6402(h), (i)).
+	ReasonAccountLocked   = "ACCOUNT_LOCKED"
 	ReasonNotRegistered   = "LINE_NOT_REGISTERED"
 	ReasonAccountMismatch = "ACCOUNT_NUMBER_MISMATCH"
 	ReasonPINMismatch     = "PIN_MISMATCH"
@@ -170,6 +174,32 @@ type Line struct {
 	AccountNumber string
 	AccountStatus string
 	PostalCode    string // the account holder's billing (else primary) postal code; may be empty
+	Separation    Separation
+}
+
+// Separation is what an open, complete line separation request means for a
+// line. AccountLocked: the request affects the line's account, so no SIM change
+// or port-out goes through (47 CFR 64.6402(k)). SIMChangeRequested and
+// PortOutRequested: the change is part of the separation of a verified
+// survivor, so it goes through whatever lock is on (64.6402(l)). They lift
+// locks only: the account number, PIN and ZIP are still checked.
+type Separation struct {
+	AccountLocked      bool
+	SIMChangeRequested bool
+	PortOutRequested   bool
+}
+
+// lockReason is why a lock refuses a change, or "" when none does.
+func lockReason(ownLock bool, ownReason string, accountLocked, partOfSeparation bool) string {
+	switch {
+	case partOfSeparation:
+		return ""
+	case ownLock:
+		return ownReason
+	case accountLocked:
+		return ReasonAccountLocked
+	}
+	return ""
 }
 
 // PortOutRequest is a port-out validation as the host asks it. PIN and AccountNumber
@@ -212,8 +242,8 @@ func DecidePortOut(req PortOutRequest, line *Line, recentFailures int, match PIN
 	if line.AccountStatus == "CLOSED" {
 		return refuse(CodeNotActive, ReasonAccountClosed)
 	}
-	if line.Protection.PortOutLocked {
-		return refuse(CodePortProtected, ReasonLocked)
+	if reason := lockReason(line.Protection.PortOutLocked, ReasonLocked, line.Separation.AccountLocked, line.Separation.PortOutRequested); reason != "" {
+		return refuse(CodePortProtected, reason)
 	}
 	if recentFailures >= MaxFailedAttempts {
 		return hold(ReasonTooManyFailures)
@@ -309,8 +339,9 @@ func DecideSIMChange(line *Line) Decision {
 		return Decision{Code: SIMChangeDenied, Reason: ReasonNotRegistered, Review: ReviewOpen}
 	case line.AccountStatus == "CLOSED":
 		return Decision{Code: SIMChangeDenied, Reason: ReasonAccountClosed, Review: ReviewNone}
-	case line.Protection.SIMChangeLocked:
-		return Decision{Code: SIMChangeDenied, Reason: ReasonSIMLocked, Review: ReviewNone}
+	}
+	if reason := lockReason(line.Protection.SIMChangeLocked, ReasonSIMLocked, line.Separation.AccountLocked, line.Separation.SIMChangeRequested); reason != "" {
+		return Decision{Code: SIMChangeDenied, Reason: reason, Review: ReviewNone}
 	}
 	return Decision{Code: SIMChangeAllowed, Reason: ReasonApproved, Review: ReviewNone}
 }

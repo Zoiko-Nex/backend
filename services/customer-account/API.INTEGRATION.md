@@ -123,6 +123,21 @@ Never send a decimal `credit_limit`. The float column was removed (ADR-011).
 
 
 ### 3c. Safe Connections cases (47 CFR Part 64 Subpart II)
+**Account lock (64.6402(k), (l)).** While a case is COMPLETE and open
+(`account_locked`), SIM changes and port-outs are refused on every line of the
+affected account, named or not. The lock is read from the case, so closing the
+case ends it: carry out the separation's changes first, then close. A change the
+separation needs is marked on its line (`line_changes`, SURVIVOR and IN_CARE
+lines only); once the survivor is VERIFIED it passes the account lock and the
+line's own lock. The PIN, account number and ZIP of a port-out are still checked.
+The recorded reason is the neutral `ACCOUNT_LOCKED`: an agent who asks is told
+only to refer the caller to the handler. Not covered yet: line cancellations are
+not checked against this lock.
+
+**Deadline alert.** Every hour, a case due within 24 hours or overdue
+(`at_risk`) is logged as P1 with `alert=SAFE_CONNECTIONS_DEADLINE`, the tenant
+and the case id. Nothing forwards log alerts to a person yet.
+
 `customer:safe-connections:manage` must be granted by name to the handler's
 role. Unlike every other scope here, a tenant or platform admin does not have it
 and no wildcard (`*`, `customer:*`) grants it: being an administrator is not
@@ -202,7 +217,7 @@ in bodies must be **UUIDs**.
 | `POST /v1/safe-connections-cases` | `{account_id?, lines: [{msisdn, role}], checklist, auth_status?, auth_method?, received_at?}` | 201 case. Records a line separation request (47 CFR 64.6401). `role` SURVIVOR, IN_CARE or ABUSER. Every named line that is a protected line gets an alert hold in the same transaction. `checklist` says whether each element of a complete request was provided, never the element: `relief_requested`, `names_provided`, `contact_method` (PHONE_CALL, SMS, EMAIL, MAIL, IN_PERSON), `contact_language`, `represented`, `representative_info_provided`, `in_care_affidavit`, `evidence_type` (PROFESSIONAL_AFFIDAVIT, POLICE_REPORT, STATEMENT_TO_COURT, CHARGING_DOCUMENT, PROTECTIVE_ORDER, MILITARY_PROTECTIVE_ORDER, OTHER_OFFICIAL_RECORD). 400 / 503 not recorded in the Evidence Ledger. Scope `customer:safe-connections:manage` |
 | `GET /v1/safe-connections-cases` | `?page_size` (max 200) | 200 `{data[case]}`: open cases, nearest `due_at` first. A case carries `status` (RECEIVED, COMPLETE, SEPARATED, NOT_FEASIBLE, REJECTED, WITHDRAWN), `missing` (what a complete request still lacks), `due_at`, `overdue`, the notices sent, `dispose_after` and `disposed_at`. Scope `customer:safe-connections:manage` |
 | `GET /v1/safe-connections-cases/{id}` | | 200 case / 404. Scope `customer:safe-connections:manage` |
-| `PATCH /v1/safe-connections-cases/{id}` | `{version, checklist?, auth_status?, auth_method?}` | 200 case / 409 stale, closed or disposed. `auth_status` PENDING, VERIFIED or FAILED; `auth_method` ACCOUNT_HOLDER_STANDARD or LINE_USER_CHECK (64.6402(b)). A case becomes COMPLETE once nothing is missing, and `due_at` then moves to two business days after completion. Scope `customer:safe-connections:manage` |
+| `PATCH /v1/safe-connections-cases/{id}` | `{version, checklist?, auth_status?, auth_method?, line_changes?: [{msisdn, sim_change_requested, port_out_requested}]}` | 200 case / 409 stale, closed or disposed. `auth_status` PENDING, VERIFIED or FAILED; `auth_method` ACCOUNT_HOLDER_STANDARD or LINE_USER_CHECK (64.6402(b)). A case becomes COMPLETE once nothing is missing, and `due_at` then moves to two business days after completion. Scope `customer:safe-connections:manage` |
 | `POST /v1/safe-connections-cases/{id}/notices` | `{version, kind, sent_at?}` | 200 case. Records that a notice was given by the means and in the language the survivor chose: `SUBMISSION` (64.6402(c)(1)), `OUTCOME` (after closing), `FORMAL_NOTICE_DATE` (64.6402(g)). Once per kind. Scope `customer:safe-connections:manage` |
 | `POST /v1/safe-connections-cases/{id}/close` | `{version, outcome, reason?, alternatives_offered?}` | 200 case / 409. `SEPARATED` needs a COMPLETE case and a VERIFIED survivor. `NOT_FEASIBLE` (reason TECHNICAL or OPERATIONAL) and `REJECTED` (INCOMPLETE, SUSPECTED_FRAUD or AUTHENTICATION_FAILED) need `alternatives_offered` true (64.6402(d), (e)). `WITHDRAWN` needs nothing. Closing does not release the line holds. Scope `customer:safe-connections:manage` |
 | `GET /v1/protection-requests?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out and SIM-change requests waiting for an agent. Scope `customer:line-protection:read` |
@@ -313,6 +328,7 @@ Before integration-ecosystem sends a SIM change to a carrier it asks
 |---|---|---|
 | SIM-change lock off | `ALLOWED` | – |
 | SIM-change lock on | `DENIED` (`SIM_CHANGE_LOCKED`) | – |
+| The whole account is locked for now | `DENIED` (`ACCOUNT_LOCKED`); a port-out is answered `6P` with the same reason | – |
 | Account closed | `DENIED` | – |
 | Number has no line protection here | `DENIED` (`LINE_NOT_REGISTERED`): it cannot be shown to be unlocked | OPEN |
 

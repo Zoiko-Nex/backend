@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	lp "zoikonex/customer-account/internal/domain/lineprotection"
 	sc "zoikonex/customer-account/internal/domain/safeconnections"
 )
 
@@ -93,4 +94,75 @@ func TestSafeConnectionsCases(t *testing.T) {
 	if kept, _ := repo.Get(ctx, tenant, sooner.CaseID); kept.DisposedAt != nil || len(kept.Lines) != 2 {
 		t.Fatal("a case not yet due was disposed")
 	}
+}
+
+// The account lock and its exceptions as ActiveLine reads them (migration
+// 000010). Needs INTEGRATION_TEST_DSN.
+func TestSafeConnectionsAccountLock(t *testing.T) {
+	pool := testPool(t)
+	cases, lines := NewSafeConnectionsRepository(pool), NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant, brand := uuid.NewString(), uuid.NewString()
+	acct := seedAccount(t, pool, tenant, brand, "SC-"+tenant[:8], "10001")
+	other := seedAccount(t, pool, tenant, brand, "SX-"+tenant[:8], "10001")
+	t.Cleanup(func() {
+		c := context.Background()
+		_, _ = pool.Exec(c, `DELETE FROM customer.safe_connections_case_lines WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.safe_connections_cases WHERE tenant_id = $1`, tenant)
+	})
+	const survivor, unnamed, elsewhere = "6465550100", "6465550105", "6465550109"
+	for n, a := range map[string]string{survivor: acct, unnamed: acct, elsewhere: other} {
+		if err := lines.CreateProtection(ctx, &lp.Protection{TenantID: tenant, BrandID: brand, AccountID: a, MSISDN: n, CreatedBy: "t", UpdatedBy: "t"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(step, msisdn string, w lp.Separation) {
+		t.Helper()
+		l, err := lines.ActiveLine(ctx, tenant, msisdn)
+		if err != nil || l == nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if l.Separation != w {
+			t.Errorf("%s: %s has %+v, want %+v", step, msisdn, l.Separation, w)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	c := &sc.Case{TenantID: tenant, Status: sc.StatusReceived, AuthStatus: sc.AuthPending, HandledBy: "handler",
+		Lines: []sc.Line{{MSISDN: survivor, Role: sc.RoleSurvivor, SIMChangeRequested: true}}, ReceivedAt: now,
+		DueAt: now.Add(time.Hour), DisposeAfter: now.Add(sc.DisposalAfter)}
+	if err := cases.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	want("incomplete request", survivor, lp.Separation{})
+
+	c.Status, c.CompletedAt = sc.StatusComplete, &now
+	if err := cases.Update(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	want("complete, survivor not verified", survivor, lp.Separation{AccountLocked: true})
+	want("a line the request does not name", unnamed, lp.Separation{AccountLocked: true})
+	want("another account", elsewhere, lp.Separation{})
+
+	c.AuthStatus, c.AuthMethod, c.Lines[0].PortOutRequested = sc.AuthVerified, "LINE_USER_CHECK", true
+	if err := cases.Update(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	want("verified", survivor, lp.Separation{AccountLocked: true, SIMChangeRequested: true, PortOutRequested: true})
+	want("verified, a line the request does not name", unnamed, lp.Separation{AccountLocked: true})
+
+	risk, err := cases.ListAtRisk(ctx, now.Add(2*time.Hour), 100)
+	found := false
+	for _, r := range risk {
+		found = found || (r.CaseID == c.CaseID && r.TenantID == tenant && r.Open())
+	}
+	if err != nil || !found {
+		t.Errorf("at risk %+v %v", risk, err)
+	}
+
+	c.Status, c.ClosedAt = sc.StatusSeparated, &now
+	if err := cases.Update(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	want("closed", survivor, lp.Separation{})
+	want("closed, a line the request does not name", unnamed, lp.Separation{})
 }

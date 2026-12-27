@@ -59,9 +59,9 @@ func (r *SafeConnectionsRepository) Create(ctx context.Context, c *sc.Case) erro
 	}
 	for _, l := range c.Lines {
 		if _, err := db.Exec(ctx, `INSERT INTO customer.safe_connections_case_lines
-			(case_id, tenant_id, msisdn, role, protection_id, created_by, updated_by, source_system)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6, $6, 'customer-account')`,
-			c.CaseID, c.TenantID, l.MSISDN, l.Role, nullStr(l.ProtectionID), c.HandledBy); err != nil {
+			(case_id, tenant_id, msisdn, role, protection_id, sim_change_requested, port_out_requested, created_by, updated_by, source_system)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6, $7, $8, $8, 'customer-account')`,
+			c.CaseID, c.TenantID, l.MSISDN, l.Role, nullStr(l.ProtectionID), l.SIMChangeRequested, l.PortOutRequested, c.HandledBy); err != nil {
 			return fmt.Errorf("safe connections case line: %w", err)
 		}
 	}
@@ -124,7 +124,8 @@ func (r *SafeConnectionsRepository) loadLines(ctx context.Context, tenantID stri
 	for i, c := range cases {
 		ids[i], byID[c.CaseID], c.Lines = c.CaseID, c, []sc.Line{}
 	}
-	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT case_id::text, msisdn, role, COALESCE(protection_id::text,'')
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT case_id::text, msisdn, role, COALESCE(protection_id::text,''),
+			sim_change_requested, port_out_requested
 		FROM customer.safe_connections_case_lines
 		WHERE tenant_id = $1::uuid AND case_id = ANY($2::uuid[]) AND deleted_at IS NULL
 		ORDER BY case_id, created_at, msisdn`, tenantID, ids)
@@ -135,7 +136,7 @@ func (r *SafeConnectionsRepository) loadLines(ctx context.Context, tenantID stri
 	for rows.Next() {
 		var id string
 		var l sc.Line
-		if err := rows.Scan(&id, &l.MSISDN, &l.Role, &l.ProtectionID); err != nil {
+		if err := rows.Scan(&id, &l.MSISDN, &l.Role, &l.ProtectionID, &l.SIMChangeRequested, &l.PortOutRequested); err != nil {
 			return fmt.Errorf("safe connections case lines scan: %w", err)
 		}
 		byID[id].Lines = append(byID[id].Lines, l)
@@ -165,7 +166,38 @@ func (r *SafeConnectionsRepository) Update(ctx context.Context, c *sc.Case) erro
 	if err != nil {
 		return fmt.Errorf("safe connections case update: %w", err)
 	}
+	for _, l := range c.Lines {
+		if _, err := GetQueryer(ctx, r.pool).Exec(ctx, `UPDATE customer.safe_connections_case_lines
+			SET sim_change_requested = $4, port_out_requested = $5, updated_by = $6, updated_at = NOW(), version = version + 1
+			WHERE case_id = $1::uuid AND tenant_id = $2::uuid AND msisdn = $3
+			  AND (sim_change_requested, port_out_requested) IS DISTINCT FROM ($4::boolean, $5::boolean)`,
+			c.CaseID, c.TenantID, l.MSISDN, l.SIMChangeRequested, l.PortOutRequested, c.HandledBy); err != nil {
+			return fmt.Errorf("safe connections case line update: %w", err)
+		}
+	}
 	return nil
+}
+
+// ListAtRisk reads across tenants: it feeds the operator's deadline alert, which
+// names only the tenant and the case.
+func (r *SafeConnectionsRepository) ListAtRisk(ctx context.Context, before time.Time, limit int) ([]sc.Case, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT case_id::text, tenant_id::text, status, due_at
+		FROM customer.safe_connections_cases
+		WHERE closed_at IS NULL AND disposed_at IS NULL AND deleted_at IS NULL AND due_at < $1
+		ORDER BY due_at LIMIT $2`, before, limit)
+	if err != nil {
+		return nil, fmt.Errorf("safe connections cases at risk: %w", err)
+	}
+	defer rows.Close()
+	out := []sc.Case{}
+	for rows.Next() {
+		var c sc.Case
+		if err := rows.Scan(&c.CaseID, &c.TenantID, &c.Status, &c.DueAt); err != nil {
+			return nil, fmt.Errorf("safe connections cases at risk scan: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func (r *SafeConnectionsRepository) DisposeDue(ctx context.Context, now time.Time, limit int) ([]sc.Case, error) {

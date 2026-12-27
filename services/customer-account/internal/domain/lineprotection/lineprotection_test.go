@@ -158,3 +158,38 @@ func TestUnitSIMChangeLockDoesNotBlockAPortOut(t *testing.T) {
 		t.Fatalf("got %+v", d)
 	}
 }
+
+// 47 CFR 64.6402(k), (l): a pending separation locks the whole account except
+// for the changes it needs itself, which pass the customer's own lock too but
+// never the credential checks.
+func TestUnitSeparationLockAndItsExceptions(t *testing.T) {
+	cases := []struct {
+		name               string
+		ownLock            bool
+		sep                Separation
+		portCode, portWhy  string
+		simCode, simReason string
+	}{
+		{"account locked", false, Separation{AccountLocked: true}, CodePortProtected, ReasonAccountLocked, SIMChangeDenied, ReasonAccountLocked},
+		{"own lock named first", true, Separation{AccountLocked: true}, CodePortProtected, ReasonLocked, SIMChangeDenied, ReasonSIMLocked},
+		{"port-out is part of the separation", true, Separation{AccountLocked: true, PortOutRequested: true}, CodeApproved, ReasonApproved, SIMChangeDenied, ReasonSIMLocked},
+		{"SIM change is part of the separation", true, Separation{AccountLocked: true, SIMChangeRequested: true}, CodePortProtected, ReasonLocked, SIMChangeAllowed, ReasonApproved},
+	}
+	for _, c := range cases {
+		l := line()
+		l.Protection.PortOutLocked, l.Protection.SIMChangeLocked, l.Separation = c.ownLock, c.ownLock, c.sep
+		if d := DecidePortOut(goodRequest(), l, 0, plainMatch); d.Code != c.portCode || d.Reason != c.portWhy {
+			t.Errorf("%s: port-out %+v", c.name, d)
+		}
+		if d := DecideSIMChange(l); d.Code != c.simCode || d.Reason != c.simReason {
+			t.Errorf("%s: SIM change %+v", c.name, d)
+		}
+	}
+	l := line()
+	l.Separation = Separation{AccountLocked: true, PortOutRequested: true}
+	wrong := goodRequest()
+	wrong.PIN = "111222"
+	if d := DecidePortOut(wrong, l, 0, plainMatch); d.Code != CodePIN {
+		t.Errorf("a separation port-out with a wrong PIN: %+v", d)
+	}
+}

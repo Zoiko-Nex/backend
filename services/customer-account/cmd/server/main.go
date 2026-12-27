@@ -198,6 +198,18 @@ func main() {
 			if n > 0 {
 				logger.Info("safe connections case detail disposed", slog.Int("cases", n))
 			}
+			// 64.6402(a), (e): raised every hour until the case is closed.
+			// Names the case only, never a number.
+			atRisk, err := safeConnections.AtRisk(outboxCtx)
+			if err != nil && outboxCtx.Err() == nil {
+				logger.Error("safe connections deadline check failed; cases at risk may be unreported",
+					slog.String("severity", "P1"), slog.String("alert", scUC.DeadlineAlert), slog.String("error", err.Error()))
+			}
+			for _, c := range atRisk {
+				logger.Error("safe connections case close to or past its legal deadline",
+					slog.String("severity", "P1"), slog.String("alert", scUC.DeadlineAlert), slog.String("tenant_id", c.TenantID),
+					slog.String("case_id", c.CaseID), slog.Time("due_at", c.DueAt), slog.Bool("overdue", c.Overdue))
+			}
 			select {
 			case <-outboxCtx.Done():
 				return

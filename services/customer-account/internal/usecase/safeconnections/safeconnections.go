@@ -20,6 +20,10 @@ import (
 // ProducerService names this service in the Evidence Ledger.
 const ProducerService = "customer-account"
 
+// DeadlineAlert is the alert attribute on every deadline report, so a log-based
+// alert rule can match it without parsing the message.
+const DeadlineAlert = "SAFE_CONNECTIONS_DEADLINE"
+
 // ErrEvidenceUnavailable: the change could not be recorded, so it was not made.
 var ErrEvidenceUnavailable = errors.New("the Evidence Ledger did not record the change")
 
@@ -50,7 +54,9 @@ type UpdateInput struct {
 	Checklist  *sc.Checklist
 	AuthStatus *string
 	AuthMethod *string
-	Actor      string
+	// LineChanges says which changes named lines need as part of the separation.
+	LineChanges []sc.LineChange
+	Actor       string
 }
 
 // CloseInput ends a case.
@@ -179,6 +185,9 @@ func (u *Usecase) Update(ctx context.Context, in UpdateInput) (*sc.Case, error) 
 		if in.AuthMethod != nil {
 			c.AuthMethod = *in.AuthMethod
 		}
+		if err := c.SetLineChanges(in.LineChanges, lp.NormalizeMSISDN); err != nil {
+			return err
+		}
 		if err := c.Validate(lp.NormalizeMSISDN); err != nil {
 			return err
 		}
@@ -226,6 +235,16 @@ func (u *Usecase) RecordNotice(ctx context.Context, in NoticeInput) (*sc.Case, e
 		c.Missing = c.MissingElements()
 		return nil
 	})
+}
+
+// AtRisk lists open cases, of every tenant, due within DeadlineWarning or
+// already overdue, for the deadline alert (64.6402(a), (e)).
+func (u *Usecase) AtRisk(ctx context.Context) ([]sc.Case, error) {
+	list, err := u.repo.ListAtRisk(ctx, u.now().UTC().Add(sc.DeadlineWarning), 100)
+	for i := range list {
+		u.mark(&list[i])
+	}
+	return list, err
 }
 
 // DisposeDue clears the submitted detail of cases received more than 90 days
@@ -289,11 +308,21 @@ func (u *Usecase) change(ctx context.Context, tenantID, caseID string, version i
 // record appends the change to the Evidence Ledger: status, dates and outcome
 // only, never a number, a checklist answer or a contact detail.
 func (u *Usecase) record(ctx context.Context, c *sc.Case, action, actor string) error {
+	simChanges, portOuts := 0, 0
+	for _, l := range c.Lines {
+		if l.SIMChangeRequested {
+			simChanges++
+		}
+		if l.PortOutRequested {
+			portOuts++
+		}
+	}
 	payload := map[string]any{
 		"case_id": c.CaseID, "tenant_id": c.TenantID, "action": action, "actor": actor, "status": c.Status,
 		"auth_status": c.AuthStatus, "received_at": c.ReceivedAt, "completed_at": c.CompletedAt, "due_at": c.DueAt,
 		"closed_at": c.ClosedAt, "close_reason": c.CloseReason, "alternatives_offered": c.AlternativesOffered,
-		"line_count": len(c.Lines), "version": c.Version,
+		"line_count": len(c.Lines), "account_locked": c.LocksAccount(),
+		"sim_changes_requested": simChanges, "port_outs_requested": portOuts, "version": c.Version,
 	}
 	evidenceID, err := evidenceclient.Record(ctx, u.evidence, &evidenceclient.AppendRequest{
 		AggregateType: "SafeConnectionsCase", AggregateID: c.CaseID, ProducerService: ProducerService,
@@ -310,4 +339,6 @@ func (u *Usecase) mark(c *sc.Case) {
 		c.Missing = c.MissingElements()
 	}
 	c.Overdue = c.Open() && u.now().After(c.DueAt)
+	c.AtRisk = c.Open() && u.now().After(c.DueAt.Add(-sc.DeadlineWarning))
+	c.AccountLocked = c.LocksAccount()
 }

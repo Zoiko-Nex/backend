@@ -53,6 +53,9 @@ func scanProtection(row pgx.Row) (*lineprotection.Protection, error) {
 	return &p, nil
 }
 
+// openSeparation is safeconnections.Case.LocksAccount in SQL, for alias k.
+const openSeparation = `k.status = 'COMPLETE' AND k.disposed_at IS NULL AND k.deleted_at IS NULL`
+
 // ActiveLine reads the protection with its account's number and status and
 // the account holder's postal code: the primary BILLING address first, then
 // any primary address.
@@ -64,14 +67,30 @@ func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msi
 		            FROM customer.addresses ad
 		           WHERE ad.party_id = c.party_id AND ad.deleted_at IS NULL AND ad.is_primary
 		           ORDER BY (ad.address_type = 'BILLING') DESC, ad.updated_at DESC
-		           LIMIT 1), '')
+		           LIMIT 1), ''),
+		EXISTS (SELECT 1 FROM customer.safe_connections_cases k
+		         WHERE k.tenant_id = p.tenant_id AND ` + openSeparation + `
+		           AND (k.account_id = p.account_id OR EXISTS (
+		                SELECT 1 FROM customer.safe_connections_case_lines kl
+		                  JOIN customer.line_protections lp ON lp.tenant_id = kl.tenant_id AND lp.msisdn = kl.msisdn
+		                       AND lp.status = 'ACTIVE' AND lp.deleted_at IS NULL
+		                 WHERE kl.case_id = k.case_id AND kl.tenant_id = p.tenant_id AND kl.deleted_at IS NULL
+		                   AND lp.account_id = p.account_id))),
+		COALESCE(sep.sim_change, FALSE), COALESCE(sep.port_out, FALSE)
 		FROM customer.line_protections p
 		JOIN customer.accounts  a ON a.account_id = p.account_id AND a.tenant_id = p.tenant_id
 		JOIN customer.customers c ON c.customer_id = a.customer_id AND c.tenant_id = a.tenant_id
+		LEFT JOIN LATERAL (
+		    SELECT bool_or(kl.sim_change_requested) AS sim_change, bool_or(kl.port_out_requested) AS port_out
+		      FROM customer.safe_connections_case_lines kl
+		      JOIN customer.safe_connections_cases k ON k.case_id = kl.case_id AND k.tenant_id = kl.tenant_id
+		     WHERE kl.tenant_id = p.tenant_id AND kl.msisdn = p.msisdn AND kl.deleted_at IS NULL
+		       AND k.auth_status = 'VERIFIED' AND ` + openSeparation + `) sep ON TRUE
 		WHERE p.tenant_id = $1::uuid AND p.msisdn = $2
 		  AND p.status = 'ACTIVE' AND p.deleted_at IS NULL`
 	var l lineprotection.Line
-	dest := append(protectionDest(&l.Protection), &l.AccountNumber, &l.AccountStatus, &l.PostalCode)
+	dest := append(protectionDest(&l.Protection), &l.AccountNumber, &l.AccountStatus, &l.PostalCode,
+		&l.Separation.AccountLocked, &l.Separation.SIMChangeRequested, &l.Separation.PortOutRequested)
 	err := db.QueryRow(ctx, query, tenantID, msisdn).Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
