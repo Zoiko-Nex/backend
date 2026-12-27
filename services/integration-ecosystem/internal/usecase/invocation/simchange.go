@@ -26,21 +26,13 @@ type SIMChangeScope interface {
 	ChangesSIM(op *capability.Operation) bool
 }
 
-// SIMChangeAnswer is the lock owner's answer for one line. RequestID names
-// the recorded check, which is confirmed right before the carrier call.
-type SIMChangeAnswer struct {
-	Allowed   bool
-	Reason    string
-	RequestID string
-}
-
 // SIMChangeChecker asks the lock owner (customer-account) about one line.
 // ConfirmSIMChange rechecks an allowed check right before the carrier call:
 // login and other work happen between the two, and a lock turned on in that
 // time must stop the change (D08 A4).
 type SIMChangeChecker interface {
-	CheckSIMChange(ctx context.Context, tenantID, connectorID, msisdn string) (SIMChangeAnswer, error)
-	ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (SIMChangeAnswer, error)
+	CheckSIMChange(ctx context.Context, tenantID, connectorID, msisdn string) (LineCheckAnswer, error)
+	ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (LineCheckAnswer, error)
 }
 
 var (
@@ -55,21 +47,20 @@ var (
 	ErrSIMChangeCheckUnavailable = errors.New("SIM change refused: the SIM-change lock could not be checked")
 )
 
-// checkSIMChange runs before any credential is resolved. It is a no-op for an
-// operation that does not change a SIM. It returns the recorded checks, which
-// confirmSIMChanges rechecks right before each send.
+// checkSIMChange is checkLines for an operation that changes a SIM; ok is false
+// for any other operation.
 func (u *usecase) checkSIMChange(ctx context.Context, conn *connector.Connector, interpreter ResponseInterpreter,
-	inspector RequestInspector, op *capability.Operation, req Request) ([]string, error) {
-	scope, ok := interpreter.(SIMChangeScope)
-	if !ok || !scope.ChangesSIM(op) {
-		return nil, nil
+	inspector RequestInspector, op *capability.Operation, req Request) (checks lineChecks, ok bool, err error) {
+	scope, is := interpreter.(SIMChangeScope)
+	if !is || !scope.ChangesSIM(op) {
+		return lineChecks{}, false, nil
 	}
 	if inspector == nil {
-		return nil, ErrSIMChangeUnverifiable
+		return lineChecks{}, true, ErrSIMChangeUnverifiable
 	}
 	refs, complete := inspector.Subscribers(req.Body)
 	if !complete {
-		return nil, ErrSIMChangeUnverifiable
+		return lineChecks{}, true, ErrSIMChangeUnverifiable
 	}
 	var numbers []string
 	for _, ref := range refs {
@@ -78,54 +69,19 @@ func (u *usecase) checkSIMChange(ctx context.Context, conn *connector.Connector,
 		}
 	}
 	if len(numbers) == 0 {
-		return nil, ErrSIMChangeUnverifiable
+		return lineChecks{}, true, ErrSIMChangeUnverifiable
 	}
 	if u.opts.SIMChanges == nil {
-		return nil, fmt.Errorf("%w: no SIM-change checker is configured", ErrSIMChangeCheckUnavailable)
+		return lineChecks{}, true, fmt.Errorf("%w: no SIM-change checker is configured", ErrSIMChangeCheckUnavailable)
 	}
-	var checks []string
-	for _, msisdn := range numbers {
-		answer, err := u.opts.SIMChanges.CheckSIMChange(ctx, conn.TenantID, conn.ConnectorID, msisdn)
-		decision := "ALLOWED"
-		switch {
-		case err != nil:
-			decision = "UNCHECKED"
-		case !answer.Allowed:
-			decision = "REFUSED"
-		}
+	checks, err = askLines(ctx, conn, numbers, lineGuard{
+		check: u.opts.SIMChanges.CheckSIMChange, confirm: u.opts.SIMChanges.ConfirmSIMChange,
+		denied: ErrSIMChangeDenied, unavailable: ErrSIMChangeCheckUnavailable,
 		// The customer is alerted to every SIM-change request, refused ones
 		// included, before anything is sent to the carrier.
-		if alertErr := u.alertSIMChange(ctx, conn, interpreter, req, decision); alertErr != nil && err == nil && answer.Allowed {
-			return nil, alertErr
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrSIMChangeCheckUnavailable, err)
-		}
-		if !answer.Allowed {
-			return nil, fmt.Errorf("%w (%s)", ErrSIMChangeDenied, answer.Reason)
-		}
-		if answer.RequestID == "" {
-			// Without it the check cannot be confirmed at the send.
-			return nil, fmt.Errorf("%w: the check returned no request id", ErrSIMChangeCheckUnavailable)
-		}
-		checks = append(checks, answer.RequestID)
-	}
-	return checks, nil
-}
-
-// confirmSIMChanges rechecks every allowed check right before a send. Any
-// refusal, or no answer, means nothing is sent.
-func (u *usecase) confirmSIMChanges(ctx context.Context, conn *connector.Connector, checks []string) error {
-	for _, id := range checks {
-		answer, err := u.opts.SIMChanges.ConfirmSIMChange(ctx, conn.TenantID, id)
-		if err != nil {
-			return fmt.Errorf("%w: recheck before sending: %v", ErrSIMChangeCheckUnavailable, err)
-		}
-		if !answer.Allowed {
-			return fmt.Errorf("%w (%s, rechecked before sending)", ErrSIMChangeDenied, answer.Reason)
-		}
-	}
-	return nil
+		answered: func(decision string) error { return u.alertSIMChange(ctx, conn, interpreter, req, decision) },
+	})
+	return checks, true, err
 }
 
 // SIMChangeAlerts queues the customer alert for a SIM-change request (D08,

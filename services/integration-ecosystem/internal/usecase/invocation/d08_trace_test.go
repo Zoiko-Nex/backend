@@ -22,16 +22,16 @@ import (
 
 // traceChecker stands in for customer-account's SIM-change check and recheck.
 type traceChecker struct {
-	check, recheck SIMChangeAnswer
+	check, recheck LineCheckAnswer
 	checkErr       error
 	tr             *d08trace.Trace
 }
 
-func (c *traceChecker) CheckSIMChange(_ context.Context, _, _, msisdn string) (SIMChangeAnswer, error) {
+func (c *traceChecker) CheckSIMChange(_ context.Context, _, _, msisdn string) (LineCheckAnswer, error) {
 	c.tr.Add("line protection asked", "customer-account checks the SIM-change lock for the line ending "+msisdn[len(msisdn)-4:])
 	if c.checkErr != nil {
 		c.tr.Add("line protection unavailable", c.checkErr.Error())
-		return SIMChangeAnswer{}, c.checkErr
+		return LineCheckAnswer{}, c.checkErr
 	}
 	a := c.check
 	if a.Allowed {
@@ -43,7 +43,7 @@ func (c *traceChecker) CheckSIMChange(_ context.Context, _, _, msisdn string) (S
 	return a, nil
 }
 
-func (c *traceChecker) ConfirmSIMChange(_ context.Context, _, id string) (SIMChangeAnswer, error) {
+func (c *traceChecker) ConfirmSIMChange(_ context.Context, _, id string) (LineCheckAnswer, error) {
 	if c.recheck.Allowed {
 		c.tr.Add("lock rechecked before the send", "ALLOWED ("+id+")")
 	} else {
@@ -128,22 +128,22 @@ func simTraceHarness(t *testing.T, tr *d08trace.Trace, checker SIMChangeChecker,
 const traceSIMBody = `{"msisdn":"6465550100","iccid":"8901240187144820000"}`
 
 func TestD08TraceSIMChange(t *testing.T) {
-	allowed := SIMChangeAnswer{Allowed: true}
+	allowed := LineCheckAnswer{Allowed: true}
 	cases := []struct {
 		name           string
-		check, recheck SIMChangeAnswer
+		check, recheck LineCheckAnswer
 		checkErr       error
 		alertErr       error
 		sent           bool
 		alerted        bool
 	}{
 		{"unlocked line", allowed, allowed, nil, nil, true, true},
-		{"SIM-change lock on", SIMChangeAnswer{Reason: "SIM_CHANGE_LOCKED"}, allowed, nil, nil, false, true},
-		{"line not held by ZoikoNex (cannot be shown unlocked)", SIMChangeAnswer{Reason: "LINE_NOT_REGISTERED"}, allowed, nil, nil, false, true},
-		{"account closed", SIMChangeAnswer{Reason: "ACCOUNT_CLOSED"}, allowed, nil, nil, false, true},
+		{"SIM-change lock on", LineCheckAnswer{Reason: "SIM_CHANGE_LOCKED"}, allowed, nil, nil, false, true},
+		{"line not held by ZoikoNex (cannot be shown unlocked)", LineCheckAnswer{Reason: "LINE_NOT_REGISTERED"}, allowed, nil, nil, false, true},
+		{"account closed", LineCheckAnswer{Reason: "ACCOUNT_CLOSED"}, allowed, nil, nil, false, true},
 		{"line protection unavailable", allowed, allowed, errors.New("customer-account did not answer"), nil, false, true},
 		{"alert cannot be queued", allowed, allowed, nil, errors.New("database down"), false, false},
-		{"lock turned on before the send", allowed, SIMChangeAnswer{Reason: "SIM_CHANGE_LOCKED"}, nil, nil, false, true},
+		{"lock turned on before the send", allowed, LineCheckAnswer{Reason: "SIM_CHANGE_LOCKED"}, nil, nil, false, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -183,7 +183,7 @@ func TestD08TraceSIMChange(t *testing.T) {
 func TestD08TraceSIMChangeDuplicate(t *testing.T) {
 	tr := d08trace.Start("SIM_CHANGE", "same request sent twice")
 	alerts := &traceSIMAlerts{tr: tr, seen: map[string]bool{}}
-	checker := &traceChecker{check: SIMChangeAnswer{Allowed: true}, recheck: SIMChangeAnswer{Allowed: true}, tr: tr}
+	checker := &traceChecker{check: LineCheckAnswer{Allowed: true}, recheck: LineCheckAnswer{Allowed: true}, tr: tr}
 	h := simTraceHarness(t, tr, checker, alerts, &memKeys{claims: map[string]*invocation.KeyClaim{}})
 	var replayed bool
 	for i := 0; i < 2; i++ {

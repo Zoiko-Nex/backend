@@ -308,7 +308,7 @@ func (u *Usecase) change(ctx context.Context, tenantID, caseID string, version i
 // record appends the change to the Evidence Ledger: status, dates and outcome
 // only, never a number, a checklist answer or a contact detail.
 func (u *Usecase) record(ctx context.Context, c *sc.Case, action, actor string) error {
-	simChanges, portOuts := 0, 0
+	simChanges, portOuts, cancellations := 0, 0, 0
 	for _, l := range c.Lines {
 		if l.SIMChangeRequested {
 			simChanges++
@@ -316,13 +316,16 @@ func (u *Usecase) record(ctx context.Context, c *sc.Case, action, actor string) 
 		if l.PortOutRequested {
 			portOuts++
 		}
+		if l.CancellationRequested {
+			cancellations++
+		}
 	}
 	payload := map[string]any{
 		"case_id": c.CaseID, "tenant_id": c.TenantID, "action": action, "actor": actor, "status": c.Status,
 		"auth_status": c.AuthStatus, "received_at": c.ReceivedAt, "completed_at": c.CompletedAt, "due_at": c.DueAt,
 		"closed_at": c.ClosedAt, "close_reason": c.CloseReason, "alternatives_offered": c.AlternativesOffered,
 		"line_count": len(c.Lines), "account_locked": c.LocksAccount(),
-		"sim_changes_requested": simChanges, "port_outs_requested": portOuts, "version": c.Version,
+		"sim_changes_requested": simChanges, "port_outs_requested": portOuts, "cancellations_requested": cancellations, "version": c.Version,
 	}
 	evidenceID, err := evidenceclient.Record(ctx, u.evidence, &evidenceclient.AppendRequest{
 		AggregateType: "SafeConnectionsCase", AggregateID: c.CaseID, ProducerService: ProducerService,

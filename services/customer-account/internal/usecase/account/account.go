@@ -57,6 +57,10 @@ var (
 	ErrJurisdictionRequired = errors.New("jurisdiction_code is required: it was not given and the customer's party has none")
 	// ErrCustomerNotFound: the customer does not exist in this tenant.
 	ErrCustomerNotFound = errors.New("customer not found")
+	// ErrAccountLocked: the account cannot be closed for now. The message is
+	// neutral on purpose: whoever reads it must not learn of a line separation
+	// request from it (47 CFR 64.6402(h), (i)).
+	ErrAccountLocked = errors.New("the account is locked for now and cannot be closed")
 )
 
 // CustomerReader and PartyReader are the lookups CreateAccount uses to
@@ -69,16 +73,23 @@ type PartyReader interface {
 	GetByID(ctx context.Context, tenantID, partyID string) (*party.Party, error)
 }
 
+// AccountLocks says whether an account is locked against cancellation (47 CFR
+// 64.6402(k)). The line-protection repository implements it.
+type AccountLocks interface {
+	AccountLocked(ctx context.Context, tenantID, accountID string) (bool, error)
+}
+
 type accountUsecase struct {
 	repo       account.AccountRepository
 	outboxRepo outbox.OutboxRepository
 	txManager  postgres.TxManager
 	customers  CustomerReader
 	parties    PartyReader
+	locks      AccountLocks
 }
 
-func NewAccountUsecase(repo account.AccountRepository, outboxRepo outbox.OutboxRepository, txManager postgres.TxManager, customers CustomerReader, parties PartyReader) AccountUsecase {
-	return &accountUsecase{repo: repo, outboxRepo: outboxRepo, txManager: txManager, customers: customers, parties: parties}
+func NewAccountUsecase(repo account.AccountRepository, outboxRepo outbox.OutboxRepository, txManager postgres.TxManager, customers CustomerReader, parties PartyReader, locks AccountLocks) AccountUsecase {
+	return &accountUsecase{repo: repo, outboxRepo: outboxRepo, txManager: txManager, customers: customers, parties: parties, locks: locks}
 }
 
 // DefaultResidencyRegion is used only when neither the request, the customer
@@ -186,32 +197,40 @@ func (u *accountUsecase) ListByCustomer(ctx context.Context, tenantID, customerI
 }
 
 func (u *accountUsecase) ActivateAccount(ctx context.Context, tenantID, accountID, causationID, updatedBy string) error {
-	return u.mutate(ctx, tenantID, accountID, func(a *account.Account) (*account.AccountEvent, error) {
+	return u.mutate(ctx, tenantID, accountID, func(_ context.Context, a *account.Account) (*account.AccountEvent, error) {
 		return a.Activate(causationID, updatedBy)
 	})
 }
 
 func (u *accountUsecase) SuspendAccount(ctx context.Context, tenantID, accountID, reason, causationID, updatedBy string) error {
-	return u.mutate(ctx, tenantID, accountID, func(a *account.Account) (*account.AccountEvent, error) {
+	return u.mutate(ctx, tenantID, accountID, func(_ context.Context, a *account.Account) (*account.AccountEvent, error) {
 		return a.Suspend(reason, causationID, updatedBy)
 	})
 }
 
 func (u *accountUsecase) CloseAccount(ctx context.Context, tenantID, accountID, reason, evidenceID, causationID, updatedBy string) error {
-	return u.mutate(ctx, tenantID, accountID, func(a *account.Account) (*account.AccountEvent, error) {
+	return u.mutate(ctx, tenantID, accountID, func(ctx context.Context, a *account.Account) (*account.AccountEvent, error) {
+		// Closing an account cancels its lines, so the lock covers it too.
+		locked, err := u.locks.AccountLocked(ctx, tenantID, accountID)
+		if err != nil {
+			return nil, err
+		}
+		if locked {
+			return nil, ErrAccountLocked
+		}
 		return a.Close(reason, causationID, evidenceID, updatedBy)
 	})
 }
 
 func (u *accountUsecase) SetCreditLimit(ctx context.Context, tenantID, accountID string, minorUnits int64, currencyCode, causationID, updatedBy string) error {
-	return u.mutate(ctx, tenantID, accountID, func(a *account.Account) (*account.AccountEvent, error) {
+	return u.mutate(ctx, tenantID, accountID, func(_ context.Context, a *account.Account) (*account.AccountEvent, error) {
 		return a.SetCreditLimit(minorUnits, currencyCode, causationID, updatedBy)
 	})
 }
 
 // mutate loads the account, applies a domain transition, persists it with the
 // optimistic-lock repo, and writes the event to the outbox — one transaction.
-func (u *accountUsecase) mutate(ctx context.Context, tenantID, accountID string, apply func(*account.Account) (*account.AccountEvent, error)) error {
+func (u *accountUsecase) mutate(ctx context.Context, tenantID, accountID string, apply func(context.Context, *account.Account) (*account.AccountEvent, error)) error {
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		a, err := u.repo.GetByID(ctx, tenantID, accountID)
 		if err != nil {
@@ -220,7 +239,7 @@ func (u *accountUsecase) mutate(ctx context.Context, tenantID, accountID string,
 		if a == nil {
 			return errors.New("account not found")
 		}
-		event, err := apply(a)
+		event, err := apply(ctx, a)
 		if err != nil {
 			return err
 		}

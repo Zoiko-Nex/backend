@@ -126,6 +126,19 @@ func TestSafeConnectionsAccountLock(t *testing.T) {
 			t.Errorf("%s: %s has %+v, want %+v", step, msisdn, l.Separation, w)
 		}
 	}
+	// The same lock as closing an account and cancelling an unregistered line see it.
+	wantLocks := func(step string, acctLocked, any bool) {
+		t.Helper()
+		a, err1 := lines.AccountLocked(ctx, tenant, acct)
+		o, err2 := lines.AccountLocked(ctx, tenant, other)
+		x, err3 := lines.AnyAccountLocked(ctx, tenant)
+		if err := errors.Join(err1, err2, err3); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if a != acctLocked || o || x != any {
+			t.Errorf("%s: account locked %v, other account %v, any %v", step, a, o, x)
+		}
+	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	c := &sc.Case{TenantID: tenant, Status: sc.StatusReceived, AuthStatus: sc.AuthPending, HandledBy: "handler",
 		Lines: []sc.Line{{MSISDN: survivor, Role: sc.RoleSurvivor, SIMChangeRequested: true}}, ReceivedAt: now,
@@ -134,6 +147,7 @@ func TestSafeConnectionsAccountLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("incomplete request", survivor, lp.Separation{})
+	wantLocks("incomplete request", false, false)
 
 	c.Status, c.CompletedAt = sc.StatusComplete, &now
 	if err := cases.Update(ctx, c); err != nil {
@@ -142,12 +156,14 @@ func TestSafeConnectionsAccountLock(t *testing.T) {
 	want("complete, survivor not verified", survivor, lp.Separation{AccountLocked: true})
 	want("a line the request does not name", unnamed, lp.Separation{AccountLocked: true})
 	want("another account", elsewhere, lp.Separation{})
+	wantLocks("complete", true, true)
 
-	c.AuthStatus, c.AuthMethod, c.Lines[0].PortOutRequested = sc.AuthVerified, "LINE_USER_CHECK", true
+	c.AuthStatus, c.AuthMethod = sc.AuthVerified, "LINE_USER_CHECK"
+	c.Lines[0].PortOutRequested, c.Lines[0].CancellationRequested = true, true
 	if err := cases.Update(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	want("verified", survivor, lp.Separation{AccountLocked: true, SIMChangeRequested: true, PortOutRequested: true})
+	want("verified", survivor, lp.Separation{AccountLocked: true, SIMChangeRequested: true, PortOutRequested: true, CancellationRequested: true})
 	want("verified, a line the request does not name", unnamed, lp.Separation{AccountLocked: true})
 
 	risk, err := cases.ListAtRisk(ctx, now.Add(2*time.Hour), 100)
@@ -165,4 +181,18 @@ func TestSafeConnectionsAccountLock(t *testing.T) {
 	}
 	want("closed", survivor, lp.Separation{})
 	want("closed, a line the request does not name", unnamed, lp.Separation{})
+	wantLocks("closed", false, false)
+
+	// A cancellation check is stored under its own type (migration 000011).
+	rec := &lp.RequestRecord{RequestType: lp.TypeCancellation, TenantID: tenant, MSISDN: survivor,
+		AnsweredCode: lp.AnswerAllowed, Reason: lp.ReasonApproved, ReviewStatus: lp.ReviewNone}
+	if err := lines.RecordRequest(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM customer.protection_requests WHERE tenant_id = $1`, tenant)
+	})
+	if got, err := lines.GetRequest(ctx, tenant, rec.RequestID); err != nil || got == nil || got.RequestType != lp.TypeCancellation {
+		t.Errorf("stored %+v, %v", got, err)
+	}
 }

@@ -98,6 +98,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/port-out-validations", service(ScopePortOutValidate, handler.ValidatePortOut))
 	mux.Handle("POST /v1/sim-change-checks", service(ScopeSIMChangeCheck, handler.CheckSIMChange))
 	mux.Handle("POST /v1/sim-change-checks/{id}/confirm", service(ScopeSIMChangeCheck, handler.ConfirmSIMChange))
+	mux.Handle("POST /v1/line-cancellation-checks", service(ScopeSIMChangeCheck, handler.CheckCancellation))
+	mux.Handle("POST /v1/line-cancellation-checks/{id}/confirm", service(ScopeSIMChangeCheck, handler.ConfirmCancellation))
 	mux.Handle("POST /v1/line-alert-contact-lookups", service(ScopeLineAlertContact, handler.LookupAlertContact))
 	mux.Handle("POST /v1/line-alert-hold-checks", service(ScopeLineAlertContact, handler.CheckAlertHold))
 	// Safe Connections alert holds: restricted scope, separate from line protection.

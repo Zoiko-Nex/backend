@@ -424,6 +424,10 @@ func (h *HTTPHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if errors.Is(err, accountUC.ErrAccountLocked) {
+		h.respondError(w, http.StatusConflict, "ACCOUNT_LOCKED", err.Error())
+		return
+	}
 	if err != nil {
 		h.respondError(w, http.StatusUnprocessableEntity, "INVALID_INPUT", err.Error())
 		return

@@ -49,7 +49,11 @@ type fakeRepo struct {
 	emails      map[string]string // msisdn -> verified email
 	holds       map[string]*dom.AlertHold
 	heldLines   map[string]bool // msisdn -> has an active hold
+	anyLocked   bool            // some account of the tenant is locked
 }
+
+func (f *fakeRepo) AccountLocked(context.Context, string, string) (bool, error) { return false, nil }
+func (f *fakeRepo) AnyAccountLocked(context.Context, string) (bool, error)      { return f.anyLocked, nil }
 
 func (f *fakeRepo) CreateAlertHold(_ context.Context, h *dom.AlertHold) error {
 	for _, x := range f.holds {
@@ -332,13 +336,13 @@ func TestUnitSIMChangeCheck(t *testing.T) {
 		code   string
 		review string
 	}{
-		"locked":   {locked, dom.SIMChangeDenied, dom.ReviewNone},
-		"unlocked": {open, dom.SIMChangeAllowed, dom.ReviewNone},
-		"not held": {nil, dom.SIMChangeDenied, dom.ReviewOpen},
+		"locked":   {locked, dom.AnswerDenied, dom.ReviewNone},
+		"unlocked": {open, dom.AnswerAllowed, dom.ReviewNone},
+		"not held": {nil, dom.AnswerDenied, dom.ReviewOpen},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo, ob := &fakeRepo{line: c.line}, &fakeOutbox{}
-			d, err := newUC(repo, ob).CheckSIMChange(context.Background(), SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"})
+			d, err := newUC(repo, ob).CheckSIMChange(context.Background(), LineCheck{TenantID: tenant, MSISDN: "6465550100"})
 			if err != nil || d.Code != c.code || d.Review != c.review {
 				t.Fatalf("got %+v, %v", d, err)
 			}
@@ -348,7 +352,7 @@ func TestUnitSIMChangeCheck(t *testing.T) {
 		})
 	}
 	repo := &fakeRepo{line: open, recordErr: errors.New("db down")}
-	if _, err := newUC(repo, &fakeOutbox{}).CheckSIMChange(context.Background(), SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"}); err == nil {
+	if _, err := newUC(repo, &fakeOutbox{}).CheckSIMChange(context.Background(), LineCheck{TenantID: tenant, MSISDN: "6465550100"}); err == nil {
 		t.Fatal("an unrecorded check must not allow a change")
 	}
 }
@@ -417,7 +421,7 @@ func TestUnitSummaryNeedsATypeAndAPeriod(t *testing.T) {
 func TestUnitEveryChangeIsRecordedInTheEvidenceLedger(t *testing.T) {
 	repo, ob, ledger := &fakeRepo{}, &fakeOutbox{}, &fakeLedger{}
 	if _, err := newUCWithLedger(repo, ob, ledger).CheckSIMChange(context.Background(),
-		SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"}); err != nil {
+		LineCheck{TenantID: tenant, MSISDN: "6465550100"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(ledger.appended) != 1 || len(ob.events) != 1 {
@@ -467,19 +471,19 @@ func TestUnitSIMChangeRecheckAtSend(t *testing.T) {
 		atSend       *dom.Line
 		code, reason string
 	}{
-		{"unchanged", open("p1"), dom.SIMChangeAllowed, dom.ReasonApproved},
-		{"lock turned on before the send", locked, dom.SIMChangeDenied, dom.ReasonSIMLocked},
-		{"lock on and off again before the send", open("p1"), dom.SIMChangeAllowed, dom.ReasonApproved},
-		{"account closed before the send", closed, dom.SIMChangeDenied, dom.ReasonAccountClosed},
-		{"line no longer protected", nil, dom.SIMChangeDenied, dom.ReasonNotRegistered},
-		{"line registered again", open("p2"), dom.SIMChangeDenied, dom.ReasonProtectionChanged},
+		{"unchanged", open("p1"), dom.AnswerAllowed, dom.ReasonApproved},
+		{"lock turned on before the send", locked, dom.AnswerDenied, dom.ReasonSIMLocked},
+		{"lock on and off again before the send", open("p1"), dom.AnswerAllowed, dom.ReasonApproved},
+		{"account closed before the send", closed, dom.AnswerDenied, dom.ReasonAccountClosed},
+		{"line no longer protected", nil, dom.AnswerDenied, dom.ReasonNotRegistered},
+		{"line registered again", open("p2"), dom.AnswerDenied, dom.ReasonProtectionChanged},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			repo, ob, ledger := &fakeRepo{line: open("p1")}, &fakeOutbox{}, &fakeLedger{}
 			uc := newUCWithLedger(repo, ob, ledger)
-			check, err := uc.CheckSIMChange(context.Background(), SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"})
-			if err != nil || check.Code != dom.SIMChangeAllowed || check.RequestID == "" {
+			check, err := uc.CheckSIMChange(context.Background(), LineCheck{TenantID: tenant, MSISDN: "6465550100"})
+			if err != nil || check.Code != dom.AnswerAllowed || check.RequestID == "" {
 				t.Fatalf("check: %+v, %v", check, err)
 			}
 			repo.recorded[0].ProtectionID = "p1"
@@ -488,7 +492,7 @@ func TestUnitSIMChangeRecheckAtSend(t *testing.T) {
 			if err != nil || d.Code != c.code || d.Reason != c.reason {
 				t.Fatalf("confirm: %+v, %v", d, err)
 			}
-			if got := repo.recorded[0]; got.ConfirmCode != c.code || got.ConfirmedAt == nil || got.AnsweredCode != dom.SIMChangeAllowed {
+			if got := repo.recorded[0]; got.ConfirmCode != c.code || got.ConfirmedAt == nil || got.AnsweredCode != dom.AnswerAllowed {
 				t.Errorf("recheck not recorded beside the first answer: %+v", got)
 			}
 			if len(ledger.appended) != 2 || len(ob.events) != 2 || ob.events[1].EventType != "customer.protection_request.confirmed.v1" {
@@ -504,8 +508,8 @@ func TestUnitOnlyAnAllowedSIMChangeIsConfirmable(t *testing.T) {
 	locked := &dom.Line{Protection: dom.Protection{ProtectionID: "p1", SIMChangeLocked: true}, AccountStatus: "ACTIVE"}
 	repo := &fakeRepo{line: locked}
 	uc := newUC(repo, &fakeOutbox{})
-	check, err := uc.CheckSIMChange(context.Background(), SIMChangeCheck{TenantID: tenant, MSISDN: "6465550100"})
-	if err != nil || check.Code != dom.SIMChangeDenied {
+	check, err := uc.CheckSIMChange(context.Background(), LineCheck{TenantID: tenant, MSISDN: "6465550100"})
+	if err != nil || check.Code != dom.AnswerDenied {
 		t.Fatalf("check: %+v, %v", check, err)
 	}
 	repo.line = &dom.Line{Protection: dom.Protection{ProtectionID: "p1"}, AccountStatus: "ACTIVE"}
@@ -593,5 +597,49 @@ func TestUnitAlertWithheldNormalisesTheNumber(t *testing.T) {
 	}
 	if _, err := u.AlertWithheld(context.Background(), tenant, "abc"); !errors.Is(err, dom.ErrInvalidMSISDN) {
 		t.Fatalf("no number: %v", err)
+	}
+}
+
+// A cancellation is checked, recorded and rechecked like a SIM change, and the
+// recheck sees an account locked since the check.
+func TestUnitCancellationCheckAndRecheck(t *testing.T) {
+	reg := func(id string, locked bool) *dom.Line {
+		return &dom.Line{Protection: dom.Protection{ProtectionID: id}, AccountStatus: "ACTIVE", Separation: dom.Separation{AccountLocked: locked}}
+	}
+	cases := []struct {
+		name            string
+		before, atSend  *dom.Line
+		lockedMeanwhile bool
+		code, reason    string
+	}{
+		{"unchanged", reg("p1", false), reg("p1", false), false, dom.AnswerAllowed, dom.ReasonApproved},
+		{"account locked before the send", reg("p1", false), reg("p1", true), true, dom.AnswerDenied, dom.ReasonAccountLocked},
+		{"unregistered, unchanged", nil, nil, false, dom.AnswerAllowed, dom.ReasonApproved},
+		{"unregistered, an account locked before the send", nil, nil, true, dom.AnswerDenied, dom.ReasonNotRegistered},
+		{"registered since the check", nil, reg("p1", false), false, dom.AnswerDenied, dom.ReasonProtectionChanged},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			repo, ob, ledger := &fakeRepo{line: c.before}, &fakeOutbox{}, &fakeLedger{}
+			uc := newUCWithLedger(repo, ob, ledger)
+			check, err := uc.CheckCancellation(context.Background(), LineCheck{TenantID: tenant, MSISDN: "6465550100"})
+			if err != nil || check.Code != dom.AnswerAllowed || check.RequestID == "" {
+				t.Fatalf("check: %+v, %v", check, err)
+			}
+			if repo.recorded[0].RequestType != dom.TypeCancellation {
+				t.Fatalf("recorded as %s", repo.recorded[0].RequestType)
+			}
+			if _, err := uc.ConfirmSIMChange(context.Background(), tenant, check.RequestID); !errors.Is(err, dom.ErrNotConfirmable) {
+				t.Fatalf("a cancellation check allowed a SIM change: %v", err)
+			}
+			repo.line, repo.anyLocked = c.atSend, c.lockedMeanwhile
+			d, err := uc.ConfirmCancellation(context.Background(), tenant, check.RequestID)
+			if err != nil || d.Code != c.code || d.Reason != c.reason {
+				t.Fatalf("confirm: %+v, %v", d, err)
+			}
+			if len(ledger.appended) != 2 || len(ob.events) != 2 {
+				t.Errorf("appended %d, events %d", len(ledger.appended), len(ob.events))
+			}
+		})
 	}
 }

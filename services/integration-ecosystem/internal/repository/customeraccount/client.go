@@ -1,11 +1,12 @@
 // Package customeraccount asks customer-account, which holds each line's
-// FCC protections (D08, backend #196), two questions:
+// FCC protections (D08, backend #196), three questions:
 //
 //   - port-out validation: the MVNO-C host asks ZoikoNex synchronously, and
 //     this client carries the question and the code back. Any failure is an
 //     error, and the callback usecase answers its fallback, never 7A.
 //   - SIM-change check: before a SIM change is sent to a carrier. Any failure
 //     is an error, and the invocation is refused.
+//   - cancellation check: the same, before a line is cancelled at a carrier.
 //
 // It authenticates as integration-ecosystem's platform service account
 // (client credentials at identity-tenancy) and names the tenant in X-Tenant-ID.
@@ -44,8 +45,8 @@ func (c Config) Complete() bool {
 		strings.TrimSpace(c.ClientID) != "" && c.ClientSecret != ""
 }
 
-// Client implements domcb.PortOutValidator and invocation.SIMChangeChecker
-// over HTTP.
+// Client implements domcb.PortOutValidator, invocation.SIMChangeChecker and
+// invocation.CancellationChecker over HTTP.
 type Client struct {
 	cfg    Config
 	client *http.Client
@@ -67,8 +68,9 @@ func New(cfg Config, client *http.Client) *Client {
 }
 
 var (
-	_ domcb.PortOutValidator      = (*Client)(nil)
-	_ invocation.SIMChangeChecker = (*Client)(nil)
+	_ domcb.PortOutValidator         = (*Client)(nil)
+	_ invocation.SIMChangeChecker    = (*Client)(nil)
+	_ invocation.CancellationChecker = (*Client)(nil)
 )
 
 var errTokenRejected = errors.New("customer-account refused the service token")
@@ -97,34 +99,47 @@ func (v *Client) ValidatePortOut(ctx context.Context, req domcb.PortOutRequest) 
 
 // CheckSIMChange asks customer-account whether a SIM change may be sent for
 // a line. Only an explicit ALLOWED allows it.
-func (v *Client) CheckSIMChange(ctx context.Context, tenantID, connectorID, msisdn string) (invocation.SIMChangeAnswer, error) {
-	return v.simChange(ctx, tenantID, "/v1/sim-change-checks", map[string]string{
+func (v *Client) CheckSIMChange(ctx context.Context, tenantID, connectorID, msisdn string) (invocation.LineCheckAnswer, error) {
+	return v.lineCheck(ctx, tenantID, "/v1/sim-change-checks", map[string]string{
 		"connector_id": connectorID, "msisdn": msisdn,
 	}, "SIM-change check")
 }
 
 // ConfirmSIMChange rechecks an allowed check right before the carrier call.
-func (v *Client) ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (invocation.SIMChangeAnswer, error) {
-	return v.simChange(ctx, tenantID, "/v1/sim-change-checks/"+url.PathEscape(requestID)+"/confirm",
+func (v *Client) ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (invocation.LineCheckAnswer, error) {
+	return v.lineCheck(ctx, tenantID, "/v1/sim-change-checks/"+url.PathEscape(requestID)+"/confirm",
 		map[string]string{}, "SIM-change recheck")
 }
 
-func (v *Client) simChange(ctx context.Context, tenantID, path string, body any, what string) (invocation.SIMChangeAnswer, error) {
+// CheckCancellation asks customer-account whether a line may be cancelled.
+func (v *Client) CheckCancellation(ctx context.Context, tenantID, connectorID, msisdn string) (invocation.LineCheckAnswer, error) {
+	return v.lineCheck(ctx, tenantID, "/v1/line-cancellation-checks", map[string]string{
+		"connector_id": connectorID, "msisdn": msisdn,
+	}, "cancellation check")
+}
+
+// ConfirmCancellation rechecks an allowed check right before the carrier call.
+func (v *Client) ConfirmCancellation(ctx context.Context, tenantID, requestID string) (invocation.LineCheckAnswer, error) {
+	return v.lineCheck(ctx, tenantID, "/v1/line-cancellation-checks/"+url.PathEscape(requestID)+"/confirm",
+		map[string]string{}, "cancellation recheck")
+}
+
+func (v *Client) lineCheck(ctx context.Context, tenantID, path string, body any, what string) (invocation.LineCheckAnswer, error) {
 	var out struct {
 		Code      string `json:"code"`
 		Reason    string `json:"reason"`
 		RequestID string `json:"request_id"`
 	}
 	if err := v.post(ctx, tenantID, path, body, &out); err != nil {
-		return invocation.SIMChangeAnswer{}, fmt.Errorf("%s: %w", what, err)
+		return invocation.LineCheckAnswer{}, fmt.Errorf("%s: %w", what, err)
 	}
 	switch out.Code {
 	case "ALLOWED":
-		return invocation.SIMChangeAnswer{Allowed: true, Reason: out.Reason, RequestID: out.RequestID}, nil
+		return invocation.LineCheckAnswer{Allowed: true, Reason: out.Reason, RequestID: out.RequestID}, nil
 	case "DENIED":
-		return invocation.SIMChangeAnswer{Allowed: false, Reason: out.Reason, RequestID: out.RequestID}, nil
+		return invocation.LineCheckAnswer{Allowed: false, Reason: out.Reason, RequestID: out.RequestID}, nil
 	}
-	return invocation.SIMChangeAnswer{}, fmt.Errorf("%s: unexpected answer %q", what, out.Code)
+	return invocation.LineCheckAnswer{}, fmt.Errorf("%s: unexpected answer %q", what, out.Code)
 }
 
 // AlertEmail returns the verified email of the customer holding a line, for

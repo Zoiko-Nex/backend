@@ -437,6 +437,13 @@ func (h *HTTPHandler) writeInvokeError(w http.ResponseWriter, r *http.Request, r
 	case errors.Is(err, invocationUC.ErrSIMChangeCheckUnavailable):
 		h.logger.ErrorContext(r.Context(), "InvokeConnector SIM-change check unavailable", logArgs...)
 		respondHTTPError(w, r, http.StatusServiceUnavailable, "SIM_CHANGE_CHECK_UNAVAILABLE", err.Error())
+	case errors.Is(err, invocationUC.ErrCancellationDenied):
+		respondHTTPError(w, r, http.StatusForbidden, "LINE_CANCELLATION_LOCKED", err.Error())
+	case errors.Is(err, invocationUC.ErrCancellationUnverifiable):
+		respondHTTPError(w, r, http.StatusBadRequest, "LINE_CANCELLATION_UNVERIFIABLE", err.Error())
+	case errors.Is(err, invocationUC.ErrCancellationCheckUnavailable):
+		h.logger.ErrorContext(r.Context(), "InvokeConnector cancellation check unavailable", logArgs...)
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "LINE_CANCELLATION_CHECK_UNAVAILABLE", err.Error())
 	case errors.Is(err, guardrail.ErrBrandNotAuthorized):
 		respondHTTPError(w, r, http.StatusForbidden, "BRAND_NOT_AUTHORIZED", err.Error())
 	case errors.Is(err, invocationUC.ErrGuardrailMisconfigured), errors.Is(err, guardrail.ErrNoHasher):

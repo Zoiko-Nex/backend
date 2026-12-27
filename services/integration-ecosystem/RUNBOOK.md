@@ -780,6 +780,19 @@ lock, SIM-change lock) and answers two questions from this service:
   body), `503 SIM_CHANGE_CHECK_UNAVAILABLE` (customer-account not configured or not
   answering). This applies in UAT too: register a test line's protection before a
   SIM-change test.
+- **Line cancellation check (47 CFR 64.6402(k)).** Before
+  `nexus_subscriber_deactivate` or `nexus_subscriber_deactivate_batch` (matched by
+  name and by path) is sent, we ask `POST /v1/line-cancellation-checks` for every
+  `msisdn` in the body, one question per line, and recheck each one right before the
+  send, as below. One refused line refuses the whole batch: take that line out and
+  send the rest. Errors: `403 LINE_CANCELLATION_LOCKED`,
+  `400 LINE_CANCELLATION_UNVERIFIABLE`, `503 LINE_CANCELLATION_CHECK_UNAVAILABLE`.
+  `ACCOUNT_LOCKED` in the message means the whole account is locked for now: do not
+  tell the caller why, refer them to the handler. `LINE_NOT_REGISTERED` means
+  register the line's protection, then send it again. Unlike a SIM change, a line
+  that is not registered can normally be cancelled; it is refused only while some
+  account of the tenant is locked. No customer alert is sent. Transatel (UK) lines
+  are outside this US rule and are not checked.
 - **Recheck right before the send (D08 A4).** The check is made before the
   credential and the carrier login; a lock turned on during that time would
   otherwise not stop the change. So the check's `request_id` is confirmed with
@@ -798,21 +811,22 @@ lock, SIM-change lock) and answers two questions from this service:
 The full answer tables are in customer-account's API.INTEGRATION.md.
 
 **Setup per environment** (all four, or line protection stays off: every port-out
-is held and every SIM change refused):
+is held and every SIM change and Nexus cancellation refused):
 
 1. In identity-tenancy, create a service account **in the platform tenant** with a
    client credential whose allowed scopes are exactly `platform:port-out:validate`,
-   `platform:sim-change:check` and `platform:line-alert:contact` (the last one
+   `platform:sim-change:check` (also covers cancellation checks) and
+   `platform:line-alert:contact` (the last one
    reads the customer's verified email for the alert email fallback, below).
    customer-account refuses any other identity,
    including a person who is platform admin.
 2. Set on integration-ecosystem: `CUSTOMER_ACCOUNT_URL`, `IDENTITY_TOKEN_URL`
    (identity's `POST /oauth/v1/token`), `LINE_PROTECTION_CLIENT_ID`,
    `LINE_PROTECTION_CLIENT_SECRET` (secret from the secret store, never committed).
-3. Apply customer-account migration 000006.
+3. Apply customer-account migrations through 000011.
 4. Set `EVIDENCE_LEDGER_GRPC_ADDR` on customer-account (`evidence-ledger:50056`).
    Without it every answer is refused for lack of evidence, so every port-out is
-   held and every SIM change refused; customer-account logs
+   held and every SIM change and cancellation refused; customer-account logs
    `EVIDENCE_LEDGER_GRPC_ADDR not set: line protection writes are REFUSED`.
 5. Check: startup must not log `line protection DISABLED`.
 

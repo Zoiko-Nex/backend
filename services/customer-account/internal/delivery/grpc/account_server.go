@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -82,6 +83,9 @@ func (s *accountServer) UpdateAccount(ctx context.Context, req *pb.UpdateAccount
 		err = s.usecase.CloseAccount(ctx, req.TenantId, req.AccountId, req.Reason, "", causationID, systemActor)
 	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unknown action %q (valid: ACTIVATE, SUSPEND, CLOSE)", req.Action)
+	}
+	if errors.Is(err, accountUC.ErrAccountLocked) {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
 	if err != nil {
 		return nil, err

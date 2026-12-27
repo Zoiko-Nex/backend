@@ -22,6 +22,7 @@ type fakeServices struct {
 	lastBody  map[string]string
 	lastAuth  string
 	tenant    string
+	path      string // of the last line check
 }
 
 func (f *fakeServices) server(t *testing.T) *httptest.Server {
@@ -45,13 +46,17 @@ func (f *fakeServices) server(t *testing.T) *httptest.Server {
 		w.WriteHeader(f.answer)
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code})
 	})
-	mux.HandleFunc("POST /v1/sim-change-checks", func(w http.ResponseWriter, r *http.Request) {
+	lineCheck := func(w http.ResponseWriter, r *http.Request) {
 		f.asks.Add(1)
+		f.path = r.URL.Path
 		f.lastAuth, f.tenant = r.Header.Get("Authorization"), r.Header.Get("X-Tenant-ID")
 		_ = json.NewDecoder(r.Body).Decode(&f.lastBody)
 		w.WriteHeader(f.answer)
 		_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code, "reason": "SIM_CHANGE_LOCKED"})
-	})
+	}
+	mux.HandleFunc("POST /v1/sim-change-checks", lineCheck)
+	mux.HandleFunc("POST /v1/line-cancellation-checks", lineCheck)
+	mux.HandleFunc("POST /v1/line-cancellation-checks/{id}/confirm", lineCheck)
 	mux.HandleFunc("POST /v1/line-alert-contact-lookups", func(w http.ResponseWriter, r *http.Request) {
 		f.asks.Add(1)
 		f.lastAuth, f.tenant = r.Header.Get("Authorization"), r.Header.Get("X-Tenant-ID")
@@ -206,5 +211,24 @@ func TestUnitAlertHoldCheck(t *testing.T) {
 	f.answer, f.code = http.StatusNotFound, `{"code":"NOT_FOUND"}`
 	if _, err := c.AlertWithheld(context.Background(), "t-1", "6465550100"); err == nil {
 		t.Fatal("a missing route was taken as no hold")
+	}
+}
+
+func TestUnitCancellationCheckAndRecheckRoutes(t *testing.T) {
+	for code, allowed := range map[string]bool{"ALLOWED": true, "DENIED": false} {
+		f := &fakeServices{answer: http.StatusOK, code: code}
+		v := validator(f.server(t))
+		got, err := v.CheckCancellation(context.Background(), "t-1", "c-1", "6465550100")
+		if err != nil || got.Allowed != allowed || f.path != "/v1/line-cancellation-checks" || f.lastBody["msisdn"] != "6465550100" || f.tenant != "t-1" {
+			t.Fatalf("check: %+v, %v, %s %v", got, err, f.path, f.lastBody)
+		}
+		got, err = v.ConfirmCancellation(context.Background(), "t-1", "r-1")
+		if err != nil || got.Allowed != allowed || f.path != "/v1/line-cancellation-checks/r-1/confirm" {
+			t.Fatalf("confirm: %+v, %v, %s", got, err, f.path)
+		}
+	}
+	f := &fakeServices{answer: http.StatusNotFound, code: "ALLOWED"}
+	if got, err := validator(f.server(t)).CheckCancellation(context.Background(), "t-1", "c-1", "6465550100"); err == nil || got.Allowed {
+		t.Fatalf("an older customer-account without the route: %+v, %v", got, err)
 	}
 }

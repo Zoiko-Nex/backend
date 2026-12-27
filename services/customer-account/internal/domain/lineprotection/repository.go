@@ -11,6 +11,11 @@ type Repository interface {
 	// ActiveLine returns the active protection for a number with its
 	// account's facts, or nil when there is none.
 	ActiveLine(ctx context.Context, tenantID, msisdn string) (*Line, error)
+	// AccountLocked reports whether an open, complete line separation request
+	// locks the account (Separation.AccountLocked, for the account itself).
+	AccountLocked(ctx context.Context, tenantID, accountID string) (bool, error)
+	// AnyAccountLocked reports whether the tenant has any such request open.
+	AnyAccountLocked(ctx context.Context, tenantID string) (bool, error)
 	// CountFailures counts refused port-out credential checks for a number
 	// since a time.
 	CountFailures(ctx context.Context, tenantID, msisdn string, since time.Time) (int, error)
@@ -18,7 +23,7 @@ type Repository interface {
 	ListOpenRequests(ctx context.Context, tenantID string, limit int) ([]RequestRecord, error)
 	GetRequest(ctx context.Context, tenantID, requestID string) (*RequestRecord, error)
 	ResolveRequest(ctx context.Context, r *RequestRecord) error
-	// RecordConfirmation stores r's latest SIM-change recheck.
+	// RecordConfirmation stores r's latest recheck.
 	RecordConfirmation(ctx context.Context, r *RequestRecord) error
 	// SummariseRequests counts requests of one type recorded in [from, to).
 	SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*RequestSummary, error)

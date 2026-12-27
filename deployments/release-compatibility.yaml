@@ -87,8 +87,10 @@ services:
     # hourly disposal sweep read them.
     # 000010 adds the changes a line needs as part of a separation; every
     # port-out validation and SIM-change check reads them.
-    requires_schema: 10
-    ships_schema: 10
+    # 000011 adds the cancellation request type and the cancellation a
+    # separation needs; every line check and case route reads the new column.
+    requires_schema: 11
+    ships_schema: 11
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

@@ -19,7 +19,8 @@ import (
 
 // Service scopes, granted to integration-ecosystem's platform service account.
 // ScopePortOutValidate asks for a port-out decision (relaying the MVNO-C host's
-// validation); ScopeSIMChangeCheck asks whether a SIM change may be sent.
+// validation); ScopeSIMChangeCheck asks whether a SIM change or a
+// line cancellation may be sent.
 const (
 	ScopePortOutValidate = "platform:port-out:validate"
 	ScopeSIMChangeCheck  = "platform:sim-change:check"
@@ -131,8 +132,18 @@ func (h *HTTPHandler) ValidatePortOut(w http.ResponseWriter, r *http.Request) {
 }
 
 // CheckSIMChange answers POST /v1/sim-change-checks (service only): ALLOWED or
-// DENIED for sending a SIM change to the carrier.
+// DENIED, and why.
 func (h *HTTPHandler) CheckSIMChange(w http.ResponseWriter, r *http.Request) {
+	h.checkLine(w, r, h.lineProtectionUC.CheckSIMChange)
+}
+
+// CheckCancellation answers POST /v1/line-cancellation-checks (service only),
+// the same question for a line cancellation.
+func (h *HTTPHandler) CheckCancellation(w http.ResponseWriter, r *http.Request) {
+	h.checkLine(w, r, h.lineProtectionUC.CheckCancellation)
+}
+
+func (h *HTTPHandler) checkLine(w http.ResponseWriter, r *http.Request, check func(context.Context, lpUC.LineCheck) (dom.Decision, error)) {
 	var req struct {
 		ConnectorID string `json:"connector_id"`
 		MSISDN      string `json:"msisdn"`
@@ -145,7 +156,7 @@ func (h *HTTPHandler) CheckSIMChange(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "connector_id must be a UUID.")
 		return
 	}
-	d, err := h.lineProtectionUC.CheckSIMChange(r.Context(), lpUC.SIMChangeCheck{
+	d, err := check(r.Context(), lpUC.LineCheck{
 		TenantID: GetTenantID(r.Context()), ConnectorID: req.ConnectorID, MSISDN: req.MSISDN,
 	})
 	if err != nil {
@@ -178,12 +189,22 @@ func (h *HTTPHandler) LookupAlertContact(w http.ResponseWriter, r *http.Request)
 // ConfirmSIMChange answers POST /v1/sim-change-checks/{id}/confirm (service
 // only): the recheck right before the carrier call. Only ALLOWED lets it go.
 func (h *HTTPHandler) ConfirmSIMChange(w http.ResponseWriter, r *http.Request) {
+	h.confirmLine(w, r, h.lineProtectionUC.ConfirmSIMChange)
+}
+
+// ConfirmCancellation answers POST /v1/line-cancellation-checks/{id}/confirm
+// (service only), the same recheck for a line cancellation.
+func (h *HTTPHandler) ConfirmCancellation(w http.ResponseWriter, r *http.Request) {
+	h.confirmLine(w, r, h.lineProtectionUC.ConfirmCancellation)
+}
+
+func (h *HTTPHandler) confirmLine(w http.ResponseWriter, r *http.Request, confirm func(ctx context.Context, tenantID, requestID string) (dom.Decision, error)) {
 	id := r.PathValue("id")
 	if !uuidPattern.MatchString(id) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The request id must be a UUID.")
 		return
 	}
-	d, err := h.lineProtectionUC.ConfirmSIMChange(r.Context(), GetTenantID(r.Context()), id)
+	d, err := confirm(r.Context(), GetTenantID(r.Context()), id)
 	if err != nil {
 		h.lineProtectionError(w, err)
 		return

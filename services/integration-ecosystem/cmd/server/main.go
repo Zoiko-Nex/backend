@@ -213,20 +213,21 @@ func main() {
 	}
 
 	// Line protection (D08, backend #196): customer-account decides port-out
-	// validations and SIM-change checks. Without its settings every port-out
+	// validations, SIM-change and line cancellation checks. Without its settings every port-out
 	// validation is answered with the endpoint's fallback code (never 7A) and
-	// every SIM change is refused.
+	// every SIM change and Nexus line cancellation is refused.
 	var portOutValidator domcallback.PortOutValidator
 	var simChanges invocationUC.SIMChangeChecker
+	var cancellations invocationUC.CancellationChecker
 	var alertContacts linealertUC.ContactFinder
 	var alertHolds linealertUC.HoldChecker
 	lineProtectionCfg := customeraccount.Config{BaseURL: cfg.CustomerAccountURL, TokenURL: cfg.IdentityTokenURL,
 		ClientID: cfg.LineProtectionClientID, ClientSecret: cfg.LineProtectionClientSecret}
 	if lineProtectionCfg.Complete() {
 		client := customeraccount.New(lineProtectionCfg, nil)
-		portOutValidator, simChanges, alertContacts, alertHolds = client, client, client, client
+		portOutValidator, simChanges, cancellations, alertContacts, alertHolds = client, client, client, client, client
 	} else {
-		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change is refused")
+		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change and US line cancellation is refused")
 	}
 	// Port-out and SIM-change customer alerts (D08, #196): queued with the
 	// request, sent once through the carrier's admin SMS by lineAlertSender.
@@ -294,11 +295,12 @@ func main() {
 				OAuth2Tokens: oauth2cc.GatewayTokens{Provider: oauth2Tokens},
 				VaultMount:   cfg.VaultMount,
 				// A fast provider can call back before the ledger row exists.
-				Completions: callbackUsecase,
-				Keys:        pgstore.NewInvocationKeyStore(pool),
-				Breakers:    providerBreakers,
-				SIMChanges:  simChanges,
-				LineAlerts:  lineAlertQueue,
+				Completions:   callbackUsecase,
+				Keys:          pgstore.NewInvocationKeyStore(pool),
+				Breakers:      providerBreakers,
+				SIMChanges:    simChanges,
+				Cancellations: cancellations,
+				LineAlerts:    lineAlertQueue,
 				Guardrails: &invocationUC.Guardrails{
 					TestSubscribers:     guardrails.TestSubscribers(),
 					RatePolicies:        guardrails.RatePolicies(),

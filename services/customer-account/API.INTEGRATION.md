@@ -124,15 +124,15 @@ Never send a decimal `credit_limit`. The float column was removed (ADR-011).
 
 ### 3c. Safe Connections cases (47 CFR Part 64 Subpart II)
 **Account lock (64.6402(k), (l)).** While a case is COMPLETE and open
-(`account_locked`), SIM changes and port-outs are refused on every line of the
-affected account, named or not. The lock is read from the case, so closing the
+(`account_locked`), SIM changes, port-outs and line cancellations are refused on
+every line of the affected account, named or not, and the account cannot be closed
+(409 `ACCOUNT_LOCKED`; gRPC `FailedPrecondition`). The lock is read from the case, so closing the
 case ends it: carry out the separation's changes first, then close. A change the
 separation needs is marked on its line (`line_changes`, SURVIVOR and IN_CARE
 lines only); once the survivor is VERIFIED it passes the account lock and the
 line's own lock. The PIN, account number and ZIP of a port-out are still checked.
 The recorded reason is the neutral `ACCOUNT_LOCKED`: an agent who asks is told
-only to refer the caller to the handler. Not covered yet: line cancellations are
-not checked against this lock.
+only to refer the caller to the handler.
 
 **Deadline alert.** Every hour, a case due within 24 hours or overdue
 (`at_risk`) is logged as P1 with `alert=SAFE_CONNECTIONS_DEADLINE`, the tenant
@@ -206,7 +206,7 @@ in bodies must be **UUIDs**.
 | `POST /v1/customers/{id}/erase` | `{erasure_key_id, evidence_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` — see §3a |
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
-| `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 422 |
+| `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 409 `ACCOUNT_LOCKED` (`CLOSE` only: the account is locked for now) / 422 |
 | `POST /v1/accounts/{id}/line-protections` | `{msisdn, pin?, port_out_lock?: {locked, reason}, sim_change_lock?: {locked, reason}}` | 201 / 404 account / 409 number already protected. Scope `customer:line-protection:manage`. A lock turned on here also needs `customer:line-protection:lock` |
 | `GET /v1/accounts/{id}/line-protections` | – | 200 `{data:[…]}`. Scope `customer:line-protection:read` |
 | `GET /v1/line-protections/{id}` | – | 200 / 404. Scope `customer:line-protection:read` |
@@ -217,7 +217,7 @@ in bodies must be **UUIDs**.
 | `POST /v1/safe-connections-cases` | `{account_id?, lines: [{msisdn, role}], checklist, auth_status?, auth_method?, received_at?}` | 201 case. Records a line separation request (47 CFR 64.6401). `role` SURVIVOR, IN_CARE or ABUSER. Every named line that is a protected line gets an alert hold in the same transaction. `checklist` says whether each element of a complete request was provided, never the element: `relief_requested`, `names_provided`, `contact_method` (PHONE_CALL, SMS, EMAIL, MAIL, IN_PERSON), `contact_language`, `represented`, `representative_info_provided`, `in_care_affidavit`, `evidence_type` (PROFESSIONAL_AFFIDAVIT, POLICE_REPORT, STATEMENT_TO_COURT, CHARGING_DOCUMENT, PROTECTIVE_ORDER, MILITARY_PROTECTIVE_ORDER, OTHER_OFFICIAL_RECORD). 400 / 503 not recorded in the Evidence Ledger. Scope `customer:safe-connections:manage` |
 | `GET /v1/safe-connections-cases` | `?page_size` (max 200) | 200 `{data[case]}`: open cases, nearest `due_at` first. A case carries `status` (RECEIVED, COMPLETE, SEPARATED, NOT_FEASIBLE, REJECTED, WITHDRAWN), `missing` (what a complete request still lacks), `due_at`, `overdue`, the notices sent, `dispose_after` and `disposed_at`. Scope `customer:safe-connections:manage` |
 | `GET /v1/safe-connections-cases/{id}` | | 200 case / 404. Scope `customer:safe-connections:manage` |
-| `PATCH /v1/safe-connections-cases/{id}` | `{version, checklist?, auth_status?, auth_method?, line_changes?: [{msisdn, sim_change_requested, port_out_requested}]}` | 200 case / 409 stale, closed or disposed. `auth_status` PENDING, VERIFIED or FAILED; `auth_method` ACCOUNT_HOLDER_STANDARD or LINE_USER_CHECK (64.6402(b)). A case becomes COMPLETE once nothing is missing, and `due_at` then moves to two business days after completion. Scope `customer:safe-connections:manage` |
+| `PATCH /v1/safe-connections-cases/{id}` | `{version, checklist?, auth_status?, auth_method?, line_changes?: [{msisdn, sim_change_requested, port_out_requested, cancellation_requested}]}` | 200 case / 409 stale, closed or disposed. `auth_status` PENDING, VERIFIED or FAILED; `auth_method` ACCOUNT_HOLDER_STANDARD or LINE_USER_CHECK (64.6402(b)). A case becomes COMPLETE once nothing is missing, and `due_at` then moves to two business days after completion. Scope `customer:safe-connections:manage` |
 | `POST /v1/safe-connections-cases/{id}/notices` | `{version, kind, sent_at?}` | 200 case. Records that a notice was given by the means and in the language the survivor chose: `SUBMISSION` (64.6402(c)(1)), `OUTCOME` (after closing), `FORMAL_NOTICE_DATE` (64.6402(g)). Once per kind. Scope `customer:safe-connections:manage` |
 | `POST /v1/safe-connections-cases/{id}/close` | `{version, outcome, reason?, alternatives_offered?}` | 200 case / 409. `SEPARATED` needs a COMPLETE case and a VERIFIED survivor. `NOT_FEASIBLE` (reason TECHNICAL or OPERATIONAL) and `REJECTED` (INCOMPLETE, SUSPECTED_FRAUD or AUTHENTICATION_FAILED) need `alternatives_offered` true (64.6402(d), (e)). `WITHDRAWN` needs nothing. Closing does not release the line holds. Scope `customer:safe-connections:manage` |
 | `GET /v1/protection-requests?review_status=OPEN` | – | 200 `{data:[…]}`: held port-out and SIM-change requests waiting for an agent. Scope `customer:line-protection:read` |
@@ -228,6 +228,8 @@ in bodies must be **UUIDs**.
 | `POST /v1/protection-requests/{id}/resolve` | `{note}` | 200 / 409 not open. Scope `customer:line-protection:manage` |
 | `POST /v1/port-out-validations` | `{connector_id?, msisdn, account_number, pin, zip, name}` | 200 `{code, reason, review_status}`. **Service only**: platform machine token with scope `platform:port-out:validate` and `X-Tenant-ID` |
 | `POST /v1/sim-change-checks` | `{connector_id?, msisdn}` | 200 `{code: ALLOWED|DENIED, reason, review_status}`. **Service only**: scope `platform:sim-change:check` and `X-Tenant-ID` |
+| `POST /v1/line-cancellation-checks` | `{connector_id?, msisdn}` | As `sim-change-checks`, for cancelling a line. Same scope |
+| `POST /v1/line-cancellation-checks/{id}/confirm` | – | The recheck right before the carrier call, as for a SIM change. Same scope |
 | `POST /v1/line-alert-contact-lookups` | `{msisdn}` | 200 `{email}`: the verified email of the customer holding the active protected line (primary first), for the email fallback of an undelivered SMS alert (D08 A3.3). 404 `NO_ALERT_CONTACT` when there is none, the customer was erased, or the line has a Safe Connections hold. **Service only**: scope `platform:line-alert:contact`. The number is in the body so it is not written to access logs |
 | `POST /v1/line-alert-hold-checks` | `{msisdn}` | 200 `{withhold}`: true when any protected line with this number has an active Safe Connections hold; the alert sender then sends nothing about it. Says only yes or no. **Service only**: scope `platform:line-alert:contact` |
 
@@ -343,6 +345,24 @@ between. Only `ALLOWED` lets the change go. The latest recheck is stored on the
 request (`confirmed_at`, `confirm_code`, `confirm_reason`) beside the first
 answer, and every recheck is in the Evidence Ledger. Only an allowed SIM-change
 check can be confirmed (409 otherwise).
+
+### Line cancellation check
+
+Before integration-ecosystem cancels a line at a carrier it asks
+`POST /v1/line-cancellation-checks`, then `/{request_id}/confirm` right before the
+send, in the same two steps. Only the account lock refuses a cancellation; the
+customer's port-out and SIM-change locks do not.
+
+| Situation | Code | Agent queue |
+|---|---|---|
+| Account not locked (a closed account included) | `ALLOWED` | – |
+| Account locked | `DENIED` (`ACCOUNT_LOCKED`) | – |
+| Account locked, but this cancellation is part of the separation of a verified survivor | `ALLOWED` | – |
+| Number has no line protection here, no account of the tenant is locked | `ALLOWED`: there is no lock it could be under | – |
+| Number has no line protection here, some account of the tenant is locked | `DENIED` (`LINE_NOT_REGISTERED`): it cannot be shown to be on another account | OPEN |
+
+These requests are recorded as `LINE_CANCELLATION` and are not counted in the FCC
+SIM-change record.
 
 ### Both
 

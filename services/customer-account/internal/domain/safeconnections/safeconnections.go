@@ -95,7 +95,7 @@ const (
 var (
 	ErrInvalidCase       = errors.New("a case needs at least one line, each with a US number and a role (SURVIVOR, IN_CARE or ABUSER)")
 	ErrInvalidField      = errors.New("unknown evidence_type, contact_method, contact_language, auth_status or auth_method")
-	ErrInvalidLineChange = errors.New("a SIM change or port-out can be part of the separation only for a line named in the case as SURVIVOR or IN_CARE")
+	ErrInvalidLineChange = errors.New("a SIM change, port-out or cancellation can be part of the separation only for a line named in the case as SURVIVOR or IN_CARE")
 	ErrClosed            = errors.New("the case is closed")
 	ErrCannotClose       = errors.New("the case cannot be closed this way")
 	ErrNotFound          = errors.New("Safe Connections case not found")
@@ -111,8 +111,14 @@ type Line struct {
 	ProtectionID string `json:"protection_id,omitempty"` // the protected line, when registered
 	// The changes this line needs as part of the separation. Once the survivor
 	// is verified they go through whatever lock is on (64.6402(l)).
-	SIMChangeRequested bool `json:"sim_change_requested"`
-	PortOutRequested   bool `json:"port_out_requested"`
+	SIMChangeRequested    bool `json:"sim_change_requested"`
+	PortOutRequested      bool `json:"port_out_requested"`
+	CancellationRequested bool `json:"cancellation_requested"`
+}
+
+// needsChange reports whether any change is marked on the line.
+func (l Line) needsChange() bool {
+	return l.SIMChangeRequested || l.PortOutRequested || l.CancellationRequested
 }
 
 // Checklist is what a complete request must contain (64.6401(a)): whether
@@ -139,7 +145,7 @@ type Case struct {
 	Missing             []string   `json:"missing"`
 	Overdue             bool       `json:"overdue"`        // open past due_at (computed, not stored)
 	AtRisk              bool       `json:"at_risk"`        // open and due within DeadlineWarning, or overdue (computed)
-	AccountLocked       bool       `json:"account_locked"` // SIM changes and port-outs on the account are refused (computed)
+	AccountLocked       bool       `json:"account_locked"` // SIM changes, port-outs and cancellations on the account are refused (computed)
 	AuthStatus          string     `json:"auth_status"`
 	AuthMethod          string     `json:"auth_method,omitempty"`
 	ReceivedAt          time.Time  `json:"received_at"`
@@ -161,16 +167,17 @@ type Case struct {
 func (c *Case) Open() bool { return c.Status == StatusReceived || c.Status == StatusComplete }
 
 // LocksAccount reports whether the case locks the affected account against SIM
-// changes and port-outs (64.6402(k)): from a complete request until it is
+// changes, port-outs and line cancellations (64.6402(k)): from a complete request until it is
 // processed or denied. A disposed case locks nothing, since it can no longer be
 // closed. The repository applies the same rule in SQL when a line is read.
 func (c *Case) LocksAccount() bool { return c.Status == StatusComplete && c.DisposedAt == nil }
 
 // LineChange says which changes a named line needs as part of the separation.
 type LineChange struct {
-	MSISDN    string `json:"msisdn"`
-	SIMChange bool   `json:"sim_change_requested"`
-	PortOut   bool   `json:"port_out_requested"`
+	MSISDN       string `json:"msisdn"`
+	SIMChange    bool   `json:"sim_change_requested"`
+	PortOut      bool   `json:"port_out_requested"`
+	Cancellation bool   `json:"cancellation_requested"`
 }
 
 // SetLineChanges records them. Every line must be named in the case.
@@ -183,7 +190,9 @@ func (c *Case) SetLineChanges(changes []LineChange, normalize func(string) (stri
 		found := false
 		for i := range c.Lines {
 			if c.Lines[i].MSISDN == n {
-				c.Lines[i].SIMChangeRequested, c.Lines[i].PortOutRequested, found = ch.SIMChange, ch.PortOut, true
+				l := &c.Lines[i]
+				l.SIMChangeRequested, l.PortOutRequested, l.CancellationRequested = ch.SIMChange, ch.PortOut, ch.Cancellation
+				found = true
 			}
 		}
 		if !found {
@@ -205,7 +214,7 @@ func (c *Case) Validate(normalize func(string) (string, error)) error {
 		if err != nil || seen[n] || (r != RoleSurvivor && r != RoleInCare && r != RoleAbuser) {
 			return ErrInvalidCase
 		}
-		if r == RoleAbuser && (c.Lines[i].SIMChangeRequested || c.Lines[i].PortOutRequested) {
+		if r == RoleAbuser && c.Lines[i].needsChange() {
 			return ErrInvalidLineChange
 		}
 		seen[n], c.Lines[i].MSISDN = true, n

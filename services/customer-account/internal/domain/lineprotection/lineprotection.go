@@ -1,7 +1,7 @@
 // Package lineprotection holds each US wireless line's FCC protections
 // (D08, backend #196): the customer's port-out lock and SIM-change lock, two
 // independent controls, and the transfer PIN used to validate port-outs
-// (stored only as a hash). It decides the two kinds of protected request:
+// (stored only as a hash). It decides the three kinds of protected request:
 //
 //   - Port-out validation: when another carrier asks for one of our numbers,
 //     the MVNO-C host asks ZoikoNex and expects a response code. Only 7A
@@ -12,6 +12,9 @@
 //   - SIM-change check: before ZoikoNex sends a SIM change to a carrier. A
 //     locked line is refused; a line ZoikoNex does not hold cannot be shown to
 //     be unlocked, so it is refused too and opened for an agent.
+//   - Line cancellation check: before ZoikoNex cancels a line at a carrier. Only
+//     the account lock of a line separation request refuses it; the customer's
+//     two locks are about other changes.
 package lineprotection
 
 import (
@@ -32,16 +35,17 @@ const (
 	CodeZIP           = "8D" // ZIP_CODE_REQ_OR_INCORRECT
 )
 
-// SIM-change answers.
+// Answers to a SIM-change or line cancellation check.
 const (
-	SIMChangeAllowed = "ALLOWED"
-	SIMChangeDenied  = "DENIED"
+	AnswerAllowed = "ALLOWED"
+	AnswerDenied  = "DENIED"
 )
 
 // Request types recorded.
 const (
-	TypePortOut   = "PORT_OUT"
-	TypeSIMChange = "SIM_CHANGE"
+	TypePortOut      = "PORT_OUT"
+	TypeSIMChange    = "SIM_CHANGE"
+	TypeCancellation = "LINE_CANCELLATION"
 )
 
 // Reasons recorded with each answer.
@@ -61,7 +65,7 @@ const (
 	ReasonAccountMismatch = "ACCOUNT_NUMBER_MISMATCH"
 	ReasonPINMismatch     = "PIN_MISMATCH"
 	ReasonZIPMismatch     = "ZIP_MISMATCH"
-	// ReasonProtectionChanged: between the SIM-change check and the send, the
+	// ReasonProtectionChanged: between the check and the send, the
 	// line's protection was replaced (closed and registered again).
 	ReasonProtectionChanged = "PROTECTION_CHANGED"
 )
@@ -92,7 +96,7 @@ var (
 	ErrLineTaken       = errors.New("this number already has an active port-out protection")
 	ErrAccountNotFound = errors.New("account not found")
 	ErrNotOpen         = errors.New("only an open (held) validation can be resolved")
-	ErrNotConfirmable  = errors.New("only an allowed SIM-change check can be confirmed")
+	ErrNotConfirmable  = errors.New("only an allowed check of the same kind can be confirmed")
 	ErrVersionConflict = errors.New("the protection was changed by someone else; read it again")
 	ErrNoteRequired    = errors.New("a resolution note is required")
 	ErrInvalidPeriod   = errors.New("the period's end must be after its start")
@@ -178,15 +182,16 @@ type Line struct {
 }
 
 // Separation is what an open, complete line separation request means for a
-// line. AccountLocked: the request affects the line's account, so no SIM change
-// or port-out goes through (47 CFR 64.6402(k)). SIMChangeRequested and
-// PortOutRequested: the change is part of the separation of a verified
+// line. AccountLocked: the request affects the line's account, so no SIM change,
+// port-out or cancellation goes through (47 CFR 64.6402(k)). The Requested
+// fields: that change is part of the separation of a verified
 // survivor, so it goes through whatever lock is on (64.6402(l)). They lift
 // locks only: the account number, PIN and ZIP are still checked.
 type Separation struct {
-	AccountLocked      bool
-	SIMChangeRequested bool
-	PortOutRequested   bool
+	AccountLocked         bool
+	SIMChangeRequested    bool
+	PortOutRequested      bool
+	CancellationRequested bool
 }
 
 // lockReason is why a lock refuses a change, or "" when none does.
@@ -310,20 +315,23 @@ type RequestRecord struct {
 	ResolutionNote string
 	CreatedAt      time.Time
 	CorrelationID  string
-	// The SIM-change recheck right before the carrier call (D08 A4): the
+	// The recheck right before the carrier call (D08 A4): the
 	// latest one, if any.
 	ConfirmedAt   *time.Time
 	ConfirmCode   string
 	ConfirmReason string
 }
 
-// ConfirmSIMChange rechecks an allowed SIM-change request right before it is
-// sent: the lock may have been turned on, or the line re-registered, since the
-// check. line is the line's protection now.
-func ConfirmSIMChange(req *RequestRecord, line *Line) Decision {
-	d := DecideSIMChange(line)
-	if d.Code == SIMChangeAllowed && line.Protection.ProtectionID != req.ProtectionID {
-		d = Decision{Code: SIMChangeDenied, Reason: ReasonProtectionChanged, Review: ReviewNone}
+// Confirm is the recheck of an allowed request right before it is sent: a lock
+// may have been turned on, or the line re-registered, since the check. d is the
+// same rule's decision for the line now.
+func Confirm(req *RequestRecord, line *Line, d Decision) Decision {
+	protectionID := ""
+	if line != nil {
+		protectionID = line.Protection.ProtectionID
+	}
+	if d.Code == AnswerAllowed && protectionID != req.ProtectionID {
+		d = Decision{Code: AnswerDenied, Reason: ReasonProtectionChanged, Review: ReviewNone}
 	}
 	d.RequestID = req.RequestID
 	return d
@@ -336,14 +344,33 @@ func ConfirmSIMChange(req *RequestRecord, line *Line) Decision {
 func DecideSIMChange(line *Line) Decision {
 	switch {
 	case line == nil:
-		return Decision{Code: SIMChangeDenied, Reason: ReasonNotRegistered, Review: ReviewOpen}
+		return Decision{Code: AnswerDenied, Reason: ReasonNotRegistered, Review: ReviewOpen}
 	case line.AccountStatus == "CLOSED":
-		return Decision{Code: SIMChangeDenied, Reason: ReasonAccountClosed, Review: ReviewNone}
+		return Decision{Code: AnswerDenied, Reason: ReasonAccountClosed, Review: ReviewNone}
 	}
 	if reason := lockReason(line.Protection.SIMChangeLocked, ReasonSIMLocked, line.Separation.AccountLocked, line.Separation.SIMChangeRequested); reason != "" {
-		return Decision{Code: SIMChangeDenied, Reason: reason, Review: ReviewNone}
+		return Decision{Code: AnswerDenied, Reason: reason, Review: ReviewNone}
 	}
-	return Decision{Code: SIMChangeAllowed, Reason: ReasonApproved, Review: ReviewNone}
+	return Decision{Code: AnswerAllowed, Reason: ReasonApproved, Review: ReviewNone}
+}
+
+// DecideCancellation answers whether a line may be cancelled at the carrier.
+// Only the account lock refuses it, so a closed account's lines can still be
+// cancelled. line is nil when ZoikoNex holds no active protection for the
+// number: its account is then unknown, so while any account of the tenant is
+// locked (anyLocked) it cannot be shown to be unaffected and is held for an
+// agent; with no account locked there is no lock it could be under.
+func DecideCancellation(line *Line, anyLocked bool) Decision {
+	if line == nil {
+		if anyLocked {
+			return Decision{Code: AnswerDenied, Reason: ReasonNotRegistered, Review: ReviewOpen}
+		}
+		return Decision{Code: AnswerAllowed, Reason: ReasonApproved, Review: ReviewNone}
+	}
+	if reason := lockReason(false, "", line.Separation.AccountLocked, line.Separation.CancellationRequested); reason != "" {
+		return Decision{Code: AnswerDenied, Reason: reason, Review: ReviewNone}
+	}
+	return Decision{Code: AnswerAllowed, Reason: ReasonApproved, Review: ReviewNone}
 }
 
 // MaskMSISDN shows only the last four digits.
@@ -365,7 +392,8 @@ type RequestSummary struct {
 	RequestIDs  []string       `json:"request_ids"`
 }
 
-// ValidRequestType reports whether t is a recorded request type.
+// ValidRequestType reports whether t is a request type the FCC records count
+// (47 CFR 64.2010(h)(8)). Line cancellations are not part of them.
 func ValidRequestType(t string) bool { return t == TypeSIMChange || t == TypePortOut }
 
 // Measure is one SIM-change or port-out protection measure a provider has

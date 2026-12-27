@@ -6,8 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,17 +64,17 @@ func (f *fakeSIMAlerts) AlertSIMChange(_ context.Context, _, _, _, sourceRef, de
 }
 
 type fakeSIMChecker struct {
-	answer SIMChangeAnswer
+	answer LineCheckAnswer
 	err    error
 	asked  []string
 	// confirms answers the rechecks in order; past its end a recheck is
 	// allowed. confirmErr fails every recheck.
-	confirms   []SIMChangeAnswer
+	confirms   []LineCheckAnswer
 	confirmErr error
 	confirmed  []string
 }
 
-func (f *fakeSIMChecker) CheckSIMChange(_ context.Context, tenantID, connectorID, msisdn string) (SIMChangeAnswer, error) {
+func (f *fakeSIMChecker) CheckSIMChange(_ context.Context, tenantID, connectorID, msisdn string) (LineCheckAnswer, error) {
 	f.asked = append(f.asked, tenantID+"|"+connectorID+"|"+msisdn)
 	a := f.answer
 	if a.Allowed && a.RequestID == "" {
@@ -83,15 +83,15 @@ func (f *fakeSIMChecker) CheckSIMChange(_ context.Context, tenantID, connectorID
 	return a, f.err
 }
 
-func (f *fakeSIMChecker) ConfirmSIMChange(_ context.Context, tenantID, requestID string) (SIMChangeAnswer, error) {
+func (f *fakeSIMChecker) ConfirmSIMChange(_ context.Context, tenantID, requestID string) (LineCheckAnswer, error) {
 	f.confirmed = append(f.confirmed, tenantID+"|"+requestID)
 	if f.confirmErr != nil {
-		return SIMChangeAnswer{}, f.confirmErr
+		return LineCheckAnswer{}, f.confirmErr
 	}
 	if n := len(f.confirmed); n <= len(f.confirms) {
 		return f.confirms[n-1], nil
 	}
-	return SIMChangeAnswer{Allowed: true, RequestID: requestID}, nil
+	return LineCheckAnswer{Allowed: true, RequestID: requestID}, nil
 }
 
 func simHarness(t *testing.T, opName string, interp simInterp, checker SIMChangeChecker) (*harness, *atomic.Int32) {
@@ -128,12 +128,12 @@ func TestUnitSIMChangeIsCheckedBeforeAnythingIsSent(t *testing.T) {
 		wantErr error
 		sent    int32
 	}{
-		{"unlocked line is sent", "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, `{"msisdn":"6465550100","iccid":"8901"}`, nil, 1},
-		{"locked line is refused", "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Reason: "SIM_CHANGE_LOCKED"}}, `{"msisdn":"6465550100"}`, ErrSIMChangeDenied, 0},
+		{"unlocked line is sent", "swap_sim", simInterp{}, &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}}, `{"msisdn":"6465550100","iccid":"8901"}`, nil, 1},
+		{"locked line is refused", "swap_sim", simInterp{}, &fakeSIMChecker{answer: LineCheckAnswer{Reason: "SIM_CHANGE_LOCKED"}}, `{"msisdn":"6465550100"}`, ErrSIMChangeDenied, 0},
 		{"checker failure is refused", "swap_sim", simInterp{}, &fakeSIMChecker{err: errors.New("down")}, `{"msisdn":"6465550100"}`, ErrSIMChangeCheckUnavailable, 0},
 		{"no checker configured is refused", "swap_sim", simInterp{}, nil, `{"msisdn":"6465550100"}`, ErrSIMChangeCheckUnavailable, 0},
-		{"no msisdn in the request is refused", "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, `{"iccid":"8901"}`, ErrSIMChangeUnverifiable, 0},
-		{"unreadable request is refused", "swap_sim", simInterp{unreadable: true}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, `{`, ErrSIMChangeUnverifiable, 0},
+		{"no msisdn in the request is refused", "swap_sim", simInterp{}, &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}}, `{"iccid":"8901"}`, ErrSIMChangeUnverifiable, 0},
+		{"unreadable request is refused", "swap_sim", simInterp{unreadable: true}, &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}}, `{`, ErrSIMChangeUnverifiable, 0},
 		{"other writes are not checked", "plan_change", simInterp{}, nil, `{"msisdn":"6465550100"}`, nil, 1},
 	}
 	for _, c := range cases {
@@ -271,7 +271,7 @@ func TestUnitSIMChangeAlertsTheCustomerFirst(t *testing.T) {
 	req := Request{ConnectorID: "11111111-1111-1111-1111-111111111111", Operation: "swap_sim", Body: body}
 
 	alerts := &fakeSIMAlerts{}
-	h, sent := simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, alerts)
+	h, sent := simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}}, alerts)
 	if _, err := h.uc.Invoke(context.Background(), req); err != nil || sent.Load() != 1 {
 		t.Fatalf("allowed change: err %v sent %d", err, sent.Load())
 	}
@@ -280,7 +280,7 @@ func TestUnitSIMChangeAlertsTheCustomerFirst(t *testing.T) {
 	}
 
 	alerts = &fakeSIMAlerts{}
-	h, _ = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Reason: "SIM_CHANGE_LOCKED"}}, alerts)
+	h, _ = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: LineCheckAnswer{Reason: "SIM_CHANGE_LOCKED"}}, alerts)
 	if _, err := h.uc.Invoke(context.Background(), req); !errors.Is(err, ErrSIMChangeDenied) {
 		t.Fatalf("locked change: %v", err)
 	}
@@ -288,13 +288,13 @@ func TestUnitSIMChangeAlertsTheCustomerFirst(t *testing.T) {
 		t.Fatalf("a refused request must be alerted too: %v", alerts.got)
 	}
 
-	h, sent = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}},
+	h, sent = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}},
 		&fakeSIMAlerts{err: errors.New("db down")})
 	if _, err := h.uc.Invoke(context.Background(), req); !errors.Is(err, ErrSIMChangeAlertUnavailable) || sent.Load() != 0 {
 		t.Fatalf("no alert, still sent: err %v sent %d", err, sent.Load())
 	}
 
-	h, sent = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, nil)
+	h, sent = simHarnessAlerts(t, "swap_sim", simInterp{}, &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}}, nil)
 	if _, err := h.uc.Invoke(context.Background(), req); !errors.Is(err, ErrSIMChangeAlertUnavailable) || sent.Load() != 0 {
 		t.Fatalf("no alert queue configured, still sent: err %v sent %d", err, sent.Load())
 	}
@@ -305,16 +305,16 @@ func TestUnitSIMChangeAlertsTheCustomerFirst(t *testing.T) {
 // before the send stops it; nothing reaches the carrier.
 func TestUnitSIMChangeLockedAfterTheCheckIsNotSent(t *testing.T) {
 	body := []byte(`{"msisdn":"6465550100","iccid":"8901"}`)
-	locked := SIMChangeAnswer{Reason: "SIM_CHANGE_LOCKED"}
+	locked := LineCheckAnswer{Reason: "SIM_CHANGE_LOCKED"}
 	cases := []struct {
 		name    string
 		checker SIMChangeChecker
 		wantErr error
 		sent    int32
 	}{
-		{"lock still off at the send", &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}, nil, 1},
-		{"lock turned on before the send", &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}, confirms: []SIMChangeAnswer{locked}}, ErrSIMChangeDenied, 0},
-		{"recheck cannot be made", &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}, confirmErr: errors.New("down")}, ErrSIMChangeCheckUnavailable, 0},
+		{"lock still off at the send", &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}}, nil, 1},
+		{"lock turned on before the send", &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}, confirms: []LineCheckAnswer{locked}}, ErrSIMChangeDenied, 0},
+		{"recheck cannot be made", &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}, confirmErr: errors.New("down")}, ErrSIMChangeCheckUnavailable, 0},
 		{"check returned no request id", noIDChecker{}, ErrSIMChangeCheckUnavailable, 0},
 	}
 	for _, c := range cases {
@@ -342,11 +342,11 @@ func TestUnitSIMChangeLockedAfterTheCheckIsNotSent(t *testing.T) {
 
 type noIDChecker struct{}
 
-func (noIDChecker) CheckSIMChange(context.Context, string, string, string) (SIMChangeAnswer, error) {
-	return SIMChangeAnswer{Allowed: true}, nil
+func (noIDChecker) CheckSIMChange(context.Context, string, string, string) (LineCheckAnswer, error) {
+	return LineCheckAnswer{Allowed: true}, nil
 }
-func (noIDChecker) ConfirmSIMChange(context.Context, string, string) (SIMChangeAnswer, error) {
-	return SIMChangeAnswer{Allowed: true}, nil
+func (noIDChecker) ConfirmSIMChange(context.Context, string, string) (LineCheckAnswer, error) {
+	return LineCheckAnswer{Allowed: true}, nil
 }
 
 // D08 A4 simulation: the carrier refuses the bearer token (401), the platform
@@ -354,12 +354,12 @@ func (noIDChecker) ConfirmSIMChange(context.Context, string, string) (SIMChangeA
 // resend is stopped by its own recheck; the 401 (nothing done) stands.
 func TestUnitSIMChangeResendAfterReloginIsRechecked(t *testing.T) {
 	for name, c := range map[string]struct {
-		confirms []SIMChangeAnswer
+		confirms []LineCheckAnswer
 		hits     int32
 		status   int
 	}{
 		"lock still off: resent":         {nil, 2, http.StatusOK},
-		"lock turned on: resend stopped": {[]SIMChangeAnswer{{Allowed: true}, {Reason: "SIM_CHANGE_LOCKED"}}, 1, http.StatusUnauthorized},
+		"lock turned on: resend stopped": {[]LineCheckAnswer{{Allowed: true}, {Reason: "SIM_CHANGE_LOCKED"}}, 1, http.StatusUnauthorized},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := newBusinessServer(t, 1, false)
@@ -367,7 +367,7 @@ func TestUnitSIMChangeResendAfterReloginIsRechecked(t *testing.T) {
 			conn.ProviderName = "simprov"
 			op := certifiedOp(false)
 			op.OperationName, op.HTTPMethod = "swap_sim", http.MethodPut
-			checker := &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}, confirms: c.confirms}
+			checker := &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}, confirms: c.confirms}
 			h := newHarness(t, conn, op, Options{Tokens: &fakeTokenSource{prefix: "jwt"},
 				Interpreters: map[string]ResponseInterpreter{"simprov": simInterp{}},
 				LineAlerts:   &fakeSIMAlerts{}, SIMChanges: checker})
@@ -401,7 +401,7 @@ func TestUnitSIMChangeTimeoutIsSentOnceAndLeftUnknown(t *testing.T) {
 	conn.ProviderName, conn.TimeoutMs = "simprov", 50
 	op := certifiedOp(true) // marked retryable: a write must still go once
 	op.OperationName, op.HTTPMethod = "swap_sim", http.MethodPut
-	checker := &fakeSIMChecker{answer: SIMChangeAnswer{Allowed: true}}
+	checker := &fakeSIMChecker{answer: LineCheckAnswer{Allowed: true}}
 	h := newHarness(t, conn, op, Options{Interpreters: map[string]ResponseInterpreter{"simprov": simInterp{}},
 		LineAlerts: &fakeSIMAlerts{}, SIMChanges: checker, MaxAttempts: 3})
 

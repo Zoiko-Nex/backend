@@ -255,13 +255,13 @@ func TestUnitLineChangesArePartOfTheCase(t *testing.T) {
 	}
 	for _, bad := range []string{"6465550101", "6465550199", "x"} { // the abuser's, not named, not a number
 		if _, err := u.Update(context.Background(), UpdateInput{TenantID: tenant, CaseID: c.CaseID, Version: 1,
-			LineChanges: []sc.LineChange{{MSISDN: bad, PortOut: true}}}); !errors.Is(err, sc.ErrInvalidLineChange) {
+			LineChanges: []sc.LineChange{{MSISDN: bad, Cancellation: true}}}); !errors.Is(err, sc.ErrInvalidLineChange) {
 			t.Fatalf("line change on %s: %v", bad, err)
 		}
 	}
 	c, err := u.Update(context.Background(), UpdateInput{TenantID: tenant, CaseID: c.CaseID, Version: 1,
-		LineChanges: []sc.LineChange{{MSISDN: "+1 646 555 0100", SIMChange: true}}})
-	if err != nil || !c.Lines[0].SIMChangeRequested || c.Lines[0].PortOutRequested || c.Lines[2].SIMChangeRequested {
+		LineChanges: []sc.LineChange{{MSISDN: "+1 646 555 0100", SIMChange: true, Cancellation: true}}})
+	if err != nil || !c.Lines[0].SIMChangeRequested || !c.Lines[0].CancellationRequested || c.Lines[0].PortOutRequested || c.Lines[2].SIMChangeRequested {
 		t.Fatalf("line changes %+v %v", c, err)
 	}
 	last := ledger.payloads[len(ledger.payloads)-1]

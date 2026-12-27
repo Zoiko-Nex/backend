@@ -36,10 +36,14 @@ type AccountReader interface {
 // Usecase is the line-protection API of customer-account.
 type Usecase interface {
 	ValidatePortOut(ctx context.Context, req dom.PortOutRequest) (dom.Decision, error)
-	CheckSIMChange(ctx context.Context, in SIMChangeCheck) (dom.Decision, error)
+	CheckSIMChange(ctx context.Context, in LineCheck) (dom.Decision, error)
 	// ConfirmSIMChange rechecks an allowed SIM-change request right before the
 	// carrier call. Only ALLOWED lets the change be sent.
 	ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (dom.Decision, error)
+	// CheckCancellation and ConfirmCancellation are the same two steps for a
+	// line cancellation, which only the account lock refuses (64.6402(k)).
+	CheckCancellation(ctx context.Context, in LineCheck) (dom.Decision, error)
+	ConfirmCancellation(ctx context.Context, tenantID, requestID string) (dom.Decision, error)
 	// AlertEmail is the verified email to alert when the SMS alert for a
 	// request on this line could not be delivered (D08 A3.3).
 	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
@@ -79,8 +83,8 @@ type RetireMeasureInput struct {
 	Actor     string
 }
 
-// SIMChangeCheck asks whether a SIM change may be sent for a line.
-type SIMChangeCheck struct {
+// LineCheck asks whether a change may be sent to the carrier for a line.
+type LineCheck struct {
 	TenantID    string
 	ConnectorID string
 	MSISDN      string
@@ -180,13 +184,48 @@ func (u *usecase) AlertEmail(ctx context.Context, tenantID, msisdn string) (stri
 
 // CheckSIMChange decides and records whether a SIM change may be sent. A
 // failure to record is an error, so the caller refuses the change.
-func (u *usecase) CheckSIMChange(ctx context.Context, in SIMChangeCheck) (dom.Decision, error) {
+func (u *usecase) CheckSIMChange(ctx context.Context, in LineCheck) (dom.Decision, error) {
+	return u.check(ctx, dom.TypeSIMChange, in, simChangeRule)
+}
+
+func (u *usecase) ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (dom.Decision, error) {
+	return u.confirm(ctx, dom.TypeSIMChange, tenantID, requestID, simChangeRule)
+}
+
+func (u *usecase) CheckCancellation(ctx context.Context, in LineCheck) (dom.Decision, error) {
+	return u.check(ctx, dom.TypeCancellation, in, u.cancellationRule(in.TenantID))
+}
+
+func (u *usecase) ConfirmCancellation(ctx context.Context, tenantID, requestID string) (dom.Decision, error) {
+	return u.confirm(ctx, dom.TypeCancellation, tenantID, requestID, u.cancellationRule(tenantID))
+}
+
+// rule decides a request against the line as it is now (nil: not protected).
+type rule func(ctx context.Context, line *dom.Line) (dom.Decision, error)
+
+func simChangeRule(_ context.Context, line *dom.Line) (dom.Decision, error) {
+	return dom.DecideSIMChange(line), nil
+}
+
+func (u *usecase) cancellationRule(tenantID string) rule {
+	return func(ctx context.Context, line *dom.Line) (dom.Decision, error) {
+		anyLocked := false
+		if line == nil {
+			var err error
+			if anyLocked, err = u.repo.AnyAccountLocked(ctx, tenantID); err != nil {
+				return dom.Decision{}, err
+			}
+		}
+		return dom.DecideCancellation(line, anyLocked), nil
+	}
+}
+
+func (u *usecase) check(ctx context.Context, requestType string, in LineCheck, r rule) (dom.Decision, error) {
 	msisdn, known, err := requestNumber(in.MSISDN)
 	if err != nil {
 		return dom.Decision{}, err
 	}
-	return u.decide(ctx, dom.TypeSIMChange, in.TenantID, in.ConnectorID, msisdn, known,
-		func(_ context.Context, line *dom.Line) (dom.Decision, error) { return dom.DecideSIMChange(line), nil })
+	return u.decide(ctx, requestType, in.TenantID, in.ConnectorID, msisdn, known, r)
 }
 
 // requestNumber normalises the number of an incoming request. A number that is
@@ -204,8 +243,7 @@ func requestNumber(raw string) (msisdn string, known bool, err error) {
 
 // decide reads the line, decides, records the request and publishes its event,
 // all in one transaction.
-func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID, msisdn string, known bool,
-	rule func(context.Context, *dom.Line) (dom.Decision, error)) (dom.Decision, error) {
+func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID, msisdn string, known bool, r rule) (dom.Decision, error) {
 	var decision dom.Decision
 	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		var line *dom.Line
@@ -215,7 +253,7 @@ func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID
 				return err
 			}
 		}
-		d, err := rule(ctx, line)
+		d, err := r(ctx, line)
 		if err != nil {
 			return err
 		}
@@ -245,9 +283,9 @@ func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID
 	return decision, nil
 }
 
-// ConfirmSIMChange runs in one transaction with the request row locked, so
+// confirm rechecks an allowed request of one type. It runs in one transaction with the request row locked, so
 // two rechecks of one request are recorded one after the other.
-func (u *usecase) ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (dom.Decision, error) {
+func (u *usecase) confirm(ctx context.Context, requestType, tenantID, requestID string, r rule) (dom.Decision, error) {
 	var decision dom.Decision
 	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		v, err := u.repo.GetRequest(ctx, tenantID, requestID)
@@ -257,14 +295,18 @@ func (u *usecase) ConfirmSIMChange(ctx context.Context, tenantID, requestID stri
 		if v == nil {
 			return dom.ErrNotFound
 		}
-		if v.RequestType != dom.TypeSIMChange || v.AnsweredCode != dom.SIMChangeAllowed {
+		if v.RequestType != requestType || v.AnsweredCode != dom.AnswerAllowed {
 			return dom.ErrNotConfirmable
 		}
 		line, err := u.repo.ActiveLine(ctx, tenantID, v.MSISDN)
 		if err != nil {
 			return err
 		}
-		decision = dom.ConfirmSIMChange(v, line)
+		current, err := r(ctx, line)
+		if err != nil {
+			return err
+		}
+		decision = dom.Confirm(v, line, current)
 		now := u.now().UTC()
 		v.ConfirmedAt, v.ConfirmCode, v.ConfirmReason = &now, decision.Code, decision.Reason
 		if err := u.repo.RecordConfirmation(ctx, v); err != nil {

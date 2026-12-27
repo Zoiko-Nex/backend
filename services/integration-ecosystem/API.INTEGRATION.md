@@ -1298,6 +1298,14 @@ Receiving:
   sent: `403 SIM_CHANGE_LOCKED` (lock on, or line not registered),
   `400 SIM_CHANGE_UNVERIFIABLE` (no `msisdn`), `503 SIM_CHANGE_CHECK_UNAVAILABLE`
   (customer-account not configured or not answering). RUNBOOK §8.8.
+- **A Nexus line cancellation is sent only after each line's account lock is
+  checked** (47 CFR 64.6402(k)). `nexus_subscriber_deactivate` and
+  `nexus_subscriber_deactivate_batch` ask customer-account about every `msisdn`
+  in the body; one locked line refuses the whole batch. Refusals, with nothing
+  sent: `403 LINE_CANCELLATION_LOCKED`, `400 LINE_CANCELLATION_UNVERIFIABLE` (a
+  line without its `msisdn`, or an unreadable body),
+  `503 LINE_CANCELLATION_CHECK_UNAVAILABLE` (customer-account not configured or
+  not answering). RUNBOOK §8.8.
 
 ### Connector lifecycle — §11
 

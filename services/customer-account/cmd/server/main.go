@@ -105,7 +105,8 @@ func main() {
 		logger.Warn("KYC_URL not set: customer activation will be refused until it is configured")
 	}
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
-	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo)
+	lineProtectionRepo := pgstore.NewLineProtectionRepository(pool)
+	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo, lineProtectionRepo)
 	// Line protection writes go to the Evidence Ledger (D08 A6). Not fatal when
 	// unset, because the VM keeps its own compose copy (backend #116); every
 	// port-out is then held and every SIM change and lock change refused.
@@ -121,7 +122,7 @@ func main() {
 	} else {
 		logger.Error("EVIDENCE_LEDGER_GRPC_ADDR not set: line protection writes are REFUSED (every port-out held, every SIM change refused); set it to evidence-ledger:50056")
 	}
-	lineProtectionUsecase := lpUC.New(pgstore.NewLineProtectionRepository(pool), accountRepo, outboxRepo, txManager, lineEvidence)
+	lineProtectionUsecase := lpUC.New(lineProtectionRepo, accountRepo, outboxRepo, txManager, lineEvidence)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)

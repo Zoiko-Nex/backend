@@ -127,15 +127,15 @@ func TestUnitDecideSIMChange(t *testing.T) {
 		reason string
 		review string
 	}{
-		{"unlocked line", nil, SIMChangeAllowed, ReasonApproved, ReviewNone},
+		{"unlocked line", nil, AnswerAllowed, ReasonApproved, ReviewNone},
 		{"port-out lock alone does not block a SIM change", func(l *Line) *Line { l.Protection.PortOutLocked = true; return l },
-			SIMChangeAllowed, ReasonApproved, ReviewNone},
+			AnswerAllowed, ReasonApproved, ReviewNone},
 		{"SIM-change lock", func(l *Line) *Line { l.Protection.SIMChangeLocked = true; return l },
-			SIMChangeDenied, ReasonSIMLocked, ReviewNone},
+			AnswerDenied, ReasonSIMLocked, ReviewNone},
 		{"closed account", func(l *Line) *Line { l.AccountStatus = "CLOSED"; return l },
-			SIMChangeDenied, ReasonAccountClosed, ReviewNone},
+			AnswerDenied, ReasonAccountClosed, ReviewNone},
 		{"line not held cannot be shown unlocked", func(*Line) *Line { return nil },
-			SIMChangeDenied, ReasonNotRegistered, ReviewOpen},
+			AnswerDenied, ReasonNotRegistered, ReviewOpen},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -170,10 +170,10 @@ func TestUnitSeparationLockAndItsExceptions(t *testing.T) {
 		portCode, portWhy  string
 		simCode, simReason string
 	}{
-		{"account locked", false, Separation{AccountLocked: true}, CodePortProtected, ReasonAccountLocked, SIMChangeDenied, ReasonAccountLocked},
-		{"own lock named first", true, Separation{AccountLocked: true}, CodePortProtected, ReasonLocked, SIMChangeDenied, ReasonSIMLocked},
-		{"port-out is part of the separation", true, Separation{AccountLocked: true, PortOutRequested: true}, CodeApproved, ReasonApproved, SIMChangeDenied, ReasonSIMLocked},
-		{"SIM change is part of the separation", true, Separation{AccountLocked: true, SIMChangeRequested: true}, CodePortProtected, ReasonLocked, SIMChangeAllowed, ReasonApproved},
+		{"account locked", false, Separation{AccountLocked: true}, CodePortProtected, ReasonAccountLocked, AnswerDenied, ReasonAccountLocked},
+		{"own lock named first", true, Separation{AccountLocked: true}, CodePortProtected, ReasonLocked, AnswerDenied, ReasonSIMLocked},
+		{"port-out is part of the separation", true, Separation{AccountLocked: true, PortOutRequested: true}, CodeApproved, ReasonApproved, AnswerDenied, ReasonSIMLocked},
+		{"SIM change is part of the separation", true, Separation{AccountLocked: true, SIMChangeRequested: true}, CodePortProtected, ReasonLocked, AnswerAllowed, ReasonApproved},
 	}
 	for _, c := range cases {
 		l := line()
@@ -191,5 +191,39 @@ func TestUnitSeparationLockAndItsExceptions(t *testing.T) {
 	wrong.PIN = "111222"
 	if d := DecidePortOut(wrong, l, 0, plainMatch); d.Code != CodePIN {
 		t.Errorf("a separation port-out with a wrong PIN: %+v", d)
+	}
+}
+
+// 47 CFR 64.6402(k): only the account lock refuses a cancellation, except one
+// the separation itself needs.
+func TestUnitDecideCancellation(t *testing.T) {
+	with := func(change func(*Line)) *Line { l := line(); change(l); return l }
+	cases := []struct {
+		name         string
+		line         *Line
+		anyLocked    bool
+		code, reason string
+		review       string
+	}{
+		{"nothing locked", line(), false, AnswerAllowed, ReasonApproved, ReviewNone},
+		{"another account is locked", line(), true, AnswerAllowed, ReasonApproved, ReviewNone},
+		{"the customer's own locks are about other changes", with(func(l *Line) {
+			l.Protection.PortOutLocked, l.Protection.SIMChangeLocked = true, true
+		}), false, AnswerAllowed, ReasonApproved, ReviewNone},
+		{"account locked", with(func(l *Line) { l.Separation.AccountLocked = true }), true, AnswerDenied, ReasonAccountLocked, ReviewNone},
+		{"another change is part of the separation", with(func(l *Line) {
+			l.Separation = Separation{AccountLocked: true, SIMChangeRequested: true, PortOutRequested: true}
+		}), true, AnswerDenied, ReasonAccountLocked, ReviewNone},
+		{"the cancellation is part of the separation", with(func(l *Line) {
+			l.Separation = Separation{AccountLocked: true, CancellationRequested: true}
+		}), true, AnswerAllowed, ReasonApproved, ReviewNone},
+		{"line of a closed account", with(func(l *Line) { l.AccountStatus = "CLOSED" }), false, AnswerAllowed, ReasonApproved, ReviewNone},
+		{"unregistered, nothing locked", nil, false, AnswerAllowed, ReasonApproved, ReviewNone},
+		{"unregistered while an account is locked", nil, true, AnswerDenied, ReasonNotRegistered, ReviewOpen},
+	}
+	for _, c := range cases {
+		if d := DecideCancellation(c.line, c.anyLocked); d.Code != c.code || d.Reason != c.reason || d.Review != c.review {
+			t.Errorf("%s: %+v", c.name, d)
+		}
 	}
 }
