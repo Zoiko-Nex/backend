@@ -53,9 +53,10 @@ integrate against.
 | `CUSTOMER_ACCOUNT_URL` | No | `http://customer-account:8081` | REST URL of customer-account. Billing reads the invoiced account's jurisdiction and region from it, with the caller's token. |
 | `CATALOGUE_URL` | No | `http://product-catalogue-commercial:8082` | REST URL of the product catalogue. Plan prices are read from it, with the caller's token. |
 | `IDENTITY_TOKEN_URL` | For monthly billing | *(empty)* | identity-tenancy `POST /oauth/v1/token`, for this service's own account. |
-| `BILLING_CLIENT_ID` / `BILLING_CLIENT_SECRET` | For monthly billing | *(empty)* | A service account in the platform tenant whose only scope is `platform:tax:decide`. Never commit the secret. |
-| `EVIDENCE_LEDGER_GRPC_ADDR` | For monthly billing | *(empty)* | Evidence Ledger address (`evidence-ledger:50056`). Without it no bill run is issued and no write-off made. |
-| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, the payment settlements that mark invoices paid, and the missed-payment events. |
+| `BILLING_CLIENT_ID` / `BILLING_CLIENT_SECRET` | For monthly billing | *(empty)* | A service account in the platform tenant with only the scopes `platform:tax:decide` and `platform:payments:bill-refund`. Never commit the secret. |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | For monthly billing | *(empty)* | Evidence Ledger address (`evidence-ledger:50056`). Without it no bill run is issued, no write-off made and no refund approved. |
+| `PAYMENTS_URL` | For refunds | *(empty)* | Payments service (`http://payments:8096`). Without it approved refunds wait. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, the payment settlements that mark invoices paid, the refunds, and the missed-payment events. |
 
 ---
 
@@ -165,6 +166,15 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/write-offs` | `?invoice_id&status&limit&offset` | `200 {data}`, newest first: PENDING, POSTED and REJECTED |
 | `POST /v1/write-offs/{id}/approve` | `{note?}` | `200` POSTED · `403 SELF_APPROVAL` if you asked for it · `409` the customer has paid since, so it is more than is owed |
 | `POST /v1/write-offs/{id}/reject` | `{note}` | `200` REJECTED. The bill is unchanged |
+| `GET /v1/refund-policies` | `?brand_id` | `200 {data}`, newest version first, withdrawn ones too |
+| `POST /v1/refund-policies` | `{brand_id, effective_from, rules, disclosure, terms_reference, second_person_required?, reason}` | `201`. Needs a tenant admin or `billing:refund-policy:manage`; `billing:write` is not enough · `400` when `effective_from` is today or earlier · `409` when a scheduled version starts later |
+| `POST /v1/refund-policies/{id}/withdraw` | `{brand_id, reason}` | `200`. Only before it starts · `409` afterwards |
+| `GET /v1/invoices/{id}/refund-quote` | `?case&payment_id&subscription_id&service_ended_on` | `200 {allowed_minor_units, proof_required, policy_version, disclosure, payments}`. Changes nothing |
+| `POST /v1/invoices/{id}/refunds` | `{case, reason, amount_minor_units?, payment_id?, subscription_id?, service_ended_on?, service_not_available?, proof?, exception_reason?}` | `201` decided, `202` PENDING when a second person must approve. No amount means all the policy allows |
+| `GET /v1/bill-refunds` | `?invoice_id&status&limit&offset` | `200 {data}` |
+| `POST /v1/bill-refunds/{id}/approve` | `{note?}` | `200` · `403 SELF_APPROVAL` if you asked for it |
+| `POST /v1/bill-refunds/{id}/reject` | `{note}` | `200`. Only while PENDING |
+| `POST /v1/bill-refunds/{id}/send` | — | `200`. Sends an APPROVED refund again; safe to repeat |
 | `GET /v1/write-off-settings` | — | `200 {second_person_required}`. True until the tenant chooses |
 | `POST /v1/write-off-settings` | `{second_person_required, reason}` | `200`. Needs a tenant admin or `billing:write-off-settings:manage`; `billing:write` is not enough |
 
@@ -184,10 +194,35 @@ written-off or unpaid bill does not count, and no new discount is given while a
 discounted bill is unpaid. Changing to another plan in the offer keeps the remaining
 cycles; changing to one outside it ends the offer.
 
-**Not covered yet.** A fully refunded month must give the cycle back when the
-customer received no service that month (decided 2026-12-28, not built). After a
-chargeback the tenant decides whether the cycle is given back (decided 2026-12-28, not
-built); today it is not. A partly credited bill that is then paid counts as paid; that
+**Refunds.** Each tenant writes its own refund policy per brand; nobody on the platform
+approves it. A version never changes and starts on a later day. A bill keeps the version
+in force on its issue date, so new terms never reach back.
+
+- `rules` is a list of `{case, pays, product_ids?, percent_bps?, within_days?, proof_required?}`.
+  `case`: `NO_SERVICE`, `PART_SERVICE`, `ACTIVATION_FAILED`, `CANCELLED`, `OTHER`.
+  `pays`: `FULL`, `UNUSED_DAYS` (needs `service_ended_on`, the last day with service),
+  `PERCENT` or `NONE`. A rule that names products beats a general one. `within_days`
+  counts from the payment.
+- More than the policy allows, or a refund where there is no policy, needs an
+  `exception_reason`, which is kept.
+- `NO_SERVICE` needs `service_not_available: true` and `proof`. A customer who had
+  service and did not use it is another case.
+- A super admin's refund is approved at once. For tenant staff the policy in force today
+  decides; without one, a second person approves.
+- `APPROVED` means decided, not paid. Billing then asks payments to send the money. If
+  payments cannot, `status_note` says why and `/send` tries again. The bill changes only
+  at `PAID`: a credit note is made and `payment_status` becomes `REFUNDED` when all of it
+  went back. The credit note carries tax in the same share as the whole bill.
+- A payment that paid a bill can be refunded only here. Payments refuses it by hand.
+
+**The discount month.** When a bill is fully refunded and every refund on it was
+`NO_SERVICE`, its discount month is given back, once. An offer that had ended because its
+months were used opens again. A part refund or another case gives nothing back.
+
+**Not covered yet.** After a chargeback the tenant decides whether the cycle is given back
+(decided 2026-12-28): payments does not tell billing about chargebacks yet, so today it is
+not. Activation, SIM and late fees wait for the fees rules. Billing does not know about an
+open dispute, so check for one before refunding. A partly credited bill that is then paid counts as paid; that
 still needs a rule.
 
 > JSON keys on returned objects are PascalCase (`InvoiceID`, `TotalMinorUnits`,
@@ -205,7 +240,7 @@ still needs a rule.
 |---|---|---|
 | `400` | `INVALID_INPUT` | Malformed body or missing required field. |
 | `401` | `UNAUTHORIZED` / `MISSING_TENANT` / `IDENTITY_REQUIRED` | Missing/invalid token, no tenant claim, or no caller identity to record on a submit/issue. |
-| `403` | `SELF_APPROVAL` | The caller submitted this invoice, or asked for this write-off, so a different user must approve it. |
+| `403` | `SELF_APPROVAL` | The caller submitted this invoice, or asked for this write-off or refund, so a different user must approve it. |
 | `403` | `UNAUTHORIZED` | Token lacks a billing scope / admin role. |
 | `404` | `NOT_FOUND` | No such invoice / bill cycle for this tenant. |
 | `403` | `PERSON_REQUIRED` | An approval was asked by a machine identity. |
@@ -222,7 +257,7 @@ still needs a rule.
 Set up once per environment, or monthly billing stays off and says so at startup:
 
 1. In identity-tenancy, create a service account **in the platform tenant** with a
-   client credential whose only scope is `platform:tax:decide`.
+   client credential with only the scopes `platform:tax:decide` and `platform:payments:bill-refund`.
 2. Set `IDENTITY_TOKEN_URL`, `BILLING_CLIENT_ID`, `BILLING_CLIENT_SECRET` and
    `EVIDENCE_LEDGER_GRPC_ADDR` here.
 3. Each brand needs an active tax policy that covers its plans' tax category, or
@@ -235,6 +270,8 @@ Set up once per environment, or monthly billing stays off and says so at startup
 | Run is `NEEDS_ATTENTION` | Open the run: each failed account shows its error. Fix it; the next hourly pass bills only those accounts. |
 | `the tax service gave no real decision` | tax-jurisdiction answered with its fallback. A guessed tax is never billed. |
 | Alert `MISSED_PAYMENT_NOT_APPLIED` | The carrier suspended, restored or cancelled a line, but its plan is unknown here. Correct the plan by hand. |
+| Alert `REFUND_NOT_RECORDED` | Payments sent money back that no approved refund here matches. Compare the refund in payments with `GET /v1/bill-refunds?invoice_id=`. |
+| A refund stays `APPROVED` | Read its `status_note`. `PAYMENT_GATEWAY_NOT_CONFIGURED`: Stripe is not connected yet. `FORBIDDEN`: the service account lacks `platform:payments:bill-refund`. Then call `/send`. |
 | Alert `SETTLEMENT_NOT_RECORDED` | A payment names an invoice that is unknown, not issued or in another currency. Record it by hand. |
 
 Missed bills are followed by dunning-collections-disputes (its API guide, section 8).

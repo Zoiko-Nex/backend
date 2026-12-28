@@ -28,6 +28,8 @@ type CreateInput struct {
 	ReasonDescription string
 	IdempotencyKey    string
 	CorrelationID     string
+	// BillInvoiceID is set only by billing-invoice, for a refund it approved.
+	BillInvoiceID string
 }
 
 type RefundUsecase interface {
@@ -112,6 +114,12 @@ func (uc *refundUsecase) reserve(ctx context.Context, tenantID string, in Create
 		}
 		if pi == nil {
 			return paymentDomain.ErrNotFound
+		}
+		if in.BillInvoiceID == "" && pi.InvoiceID != "" {
+			return domain.ErrBillPayment
+		}
+		if in.BillInvoiceID != pi.InvoiceID {
+			return domain.ErrNotThisBill
 		}
 		// Only a captured (or settled) payment can be refunded.
 		if pi.Status != paymentDomain.StatusCaptured && pi.Status != paymentDomain.StatusSettled {
@@ -332,7 +340,7 @@ func (uc *refundUsecase) settle(ctx context.Context, tenantID, refundID string, 
 		}
 		// Integration event (payload-complete).
 		if rf.Status == domain.StatusCompleted || rf.Status == domain.StatusProcessing {
-			return uc.emit(txCtx, rf, pi.AccountID, pi.CustomerID)
+			return uc.emit(txCtx, rf, pi)
 		}
 		return nil
 	})
@@ -359,27 +367,34 @@ func (uc *refundUsecase) ListByIntent(ctx context.Context, tenantID, paymentInte
 
 // refundEvent is the payload carried on payment.refund.completed.v1.
 type refundEvent struct {
-	RefundID          string    `json:"refund_id"`
-	PaymentIntentID   string    `json:"payment_intent_id"`
-	TenantID          string    `json:"tenant_id"`
-	AccountID         string    `json:"account_id"`
-	CustomerID        string    `json:"customer_id"`
-	RefundAmountMinor int64     `json:"refund_amount_minor_units"`
-	CurrencyCode      string    `json:"currency_code"`
-	ReasonCode        string    `json:"reason_code"`
-	Status            string    `json:"status"`
-	ProviderRefundID  string    `json:"provider_refund_id,omitempty"`
-	Simulated         bool      `json:"simulated"`
-	Timestamp         time.Time `json:"timestamp"`
+	RefundID          string `json:"refund_id"`
+	PaymentIntentID   string `json:"payment_intent_id"`
+	TenantID          string `json:"tenant_id"`
+	AccountID         string `json:"account_id"`
+	CustomerID        string `json:"customer_id"`
+	RefundAmountMinor int64  `json:"refund_amount_minor_units"`
+	CurrencyCode      string `json:"currency_code"`
+	ReasonCode        string `json:"reason_code"`
+	Status            string `json:"status"`
+	ProviderRefundID  string `json:"provider_refund_id,omitempty"`
+	// Billing reads these to record the refund on the bill.
+	InvoiceID      string    `json:"invoice_id,omitempty"`
+	IdempotencyKey string    `json:"idempotency_key"`
+	EvidenceID     string    `json:"evidence_id,omitempty"`
+	Simulated      bool      `json:"simulated"`
+	Timestamp      time.Time `json:"timestamp"`
 }
 
-func (uc *refundUsecase) emit(ctx context.Context, rf *domain.Refund, accountID, customerID string) error {
+func (uc *refundUsecase) emit(ctx context.Context, rf *domain.Refund, pi *paymentDomain.PaymentIntent) error {
 	payload := refundEvent{
 		RefundID:          rf.ID,
 		PaymentIntentID:   rf.PaymentIntentID,
 		TenantID:          rf.TenantID,
-		AccountID:         accountID,
-		CustomerID:        customerID,
+		AccountID:         pi.AccountID,
+		CustomerID:        pi.CustomerID,
+		InvoiceID:         pi.InvoiceID,
+		IdempotencyKey:    rf.IdempotencyKey,
+		EvidenceID:        rf.EvidenceID,
 		RefundAmountMinor: rf.RefundAmountMinor,
 		CurrencyCode:      rf.CurrencyCode,
 		ReasonCode:        rf.ReasonCode,

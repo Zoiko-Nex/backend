@@ -160,7 +160,7 @@ func (b *bench) bill1(account string, month time.Month) *billing.Invoice {
 
 func (b *bench) pay(inv *billing.Invoice) {
 	b.t.Helper()
-	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), inv.TotalMinorUnits, "USD", b.now))
+	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), uuid.NewString(), inv.TotalMinorUnits, "USD", b.now))
 }
 
 func (b *bench) paidCycles(sub string) (int, string) {
@@ -204,13 +204,13 @@ func TestDBLatePaymentCountsOnce(t *testing.T) {
 		t.Fatalf("an unpaid bill counted: %d", n)
 	}
 	ref := uuid.NewString()
-	b.must(b.Settle(b.ctx, b.tenant, feb.InvoiceID, ref, 1000, "USD", b.now)) // part
+	b.must(b.Settle(b.ctx, b.tenant, feb.InvoiceID, ref, uuid.NewString(), 1000, "USD", b.now)) // part
 	if n, _ := b.paidCycles(s.ID); n != 0 || b.bill1(account, 2).PaymentStatus != dom.PartlyPaid {
 		t.Fatalf("a part payment counted: %d", n)
 	}
 	rest := uuid.NewString()
 	for range 2 { // a repeated webhook
-		b.must(b.Settle(b.ctx, b.tenant, feb.InvoiceID, rest, 1200, "USD", b.now))
+		b.must(b.Settle(b.ctx, b.tenant, feb.InvoiceID, rest, uuid.NewString(), 1200, "USD", b.now))
 	}
 	if n, _ := b.paidCycles(s.ID); n != 1 || b.bill1(account, 2).PaymentStatus != dom.Paid {
 		t.Fatalf("after the late payment: %d cycles", n)

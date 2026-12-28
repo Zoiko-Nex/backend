@@ -19,12 +19,13 @@ func Settlements(s Settler) Feed {
 
 // Settler records settled money against an invoice; repeating one is harmless.
 type Settler interface {
-	Settle(ctx context.Context, tenantID, invoiceID, settlementID string, amount int64, currency string, at time.Time) error
+	Settle(ctx context.Context, tenantID, invoiceID, settlementID, paymentID string, amount int64, currency string, at time.Time) error
 }
 
 type settlement struct {
 	SettlementID     string    `json:"settlement_id"`
 	InvoiceID        string    `json:"invoice_id"`
+	PaymentIntentID  string    `json:"payment_intent_id"`
 	AmountMinorUnits int64     `json:"invoice_amount_minor_units"`
 	CurrencyCode     string    `json:"invoice_currency_code"`
 	Simulated        bool      `json:"simulated"`
@@ -48,8 +49,9 @@ func Handle(ctx context.Context, s Settler, value []byte) error {
 	if p.InvoiceID == "" || p.Simulated {
 		return nil
 	}
-	if uuid.Validate(e.TenantID) != nil || uuid.Validate(p.InvoiceID) != nil {
-		return dom.Invalid("tenant_id and invoice_id must be UUIDs")
+	if uuid.Validate(e.TenantID) != nil || uuid.Validate(p.InvoiceID) != nil ||
+		(p.PaymentIntentID != "" && uuid.Validate(p.PaymentIntentID) != nil) {
+		return dom.Invalid("tenant_id, invoice_id and payment_intent_id must be UUIDs")
 	}
-	return s.Settle(e.context(ctx), e.TenantID, p.InvoiceID, p.SettlementID, p.AmountMinorUnits, p.CurrencyCode, p.SettledAt)
+	return s.Settle(e.context(ctx), e.TenantID, p.InvoiceID, p.SettlementID, p.PaymentIntentID, p.AmountMinorUnits, p.CurrencyCode, p.SettledAt)
 }

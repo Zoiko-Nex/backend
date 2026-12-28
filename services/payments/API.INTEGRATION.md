@@ -114,6 +114,7 @@ also require the `payments` scope (or a tenant/platform admin role) — enforced
 | 404 | `NOT_FOUND` | Payment intent / refund / settlement not found |
 | 409 | `STATE_CONFLICT` | Illegal lifecycle transition |
 | 409 | `CONCURRENCY_CONFLICT` | Optimistic lock mismatch (retryable) |
+| 409 | `REFUND_FROM_BILL` | This payment paid a bill: refund it from the bill, in billing-invoice, under the tenant's refund policy |
 | 409 | `REFUND_IN_PROGRESS` | Another request is sending this refund to the provider (retryable, same key) |
 | 409 | `IDEMPOTENCY_IN_PROGRESS` | The first request with this `Idempotency-Key` has not finished |
 | 409 | `IDEMPOTENCY_OUTCOME_UNKNOWN` | The first request with this key never finished (its process stopped) and may have taken effect. Read the resource's state before retrying with a new key |
@@ -153,6 +154,7 @@ Async rails (`ACH`, `DIRECT_DEBIT`, `MOBILE_MONEY`, `WIRE`) stay `CREATED` after
 | Method | Path | Notes |
 |---|---|---|
 | `POST` | `/v1/payment-intents/{id}/refunds` | Refund captured payment (full/partial); idempotent on `idempotency_key`. |
+| `POST` | `/v1/payment-intents/{id}/bill-refunds` | **Service only**: scope `platform:payments:bill-refund`, tenant in `X-Tenant-ID`. billing-invoice sends a refund it approved; needs `invoice_id`. No `Idempotency-Key` header: the body's `idempotency_key` answers the recorded outcome when sent again. |
 | `GET` | `/v1/payment-intents/{id}/refunds` | List refunds for an intent. |
 | `GET` | `/v1/refunds/{id}` | Fetch one. |
 
@@ -234,7 +236,7 @@ correlation are read from request **metadata** (`x-tenant-id`, `x-brand-id`,
 | `payment.payment.failed.v1` | Provider declined |
 | `payment.intent.voided.v1` | Voided |
 | `payment.settlement.recorded.v1` | Settled. Carries `invoice_id`, `invoice_amount_minor_units` (what the customer paid, before the provider fee), `invoice_currency_code` and `simulated`; billing-invoice reads it to mark the invoice paid |
-| `payment.refund.completed.v1` | Refund accepted/completed |
+| `payment.refund.completed.v1` | Refund accepted/completed; read `status`. Carries `invoice_id`, `idempotency_key` and `evidence_id`; billing-invoice reads it to record the refund on the bill |
 | `payment.chargeback.recorded.v1` | Chargeback webhook received (dispute lifecycle owned by Dunning/Disputes) |
 
 All events use the standard envelope (`event_name`, `event_id`, `occurred_at`,

@@ -48,6 +48,7 @@ type Deps struct {
 	Accounts  Accounts
 	Tax       Tax
 	Evidence  evidenceclient.Client
+	Refunds   Refunds // nil until the payments connection is set
 	Now       func() time.Time
 }
 
@@ -387,12 +388,12 @@ func (u *Usecase) Enrol(ctx context.Context, tenantID, subscriptionID, promotion
 // Settle records settled money against an invoice. The same settlement twice
 // changes nothing. A discount cycle counts here, and only when the invoice is
 // paid in full.
-func (u *Usecase) Settle(ctx context.Context, tenantID, invoiceID, settlementID string, amount int64, currency string, at time.Time) error {
+func (u *Usecase) Settle(ctx context.Context, tenantID, invoiceID, settlementID, paymentID string, amount int64, currency string, at time.Time) error {
 	if settlementID == "" || amount <= 0 {
 		return dom.Invalid("a settlement needs its id and an amount above zero")
 	}
 	return u.receive(ctx, &dom.Receipt{TenantID: tenantID, InvoiceID: invoiceID, Kind: dom.ReceiptSettlement, Reference: settlementID,
-		AmountMinorUnits: amount, CurrencyCode: currency, CreatedBy: serviceActor, OccurredAt: at})
+		AmountMinorUnits: amount, CurrencyCode: currency, PaymentID: paymentID, CreatedBy: serviceActor, OccurredAt: at})
 }
 
 // Refresh recomputes what an invoice owes after a credit or debit note, inside
@@ -435,8 +436,11 @@ func (u *Usecase) receive(ctx context.Context, r *dom.Receipt) error {
 			}
 		}
 		event := "billing.invoice.payment_recorded.v1"
-		if r.Kind == dom.ReceiptWriteOff {
+		switch r.Kind {
+		case dom.ReceiptWriteOff:
 			event = "billing.invoice.written_off.v1"
+		case dom.ReceiptRefund:
+			event = "billing.invoice.refunded.v1"
 		}
 		return u.emit(ctx, "Invoice", inv.InvoiceID, event, r.TenantID, inv.BrandID, map[string]any{
 			"invoice_id": inv.InvoiceID, "invoice_number": inv.InvoiceNumber, "tenant_id": r.TenantID, "brand_id": inv.BrandID,

@@ -126,6 +126,16 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/write-off-settings", acting(http.HandlerFunc(monthly.GetWriteOffSettings)))
 	mux.Handle("POST /v1/write-off-settings", acting(RequireScope(actionWriteOffPolicy)(idemMW(http.HandlerFunc(monthly.SaveWriteOffSettings)))))
 
+	mux.Handle("GET /v1/refund-policies", acting(http.HandlerFunc(monthly.ListRefundPolicies)))
+	mux.Handle("POST /v1/refund-policies", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.PublishRefundPolicy)))))
+	mux.Handle("POST /v1/refund-policies/{id}/withdraw", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.WithdrawRefundPolicy)))))
+	mux.Handle("GET /v1/invoices/{id}/refund-quote", acting(http.HandlerFunc(monthly.QuoteRefund)))
+	mux.Handle("POST /v1/invoices/{id}/refunds", actingOnce(monthly.RequestRefund))
+	mux.Handle("GET /v1/bill-refunds", acting(http.HandlerFunc(monthly.ListRefunds)))
+	mux.Handle("POST /v1/bill-refunds/{id}/approve", actingOnce(monthly.DecideRefund(true)))
+	mux.Handle("POST /v1/bill-refunds/{id}/reject", actingOnce(monthly.DecideRefund(false)))
+	mux.Handle("POST /v1/bill-refunds/{id}/send", actingOnce(monthly.SendRefund))
+
 	mux.Handle("GET /v1/unpaid-bills", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeUnpaidBills)(http.HandlerFunc(monthly.UnpaidBills)))))
 
 	srv := &http.Server{

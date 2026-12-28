@@ -26,7 +26,7 @@ var (
 	ErrNotEnabled       = errors.New("monthly billing is not switched on for this brand")
 	ErrRunNotReady      = errors.New("the bill run is not ready to issue")
 	ErrIdentityRequired = errors.New("an authenticated person is required")
-	ErrSelfApproval     = errors.New("the person who wrote the offer cannot approve it")
+	ErrSelfApproval     = errors.New("the person who asked for this cannot approve it")
 )
 
 // Invalid wraps ErrInvalid with what is wrong.
@@ -328,6 +328,7 @@ func (s *Settings) Today(now time.Time) (time.Time, error) {
 const (
 	ReceiptSettlement = "SETTLEMENT"
 	ReceiptWriteOff   = "WRITE_OFF"
+	ReceiptRefund     = "REFUND"
 )
 
 // Receipt is settled money or a write-off against one invoice.
@@ -338,6 +339,7 @@ type Receipt struct {
 	Reference        string
 	AmountMinorUnits int64
 	CurrencyCode     string
+	PaymentID        string // payments' payment_intent_id; empty for a write-off
 	Reason           string
 	EvidenceID       string
 	CreatedBy        string
@@ -351,14 +353,16 @@ const (
 	Paid       = "PAID"
 	WrittenOff = "WRITTEN_OFF"
 	Credited   = "CREDITED"
+	Refunded   = "REFUNDED" // all of what was paid went back
 )
 
 // Balance is what an issued invoice still owes and how it got there. Due is the
 // total with credit and debit notes applied.
 type Balance struct {
 	Due        int64
-	Settled    int64
+	Settled    int64 // less what was refunded
 	WrittenOff int64
+	Refunded   bool
 }
 
 func (b Balance) Outstanding() int64 { return b.Due - b.Settled - b.WrittenOff }
@@ -373,6 +377,8 @@ func (b Balance) Status() string {
 		return PartlyPaid
 	case b.WrittenOff > 0:
 		return WrittenOff
+	case b.Settled == 0 && b.Refunded:
+		return Refunded
 	case b.Settled == 0:
 		return Credited // credit notes covered all of it
 	default:

@@ -15,6 +15,7 @@ import (
 	pgrepo "github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/catalogue"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/payments"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/recurring"
@@ -157,7 +158,7 @@ func main() {
 
 	// ─── Payment Settlements ──────────────────────────────────────────────────
 	if len(cfg.KafkaBrokers) > 0 {
-		for _, feed := range []kafka.Feed{kafka.Settlements(monthly), kafka.MissedPayments(monthly)} {
+		for _, feed := range []kafka.Feed{kafka.Settlements(monthly), kafka.MissedPayments(monthly), kafka.Refunds(monthly)} {
 			go kafka.Run(outboxCtx, cfg.KafkaBrokers, feed, logger)
 		}
 	} else {
@@ -204,6 +205,12 @@ func recurringDeps(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, r
 		ClientID: cfg.BillingClientID, ClientSecret: cfg.BillingClientSecret}
 	if sc.Complete() {
 		d.Tax = tax.NewServiceClient(sc)
+	}
+	sc.BaseURL = cfg.PaymentsURL
+	if sc.Complete() {
+		d.Refunds = payments.Refunds{Client: serviceclient.New(sc, nil)}
+	} else {
+		logger.Error("approved refunds wait: set PAYMENTS_URL, IDENTITY_TOKEN_URL, BILLING_CLIENT_ID and BILLING_CLIENT_SECRET")
 	}
 	if cfg.EvidenceLedgerGRPCAddr != "" {
 		c, _, err := evidenceclient.Dial(cfg.EvidenceLedgerGRPCAddr)

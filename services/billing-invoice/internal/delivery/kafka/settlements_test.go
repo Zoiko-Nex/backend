@@ -15,7 +15,7 @@ type settler struct {
 	err error
 }
 
-func (s *settler) Settle(_ context.Context, tenant, invoice, id string, amount int64, currency string, _ time.Time) error {
+func (s *settler) Settle(_ context.Context, tenant, invoice, id, _ string, amount int64, currency string, _ time.Time) error {
 	s.got = fmt.Sprintf("%s %s %s %d %s", tenant[:2], invoice[:2], id, amount, currency)
 	return s.err
 }

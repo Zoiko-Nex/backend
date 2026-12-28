@@ -236,7 +236,7 @@ func (r *recurringRepository) Enrolments(ctx context.Context, tenantID, subscrip
 	rows, err := r.q(ctx).Query(ctx, `
 		SELECT e.enrolment_id, e.subscription_id, e.status, e.end_reason,
 			(SELECT COUNT(*) FROM billing.promotion_cycles c WHERE c.tenant_id = e.tenant_id AND c.enrolment_id = e.enrolment_id
-				AND c.counted_at IS NOT NULL),
+				AND c.counted_at IS NOT NULL AND c.restored_at IS NULL),
 			(SELECT COUNT(*) FROM billing.promotion_cycles c
 				JOIN billing.invoices i ON i.tenant_id = c.tenant_id AND i.invoice_id = c.invoice_id
 				WHERE c.tenant_id = e.tenant_id AND c.enrolment_id = e.enrolment_id AND c.counted_at IS NULL
@@ -277,7 +277,7 @@ func (r *recurringRepository) CountCycles(ctx context.Context, tenantID, invoice
 		WHERE e.tenant_id = $1 AND p.promotion_id = e.promotion_id AND e.status = 'ACTIVE'
 			AND e.enrolment_id IN (SELECT enrolment_id FROM billing.promotion_cycles WHERE tenant_id = $1 AND invoice_id = $2)
 			AND (SELECT COUNT(*) FROM billing.promotion_cycles c WHERE c.tenant_id = $1 AND c.enrolment_id = e.enrolment_id
-				AND c.counted_at IS NOT NULL) >= p.max_paid_cycles`, tenantID, invoiceID)
+				AND c.counted_at IS NOT NULL AND c.restored_at IS NULL) >= p.max_paid_cycles`, tenantID, invoiceID)
 	return err
 }
 
@@ -403,9 +403,9 @@ func (r *recurringRepository) NextInvoiceNumber(ctx context.Context, tenantID st
 
 func (r *recurringRepository) AddReceipt(ctx context.Context, x *dom.Receipt) (bool, error) {
 	tag, err := r.q(ctx).Exec(ctx, `INSERT INTO billing.invoice_receipts
-			(tenant_id, invoice_id, kind, reference, amount_minor_units, currency_code, reason, evidence_id, created_by, occurred_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (tenant_id, kind, reference) DO NOTHING`,
-		x.TenantID, x.InvoiceID, x.Kind, x.Reference, x.AmountMinorUnits, x.CurrencyCode, x.Reason, x.EvidenceID, x.CreatedBy, x.OccurredAt)
+			(tenant_id, invoice_id, kind, reference, amount_minor_units, currency_code, reason, evidence_id, created_by, occurred_at, payment_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, '')::uuid) ON CONFLICT (tenant_id, kind, reference) DO NOTHING`,
+		x.TenantID, x.InvoiceID, x.Kind, x.Reference, x.AmountMinorUnits, x.CurrencyCode, x.Reason, x.EvidenceID, x.CreatedBy, x.OccurredAt, x.PaymentID)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err == nil, err
 	}
@@ -419,11 +419,13 @@ func (r *recurringRepository) AddReceipt(ctx context.Context, x *dom.Receipt) (b
 	return false, err
 }
 
-// balanceColumns are the due, settled and written-off amounts of invoice i.
+// balanceColumns are the due, settled (less what was refunded) and written-off
+// amounts of invoice i.
 const balanceColumns = `(i.total_minor_units
 	+ COALESCE((SELECT SUM(d.total_debit_minor_units) FROM billing.debit_notes d WHERE d.tenant_id = i.tenant_id AND d.invoice_id = i.invoice_id AND d.status <> 'VOIDED'), 0)
 	- COALESCE((SELECT SUM(c.total_credit_minor_units) FROM billing.credit_notes c WHERE c.tenant_id = i.tenant_id AND c.invoice_id = i.invoice_id AND c.status <> 'VOIDED'), 0))::bigint AS due,
-	COALESCE((SELECT SUM(s.amount_minor_units) FROM billing.invoice_receipts s WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.invoice_id AND s.kind = 'SETTLEMENT'), 0)::bigint AS settled,
+	COALESCE((SELECT SUM(CASE s.kind WHEN 'REFUND' THEN -s.amount_minor_units ELSE s.amount_minor_units END) FROM billing.invoice_receipts s
+		WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.invoice_id AND s.kind IN ('SETTLEMENT','REFUND')), 0)::bigint AS settled,
 	COALESCE((SELECT SUM(w.amount_minor_units) FROM billing.invoice_receipts w WHERE w.tenant_id = i.tenant_id AND w.invoice_id = i.invoice_id AND w.kind = 'WRITE_OFF'), 0)::bigint AS written_off`
 
 func (r *recurringRepository) LockBalance(ctx context.Context, tenantID, invoiceID string) (dom.Balance, error) {
@@ -435,14 +437,16 @@ func (r *recurringRepository) LockBalance(ctx context.Context, tenantID, invoice
 		WHERE tenant_id = $1 AND invoice_id = $2 FOR UPDATE`, tenantID, invoiceID).Scan(&id); err != nil {
 		return b, found(err)
 	}
-	err := r.q(ctx).QueryRow(ctx, `SELECT `+balanceColumns+` FROM billing.invoices i WHERE i.tenant_id = $1 AND i.invoice_id = $2`,
-		tenantID, invoiceID).Scan(&b.Due, &b.Settled, &b.WrittenOff)
+	err := r.q(ctx).QueryRow(ctx, `SELECT `+balanceColumns+`,
+			EXISTS (SELECT 1 FROM billing.invoice_receipts r WHERE r.tenant_id = i.tenant_id AND r.invoice_id = i.invoice_id AND r.kind = 'REFUND')
+		FROM billing.invoices i WHERE i.tenant_id = $1 AND i.invoice_id = $2`,
+		tenantID, invoiceID).Scan(&b.Due, &b.Settled, &b.WrittenOff, &b.Refunded)
 	return b, err
 }
 
 func (r *recurringRepository) SetPaymentStatus(ctx context.Context, tenantID, invoiceID, status string) error {
 	tag, err := r.q(ctx).Exec(ctx, `UPDATE billing.invoices SET payment_status = $3::varchar,
-			closed_at = CASE WHEN $3::varchar IN ('PAID','WRITTEN_OFF','CREDITED') THEN COALESCE(closed_at, NOW()) END,
+			closed_at = CASE WHEN $3::varchar IN ('PAID','WRITTEN_OFF','CREDITED','REFUNDED') THEN COALESCE(closed_at, NOW()) END,
 			version = version + 1, updated_at = NOW()
 		WHERE tenant_id = $1 AND invoice_id = $2`, tenantID, invoiceID, status)
 	return one(tag, err, dom.ErrNotFound)

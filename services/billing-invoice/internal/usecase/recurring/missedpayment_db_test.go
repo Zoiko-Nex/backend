@@ -28,13 +28,13 @@ func TestDBUnpaidBills(t *testing.T) {
 		t.Fatalf("next page: %+v", next)
 	}
 	inv := b.bill1(first, 2)
-	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), 200, "USD", b.now))
+	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), uuid.NewString(), 200, "USD", b.now))
 	one := b.unpaid(inv.InvoiceID, "")
 	if len(one) != 1 || one[0].Outstanding != 2000 || one[0].AccountID != first || one[0].DueDate == nil || one[0].IssuedAt.IsZero() ||
 		len(one[0].Plans) != 1 || one[0].Plans[0] != (dom.BilledPlan{SubscriptionID: s.ID, LineReference: s.LineReference, PlanName: "Plan", Status: "ACTIVE"}) {
 		t.Fatalf("part paid: %+v", one)
 	}
-	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), 2000, "USD", b.now))
+	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), uuid.NewString(), 2000, "USD", b.now))
 	if one = b.unpaid(inv.InvoiceID, ""); len(one) != 0 {
 		t.Fatalf("a paid bill is listed: %+v", one)
 	}

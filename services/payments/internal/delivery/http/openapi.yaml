@@ -189,6 +189,30 @@ paths:
       responses:
         "200": { description: events }
 
+  /v1/payment-intents/{id}/bill-refunds:
+    post:
+      summary: Send back money for a refund billing-invoice approved (platform service only)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invoice_id, refund_amount_minor_units, currency_code, reason_code, idempotency_key]
+              properties:
+                invoice_id: { type: string, format: uuid }
+                refund_amount_minor_units: { type: integer, format: int64 }
+                currency_code: { type: string }
+                reason_code: { type: string }
+                reason_description: { type: string }
+                idempotency_key: { type: string }
+      responses:
+        "201": { description: The refund, or its recorded outcome }
+        "403": { description: Not a platform service with this scope }
+
   /v1/payment-intents/{id}/refunds:
     post:
       summary: Refund a captured payment (full/partial), idempotent

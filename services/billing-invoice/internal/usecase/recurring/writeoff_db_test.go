@@ -49,7 +49,7 @@ func TestDBWriteOffSecondPersonIsTheTenantsChoice(t *testing.T) {
 
 	// The customer pays part while it waits: the amount is checked again.
 	w = ask(0)
-	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), 200, "USD", b.now))
+	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), uuid.NewString(), 200, "USD", b.now))
 	refused("more than is still owed", decide(w, true, "finance", false), dom.ErrConflict)
 	b.must(decide(w, false, "finance", false))
 	w = ask(500)

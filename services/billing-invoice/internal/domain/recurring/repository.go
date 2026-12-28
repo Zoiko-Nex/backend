@@ -65,6 +65,23 @@ type Repository interface {
 	LockWriteOff(ctx context.Context, tenantID, id string) (*WriteOff, error)
 	DecideWriteOff(ctx context.Context, w *WriteOff) error
 	ListWriteOffs(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]WriteOff, error)
+	AddRefundPolicy(ctx context.Context, p *RefundPolicy) error
+	// RefundPolicies lists a brand's versions, newest first.
+	RefundPolicies(ctx context.Context, tenantID, brandID string) ([]RefundPolicy, error)
+	WithdrawRefundPolicy(ctx context.Context, p *RefundPolicy) error
+	// BillPayments lists the settled payments of a bill; Left excludes refunds
+	// already made, approved or waiting.
+	BillPayments(ctx context.Context, tenantID, invoiceID string) ([]BillPayment, error)
+	// RefundTaken is what refunds already take from a plan on the bill, or from
+	// the whole bill when subscriptionID is empty.
+	RefundTaken(ctx context.Context, tenantID, invoiceID, subscriptionID string) (int64, error)
+	AddRefund(ctx context.Context, r *BillRefund) error
+	LockRefund(ctx context.Context, tenantID, id string) (*BillRefund, error)
+	// UpdateRefund saves the decision and outcome of a refund that is still from.
+	UpdateRefund(ctx context.Context, r *BillRefund, from string) error
+	ListRefunds(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]BillRefund, error)
+	// RestoreCycles gives back the discount months counted on a bill, once.
+	RestoreCycles(ctx context.Context, tenantID, invoiceID, refundID string) (int64, error)
 	// UnpaidBills lists up to limit issued bills for plans that still owe money,
 	// by invoice id after the given one. invoiceID narrows it to one bill.
 	UnpaidBills(ctx context.Context, tenantID, brandID, invoiceID, after string, limit int) ([]UnpaidBill, error)

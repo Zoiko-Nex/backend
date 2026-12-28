@@ -2,7 +2,6 @@ package http
 
 import (
 	"net/http"
-	"strconv"
 
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
@@ -23,12 +22,9 @@ func (h *RecurringHandler) WriteOff(w http.ResponseWriter, r *http.Request) {
 	if !ok || !decode(w, r, &b) {
 		return
 	}
-	var amount int64 // 0: everything still owed
-	if b.AmountMinorUnits != nil {
-		if amount = *b.AmountMinorUnits; amount <= 0 {
-			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "amount_minor_units must be above zero; leave it out to write off everything owed")
-			return
-		}
+	amount, ok := optionalAmount(w, b.AmountMinorUnits, "write off everything owed")
+	if !ok {
+		return
 	}
 	out, err := h.uc.WriteOff(r.Context(), tenantID(r), id, r.Header.Get("Idempotency-Key"), amount, b.Reason, person(r), isSuperAdmin(r))
 	status := http.StatusCreated
@@ -40,38 +36,17 @@ func (h *RecurringHandler) WriteOff(w http.ResponseWriter, r *http.Request) {
 
 // DecideWriteOff answers POST /v1/write-offs/{id}/approve and /reject.
 func (h *RecurringHandler) DecideWriteOff(approve bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := pathID(w, r)
-		var b struct {
-			Note string `json:"note"`
-		}
-		if !ok || !decode(w, r, &b) {
-			return
-		}
-		out, err := h.uc.DecideWriteOff(r.Context(), tenantID(r), id, approve, b.Note, person(r), isSuperAdmin(r))
-		reply(w, http.StatusOK, out, err)
-	}
+	return h.decide(func(r *http.Request, id, note string) (any, error) {
+		return h.uc.DecideWriteOff(r.Context(), tenantID(r), id, approve, note, person(r), isSuperAdmin(r))
+	})
 }
 
 func (h *RecurringHandler) ListWriteOffs(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	limit, offset := 50, 0
-	for name, n := range map[string]*int{"limit": &limit, "offset": &offset} {
-		if v := q.Get(name); v != "" {
-			var err error
-			if *n, err = strconv.Atoi(v); err != nil {
-				*n = -1
-			}
-		}
-	}
-	if limit < 1 || limit > 200 || offset < 0 {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "limit must be 1 to 200 and offset 0 or more")
+	invoice, status, limit, offset, ok := billPage(w, r)
+	if !ok {
 		return
 	}
-	if !ids(w, map[string]string{"invoice_id": q.Get("invoice_id")}) {
-		return
-	}
-	list, err := h.uc.WriteOffs(r.Context(), tenantID(r), q.Get("invoice_id"), q.Get("status"), limit, offset)
+	list, err := h.uc.WriteOffs(r.Context(), tenantID(r), invoice, status, limit, offset)
 	if list == nil {
 		list = []dom.WriteOff{}
 	}

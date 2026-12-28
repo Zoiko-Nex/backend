@@ -185,7 +185,7 @@ Returns **201** with the recorded decision:
 #### `POST /v1/service-tax-decisions` — determine tax for a named tenant (service only)
 Same body and answer as `POST /v1/tax-decisions`. For work with no signed-in
 user, such as billing's monthly bill run: the caller must be a machine identity
-of the platform tenant holding exactly the scope `platform:tax:decide`, and names
+of the platform tenant holding the scope `platform:tax:decide`, and names
 the tenant in `X-Tenant-ID`. No person and no admin role is accepted.
 
 #### `GET /v1/tax-decisions`

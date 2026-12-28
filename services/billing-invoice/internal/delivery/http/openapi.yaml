@@ -602,6 +602,106 @@ paths:
             schema: { type: object, properties: { note: { type: string } } }
       responses:
         "200": { description: Rejected }
+  /v1/refund-policies:
+    get:
+      summary: "Refund terms of a brand, newest first"
+      operationId: listRefundPolicies
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "OK" }
+    post:
+      summary: "Publish new refund terms from a later day"
+      operationId: publishRefundPolicy
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [effective_from, rules, disclosure, terms_reference, reason], properties: { brand_id: { type: string, format: uuid }, effective_from: { type: string, format: date }, rules: { type: array, items: { type: object, required: [case, pays], properties: { case: { type: string, enum: [NO_SERVICE, PART_SERVICE, ACTIVATION_FAILED, CANCELLED, OTHER] }, pays: { type: string, enum: [FULL, UNUSED_DAYS, PERCENT, NONE] }, product_ids: { type: array, items: { type: string, format: uuid } }, percent_bps: { type: integer }, within_days: { type: integer }, proof_required: { type: boolean } } } }, disclosure: { type: string }, terms_reference: { type: string }, second_person_required: { type: boolean }, reason: { type: string } } }
+      responses:
+        "201": { description: "Published" }
+        "409": { description: "A scheduled version starts later" }
+  /v1/refund-policies/{id}/withdraw:
+    post:
+      summary: "Withdraw terms that have not started"
+      operationId: withdrawRefundPolicy
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { brand_id: { type: string, format: uuid }, reason: { type: string } } }
+      responses:
+        "200": { description: "Withdrawn" }
+        "409": { description: "Already in force" }
+  /v1/invoices/{id}/refund-quote:
+    get:
+      summary: "What the policy gives back"
+      operationId: quoteRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }, { name: case, in: query, required: true, schema: { type: string, enum: [NO_SERVICE, PART_SERVICE, ACTIVATION_FAILED, CANCELLED, OTHER] } }, { name: payment_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: subscription_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: service_ended_on, in: query, required: false, schema: { type: string, format: date } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/invoices/{id}/refunds:
+    post:
+      summary: "Refund a paid bill, or ask for it"
+      operationId: requestRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [case, reason], properties: { case: { type: string, enum: [NO_SERVICE, PART_SERVICE, ACTIVATION_FAILED, CANCELLED, OTHER] }, reason: { type: string }, amount_minor_units: { type: integer, format: int64 }, payment_id: { type: string, format: uuid }, subscription_id: { type: string, format: uuid }, service_ended_on: { type: string, format: date }, service_not_available: { type: boolean }, proof: { type: string }, exception_reason: { type: string } } }
+      responses:
+        "201": { description: "Decided" }
+        "202": { description: "Waiting for a second person" }
+        "409": { description: "More than is allowed or left" }
+  /v1/bill-refunds:
+    get:
+      summary: "Refunds, newest first"
+      operationId: listBillRefunds
+      tags: [Monthly billing]
+      parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, APPROVED, PAID, FAILED, REJECTED] } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/bill-refunds/{id}/approve:
+    post:
+      summary: "Approve a waiting refund"
+      operationId: approveBillRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: "Approved" }
+        "403": { description: "The same person asked for it" }
+  /v1/bill-refunds/{id}/reject:
+    post:
+      summary: "Reject a waiting refund"
+      operationId: rejectBillRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: "Rejected" }
+  /v1/bill-refunds/{id}/send:
+    post:
+      summary: "Send an approved refund again"
+      operationId: sendBillRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: "OK" }
   /v1/write-off-settings:
     get:
       summary: "Whether the tenant staff need a second person"
