@@ -57,4 +57,7 @@ type Repository interface {
 	// LockBalance locks the invoice and answers its balance.
 	LockBalance(ctx context.Context, tenantID, invoiceID string) (Balance, error)
 	SetPaymentStatus(ctx context.Context, tenantID, invoiceID, status string) error
+	// UnpaidBills lists up to limit issued bills for plans that still owe money,
+	// by invoice id after the given one. invoiceID narrows it to one bill.
+	UnpaidBills(ctx context.Context, tenantID, brandID, invoiceID, after string, limit int) ([]UnpaidBill, error)
 }

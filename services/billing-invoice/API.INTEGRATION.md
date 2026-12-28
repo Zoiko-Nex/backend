@@ -55,7 +55,7 @@ integrate against.
 | `IDENTITY_TOKEN_URL` | For monthly billing | *(empty)* | identity-tenancy `POST /oauth/v1/token`, for this service's own account. |
 | `BILLING_CLIENT_ID` / `BILLING_CLIENT_SECRET` | For monthly billing | *(empty)* | A service account in the platform tenant whose only scope is `platform:tax:decide`. Never commit the secret. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | For monthly billing | *(empty)* | Evidence Ledger address (`evidence-ledger:50056`). Without it no bill run is issued and no write-off made. |
-| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, and the payment settlements that mark invoices paid. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, the payment settlements that mark invoices paid, and the missed-payment events. |
 
 ---
 
@@ -225,7 +225,16 @@ Set up once per environment, or monthly billing stays off and says so at startup
 | Startup logs `monthly billing is OFF` | A setting from step 2 is missing. |
 | Run is `NEEDS_ATTENTION` | Open the run: each failed account shows its error. Fix it; the next hourly pass bills only those accounts. |
 | `the tax service gave no real decision` | tax-jurisdiction answered with its fallback. A guessed tax is never billed. |
+| Alert `MISSED_PAYMENT_NOT_APPLIED` | The carrier suspended, restored or cancelled a line, but its plan is unknown here. Correct the plan by hand. |
 | Alert `SETTLEMENT_NOT_RECORDED` | A payment names an invoice that is unknown, not issued or in another currency. Record it by hand. |
+
+Missed bills are followed by dunning-collections-disputes (its API guide, section 8).
+It reads `GET /v1/unpaid-bills?brand_id=&invoice_id=&after=`: issued bills with plans
+that still owe money, up to 200 at a time, by invoice id. Ask again with `after` set to
+the last id until the answer is empty. **Service only**: scope
+`platform:billing:unpaid`, tenant in `X-Tenant-ID`. When a carrier step is done, its
+event suspends, resumes or cancels the plans here. A plan that staff suspended for
+another reason is not resumed.
 
 **Lesson (2026-12-28), a finished run was reopened at once:** the run looks again
 for due months until none is new, and an account that had just failed was still due,

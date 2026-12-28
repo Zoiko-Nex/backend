@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
 	fraudcaseUC "zoikonex/fraud-risk/internal/usecase/fraudcase"
 	fraudruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
 	risksignalUC "zoikonex/fraud-risk/internal/usecase/risksignal"
@@ -509,6 +511,27 @@ func (h *HTTPHandler) ArchiveRule(w http.ResponseWriter, r *http.Request) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 // writeJSON writes a JSON response with the given status code.
+// CheckOpenCase answers POST /v1/open-case-checks: does the account or customer
+// have an open fraud case? It says only yes or no.
+func (h *HTTPHandler) CheckOpenCase(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AccountID  string `json:"account_id"`
+		CustomerID string `json:"customer_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil ||
+		uuid.Validate(req.AccountID) != nil || uuid.Validate(req.CustomerID) != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "body must be JSON with account_id and customer_id, both UUIDs", false)
+		return
+	}
+	held, err := h.caseUsecase.HasOpenCase(r.Context(), getTenantIDFromCtx(r.Context()), req.AccountID, req.CustomerID)
+	if err != nil {
+		h.logger.Error("open case check failed", slog.String("error", err.Error()))
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "the check could not be made", true)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"held": held})
+}
+
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

@@ -24,9 +24,16 @@ type FraudCaseUsecase interface {
 	UpdateRiskScore(ctx context.Context, tenantID, caseID string, newScore int, updatedBy string) error
 	ListCases(ctx context.Context, tenantID, status, caseType, riskLevel string, limit int, cursor string) ([]fraudcase.FraudCase, string, error)
 	ListByCustomer(ctx context.Context, tenantID, customerID string, limit int) ([]fraudcase.FraudCase, error)
+	// HasOpenCase reports whether the account or customer has an open case.
+	HasOpenCase(ctx context.Context, tenantID, accountID, customerID string) (bool, error)
 	GetDashboard(ctx context.Context, tenantID string) (map[string]int, error)
 	// SIMSwapMetrics summarises SIM_SWAP_FRAUD cases detected in [from, to).
 	SIMSwapMetrics(ctx context.Context, tenantID string, from, to time.Time) (*fraudcase.SIMSwapMetrics, error)
+}
+
+func (u *fraudCaseUsecase) HasOpenCase(ctx context.Context, tenantID, accountID, customerID string) (bool, error) {
+	id, err := u.repo.FindOpenCaseForSubject(ctx, tenantID, fraudcase.CaseSubject{AccountID: accountID, CustomerID: customerID})
+	return id != "", err
 }
 
 type fraudCaseUsecase struct {

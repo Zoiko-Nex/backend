@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -418,20 +419,24 @@ func (r *recurringRepository) AddReceipt(ctx context.Context, x *dom.Receipt) (b
 	return false, err
 }
 
+// balanceColumns are the due, settled and written-off amounts of invoice i.
+const balanceColumns = `(i.total_minor_units
+	+ COALESCE((SELECT SUM(d.total_debit_minor_units) FROM billing.debit_notes d WHERE d.tenant_id = i.tenant_id AND d.invoice_id = i.invoice_id AND d.status <> 'VOIDED'), 0)
+	- COALESCE((SELECT SUM(c.total_credit_minor_units) FROM billing.credit_notes c WHERE c.tenant_id = i.tenant_id AND c.invoice_id = i.invoice_id AND c.status <> 'VOIDED'), 0))::bigint AS due,
+	COALESCE((SELECT SUM(s.amount_minor_units) FROM billing.invoice_receipts s WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.invoice_id AND s.kind = 'SETTLEMENT'), 0)::bigint AS settled,
+	COALESCE((SELECT SUM(w.amount_minor_units) FROM billing.invoice_receipts w WHERE w.tenant_id = i.tenant_id AND w.invoice_id = i.invoice_id AND w.kind = 'WRITE_OFF'), 0)::bigint AS written_off`
+
 func (r *recurringRepository) LockBalance(ctx context.Context, tenantID, invoiceID string) (dom.Balance, error) {
 	var b dom.Balance
-	var total int64
-	if err := r.q(ctx).QueryRow(ctx, `SELECT total_minor_units FROM billing.invoices
-		WHERE tenant_id = $1 AND invoice_id = $2 FOR UPDATE`, tenantID, invoiceID).Scan(&total); err != nil {
+	// Locked first, in its own statement, so the sums below include whatever a
+	// transaction that held the lock has just recorded.
+	var id string
+	if err := r.q(ctx).QueryRow(ctx, `SELECT invoice_id FROM billing.invoices
+		WHERE tenant_id = $1 AND invoice_id = $2 FOR UPDATE`, tenantID, invoiceID).Scan(&id); err != nil {
 		return b, found(err)
 	}
-	err := r.q(ctx).QueryRow(ctx, `SELECT
-			$3::bigint
-			+ COALESCE((SELECT SUM(total_debit_minor_units) FROM billing.debit_notes WHERE tenant_id = $1 AND invoice_id = $2 AND status <> 'VOIDED'), 0)::bigint
-			- COALESCE((SELECT SUM(total_credit_minor_units) FROM billing.credit_notes WHERE tenant_id = $1 AND invoice_id = $2 AND status <> 'VOIDED'), 0)::bigint,
-			COALESCE((SELECT SUM(amount_minor_units) FROM billing.invoice_receipts WHERE tenant_id = $1 AND invoice_id = $2 AND kind = 'SETTLEMENT'), 0)::bigint,
-			COALESCE((SELECT SUM(amount_minor_units) FROM billing.invoice_receipts WHERE tenant_id = $1 AND invoice_id = $2 AND kind = 'WRITE_OFF'), 0)::bigint`,
-		tenantID, invoiceID, total).Scan(&b.Due, &b.Settled, &b.WrittenOff)
+	err := r.q(ctx).QueryRow(ctx, `SELECT `+balanceColumns+` FROM billing.invoices i WHERE i.tenant_id = $1 AND i.invoice_id = $2`,
+		tenantID, invoiceID).Scan(&b.Due, &b.Settled, &b.WrittenOff)
 	return b, err
 }
 
@@ -441,4 +446,36 @@ func (r *recurringRepository) SetPaymentStatus(ctx context.Context, tenantID, in
 			version = version + 1, updated_at = NOW()
 		WHERE tenant_id = $1 AND invoice_id = $2`, tenantID, invoiceID, status)
 	return one(tag, err, dom.ErrNotFound)
+}
+
+func (r *recurringRepository) UnpaidBills(ctx context.Context, tenantID, brandID, invoiceID, after string, limit int) ([]dom.UnpaidBill, error) {
+	rows, err := r.q(ctx).Query(ctx, `
+		SELECT b.invoice_id, b.invoice_number, b.account_id, b.customer_id, b.data_residency_region, b.due, b.settled, b.written_off,
+		       b.currency_code, b.issued_at, b.due_date, p.plans
+		FROM (SELECT i.invoice_id, i.tenant_id, i.invoice_number, i.account_id, i.customer_id, i.data_residency_region, i.currency_code,
+		             COALESCE(i.approved_at, i.issued_at, i.created_at) AS issued_at, COALESCE(i.due_date, i.issue_date) AS due_date, `+balanceColumns+`
+		      FROM billing.invoices i
+		      WHERE i.tenant_id = $1 AND i.brand_id = $2 AND i.status = 'ISSUED' AND i.payment_status IN ('UNPAID','PARTLY_PAID')
+		        AND i.invoice_id > COALESCE(NULLIF($4, '')::uuid, '00000000-0000-0000-0000-000000000000')
+		        AND ($3 = '' OR i.invoice_id = NULLIF($3, '')::uuid)) b
+		CROSS JOIN LATERAL (
+			SELECT jsonb_agg(DISTINCT jsonb_build_object('subscription_id', s.subscription_id, 'line_reference', s.line_reference,
+			         'plan_name', s.plan_name, 'status', s.status,
+			         'suspended_for_missed_payment', s.status = 'SUSPENDED' AND starts_with(s.status_reason, $6))) AS plans
+			FROM billing.invoice_line_items l
+			JOIN billing.subscriptions s ON s.tenant_id = l.tenant_id AND s.subscription_id = l.subscription_id
+			WHERE l.tenant_id = b.tenant_id AND l.invoice_id = b.invoice_id AND l.line_kind = 'PLAN') p
+		WHERE b.due - b.settled - b.written_off > 0 AND p.plans IS NOT NULL
+		ORDER BY b.invoice_id LIMIT $5`, tenantID, brandID, invoiceID, after, limit, dom.MissedReasonPrefix)
+	return collect(rows, err, func(row rowScanner) (dom.UnpaidBill, error) {
+		var u dom.UnpaidBill
+		var b dom.Balance
+		var plans []byte
+		if err := row.Scan(&u.InvoiceID, &u.InvoiceNumber, &u.AccountID, &u.CustomerID, &u.Region, &b.Due, &b.Settled, &b.WrittenOff,
+			&u.CurrencyCode, &u.IssuedAt, &u.DueDate, &plans); err != nil {
+			return u, err
+		}
+		u.Outstanding = b.Outstanding()
+		return u, json.Unmarshal(plans, &u.Plans)
+	})
 }

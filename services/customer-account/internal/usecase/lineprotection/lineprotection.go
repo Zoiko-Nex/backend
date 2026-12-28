@@ -69,6 +69,9 @@ type Usecase interface {
 	ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]dom.AlertHold, error)
 	// AlertWithheld tells the alert sender whether to stay silent about a line.
 	AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error)
+	// AccountHeld tells the missed-payment schedule whether to leave an account
+	// alone.
+	AccountHeld(ctx context.Context, tenantID, accountID string) (bool, error)
 	// ProtectionFor returns the id of the active protection for a number, or
 	// "" when the number is not a protected line.
 	ProtectionFor(ctx context.Context, tenantID, msisdn string) (string, error)
@@ -714,6 +717,10 @@ func (u *usecase) AlertWithheld(ctx context.Context, tenantID, msisdn string) (b
 		return false, err
 	}
 	return u.repo.AlertWithheld(ctx, tenantID, n)
+}
+
+func (u *usecase) AccountHeld(ctx context.Context, tenantID, accountID string) (bool, error) {
+	return u.repo.AccountLocked(ctx, tenantID, accountID)
 }
 
 // holdEvidence names the hold, the line's protection and who acted. It carries

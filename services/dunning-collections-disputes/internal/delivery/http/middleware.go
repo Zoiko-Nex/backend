@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zoiko/zoikonex/packages/platform/authz"
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -107,7 +108,7 @@ func CorrelationIDMiddleware(next http.Handler) http.Handler {
 		if cid == "" {
 			cid = newUUID()
 		}
-		ctx := context.WithValue(r.Context(), correlationIDKey, cid)
+		ctx := contextkeys.WithCorrelationID(context.WithValue(r.Context(), correlationIDKey, cid), cid)
 		w.Header().Set("X-Correlation-ID", cid)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

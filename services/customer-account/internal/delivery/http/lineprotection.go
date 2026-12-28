@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/zoiko/zoikonex/packages/platform/authz"
@@ -27,6 +26,9 @@ const (
 	// ScopeLineAlertContact reads the email to alert when a line's SMS alert
 	// could not be delivered.
 	ScopeLineAlertContact = "platform:line-alert:contact"
+	// ScopeAccountHoldCheck asks whether an account may not be suspended or
+	// cancelled for a missed payment (backend #227).
+	ScopeAccountHoldCheck = "platform:account:hold-check"
 
 	// Agent permissions, kept separate (D08 A2.4): registering a line, a new
 	// PIN and resolving held requests need manage; turning a lock on needs
@@ -52,12 +54,16 @@ func RequirePlatformService(scope string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c := GetClaims(r.Context())
-			if c == nil || !authz.IsPlatformService(c.PlatformTenant, c.IdentityType, c.Roles, scope) {
+			var tenant string
+			allowed := false
+			if c != nil {
+				tenant, allowed = authz.ServiceTenant(c.PlatformTenant, c.IdentityType, c.Roles, scope, r.Header.Get("X-Tenant-ID"))
+			}
+			if !allowed {
 				respondMiddlewareError(w, r, http.StatusForbidden, "FORBIDDEN", "Requires a platform service identity with scope "+scope+".")
 				return
 			}
-			tenant := normalizeID(strings.TrimSpace(r.Header.Get("X-Tenant-ID")))
-			if !uuidPattern.MatchString(tenant) {
+			if tenant == "" {
 				respondMiddlewareError(w, r, http.StatusBadRequest, "INVALID_INPUT", "X-Tenant-ID must name the tenant the request is for.")
 				return
 			}
@@ -537,6 +543,25 @@ func (h *HTTPHandler) CheckAlertHold(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.respondJSON(w, http.StatusOK, map[string]bool{"withhold": held})
+}
+
+// CheckAccountHold answers POST /v1/account-hold-checks: may this account be
+// suspended or cancelled for a missed payment? It says only yes or no, because
+// why an account is held is confidential.
+func (h *HTTPHandler) CheckAccountHold(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AccountID string `json:"account_id"`
+	}
+	if !decodeBody(w, r, &req) || !uuidPattern.MatchString(req.AccountID) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with the account_id, a UUID.")
+		return
+	}
+	held, err := h.lineProtectionUC.AccountHeld(r.Context(), GetTenantID(r.Context()), req.AccountID)
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]bool{"held": held})
 }
 
 // PlaceAlertHold answers POST /v1/line-protections/{id}/alert-holds: withhold

@@ -157,7 +157,9 @@ func main() {
 
 	// ─── Payment Settlements ──────────────────────────────────────────────────
 	if len(cfg.KafkaBrokers) > 0 {
-		go kafka.Run(outboxCtx, cfg.KafkaBrokers, monthly, logger)
+		for _, feed := range []kafka.Feed{kafka.Settlements(monthly), kafka.MissedPayments(monthly)} {
+			go kafka.Run(outboxCtx, cfg.KafkaBrokers, feed, logger)
+		}
 	} else {
 		logger.Error("KAFKA_BROKERS not set: payments are not recorded on invoices")
 	}

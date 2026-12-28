@@ -615,6 +615,19 @@ paths:
         "410": { description: "ERASED" }
         "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
 
+  /v1/account-hold-checks:
+    post:
+      summary: "May this account be suspended or cancelled for a missed payment? (platform service only)"
+      operationId: checkAccountHold
+      parameters: [{ name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [account_id], properties: { account_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "held is true or false; the reason is never given" }
+        "403": { description: "Not a platform service with scope platform:account:hold-check" }
   /v1/line-alert-hold-checks:
     post:
       summary: Whether the alert sender must stay silent about a line (service only)

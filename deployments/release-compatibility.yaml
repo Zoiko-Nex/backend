@@ -265,8 +265,9 @@ services:
     dir: dunning-collections-disputes
     table: dunning_schema_migrations
     dsn_var: DUNNING_MIGRATE_DSN
-    requires_schema: 2
-    ships_schema: 2
+    # 000003 adds the missed-payment schedule: settings, missed bills and steps.
+    requires_schema: 3
+    ships_schema: 3
 
   # ── Domain 16 ─────────────────────────────────────────────────────────────
   fraud:

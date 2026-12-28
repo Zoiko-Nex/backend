@@ -807,6 +807,15 @@ services:
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
+      # Missed-payment schedule (backend #227). Until the service account is set
+      # it is off: no bill is followed and nothing is suspended.
+      BILLING_URL:           http://billing-invoice:8092
+      FRAUD_RISK_URL:        http://fraud-risk:8090
+      CUSTOMER_ACCOUNT_URL:  http://customer-account:8081
+      EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
+      IDENTITY_TOKEN_URL:    http://identity-tenancy:8080/oauth/v1/token
+      DUNNING_CLIENT_ID:     ${DUNNING_CLIENT_ID:-}
+      DUNNING_CLIENT_SECRET: ${DUNNING_CLIENT_SECRET:-}
     ports:
       - "8095:8095"
     depends_on:

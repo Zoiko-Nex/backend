@@ -375,6 +375,15 @@ paths:
             schema: { type: object, required: [timezone, reason], properties: { brand_id: { type: string, format: uuid }, timezone: { type: string }, enabled: { type: boolean }, auto_issue: { type: boolean }, reason: { type: string } } }
       responses:
         "200": { description: OK }
+  /v1/unpaid-bills:
+    get:
+      summary: "Unpaid bills for the missed-payment schedule (platform service only)"
+      operationId: listUnpaidBills
+      tags: [Monthly billing]
+      parameters: [{ name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }, { name: brand_id, in: query, required: true, schema: { type: string, format: uuid } }, { name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: after, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: OK }
+        "403": { description: Not a platform service with scope platform:billing:unpaid }
   /v1/signup-quotes:
     get:
       summary: "Price of the rest of the month for a customer joining today"

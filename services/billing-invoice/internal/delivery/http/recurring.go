@@ -51,6 +51,48 @@ func ActForTenant(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
+// ScopeUnpaidBills lets the missed-payment schedule read a tenant's unpaid
+// bills: it runs by itself, so there is no tenant token.
+const ScopeUnpaidBills = "platform:billing:unpaid"
+
+// RequirePlatformService admits only a machine identity of the platform tenant
+// holding exactly scope, and takes the tenant from X-Tenant-ID.
+func RequirePlatformService(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var tenant string
+			allowed := false
+			if c := GetClaims(r); c != nil {
+				tenant, allowed = authz.ServiceTenant(c.PlatformTenant, c.IdentityType, c.Roles, scope, r.Header.Get("X-Tenant-ID"))
+			}
+			if !allowed {
+				writeError(w, http.StatusForbidden, "FORBIDDEN", "requires a platform service identity with scope "+scope)
+				return
+			}
+			if tenant == "" {
+				writeError(w, http.StatusBadRequest, "INVALID_INPUT", "X-Tenant-ID must name the tenant the request is for")
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(contextkeys.WithBrandID(contextkeys.WithTenantID(r.Context(), tenant), "")))
+		})
+	}
+}
+
+// UnpaidBills answers a page of unpaid bills. The caller asks again with after
+// set to the last invoice_id until the page is empty.
+func (h *RecurringHandler) UnpaidBills(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	brand, invoice, after := normalizeID(q.Get("brand_id")), q.Get("invoice_id"), q.Get("after")
+	if !ids(w, map[string]string{"brand_id": brand, "invoice_id": invoice, "after": after}) {
+		return
+	}
+	bills, err := h.uc.UnpaidBills(r.Context(), tenantID(r), brand, invoice, after)
+	if bills == nil {
+		bills = []dom.UnpaidBill{}
+	}
+	reply(w, http.StatusOK, map[string]any{"bills": bills}, err)
+}
+
 // RequireSuperAdmin admits only a super admin of the platform tenant.
 func RequireSuperAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

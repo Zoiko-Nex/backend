@@ -104,6 +104,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/line-cancellation-checks/{id}/confirm", service(ScopeSIMChangeCheck, handler.ConfirmCancellation))
 	mux.Handle("POST /v1/line-alert-contact-lookups", service(ScopeLineAlertContact, handler.LookupAlertContact))
 	mux.Handle("POST /v1/line-alert-hold-checks", service(ScopeLineAlertContact, handler.CheckAlertHold))
+	mux.Handle("POST /v1/account-hold-checks", service(ScopeAccountHoldCheck, handler.CheckAccountHold))
 	// Safe Connections alert holds: restricted scope, separate from line protection.
 	mux.Handle("POST /v1/line-protections/{id}/alert-holds", restricted(http.HandlerFunc(handler.PlaceAlertHold)))
 	mux.Handle("GET /v1/line-protections/{id}/alert-holds", restricted(http.HandlerFunc(handler.ListAlertHolds)))

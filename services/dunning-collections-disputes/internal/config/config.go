@@ -20,6 +20,16 @@ type Config struct {
 	KafkaBrokers       []string
 	OutboxPollInterval time.Duration
 	OutboxBatchSize    int
+
+	// The missed-payment schedule (backend #227). Until these are set the
+	// service starts and the schedule is off.
+	BillingURL             string
+	FraudRiskURL           string
+	CustomerAccountURL     string
+	IdentityTokenURL       string
+	DunningClientID        string
+	DunningClientSecret    string
+	EvidenceLedgerGRPCAddr string
 }
 
 func Load() (*Config, error) {
@@ -66,6 +76,14 @@ func Load() (*Config, error) {
 		KafkaBrokers:       brokers,
 		OutboxPollInterval: pollInterval,
 		OutboxBatchSize:    100,
+
+		BillingURL:             getEnv("BILLING_URL", "http://billing-invoice:8092"),
+		FraudRiskURL:           getEnv("FRAUD_RISK_URL", "http://fraud-risk:8090"),
+		CustomerAccountURL:     getEnv("CUSTOMER_ACCOUNT_URL", "http://customer-account:8081"),
+		IdentityTokenURL:       os.Getenv("IDENTITY_TOKEN_URL"),
+		DunningClientID:        os.Getenv("DUNNING_CLIENT_ID"),
+		DunningClientSecret:    os.Getenv("DUNNING_CLIENT_SECRET"),
+		EvidenceLedgerGRPCAddr: os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
 	}, nil
 }
 

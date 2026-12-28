@@ -262,6 +262,7 @@ in bodies must be **UUIDs**.
 | `POST /v1/line-cancellation-checks/{id}/confirm` | – | The recheck right before the carrier call, as for a SIM change. Same scope |
 | `POST /v1/line-alert-contact-lookups` | `{msisdn}` | 200 `{email}`: the verified email of the customer holding the active protected line (primary first), for the email fallback of an undelivered SMS alert (D08 A3.3). 404 `NO_ALERT_CONTACT` when there is none, the customer was erased, or the line has a Safe Connections hold. **Service only**: scope `platform:line-alert:contact`. The number is in the body so it is not written to access logs |
 | `POST /v1/line-alert-hold-checks` | `{msisdn}` | 200 `{withhold}`: true when any protected line with this number has an active Safe Connections hold; the alert sender then sends nothing about it. Says only yes or no. **Service only**: scope `platform:line-alert:contact` |
+| `POST /v1/account-hold-checks` | `{account_id}` | 200 `{held}`: true when the account must not be suspended or cancelled for a missed payment. Says only yes or no; show it to staff as "under review" and nothing more. **Service only**: scope `platform:account:hold-check` |
 
 ### Allowed enum values
 - `party_type`: `INDIVIDUAL`, `BUSINESS`, `GOVERNMENT`, `PARTNER`, `RESELLER`

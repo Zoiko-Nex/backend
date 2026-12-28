@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"zoikonex/dunning-collections-disputes/internal/domain/outbox"
 )
 
@@ -53,10 +55,31 @@ func mapEventName(eventType string) string {
 		return "dunning.dispute.partially_adjusted.v1"
 	case "DisputeClosed":
 		return "dunning.dispute.closed.v1"
+	case "GracePeriodStarted":
+		return "dunning.case.grace_period_started.v1"
+	case "WarningIssued":
+		return "dunning.case.warning_issued.v1"
+	case "FinalNoticeSent":
+		return "dunning.case.final_notice_sent.v1"
+	case "ServiceRestricted":
+		return "dunning.case.service_restricted.v1"
+	case "ServiceSuspended":
+		return "dunning.case.service_suspended.v1"
+	case "PaymentRetryAttempted":
+		return "dunning.case.payment_retry_attempted.v1"
+	case "DisputeWrittenOff":
+		return "dunning.dispute.written_off.v1"
 	default:
+		if isFullName(eventType) {
+			return eventType
+		}
 		return "dunning.unknown.v1"
 	}
 }
+
+// isFullName: newer code names its events in full, and their payload is the
+// event itself rather than the whole outbox message.
+func isFullName(eventType string) bool { return strings.HasPrefix(eventType, "dunning.") }
 
 func newEventID() string {
 	b := make([]byte, 16)
@@ -68,13 +91,19 @@ func newEventID() string {
 func (r *outboxRepository) Create(ctx context.Context, msg *outbox.Message) error {
 	db := GetQueryer(ctx, r.pool)
 
-	inner, _ := json.Marshal(msg)
+	inner := []byte(msg.PayloadJSON)
+	if !isFullName(msg.EventType) {
+		inner, _ = json.Marshal(msg)
+	}
+	correlationID, _ := contextkeys.CorrelationID(ctx)
 	envelope := eventEnvelope{
 		EventName:  mapEventName(msg.EventType),
 		EventID:    newEventID(),
 		OccurredAt: time.Now().UTC().Format(time.RFC3339Nano),
 		TenantID:   msg.TenantID,
-		Payload:    json.RawMessage(inner),
+
+		CorrelationID: correlationID,
+		Payload:       json.RawMessage(inner),
 	}
 	payload, err := json.Marshal(envelope)
 	if err != nil {
@@ -97,13 +126,17 @@ func (r *outboxRepository) Create(ctx context.Context, msg *outbox.Message) erro
 	return err
 }
 
-// GetPending returns the oldest PENDING outbox messages for the relay to publish.
+// GetPending returns the oldest PENDING outbox messages for the relay to
+// publish. Only the oldest unsent one of each record is given, so a send that
+// fails is never overtaken by a later event about the same record: billing must
+// not see "restored" before "suspended".
 func (r *outboxRepository) GetPending(ctx context.Context, limit int) ([]outbox.Message, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, aggregate_type, aggregate_id, event_type, payload_json,
 		       status, schema_version, COALESCE(tenant_id::text,''), COALESCE(brand_id::text,'')
-		FROM dunning.outbox
-		WHERE status = 'PENDING'
+		FROM dunning.outbox o
+		WHERE status = 'PENDING' AND NOT EXISTS (SELECT 1 FROM dunning.outbox e
+			WHERE e.status = 'PENDING' AND e.aggregate_id = o.aggregate_id AND (e.created_at, e.id) < (o.created_at, o.id))
 		ORDER BY created_at ASC
 		LIMIT $1`, limit)
 	if err != nil {
@@ -133,11 +166,12 @@ func (r *outboxRepository) MarkProcessed(ctx context.Context, id string) error {
 	return err
 }
 
-// MarkFailed records a publish error and bumps retry_count for observability.
+// MarkFailed records a publish error and bumps retry_count. The message stays
+// PENDING and is sent again: an event is never given up because Kafka was away.
 func (r *outboxRepository) MarkFailed(ctx context.Context, id, reason string) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE dunning.outbox
-		SET status = 'FAILED', retry_count = retry_count + 1, last_error = $2
+		SET retry_count = retry_count + 1, last_error = $2
 		WHERE id = $1::uuid`, id, reason)
 	return err
 }

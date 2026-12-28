@@ -121,6 +121,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/bill-runs/{id}/approve", actingOnce(monthly.ApproveRun))
 	mux.Handle("POST /v1/invoices/{id}/write-offs", acting(RequireSuperAdmin(idemMW(http.HandlerFunc(monthly.WriteOff)))))
 
+	mux.Handle("GET /v1/unpaid-bills", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeUnpaidBills)(http.HandlerFunc(monthly.UnpaidBills)))))
+
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
 		Handler:      CORSMiddleware(cfg.AllowedOrigins)(mux),

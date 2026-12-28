@@ -141,6 +141,14 @@ Returns `{ data: [...] }` — all risk signals linked to this case.
 
 ---
 
+#### `POST /v1/open-case-checks`
+**Service only**: scope `platform:fraud:case-check`, tenant in `X-Tenant-ID`. Body
+`{account_id, customer_id}`, answer `{held}`: true when either has an open case. The
+missed-payment schedule asks it before a line is suspended or cancelled. It never says
+which case or why.
+
+---
+
 #### `POST /v1/fraud-cases/{id}/investigate`
 Transition `OPEN → INVESTIGATING`.
 ```json

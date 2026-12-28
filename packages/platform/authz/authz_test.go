@@ -102,3 +102,28 @@ func TestAllowsExplicit(t *testing.T) {
 		t.Error("an empty action passed")
 	}
 }
+
+func TestServiceTenant(t *testing.T) {
+	const scope, id = "platform:billing:unpaid", "10000000-0000-0000-0000-000000000001"
+	for name, c := range map[string]struct {
+		platform bool
+		identity string
+		role     string
+		header   string
+		tenant   string
+		allowed  bool
+	}{
+		"the service":           {true, "Machine", scope, id, id, true},
+		"with its prefix":       {true, "Machine", scope, "ten_" + id, id, true},
+		"no tenant named":       {true, "Machine", scope, "", "", true},
+		"a person":              {true, "Human", scope, id, "", false},
+		"a tenant's own scope":  {false, "Machine", scope, id, "", false},
+		"another scope":         {true, "Machine", "platform:tax:decide", id, "", false},
+		"a super admin machine": {true, "Machine", "role_platform_admin", id, "", false},
+		"a wildcard":            {true, "Machine", "*", id, "", false},
+	} {
+		if tenant, allowed := ServiceTenant(c.platform, c.identity, []string{c.role}, scope, c.header); tenant != c.tenant || allowed != c.allowed {
+			t.Errorf("%s: %q %v", name, tenant, allowed)
+		}
+	}
+}
