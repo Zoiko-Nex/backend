@@ -10,6 +10,7 @@ import (
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/kyc"
 	"zoikonex/customer-account/internal/repository/postgres"
+	"zoikonex/customer-account/internal/usecase/contact"
 )
 
 // KYCCaseReader returns the customer's most recent KYC case
@@ -33,6 +34,19 @@ type Option func(*customerUsecase)
 // WithKYCReader enables activation. Without it every activation is refused.
 func WithKYCReader(r KYCCaseReader) Option {
 	return func(u *customerUsecase) { u.kyc = r }
+}
+
+// DetailsEraser destroys the customer's personal details, in the vault and here,
+// and returns the Evidence Ledger id of the erasure. reference is the caller's
+// own evidence id, if any. contact.Usecase implements it.
+type DetailsEraser interface {
+	Erase(ctx context.Context, who contact.Who, reference string) (evidenceID string, err error)
+}
+
+// WithDetailsEraser enables erasure. Without it every erasure is refused, so a
+// customer is never marked erased while the details still exist.
+func WithDetailsEraser(e DetailsEraser) Option {
+	return func(u *customerUsecase) { u.eraser = e }
 }
 
 // CreateCustomerInput carries everything needed to create a Customer in DRAFT.
@@ -70,6 +84,7 @@ type customerUsecase struct {
 	outboxRepo outbox.OutboxRepository
 	txManager  postgres.TxManager
 	kyc        KYCCaseReader
+	eraser     DetailsEraser
 	now        func() time.Time
 }
 
@@ -178,7 +193,14 @@ func (u *customerUsecase) TerminateCustomer(ctx context.Context, tenantID, custo
 }
 
 func (u *customerUsecase) EraseCustomer(ctx context.Context, tenantID, customerID, erasureKeyID, evidenceID, causationID, updatedBy string) error {
+	if u.eraser == nil {
+		return contact.ErrVaultUnavailable
+	}
 	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		evidenceID, err := u.eraser.Erase(ctx, contact.Who{TenantID: tenantID, CustomerID: customerID, Actor: updatedBy}, evidenceID)
+		if err != nil {
+			return err
+		}
 		c, err := u.repo.GetByID(ctx, tenantID, customerID)
 		if err != nil {
 			return err

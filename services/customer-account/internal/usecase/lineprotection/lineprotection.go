@@ -17,6 +17,7 @@ import (
 	"zoikonex/customer-account/internal/domain/account"
 	dom "zoikonex/customer-account/internal/domain/lineprotection"
 	"zoikonex/customer-account/internal/domain/outbox"
+	"zoikonex/customer-account/internal/repository/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 
@@ -126,16 +127,23 @@ type usecase struct {
 	outbox   outbox.OutboxRepository
 	tx       postgres.TxManager
 	evidence evidenceclient.Client // nil: every write is refused
+	details  DetailReader          // nil: no alert email can be looked up
 	now      func() time.Time
 	hash     func(pin string) (string, error)
 	match    dom.PINMatcher
 }
 
+// DetailReader reads personal details from the vault. piivault.Client
+// implements it.
+type DetailReader interface {
+	Read(ctx context.Context, tenantID, token, purpose string) (map[string]string, error)
+}
+
 // New builds the usecase with bcrypt for PINs. ev may be nil (ledger not
 // configured): reads still work, every write is refused.
-func New(repo dom.Repository, accounts AccountReader, ob outbox.OutboxRepository, tx postgres.TxManager, ev evidenceclient.Client) Usecase {
+func New(repo dom.Repository, accounts AccountReader, ob outbox.OutboxRepository, tx postgres.TxManager, ev evidenceclient.Client, details DetailReader) Usecase {
 	return &usecase{
-		repo: repo, accounts: accounts, outbox: ob, tx: tx, evidence: ev,
+		repo: repo, accounts: accounts, outbox: ob, tx: tx, evidence: ev, details: details,
 		now: time.Now,
 		hash: func(pin string) (string, error) {
 			b, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.DefaultCost)
@@ -172,14 +180,21 @@ func (u *usecase) AlertEmail(ctx context.Context, tenantID, msisdn string) (stri
 	if err != nil {
 		return "", err
 	}
-	email, err := u.repo.AlertEmail(ctx, tenantID, n)
+	token, err := u.repo.AlertEmailToken(ctx, tenantID, n)
 	if err != nil {
 		return "", err
 	}
-	if email == "" {
+	if token == "" {
 		return "", dom.ErrNoAlertContact
 	}
-	return email, nil
+	if u.details == nil {
+		return "", piivault.ErrUnavailable
+	}
+	f, err := u.details.Read(ctx, tenantID, token, piivault.PurposeSecurityAlert)
+	if errors.Is(err, piivault.ErrErased) || (err == nil && f["email"] == "") {
+		return "", dom.ErrNoAlertContact
+	}
+	return f["email"], err
 }
 
 // CheckSIMChange decides and records whether a SIM change may be sent. A

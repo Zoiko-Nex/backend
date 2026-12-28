@@ -95,8 +95,10 @@ services:
     # separation needs; every line check and case route reads the new column.
     # 000012 adds retention for a law enforcement request; the case routes and
     # the disposal sweep read it.
-    requires_schema: 12
-    ships_schema: 12
+    # 000013 moves contact details and addresses to the PII vault; the port-out
+    # check reads addresses.status and the alert email lookup reads pii_token.
+    requires_schema: 13
+    ships_schema: 13
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

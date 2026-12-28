@@ -44,9 +44,9 @@ func seedAccount(t *testing.T, pool *pgxpool.Pool, tenant, brand, accountNumber,
 	}{
 		{`INSERT INTO customer.parties (party_id, tenant_id, brand_id, party_type, pii_token) VALUES ($1,$2,$3,'INDIVIDUAL',gen_random_uuid())`,
 			[]any{party, tenant, brand}},
-		{`INSERT INTO customer.addresses (party_id, address_type, country_code, postal_code, address_line_1, is_primary)
-		  VALUES ($1,'SHIPPING','US','99999','1 Other St',TRUE), ($1,'BILLING','US',$2,'1 Main St',TRUE)`,
-			[]any{party, zip}},
+		{`INSERT INTO customer.addresses (party_id, tenant_id, pii_token, address_type, country_code, postal_code, is_primary)
+		  VALUES ($1,$3,gen_random_uuid(),'SHIPPING','US','99999',TRUE), ($1,$3,gen_random_uuid(),'BILLING','US',$2,TRUE)`,
+			[]any{party, zip, tenant}},
 		{`INSERT INTO customer.customers (customer_id, party_id, tenant_id, brand_id, customer_type) VALUES ($1,$2,$3,$4,'RETAIL')`,
 			[]any{customer, party, tenant, brand}},
 		{`INSERT INTO customer.accounts (account_id, customer_id, tenant_id, brand_id, account_number, account_type, account_status)
@@ -241,28 +241,40 @@ func TestLineAlertEmail(t *testing.T) {
 		WHERE a.account_id = $1`, acct).Scan(&party); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := repo.AlertEmail(ctx, tenant, "6465550111"); err != nil || got != "" {
+	if got, err := repo.AlertEmailToken(ctx, tenant, "6465550111"); err != nil || got != "" {
 		t.Fatalf("no contacts: %q, %v", got, err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO customer.contact_methods (party_id, contact_type, contact_value, is_primary, is_verified, verification_timestamp)
-		VALUES ($1,'EMAIL','unverified@example.com',TRUE,FALSE,NULL),
-		       ($1,'EMAIL','second@example.com',FALSE,TRUE,now()),
-		       ($1,'EMAIL','primary@example.com',TRUE,TRUE,now() - interval '1 day')`, party); err != nil {
+	// Only a verified email that is in the vault counts. For 30 days after one is
+	// replaced the alert goes to the earlier one; a row from before the vault
+	// (no token) is never used.
+	const earlier, current, long = "aaaaaaaa-0000-4000-8000-00000000000e", "aaaaaaaa-0000-4000-8000-00000000000c", "aaaaaaaa-0000-4000-8000-00000000000f"
+	if _, err := pool.Exec(ctx, `INSERT INTO customer.contact_methods (party_id, tenant_id, contact_type, contact_value, pii_token, status, ended_at, is_verified)
+		VALUES ($1,$2,'EMAIL','before-the-vault@example.com',NULL,'ACTIVE',NULL,TRUE),
+		       ($1,$2,'EMAIL',NULL,$3,'REPLACED',now() - interval '40 days',TRUE),
+		       ($1,$2,'EMAIL',NULL,$4,'REPLACED',now() - interval '2 days',TRUE),
+		       ($1,$2,'EMAIL',NULL,gen_random_uuid(),'REPLACED',now() - interval '1 day',FALSE),
+		       ($1,$2,'EMAIL',NULL,$5,'ACTIVE',NULL,TRUE)`, party, tenant, long, earlier, current); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.AlertEmailToken(ctx, tenant, "6465550111"); got != earlier {
+		t.Fatalf("got %q, want the email replaced two days ago", got)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE customer.contact_methods SET ended_at = now() - interval '31 days' WHERE pii_token = $2 AND party_id = $1`, party, earlier); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM customer.contact_methods WHERE party_id = $1`, party)
 	})
-	if got, _ := repo.AlertEmail(ctx, tenant, "6465550111"); got != "primary@example.com" {
-		t.Fatalf("got %q, want the verified primary email", got)
+	if got, _ := repo.AlertEmailToken(ctx, tenant, "6465550111"); got != current {
+		t.Fatalf("got %q, want the current email", got)
 	}
-	if got, _ := repo.AlertEmail(ctx, uuid.NewString(), "6465550111"); got != "" {
+	if got, _ := repo.AlertEmailToken(ctx, uuid.NewString(), "6465550111"); got != "" {
 		t.Fatalf("another tenant got %q", got)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE customer.customers SET erased_at = now() WHERE party_id = $1`, party); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := repo.AlertEmail(ctx, tenant, "6465550111"); got != "" {
+	if got, _ := repo.AlertEmailToken(ctx, tenant, "6465550111"); got != "" {
 		t.Fatalf("erased customer got %q", got)
 	}
 }
@@ -337,8 +349,8 @@ func TestLineAlertHolds(t *testing.T) {
 		WHERE a.account_id = $1`, acct).Scan(&party); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO customer.contact_methods (party_id, contact_type, contact_value, is_primary, is_verified, verification_timestamp)
-		VALUES ($1,'EMAIL','owner@example.com',TRUE,TRUE,now())`, party); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO customer.contact_methods (party_id, tenant_id, contact_type, pii_token, is_verified)
+		VALUES ($1,$2,'EMAIL','aaaaaaaa-0000-4000-8000-000000000001',TRUE)`, party, tenant); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -364,7 +376,7 @@ func TestLineAlertHolds(t *testing.T) {
 	if held, _ := repo.AlertWithheld(ctx, uuid.NewString(), "6465550122"); held {
 		t.Fatal("another tenant sees the hold")
 	}
-	if got, _ := repo.AlertEmail(ctx, tenant, "6465550122"); got != "" {
+	if got, _ := repo.AlertEmailToken(ctx, tenant, "6465550122"); got != "" {
 		t.Fatalf("a held line's email was returned: %q", got)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE customer.line_protections SET status = 'RETIRED' WHERE protection_id = $1`, p.ProtectionID); err != nil {
@@ -401,7 +413,7 @@ func TestLineAlertHolds(t *testing.T) {
 	if held, _ := repo.AlertWithheld(ctx, tenant, "6465550122"); held {
 		t.Fatal("a released hold still withholds")
 	}
-	if got, _ := repo.AlertEmail(ctx, tenant, "6465550122"); got != "owner@example.com" {
+	if got, _ := repo.AlertEmailToken(ctx, tenant, "6465550122"); got != "aaaaaaaa-0000-4000-8000-000000000001" {
 		t.Fatalf("after release the email is %q", got)
 	}
 	list, err := repo.ListAlertHolds(ctx, tenant, p.ProtectionID)

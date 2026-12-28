@@ -46,6 +46,9 @@ these, but they explain the auth/CORS behaviour described below.
 | `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow the self-signed dev key fallback when `IDENTITY_JWKS_URL` is empty. Fails closed otherwise. |
 | `JWT_EXPECTED_ISSUER` | No | *(empty)* | If set, incoming JWTs must match this `iss` claim. |
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | If set, incoming JWTs must match this `aud` claim. |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | For writes | *(empty)* | Evidence Ledger. Without it line protection, contact changes and erasure are refused. |
+| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert` and `platform:pii:erase`. Any unset: contact details, alert emails and erasure are refused. |
+| `SMTP_HOST`, `SMTP_FROM_ADDRESS` (and `SMTP_*`) | For email codes | *(empty)* | Mail server for verification codes. Unset: no code is sent. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated brokers for the transactional outbox relay. Empty disables publishing. |
 
 ---
@@ -106,10 +109,24 @@ response.
 
 Erasure (`POST /v1/customers/{id}/erase`, §6) is how the right-to-erasure request
 is fulfilled under this model: it crypto-shreds the subject's per-subject vault
-key (`erasure_key_id`) rather than deleting rows, so the vaulted PII becomes
+key rather than deleting rows, so the vaulted PII becomes
 permanently unrecoverable while the customer record, ledger and evidence chain
-stay intact (CLAUDE.md P0-7). Pass an `evidence_id` if you already minted one
-upstream; otherwise the service generates it.
+stay intact (CLAUDE.md P0-7). The erasure is recorded in the Evidence Ledger, whose
+id is stored; an `evidence_id` you pass is kept there as a reference. If the vault
+or the ledger cannot be used, the erasure is refused and the customer is not
+marked erased. It is also refused while another customer record that is not erased
+has the same party.
+
+**Contact details and addresses** are given to this service in plain text once,
+over the routes in §6, and it puts them in the vault. It keeps a token and a masked
+hint; for an address also the state, postal code and country, because the port-out
+ZIP check must answer within two seconds.
+- A detail is never overwritten. The earlier one stays as REPLACED, and for 30 days
+  a security alert goes to the earlier verified email, not the new one.
+- **Once a customer has service (ACTIVE or SUSPENDED), adding or replacing answers
+  409 `NOTICE_REQUIRED`.** 47 CFR 64.2010(f) requires telling the customer at once
+  when an address of record is created or changed, and no channel for that notice is
+  approved yet (CL05-05). Collect the details before activation.
 
 ### 3b. Exact money (ZN-ADR-011)
 ```js
@@ -207,7 +224,14 @@ in bodies must be **UUIDs**.
 | `GET /v1/customers/{id}` | – | 200 / 404 |
 | `PATCH /v1/customers/{id}` | `{action, reason?}` | 200 / 422 |
 | `GET /v1/customers/{id}/accounts` | – | 200 `{accounts:[…]}` |
-| `POST /v1/customers/{id}/erase` | `{erasure_key_id, evidence_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` — see §3a |
+| `POST /v1/customers/{id}/erase` | `{evidence_id?, erasure_key_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` / 409 `SHARED_PARTY` / 503 `VAULT_UNAVAILABLE` or `EVIDENCE_UNAVAILABLE`: nothing was marked erased, ask again. See §3a |
+| `GET /v1/customers/{id}/contact-details` | – | 200 `{contact_methods:[…], addresses:[…]}`, masked, earlier ones included (`status` ACTIVE, REPLACED, ERASED). Scope `customer:contact:read` |
+| `POST /v1/customers/{id}/contact-methods` | `{contact_type, value}` | 201 / 409 `CONFLICT` one of this type exists / 409 `NOTICE_REQUIRED` / 410 `ERASED`. `contact_type` EMAIL, MOBILE, PHONE or WHATSAPP; numbers as `+16465550100`. Scope `customer:contact:manage` |
+| `POST /v1/customers/{id}/contact-methods/{contact_method_id}/replace` | `{contact_type, value, version}` | 201 the new one, not verified / 409. Same scope |
+| `POST /v1/customers/{id}/contact-methods/{contact_method_id}/send-code` | – | 200 `{status:"SENT"}` / 429 `TOO_SOON` (one a minute) / 503 `EMAIL_NOT_SENT`. Emails an 8-digit code, good for 15 minutes and 5 tries. Same scope |
+| `POST /v1/customers/{id}/contact-methods/{contact_method_id}/verify` | `{code}` | 200 `{status:"VERIFIED"}` / 422 `WRONG_CODE`. Same scope |
+| `POST /v1/customers/{id}/addresses` | `{address_type, address_line_1, address_line_2?, city, state, postal_code, country_code}` | 201 / 409, as for contacts. A US address needs a two-letter state and a ZIP code. Same scope |
+| `POST /v1/customers/{id}/addresses/{address_id}/replace` | the same with `version` | 201 / 409. Same scope |
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 409 `ACCOUNT_LOCKED` (`CLOSE` only: the account is locked for now) / 422 |

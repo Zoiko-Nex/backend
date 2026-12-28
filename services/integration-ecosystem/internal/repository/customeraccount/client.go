@@ -13,17 +13,13 @@
 package customeraccount
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strings"
-	"sync"
-	"time"
+
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
 	"zoikonex/integration-ecosystem/internal/usecase/invocation"
@@ -32,39 +28,16 @@ import (
 
 // Config is where customer-account and the token endpoint are, and the
 // service account's client credentials.
-type Config struct {
-	BaseURL      string // customer-account, e.g. http://customer-account:8081
-	TokenURL     string // identity-tenancy POST /oauth/v1/token
-	ClientID     string
-	ClientSecret string
-}
-
-// Complete reports whether every setting is present.
-func (c Config) Complete() bool {
-	return strings.TrimSpace(c.BaseURL) != "" && strings.TrimSpace(c.TokenURL) != "" &&
-		strings.TrimSpace(c.ClientID) != "" && c.ClientSecret != ""
-}
+type Config = serviceclient.Config
 
 // Client implements domcb.PortOutValidator, invocation.SIMChangeChecker and
 // invocation.CancellationChecker over HTTP.
-type Client struct {
-	cfg    Config
-	client *http.Client
-	now    func() time.Time
-
-	mu      sync.Mutex
-	token   string
-	expires time.Time
-}
+type Client struct{ svc *serviceclient.Client }
 
 // New builds the client. The HTTP timeout bounds the whole synchronous
-// answer, so it is kept short.
+// answer, so it is kept short (serviceclient's default).
 func New(cfg Config, client *http.Client) *Client {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	return &Client{cfg: cfg, client: client, now: time.Now}
+	return &Client{svc: serviceclient.New(cfg, client)}
 }
 
 var (
@@ -72,12 +45,6 @@ var (
 	_ invocation.SIMChangeChecker    = (*Client)(nil)
 	_ invocation.CancellationChecker = (*Client)(nil)
 )
-
-var errTokenRejected = errors.New("customer-account refused the service token")
-
-// errNoAlertContact is customer-account's 404 NO_ALERT_CONTACT. Any other 404
-// (an older customer-account without the route) stays an error.
-var errNoAlertContact = errors.New("no verified email for the line")
 
 // ValidatePortOut asks customer-account for the code to answer.
 func (v *Client) ValidatePortOut(ctx context.Context, req domcb.PortOutRequest) (string, error) {
@@ -150,7 +117,9 @@ func (v *Client) AlertEmail(ctx context.Context, tenantID, msisdn string) (strin
 		Email string `json:"email"`
 	}
 	err := v.post(ctx, tenantID, "/v1/line-alert-contact-lookups", map[string]string{"msisdn": msisdn}, &out)
-	if errors.Is(err, errNoAlertContact) {
+	// Any other 404 (an older customer-account without the route) stays an error.
+	var se *serviceclient.StatusError
+	if errors.As(err, &se) && se.Status == http.StatusNotFound && se.Code == "NO_ALERT_CONTACT" {
 		return "", linealertUC.ErrNoContact
 	}
 	if err != nil {
@@ -178,103 +147,6 @@ func (v *Client) AlertWithheld(ctx context.Context, tenantID, msisdn string) (bo
 	return *out.Withhold, nil
 }
 
-// post sends one service call, renewing a rejected token once.
 func (v *Client) post(ctx context.Context, tenantID, path string, body, out any) error {
-	err := v.postOnce(ctx, tenantID, path, body, out)
-	if errors.Is(err, errTokenRejected) {
-		// A token revoked or rotated early: get a new one once.
-		v.forgetToken()
-		err = v.postOnce(ctx, tenantID, path, body, out)
-	}
-	return err
-}
-
-func (v *Client) postOnce(ctx context.Context, tenantID, path string, body, out any) error {
-	token, err := v.serviceToken(ctx)
-	if err != nil {
-		return err
-	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, v.cfg.BaseURL+path, bytes.NewReader(b))
-	if err != nil {
-		return fmt.Errorf("build request: %w", err)
-	}
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Authorization", "Bearer "+token)
-	r.Header.Set("X-Tenant-ID", tenantID)
-	resp, err := v.client.Do(r)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return errTokenRejected
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		var e struct {
-			Code string `json:"code"`
-		}
-		if json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&e) == nil && e.Code == "NO_ALERT_CONTACT" {
-			return errNoAlertContact
-		}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("customer-account answered HTTP %d", resp.StatusCode)
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out); err != nil {
-		return fmt.Errorf("decode: %w", err)
-	}
-	return nil
-}
-
-// serviceToken returns a cached client-credentials token, renewed a minute
-// before it expires.
-func (v *Client) serviceToken(ctx context.Context) (string, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if v.token != "" && v.now().Before(v.expires) {
-		return v.token, nil
-	}
-	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {v.cfg.ClientID}, "client_secret": {v.cfg.ClientSecret}}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, v.cfg.TokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", fmt.Errorf("service token: build request: %w", err)
-	}
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := v.client.Do(r)
-	if err != nil {
-		return "", fmt.Errorf("service token: %w", err)
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-	}()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("service token: identity answered HTTP %d", resp.StatusCode)
-	}
-	var t struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&t); err != nil || t.AccessToken == "" {
-		return "", errors.New("service token: no access token in the answer")
-	}
-	life := time.Duration(t.ExpiresIn)*time.Second - time.Minute
-	if life < 0 {
-		life = 0
-	}
-	v.token, v.expires = t.AccessToken, v.now().Add(life)
-	return v.token, nil
-}
-
-func (v *Client) forgetToken() {
-	v.mu.Lock()
-	v.token = ""
-	v.mu.Unlock()
+	return v.svc.Do(ctx, http.MethodPost, tenantID, path, body, out)
 }

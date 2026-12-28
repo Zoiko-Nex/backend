@@ -453,6 +453,168 @@ paths:
         "403": { description: Not the platform service identity }
         "404": { description: "NO_ALERT_CONTACT: no verified email, or the customer was erased" }
 
+  /v1/customers/{id}/contact-details:
+    get:
+      summary: Contact methods and addresses, masked, earlier ones included
+      description: Scope customer:contact:read.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{contact_methods, addresses}" }
+        "404": { description: "NOT_FOUND" }
+
+  /v1/customers/{id}/contact-methods:
+    post:
+      summary: Add a contact method
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contact_type, value]
+              properties:
+                contact_type: { type: string, enum: [EMAIL, MOBILE, PHONE, WHATSAPP] }
+                value: { type: string }
+      responses:
+        "201": { description: "Saved" }
+        "400": { description: "INVALID_INPUT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or NOTICE_REQUIRED once the customer has service (47 CFR 64.2010(f))" }
+        "410": { description: "ERASED" }
+        "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/contact-methods/{item}/replace:
+    post:
+      summary: Replace a contact method; the earlier one is kept
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contact_type, value, version]
+              properties:
+                contact_type: { type: string, enum: [EMAIL, MOBILE, PHONE, WHATSAPP] }
+                value: { type: string }
+                version: { type: integer }
+      responses:
+        "201": { description: "Saved" }
+        "400": { description: "INVALID_INPUT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or NOTICE_REQUIRED once the customer has service (47 CFR 64.2010(f))" }
+        "410": { description: "ERASED" }
+        "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/contact-methods/{item}/send-code:
+    post:
+      summary: Email a verification code
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "SENT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, already verified" }
+        "429": { description: "TOO_SOON" }
+        "503": { description: "EMAIL_NOT_SENT or VAULT_UNAVAILABLE" }
+
+  /v1/customers/{id}/contact-methods/{item}/verify:
+    post:
+      summary: Verify an email with its code
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200": { description: "VERIFIED" }
+        "422": { description: "WRONG_CODE" }
+        "503": { description: "EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/addresses:
+    post:
+      summary: Add an address
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address_type, address_line_1, city, country_code]
+              properties:
+                address_type: { type: string, enum: [BILLING, SHIPPING, BUSINESS, RESIDENTIAL] }
+                address_line_1: { type: string }
+                address_line_2: { type: string }
+                city: { type: string }
+                state: { type: string }
+                postal_code: { type: string }
+                country_code: { type: string }
+      responses:
+        "201": { description: "Saved" }
+        "400": { description: "INVALID_INPUT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or NOTICE_REQUIRED once the customer has service (47 CFR 64.2010(f))" }
+        "410": { description: "ERASED" }
+        "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/addresses/{item}/replace:
+    post:
+      summary: Replace an address; the earlier one is kept
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address_type, address_line_1, city, country_code, version]
+              properties:
+                address_type: { type: string, enum: [BILLING, SHIPPING, BUSINESS, RESIDENTIAL] }
+                address_line_1: { type: string }
+                address_line_2: { type: string }
+                city: { type: string }
+                state: { type: string }
+                postal_code: { type: string }
+                country_code: { type: string }
+                version: { type: integer }
+      responses:
+        "201": { description: "Saved" }
+        "400": { description: "INVALID_INPUT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or NOTICE_REQUIRED once the customer has service (47 CFR 64.2010(f))" }
+        "410": { description: "ERASED" }
+        "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
   /v1/line-alert-hold-checks:
     post:
       summary: Whether the alert sender must stay silent about a line (service only)

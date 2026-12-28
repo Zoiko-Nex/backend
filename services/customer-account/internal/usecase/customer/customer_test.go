@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"zoikonex/customer-account/internal/domain/customer"
+	"zoikonex/customer-account/internal/usecase/contact"
 )
 
 func validCreateInput() CreateCustomerInput {
@@ -282,7 +283,7 @@ func TestCustomerUsecase_EraseCustomer(t *testing.T) {
 		repo := newFakeCustomerRepo()
 		repo.customers["cust_1"] = &customer.Customer{CustomerID: "cust_1", TenantID: "tn_1", LifecycleStatus: customer.StatusActive, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{}, WithDetailsEraser(&fakeEraser{}))
 
 		err := uc.EraseCustomer(context.Background(), "tn_1", "cust_1", "erasure_key_1", "ev_1", "cau_1", "user_1")
 		if err != nil {
@@ -298,6 +299,9 @@ func TestCustomerUsecase_EraseCustomer(t *testing.T) {
 		if stored.ErasedAt == nil {
 			t.Errorf("expected ErasedAt to be set")
 		}
+		if stored.EvidenceID != "ledger-ev" {
+			t.Errorf("evidence id = %q, want the ledger's, never the caller's", stored.EvidenceID)
+		}
 		// Terminate + Erased events.
 		if len(outboxRepo.messages) != 2 {
 			t.Fatalf("expected 2 outbox messages (terminated + erased), got %d", len(outboxRepo.messages))
@@ -311,7 +315,7 @@ func TestCustomerUsecase_EraseCustomer(t *testing.T) {
 		repo := newFakeCustomerRepo()
 		repo.customers["cust_1"] = &customer.Customer{CustomerID: "cust_1", TenantID: "tn_1", LifecycleStatus: customer.StatusTerminated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{}, WithDetailsEraser(&fakeEraser{}))
 
 		err := uc.EraseCustomer(context.Background(), "tn_1", "cust_1", "erasure_key_1", "ev_1", "cau_1", "user_1")
 		if err != nil {
@@ -329,7 +333,7 @@ func TestCustomerUsecase_EraseCustomer(t *testing.T) {
 	t.Run("errors when customer does not exist", func(t *testing.T) {
 		repo := newFakeCustomerRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{})
+		uc := NewCustomerUsecase(repo, outboxRepo, &fakeTxManager{}, WithDetailsEraser(&fakeEraser{}))
 
 		err := uc.EraseCustomer(context.Background(), "tn_1", "does_not_exist", "erasure_key_1", "ev_1", "cau_1", "user_1")
 		if err == nil {
@@ -390,4 +394,29 @@ func TestCustomerUsecase_ListCustomers(t *testing.T) {
 			t.Fatalf("expected error from repository failure")
 		}
 	})
+}
+
+type fakeEraser struct{ err error }
+
+func (f *fakeEraser) Erase(context.Context, contact.Who, string) (string, error) {
+	return "ledger-ev", f.err
+}
+
+// A customer is marked erased only when the details really are.
+func TestEraseIsRefusedWhenTheDetailsCannotBeDestroyed(t *testing.T) {
+	for name, opts := range map[string][]Option{
+		"no vault":     nil,
+		"vault failed": {WithDetailsEraser(&fakeEraser{err: contact.ErrVaultUnavailable})},
+	} {
+		repo := newFakeCustomerRepo()
+		repo.customers["cust_1"] = &customer.Customer{CustomerID: "cust_1", TenantID: "tn_1", LifecycleStatus: customer.StatusActive, Version: 1}
+		ob := &fakeOutboxRepo{}
+		err := NewCustomerUsecase(repo, ob, &fakeTxManager{}, opts...).EraseCustomer(context.Background(), "tn_1", "cust_1", "", "", "cau", "user")
+		if !errors.Is(err, contact.ErrVaultUnavailable) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if c, _ := repo.GetByID(context.Background(), "tn_1", "cust_1"); c.ErasedAt != nil || len(ob.messages) != 0 {
+			t.Errorf("%s: the customer was reported erased", name)
+		}
+	}
 }

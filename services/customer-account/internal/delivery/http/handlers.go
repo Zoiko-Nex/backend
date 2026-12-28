@@ -12,6 +12,7 @@ import (
 
 	"zoikonex/customer-account/internal/delivery/http/mapper"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
+	contactUC "zoikonex/customer-account/internal/usecase/contact"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 )
@@ -31,7 +32,8 @@ type HTTPHandler struct {
 	customerUC       customerUC.CustomerUsecase
 	accountUC        accountUC.AccountUsecase
 	lineProtectionUC lpUC.Usecase
-	safeConnections  *scUC.Usecase // nil: the case routes answer 503
+	safeConnections  *scUC.Usecase      // nil: the case routes answer 503
+	contacts         *contactUC.Usecase // nil: the contact routes answer 503
 }
 
 // SetSafeConnections turns on the Safe Connections case routes.
@@ -473,20 +475,10 @@ func (h *HTTPHandler) EraseCustomer(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
 		return
 	}
-	if req.ErasureKeyID == "" {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "erasure_key_id is required.")
-		return
-	}
-
 	causationID := GetCorrelationID(r.Context())
-	evidenceID := req.EvidenceID
-	if evidenceID == "" {
-		evidenceID = newUUID()
-	}
-
-	err := h.customerUC.EraseCustomer(r.Context(), tenantID, customerID, req.ErasureKeyID, evidenceID, causationID, httpActor)
+	err := h.customerUC.EraseCustomer(r.Context(), tenantID, customerID, req.ErasureKeyID, req.EvidenceID, causationID, actorOf(r.Context()))
 	if err != nil {
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		h.contactError(w, err)
 		return
 	}
 

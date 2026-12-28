@@ -16,14 +16,17 @@ import (
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
 
+	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"zoikonex/customer-account/internal/config"
 	grpcDelivery "zoikonex/customer-account/internal/delivery/grpc"
 	"zoikonex/customer-account/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/customer-account/internal/delivery/http"
 	"zoikonex/customer-account/internal/domain/outbox"
 	kycClient "zoikonex/customer-account/internal/repository/kyc"
+	"zoikonex/customer-account/internal/repository/piivault"
 	pgstore "zoikonex/customer-account/internal/repository/postgres"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
+	contactUC "zoikonex/customer-account/internal/usecase/contact"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 
@@ -89,8 +92,6 @@ func main() {
 	outboxRepo := pgstore.NewOutboxRepository(pool)
 
 	// Secondary aggregate repos — wired for future usecase expansion
-	_ = pgstore.NewContactRepository(pool)
-	_ = pgstore.NewAddressRepository(pool)
 	_ = pgstore.NewRelationshipRepository(pool)
 	_ = pgstore.NewPreferenceRepository(pool)
 
@@ -104,9 +105,6 @@ func main() {
 	} else {
 		logger.Warn("KYC_URL not set: customer activation will be refused until it is configured")
 	}
-	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
-	lineProtectionRepo := pgstore.NewLineProtectionRepository(pool)
-	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo, lineProtectionRepo)
 	// Line protection writes go to the Evidence Ledger (D08 A6). Not fatal when
 	// unset, because the VM keeps its own compose copy (backend #116); every
 	// port-out is then held and every SIM change and lock change refused.
@@ -122,7 +120,27 @@ func main() {
 	} else {
 		logger.Error("EVIDENCE_LEDGER_GRPC_ADDR not set: line protection writes are REFUSED (every port-out held, every SIM change refused); set it to evidence-ledger:50056")
 	}
-	lineProtectionUsecase := lpUC.New(lineProtectionRepo, accountRepo, outboxRepo, txManager, lineEvidence)
+	// Personal details are in identity-tenancy's vault (ZN-ADR-013).
+	var vault contactUC.Vault
+	var details lpUC.DetailReader
+	if cfg.Vault.Complete() {
+		c := piivault.New(cfg.Vault, nil)
+		vault, details = c, c
+	} else {
+		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found and erasure is REFUSED")
+	}
+	var mail mailer.Mailer
+	if mailCfg, ok := mailer.ConfigFromEnv(); ok {
+		mail = mailer.New(mailCfg, logger)
+	} else {
+		logger.Warn("email verification OFF: set SMTP_HOST and SMTP_FROM_ADDRESS")
+	}
+	contacts := contactUC.New(pgstore.NewContactRepository(pool), vault, lineEvidence, mail, outboxRepo, txManager)
+	customerOpts = append(customerOpts, customerUC.WithDetailsEraser(contacts))
+	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
+	lineProtectionRepo := pgstore.NewLineProtectionRepository(pool)
+	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo, lineProtectionRepo)
+	lineProtectionUsecase := lpUC.New(lineProtectionRepo, accountRepo, outboxRepo, txManager, lineEvidence, details)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -137,6 +155,7 @@ func main() {
 	// 90 days after receipt by the hourly sweep below.
 	safeConnections := scUC.New(pgstore.NewSafeConnectionsRepository(pool), lineProtectionUsecase, txManager, lineEvidence)
 	httpHandler.SetSafeConnections(safeConnections)
+	httpHandler.SetContacts(contacts)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("customer-account").

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/zoiko/zoikonex/packages/platform/configguard"
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 )
 
 type Config struct {
@@ -19,7 +20,12 @@ type Config struct {
 	KYCURL string
 	// EvidenceLedgerGRPCAddr is the Evidence Ledger's gRPC address. Unset, the
 	// service still boots, but every line-protection write is refused (D08 A6).
-	EvidenceLedgerGRPCAddr  string
+	EvidenceLedgerGRPCAddr string
+	// The personal data vault (ZN-ADR-013) and this service's account for it.
+	// Any of the four unset: contact details cannot be stored, verified, used
+	// for an alert or erased.
+	Vault serviceclient.Config
+
 	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
 	OutboxBatchSize         int
@@ -42,9 +48,11 @@ func Load() Config {
 		// IDENTITY_JWKS_URL points at the identity-tenancy JWKS endpoint so this
 		// service can verify the RS256 JWTs that identity-tenancy issues. Empty =
 		// dev fallback (self-generated key; identity tokens will not verify).
-		IdentityJWKSURL:         envOrDefault("IDENTITY_JWKS_URL", ""),
-		KYCURL:                  os.Getenv("KYC_URL"),
-		EvidenceLedgerGRPCAddr:  os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
+		IdentityJWKSURL:        envOrDefault("IDENTITY_JWKS_URL", ""),
+		KYCURL:                 os.Getenv("KYC_URL"),
+		EvidenceLedgerGRPCAddr: os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
+		Vault: serviceclient.Config{BaseURL: os.Getenv("IDENTITY_URL"), TokenURL: os.Getenv("IDENTITY_TOKEN_URL"),
+			ClientID: os.Getenv("PII_CLIENT_ID"), ClientSecret: os.Getenv("PII_CLIENT_SECRET")},
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,

@@ -7,7 +7,7 @@
 This folder seeds the database with one fully-formed, production-shaped tenant so
 the frontend (and tests) can integrate against **real, deterministic data** — a
 full **Party → Customer → Account** graph with vaulted PII references, exact-money
-credit limits, contacts, addresses, a customer relationship and preferences.
+credit limits, addresses, a customer relationship and preferences.
 
 All IDs below are **fixed** and safe to hard-code in your frontend dev/test config.
 
@@ -129,15 +129,12 @@ plaintext PII.
 > Never read/write a float for money. `credit_limit_minor_units` is an integer;
 > divide by 100 (for 2-decimal currencies) only at display time.
 
-### 4d. Contacts, addresses, relationship, preferences
+### 4d. Addresses, relationship, preferences
 
 | Entity | ID / key | Notes |
 |---|---|---|
-| Contact (email, primary) | `cd000001-…0001` | `subscriber@example.com` on the individual party |
-| Contact (mobile) | `cd000002-…0002` | `+14155550101` |
-| Contact (enterprise email) | `cd000003-…0003` | `billing@acme-enterprise.example` |
-| Address (billing) | `ad000001-…0001` | San Francisco, CA |
-| Address (business) | `ad000002-…0002` | New York, NY |
+| Address (billing) | `ad000001-…0001` | CA 94105, no street address: that is in the PII vault |
+| Address (business) | `ad000002-…0002` | NY 10010, the same |
 | Relationship | `ce000001-…0001` | enterprise `EMPLOYEE` → retail customer |
 | Preference | `(cc…0001, communication_channel)` → `EMAIL` | + `invoice_format=PDF` |
 

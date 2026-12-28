@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"zoikonex/customer-account/internal/domain/contact"
 	"zoikonex/customer-account/internal/domain/lineprotection"
 )
 
@@ -95,7 +96,7 @@ func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msi
 		a.account_number, a.account_status,
 		COALESCE((SELECT ad.postal_code
 		            FROM customer.addresses ad
-		           WHERE ad.party_id = c.party_id AND ad.deleted_at IS NULL AND ad.is_primary
+		           WHERE ad.party_id = c.party_id AND ad.deleted_at IS NULL AND ad.is_primary AND ad.status = 'ACTIVE'
 		           ORDER BY (ad.address_type = 'BILLING') DESC, ad.updated_at DESC
 		           LIMIT 1), ''),
 		` + accountLocked("p.tenant_id", "p.account_id") + `,
@@ -126,27 +127,28 @@ func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msi
 	return &l, nil
 }
 
-func (r *lineProtectionRepository) AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error) {
-	var email string
-	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT cm.contact_value
+func (r *lineProtectionRepository) AlertEmailToken(ctx context.Context, tenantID, msisdn string) (string, error) {
+	var token string
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT cm.pii_token::text
 		FROM customer.line_protections p
 		JOIN customer.accounts  a ON a.account_id = p.account_id AND a.tenant_id = p.tenant_id
 		JOIN customer.customers c ON c.customer_id = a.customer_id AND c.tenant_id = a.tenant_id
 		JOIN customer.contact_methods cm ON cm.party_id = c.party_id
 		WHERE p.tenant_id = $1::uuid AND p.msisdn = $2
 		  AND p.status = 'ACTIVE' AND p.deleted_at IS NULL AND c.erased_at IS NULL
-		  AND cm.contact_type = 'EMAIL' AND cm.is_verified
+		  AND cm.contact_type = 'EMAIL' AND cm.is_verified AND cm.pii_token IS NOT NULL
+		  AND (cm.status = 'ACTIVE' OR (cm.status = 'REPLACED' AND cm.ended_at > NOW() - make_interval(secs => $3)))
 		  AND NOT EXISTS (SELECT 1 FROM customer.line_alert_holds h
 		      WHERE h.protection_id = p.protection_id AND h.status = 'ACTIVE' AND h.deleted_at IS NULL)
-		ORDER BY cm.is_primary DESC, cm.verification_timestamp DESC NULLS LAST
-		LIMIT 1`, tenantID, msisdn).Scan(&email)
+		ORDER BY cm.status = 'REPLACED' DESC, cm.ended_at
+		LIMIT 1`, tenantID, msisdn, contact.EarlierContactPeriod.Seconds()).Scan(&token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("line alert email: %w", err)
 	}
-	return email, nil
+	return token, nil
 }
 
 func (r *lineProtectionRepository) CountFailures(ctx context.Context, tenantID, msisdn string, since time.Time) (int, error) {
