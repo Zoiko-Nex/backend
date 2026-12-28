@@ -366,3 +366,53 @@ func TestIncidentEventsAreWrittenToTheOutbox(t *testing.T) {
 		t.Fatalf("outbox events = %v, want %v", events, want)
 	}
 }
+
+// The file alarms (#192) check every tenant's usable connectors of a provider,
+// and must know a lasting problem was already reported after it is resolved.
+func TestFileAlarmQueries(t *testing.T) {
+	pool := testPool(t)
+	repo := NewExtRepository(pool)
+	ctx := context.Background()
+	tenant, other := uuid.NewString(), uuid.NewString()
+	cleanupIncidents(t, pool, tenant)
+	usable, suspended := createTestConnector(t, pool, tenant), createTestConnector(t, pool, other)
+	if _, err := pool.Exec(ctx, `UPDATE integration.connectors SET status = 'SUSPENDED' WHERE connector_id = $1::uuid`, suspended); err != nil {
+		t.Fatal(err)
+	}
+	conns, err := repo.ConnectorsOfProvider(ctx, "MVNE_PLATFORM", "nexus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	for _, c := range conns {
+		found[c.ConnectorID] = c.TenantID
+	}
+	if _, ok := found[suspended]; ok || found[usable] != tenant {
+		t.Fatalf("listed %v: want the usable connector with its tenant and not the suspended one", found)
+	}
+
+	const title = "Daily line report missing for 2026-12-25 — c (1)"
+	recorded := func(tenantID string) bool {
+		ok, err := repo.IncidentRecorded(ctx, tenantID, "mvnoc_sftp", title)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if recorded(tenant) {
+		t.Fatal("recorded before it was raised")
+	}
+	if _, err := repo.RaiseIncidentOnce(ctx, tenant, "mvnoc_sftp", "P3", title, "d"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := repo.ListIncidents(ctx, tenant, "OPEN", 10)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("open incidents = %d, %v", len(list), err)
+	}
+	if _, err := repo.TransitionIncident(ctx, tenant, list[0].IncidentID, "RESOLVED", "ops@example.test", "asked MVNO-C"); err != nil {
+		t.Fatal(err)
+	}
+	if !recorded(tenant) || recorded(other) {
+		t.Fatal("a resolved incident must stay recorded, for its own tenant only")
+	}
+}

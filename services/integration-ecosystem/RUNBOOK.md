@@ -984,15 +984,41 @@ files; it never stores, changes or deletes a file on the server.
    1. `GET /v1/connectors/{id}/sftp/sim-batch?path=sim_out/<file>` (scope
       `integration:mft:sim-export`: the answer holds full ICCIDs. Tenant admins have
       it; anyone else needs it granted).
-   2. Check `line_report.report_date` is yesterday's or today's, and `rows` against
+   2. Check `line_report.report_date` is at most two days old, and `rows` against
       the file's line count less the header.
    3. Send its `batch` to order-management `POST /v1/sim-inventory/batches`, review
       the quarantined rows, then approve or reject. Nothing enters stock before.
 5. List the account's existing lines (#193): `GET /v1/connectors/{id}/sftp/lines`
    (scope `integration:mft:line-export`: the answer holds full numbers and ICCIDs).
    It reads the newest `subscriber_report`. Check `line_report.report_date` is
-   yesterday's or today's. The report has no customer name. Keep the answer out of
+   at most two days old. The report has no customer name. Keep the answer out of
    issues and chat.
+
+**File alarms (2026-12-28).** Every hour the service checks each brand's files,
+read-only, and opens an incident (`GET /v1/incidents?status=OPEN`, work it as in 8.6):
+
+| Incident | Severity | When |
+|---|---|---|
+| File server presents another host key | P1 | At once |
+| No daily line report on the file server | P2 | The folder has none |
+| Daily line report is late | P2 | The newest is more than two days old |
+| Daily line report has a future date | P2 | Named for a day after tomorrow (UTC) |
+| Daily line report cannot be used | P2 | Cut short, missing columns, or another account's line |
+| Daily line report repeated for a date | P2 | Same content as the report before it |
+| Files cannot be read from the file server | P2 | Two checks in a row failed |
+| Daily line report missing for a date | P3 | A day in the last seven has none, although days around it do |
+| SIM order file delivered twice | P3 | Two orders with the same content (`.csv` and `.txt` of one order is normal) |
+
+A missing day, a repeated report and a repeated order are reported once: the file
+stays on MVNO-C's server, so resolving the incident does not open it again. A
+connector without a login is not checked, and neither is any while Vault cannot be
+read (7.5); both are logged. Not checked: a sudden drop in the number of lines.
+
+**Lesson (2026-12-28), how old a normal report is:** the check said "yesterday's or
+today's", but at 06:43 UTC on 28 December the newest report was for the 26th, so
+that rule would refuse a normal day. Two days is what was seen, not a promise by
+MVNO-C. If "is late" opens on ordinary days, ask MVNO-C for the delivery time and
+change `lateAfterDays`.
 
 **What the files are (seen 2026-12-28):**
 

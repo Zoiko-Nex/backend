@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,27 +68,46 @@ func (u *Usecase) newestLineReport(ctx context.Context, ep sftpfile.Endpoint) (*
 	if err != nil {
 		return nil, err
 	}
-	var name, account, date string
-	for _, e := range entries {
-		m := reportName.FindStringSubmatch(e.Name)
-		if m != nil && !e.IsDir && m[2] > date {
-			name, account, date = e.Name, m[1], m[2]
-		}
-	}
-	day, derr := time.Parse("20060102", date)
-	if derr != nil {
+	reports := lineReports(entries)
+	if len(reports) == 0 {
 		return nil, ErrNoLineReport
 	}
-	file, err := u.server.Read(ctx, ep, path.Join(reportFolder, name), maxSIMFile)
+	return u.readLineReport(ctx, ep, reports[len(reports)-1])
+}
+
+// reportFile is one daily report on the server.
+type reportFile struct {
+	name, account string
+	day           time.Time
+}
+
+// lineReports returns the daily reports in a folder listing, oldest first.
+func lineReports(entries []sftpfile.Entry) []reportFile {
+	var out []reportFile
+	for _, e := range entries {
+		m := reportName.FindStringSubmatch(e.Name)
+		if m == nil || e.IsDir {
+			continue
+		}
+		if day, err := time.Parse("20060102", m[2]); err == nil {
+			out = append(out, reportFile{name: e.Name, account: m[1], day: day})
+		}
+	}
+	slices.SortFunc(out, func(a, b reportFile) int { return a.day.Compare(b.day) })
+	return out
+}
+
+func (u *Usecase) readLineReport(ctx context.Context, ep sftpfile.Endpoint, f reportFile) (*lineReport, error) {
+	file, err := u.server.Read(ctx, ep, path.Join(reportFolder, f.name), maxSIMFile)
 	if err != nil {
 		return nil, err
 	}
-	lines, err := parseLineReport(file.Data, account)
+	lines, err := parseLineReport(file.Data, f.account)
 	if err != nil {
 		return nil, err
 	}
-	return &lineReport{account: account, lines: lines, LineReport: LineReport{
-		Path: file.Path, Date: day.Format(time.DateOnly), SHA256: file.SHA256, Lines: len(lines)}}, nil
+	return &lineReport{account: f.account, lines: lines, LineReport: LineReport{
+		Path: file.Path, Date: f.day.Format(time.DateOnly), SHA256: file.SHA256, Lines: len(lines)}}, nil
 }
 
 // parseLineReport reads the rows of a report. Every line must belong to the

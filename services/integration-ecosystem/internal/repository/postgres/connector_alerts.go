@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"zoikonex/integration-ecosystem/internal/domain/connector"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	"zoikonex/integration-ecosystem/internal/scheduler"
 )
@@ -98,6 +99,44 @@ func (r *ExtRepository) withRefusedCallbacks(ctx context.Context, signals []sche
 		signals = append(signals, s)
 	}
 	return signals, rows.Err()
+}
+
+// ConnectorsOfProvider lists every tenant's usable connectors of one type and
+// provider. Not tenant-filtered, for the same reason as ConnectorSignals; only
+// the fields a background check needs are filled.
+func (r *ExtRepository) ConnectorsOfProvider(ctx context.Context, connectorType, providerName string) ([]connector.Connector, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT tenant_id::text, connector_id::text, connector_name, provider_name
+		  FROM integration.connectors
+		 WHERE connector_type = $1 AND provider_name = $2 AND NOT (status = ANY($3::text[]))
+		 ORDER BY tenant_id, connector_id`,
+		connectorType, providerName, []string{connector.StatusSuspended, connector.StatusDecommissioning, connector.StatusArchived})
+	if err != nil {
+		return nil, fmt.Errorf("list connectors of provider: %w", err)
+	}
+	defer rows.Close()
+	var out []connector.Connector
+	for rows.Next() {
+		var c connector.Connector
+		if err := rows.Scan(&c.TenantID, &c.ConnectorID, &c.ConnectorName, &c.ProviderName); err != nil {
+			return nil, fmt.Errorf("scan connector of provider: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// IncidentRecorded reports whether an incident with this title was ever opened
+// for the tenant and partner, whatever its status now.
+func (r *ExtRepository) IncidentRecorded(ctx context.Context, tenantID, partnerName, title string) (bool, error) {
+	var found bool
+	err := r.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM integration.incidents WHERE tenant_id = $1::uuid AND partner_name = $2 AND title = $3)`,
+		tenantID, partnerName, title).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("look up incident: %w", err)
+	}
+	return found, nil
 }
 
 // RaiseIncidentOnce opens an incident unless one with the same tenant, partner

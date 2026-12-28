@@ -499,8 +499,10 @@ func main() {
 			subscriberHasher, providerGateway, outboxRepo, txManager))
 	}
 	// Provider SFTP file servers (#191): read with the connector's own login.
+	var sftpFiles *sftpfilesUC.Usecase
 	if credResolver != nil {
-		httpHandler.SetSFTPFiles(sftpfilesUC.New(connectorRepo, credResolver, cfg.VaultMount, sftpfilesUC.LiveServer()))
+		sftpFiles = sftpfilesUC.New(connectorRepo, credResolver, cfg.VaultMount, sftpfilesUC.LiveServer())
+		httpHandler.SetSFTPFiles(sftpFiles)
 	}
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
@@ -575,6 +577,13 @@ func main() {
 	// provider throttling, our own rate policies refusing, or unmapped answers.
 	alertRunner := scheduler.NewConnectorAlertRunner(5*time.Minute, extRepo, extRepo, logger)
 	go alertRunner.Start(reconciliationCtx)
+
+	// ─── File alarms (#192, RUNBOOK §8.9) ─────────────────────────────────────
+	// Opens an incident when MVNO-C's files are missing, late, repeated or
+	// unusable, or the file server cannot be read.
+	if sftpFiles != nil {
+		go sftpfilesUC.NewWatcher(sftpFiles, extRepo, logger).Start(reconciliationCtx, time.Hour)
+	}
 
 	// ─── Line alerts (D08, #196) ─────────────────────────────────────────────
 	// Sends queued port-out and SIM-change alerts through the carrier, once
