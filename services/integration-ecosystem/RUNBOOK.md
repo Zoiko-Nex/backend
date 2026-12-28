@@ -551,8 +551,17 @@ the service rather than a person:
 GET /v1/connectors/{id}/certification-readiness
 ```
 
-It is computed from the state of the code, not maintained by hand, and it cannot
-report a gate as passed — the strongest thing it says is `READY_TO_ASSESS`.
+It is computed from the state of the code and the connector's records, not
+maintained by hand, and it cannot report a gate as passed — the strongest thing
+it says is `READY_TO_ASSESS`.
+
+Lesson (28 Dec 2026): two blockers were fixed text and stayed after they were
+untrue ("no plan codes registered", "egress address not confirmed") while live
+lines had already been activated. Plan and billing codes are now counted from the
+registered mappings, and the address is proven by the newest successful call in
+the invocation ledger. Never add a blocker as fixed text when a record can answer
+it. Quick check: `GET /v1/connectors/{id}/mappings` and
+`GET /v1/invocations?connector_id={id}` must agree with G4 and G2.
 
 ### 8.1 Before anything else: the credentials are compromised
 

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Certification readiness (INT-LCM-004, gate G1–G8).
@@ -124,6 +125,14 @@ type ConnectorState struct {
 	// PENDING invocations reconciliation therefore cannot report (§11, G6).
 	WriteOperations       int
 	WritesWithoutDeadline []string
+	// PlanMappings and BillingMappings count the active entries of registered
+	// mappings. An activation needs one of each (INT-ARC-012, G4).
+	PlanMappings    int
+	BillingMappings int
+	// LastProviderSuccess is this connector's newest successful call in the
+	// invocation ledger; zero when it has none. Nexus answers only allowlisted
+	// addresses, so a success shows the address was accepted at that time (G2).
+	LastProviderSuccess time.Time
 }
 
 func Assess(fixtureDir string, credentials CredentialState, state ConnectorState) Readiness {
@@ -198,10 +207,15 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 		g2.Blockers = append(g2.Blockers,
 			"credential state was not supplied to this report, so G2 cannot be assessed")
 	}
-	g2.Blockers = append(g2.Blockers,
-		"MVNOC has whitelisted 136.114.16.250 (2026-10-21), but the deployed pods' egress "+
-			"is not yet confirmed to present as that address; anything else is refused at "+
-			"T-Mobile's edge regardless of a valid token")
+	if state.LastProviderSuccess.IsZero() {
+		g2.Blockers = append(g2.Blockers,
+			"no successful Nexus call is recorded for this connector, so neither its login nor its "+
+				"egress address is proven: MVNOC whitelisted 136.114.16.250 (2026-10-21) and any other "+
+				"address is refused at T-Mobile's edge regardless of a valid token")
+	} else {
+		g2.Done = append(g2.Done, "Nexus accepted this connector's login and egress address: last successful call "+
+			state.LastProviderSuccess.UTC().Format(time.DateOnly))
+	}
 	g2.Status = statusFrom(g2.Done, g2.Blockers)
 	r.Gates = append(r.Gates, g2)
 
@@ -259,12 +273,18 @@ func Assess(fixtureDir string, credentials CredentialState, state ConnectorState
 		"an unmapped product is refused rather than defaulted",
 		"mapping registry implemented: versioned MappingDefinitions with entries, " +
 			"registered by a second identity, resolving only when registered (INT-ARC-012)",
-	}, Blockers: []string{
-		"no plan or feature mappings registered for this connector yet — the " +
-			"registry exists and refuses to resolve through an unregistered mapping, " +
-			"so an activation still cannot resolve a plan until the T-Mobile plan " +
-			"codes are entered and attested",
 	}}
+	for _, m := range []struct {
+		what  string
+		count int
+	}{{"plan", state.PlanMappings}, {"billing", state.BillingMappings}} {
+		if m.count == 0 {
+			g4.Blockers = append(g4.Blockers, "no registered "+m.what+" codes for this connector, so every "+
+				"activation is refused: enter and register them (POST /v1/connectors/{id}/mappings)")
+		} else {
+			g4.Done = append(g4.Done, strconv.Itoa(m.count)+" "+m.what+" codes registered")
+		}
+	}
 	g4.Status = statusFrom(g4.Done, g4.Blockers)
 	r.Gates = append(r.Gates, g4)
 

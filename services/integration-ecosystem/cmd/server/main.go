@@ -492,6 +492,7 @@ func main() {
 	)
 	httpHandler.SetLedgerReadable(cfg.LedgerReadable())
 	httpHandler.SetProviderBreakerWired(providerBreakers != nil)
+	httpHandler.SetSuccessFinder(pgstore.NewInvocationSuccessFinder(pool))
 	// Manual provider-portal changes, reconciled through the canonical gateway.
 	if providerGateway != nil {
 		httpHandler.SetManualChanges(manualchangeUC.New(pgstore.NewManualChangeRepository(pool), connectorRepo,

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestNoGateCanBeReportedPassed is the property this whole file exists for.
@@ -136,9 +137,37 @@ func TestG2ReflectsCredentialStateRatherThanAssertingIt(t *testing.T) {
 	if strings.Contains(active, "compromised") {
 		t.Error("G2 still reports a compromise for an active credential")
 	}
-	// The egress blocker is not credential state and must survive either way.
+	// An active credential does not prove the address: only an answered call does.
 	if !strings.Contains(active, "136.114.16.250") {
-		t.Error("G2 dropped the egress blocker")
+		t.Error("G2 dropped the egress blocker without a successful call on record")
+	}
+}
+
+// Both blockers were once fixed text and stayed after they were untrue: live
+// lines had been activated while the report said no plan code was registered.
+func TestRecordedStateMovesG2AndG4(t *testing.T) {
+	at := time.Date(2026, 12, 18, 7, 34, 0, 0, time.UTC)
+	g2 := gateByID(t, Assess("testdata", CredentialsActive, ConnectorState{LastProviderSuccess: at}), "G2")
+	if g2.Status != GateReady || !strings.Contains(strings.Join(g2.Done, " "), "2026-12-18") {
+		t.Errorf("G2 after a successful call = %s %v", g2.Status, g2.Blockers)
+	}
+
+	for _, tc := range []struct {
+		name          string
+		plan, billing int
+		blockers      int
+		missing       string
+	}{
+		{"nothing registered", 0, 0, 2, "plan"},
+		{"no billing codes", 15, 0, 1, "billing"},
+		{"no plan codes", 0, 7, 1, "plan"},
+		{"both registered", 15, 7, 0, ""},
+	} {
+		g4 := gateByID(t, Assess("testdata", CredentialsActive,
+			ConnectorState{PlanMappings: tc.plan, BillingMappings: tc.billing}), "G4")
+		if len(g4.Blockers) != tc.blockers || (tc.missing != "" && !strings.Contains(g4.Blockers[0], tc.missing)) {
+			t.Errorf("%s: G4 blockers = %v", tc.name, g4.Blockers)
+		}
 	}
 }
 

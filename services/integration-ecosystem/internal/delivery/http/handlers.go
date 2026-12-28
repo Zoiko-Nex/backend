@@ -105,6 +105,8 @@ type HTTPHandler struct {
 	manualChanges *manualchangeUC.Usecase
 	// lineAlerts holds the port-out and SIM-change customer alerts (D08, #196).
 	lineAlerts *linealertUC.Settings
+	// successes finds a connector's newest successful provider call.
+	successes capabilityUC.SuccessFinder
 }
 
 func NewHTTPHandler(

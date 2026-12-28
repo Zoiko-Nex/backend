@@ -96,12 +96,12 @@ func NewInvocationSuccessFinder(pool *pgxpool.Pool) *invocationRepository {
 	return &invocationRepository{pool: pool}
 }
 
-// LatestSuccess returns the newest SUCCESS of one operation, or nil if it has
-// never succeeded.
+// LatestSuccess returns the newest SUCCESS of one operation, or of any
+// operation when operationName is empty; nil if there is none.
 func (r *invocationRepository) LatestSuccess(ctx context.Context, connectorID, operationName string) (*invocation.Record, error) {
 	return scanInvocation(r.pool.QueryRow(ctx, `SELECT `+invocationColumns+`
 		FROM integration.connector_invocations
-		WHERE tenant_id = $1::uuid AND connector_id = $2::uuid AND operation_name = $3 AND outcome = $4
+		WHERE tenant_id = $1::uuid AND connector_id = $2::uuid AND ($3 = '' OR operation_name = $3) AND outcome = $4
 		ORDER BY created_at DESC LIMIT 1`,
 		GetTenantID(ctx), connectorID, operationName, invocation.OutcomeSuccess))
 }

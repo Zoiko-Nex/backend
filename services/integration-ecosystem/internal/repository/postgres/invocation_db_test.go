@@ -80,6 +80,12 @@ func TestLatestSuccess(t *testing.T) {
 	if got := find(tenant, "nexus_device_sim"); got == nil || got.InvocationID != ids[1] {
 		t.Fatalf("got %+v, want the newest success", got)
 	}
+	if got := find(tenant, ""); got == nil || got.InvocationID != ids[1] {
+		t.Fatalf("any operation: got %+v, want the newest success", got)
+	}
+	if find(other, "") != nil {
+		t.Fatal("another tenant's success was returned for any operation")
+	}
 	if find(tenant, "other") != nil || find(other, "nexus_device_sim") != nil {
 		t.Fatal("evidence leaked across operations or tenants")
 	}
