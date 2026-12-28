@@ -119,7 +119,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/bill-runs", actingOnce(monthly.RequestRun))
 	mux.Handle("GET /v1/bill-runs/{id}", acting(http.HandlerFunc(monthly.GetRun)))
 	mux.Handle("POST /v1/bill-runs/{id}/approve", actingOnce(monthly.ApproveRun))
-	mux.Handle("POST /v1/invoices/{id}/write-offs", acting(RequireSuperAdmin(idemMW(http.HandlerFunc(monthly.WriteOff)))))
+	mux.Handle("POST /v1/invoices/{id}/write-offs", actingOnce(monthly.WriteOff))
+	mux.Handle("GET /v1/write-offs", acting(http.HandlerFunc(monthly.ListWriteOffs)))
+	mux.Handle("POST /v1/write-offs/{id}/approve", actingOnce(monthly.DecideWriteOff(true)))
+	mux.Handle("POST /v1/write-offs/{id}/reject", actingOnce(monthly.DecideWriteOff(false)))
+	mux.Handle("GET /v1/write-off-settings", acting(http.HandlerFunc(monthly.GetWriteOffSettings)))
+	mux.Handle("POST /v1/write-off-settings", acting(RequireScope(actionWriteOffPolicy)(idemMW(http.HandlerFunc(monthly.SaveWriteOffSettings)))))
 
 	mux.Handle("GET /v1/unpaid-bills", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeUnpaidBills)(http.HandlerFunc(monthly.UnpaidBills)))))
 

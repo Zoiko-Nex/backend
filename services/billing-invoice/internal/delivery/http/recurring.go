@@ -12,7 +12,6 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/dto"
-	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/mapper"
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 	uc "github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/recurring"
 )
@@ -91,17 +90,6 @@ func (h *RecurringHandler) UnpaidBills(w http.ResponseWriter, r *http.Request) {
 		bills = []dom.UnpaidBill{}
 	}
 	reply(w, http.StatusOK, map[string]any{"bills": bills}, err)
-}
-
-// RequireSuperAdmin admits only a super admin of the platform tenant.
-func RequireSuperAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isSuperAdmin(r) {
-			writeError(w, http.StatusForbidden, "SUPER_ADMIN_ONLY", "only a super admin can write off a bill")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 // person is who is asking, or "" for a machine identity: approvals are a
@@ -461,29 +449,4 @@ func (h *RecurringHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		run, err := h.uc.ApproveRun(r.Context(), tenantID(r), id, person(r))
 		reply(w, http.StatusOK, run, err)
 	}
-}
-
-// POST /v1/invoices/{id}/write-offs
-func (h *RecurringHandler) WriteOff(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	var b struct {
-		AmountMinorUnits *int64 `json:"amount_minor_units"`
-		Reason           string `json:"reason"`
-	}
-	if !ok || !decode(w, r, &b) {
-		return
-	}
-	var amount int64 // 0: everything still owed
-	if b.AmountMinorUnits != nil {
-		if amount = *b.AmountMinorUnits; amount <= 0 {
-			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "amount_minor_units must be above zero; leave it out to write off everything owed")
-			return
-		}
-	}
-	inv, err := h.uc.WriteOff(r.Context(), tenantID(r), id, r.Header.Get("Idempotency-Key"), amount, b.Reason, person(r))
-	if err != nil {
-		writeRecurringError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, mapper.ToInvoiceResponse(inv))
 }

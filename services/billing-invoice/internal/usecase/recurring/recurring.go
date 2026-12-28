@@ -391,24 +391,8 @@ func (u *Usecase) Settle(ctx context.Context, tenantID, invoiceID, settlementID 
 	if settlementID == "" || amount <= 0 {
 		return dom.Invalid("a settlement needs its id and an amount above zero")
 	}
-	_, err := u.receive(ctx, &dom.Receipt{TenantID: tenantID, InvoiceID: invoiceID, Kind: dom.ReceiptSettlement, Reference: settlementID,
-		AmountMinorUnits: amount, CurrencyCode: currency, CreatedBy: serviceActor, OccurredAt: at}, false)
-	return err
-}
-
-// WriteOff forgives what an invoice still owes, or part of it. amount 0 is all
-// of it. The reason goes to the Evidence Ledger first.
-func (u *Usecase) WriteOff(ctx context.Context, tenantID, invoiceID, reference string, amount int64, reason, actor string) (*billing.Invoice, error) {
-	switch {
-	case actor == "":
-		return nil, dom.ErrIdentityRequired
-	case strings.TrimSpace(reason) == "":
-		return nil, dom.Invalid("reason is required")
-	case amount < 0:
-		return nil, dom.Invalid("amount_minor_units cannot be negative")
-	}
-	return u.receive(ctx, &dom.Receipt{TenantID: tenantID, InvoiceID: invoiceID, Kind: dom.ReceiptWriteOff, Reference: reference,
-		AmountMinorUnits: amount, Reason: reason, CreatedBy: actor, OccurredAt: u.Now().UTC()}, true)
+	return u.receive(ctx, &dom.Receipt{TenantID: tenantID, InvoiceID: invoiceID, Kind: dom.ReceiptSettlement, Reference: settlementID,
+		AmountMinorUnits: amount, CurrencyCode: currency, CreatedBy: serviceActor, OccurredAt: at})
 }
 
 // Refresh recomputes what an invoice owes after a credit or debit note, inside
@@ -422,45 +406,21 @@ func (u *Usecase) Refresh(ctx context.Context, tenantID, invoiceID string) error
 	return u.Repo.SetPaymentStatus(ctx, tenantID, invoiceID, b.Status())
 }
 
-func (u *Usecase) receive(ctx context.Context, r *dom.Receipt, writeOff bool) (*billing.Invoice, error) {
-	var out *billing.Invoice
-	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
-		before, err := u.Repo.LockBalance(ctx, r.TenantID, r.InvoiceID)
+func (u *Usecase) receive(ctx context.Context, r *dom.Receipt) error {
+	return u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		if _, err := u.Repo.LockBalance(ctx, r.TenantID, r.InvoiceID); err != nil {
+			return err
+		}
+		inv, err := u.issued(ctx, r.TenantID, r.InvoiceID)
 		if err != nil {
 			return err
 		}
-		inv, err := u.Invoices.GetInvoice(ctx, r.TenantID, r.InvoiceID)
-		if err != nil {
-			return err
-		}
-		if inv == nil {
-			return dom.ErrNotFound
-		}
-		if inv.Status != billing.StatusIssued {
-			return fmt.Errorf("%w: the invoice is %s, not ISSUED", dom.ErrConflict, inv.Status)
-		}
-		if writeOff {
-			r.CurrencyCode = inv.CurrencyCode
-			if r.AmountMinorUnits == 0 {
-				r.AmountMinorUnits = before.Outstanding()
-			}
-			if before.Outstanding() <= 0 || r.AmountMinorUnits > before.Outstanding() {
-				return fmt.Errorf("%w: the invoice owes %d minor units", dom.ErrConflict, max(before.Outstanding(), 0))
-			}
-			if r.EvidenceID, err = u.record(ctx, inv, "write_off", map[string]any{"reference": r.Reference,
-				"amount_minor_units": r.AmountMinorUnits, "reason": r.Reason, "written_off_by": r.CreatedBy}); err != nil {
-				return err
-			}
-		} else if r.CurrencyCode != inv.CurrencyCode {
+		if r.CurrencyCode != inv.CurrencyCode {
 			return fmt.Errorf("%w: settled in %s, invoiced in %s", dom.ErrConflict, r.CurrencyCode, inv.CurrencyCode)
 		}
 		added, err := u.Repo.AddReceipt(ctx, r)
-		if err != nil {
+		if err != nil || !added {
 			return err
-		}
-		if !added {
-			out = inv
-			return nil
 		}
 		after, err := u.Repo.LockBalance(ctx, r.TenantID, r.InvoiceID)
 		if err != nil {
@@ -475,22 +435,17 @@ func (u *Usecase) receive(ctx context.Context, r *dom.Receipt, writeOff bool) (*
 			}
 		}
 		event := "billing.invoice.payment_recorded.v1"
-		if writeOff {
+		if r.Kind == dom.ReceiptWriteOff {
 			event = "billing.invoice.written_off.v1"
 		}
-		if err := u.emit(ctx, "Invoice", inv.InvoiceID, event, r.TenantID, inv.BrandID, map[string]any{
+		return u.emit(ctx, "Invoice", inv.InvoiceID, event, r.TenantID, inv.BrandID, map[string]any{
 			"invoice_id": inv.InvoiceID, "invoice_number": inv.InvoiceNumber, "tenant_id": r.TenantID, "brand_id": inv.BrandID,
 			"account_id": inv.AccountID, "reference": r.Reference, "amount_minor_units": r.AmountMinorUnits,
 			"outstanding_minor_units": after.Outstanding(), "currency_code": inv.CurrencyCode, "payment_status": after.Status(),
 			"reason": r.Reason, "evidence_id": r.EvidenceID, "recorded_by": r.CreatedBy,
 			"data_residency_region": inv.DataResidencyRegion, "correlation_id": correlation(ctx), "timestamp": u.Now().UTC(),
-		}); err != nil {
-			return err
-		}
-		out, err = u.Invoices.GetInvoice(ctx, r.TenantID, r.InvoiceID)
-		return err
+		})
 	})
-	return out, err
 }
 
 // record writes an invoice fact to the Evidence Ledger. Without evidence the

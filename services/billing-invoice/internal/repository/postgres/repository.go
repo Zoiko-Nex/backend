@@ -378,7 +378,7 @@ func (r *invoiceRepository) CreateOutbox(ctx context.Context, aggregateType, agg
 		INSERT INTO billing.outbox (
 			aggregate_type, aggregate_id, event_type, payload_json, status, tenant_id, brand_id, created_at
 		) VALUES (
-			$1, $2, $3, $4, 'PENDING', $5, $6, NOW()
+			$1, $2, $3, $4, 'PENDING', $5, NULLIF($6, '')::uuid, NOW()
 		)
 	`,
 		aggregateType, aggregateID, eventType, payloadJSON, tenantID, brandID,

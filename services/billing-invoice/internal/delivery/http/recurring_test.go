@@ -77,7 +77,12 @@ func TestMonthlyBillingRouteGuards(t *testing.T) {
 		want                 int
 		code                 string
 	}{
-		"write-off by a tenant admin": {id, `{"reason":"x"}`, "Human", []string{"role_tenant_admin"}, 403, "SUPER_ADMIN_ONLY"},
+		"a machine writes off":        {id, `{"reason":"x"}`, "Machine", []string{"billing:write"}, 403, "PERSON_REQUIRED"},
+		"a reader writes off":         {id, `{"reason":"x"}`, "Human", []string{"billing:read"}, 403, "UNAUTHORIZED"},
+		"a machine approves it":       {"/v1/write-offs/" + otherTenant + "/approve", `{}`, "Machine", []string{"billing:write"}, 403, "PERSON_REQUIRED"},
+		"staff switch the check off":  {"/v1/write-off-settings", `{"second_person_required":false,"reason":"x"}`, "Human", []string{"billing:write"}, 403, "UNAUTHORIZED"},
+		"admin gives no choice":       {"/v1/write-off-settings", `{"reason":"x"}`, "Human", []string{"role_tenant_admin"}, 400, "INVALID_INPUT"},
+		"admin gives no reason":       {"/v1/write-off-settings", `{"second_person_required":false,"reason":""}`, "Human", []string{"role_tenant_admin"}, 400, "INVALID_INPUT"},
 		"reader starts a plan":        {"/v1/subscriptions", `{}`, "Human", []string{"billing:read"}, 403, "UNAUTHORIZED"},
 		"machine approves a run":      {"/v1/bill-runs/" + otherTenant + "/approve", `{}`, "Machine", []string{"billing:write"}, 403, "PERSON_REQUIRED"},
 		"machine switches it on":      {"/v1/billing-settings", `{"brand_id":"` + otherTenant + `","timezone":"UTC","reason":"x"}`, "Machine", []string{"billing:write"}, 403, "PERSON_REQUIRED"},

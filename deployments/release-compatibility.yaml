@@ -202,8 +202,9 @@ services:
     table: billing_schema_migrations
     dsn_var: BILLING_MIGRATE_DSN
     # 000005 adds monthly billing: plans, offers, bill runs and what is paid.
-    requires_schema: 5
-    ships_schema: 5
+    # 000006 adds write-offs and each tenant's choice about a second person.
+    requires_schema: 6
+    ships_schema: 6
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

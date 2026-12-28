@@ -555,7 +555,7 @@ paths:
         "200": { description: OK }
   /v1/invoices/{id}/write-offs:
     post:
-      summary: "Write off a bill (super admin only)"
+      summary: "Write off a bill, or ask for it"
       operationId: writeOffInvoice
       tags: [Monthly billing]
       parameters: [{ $ref: "#/components/parameters/PathID" }]
@@ -565,7 +565,61 @@ paths:
           application/json:
             schema: { type: object, required: [reason], properties: { reason: { type: string }, amount_minor_units: { type: integer, format: int64 } } }
       responses:
-        "201": { description: OK }
+        "201": { description: Posted }
+        "202": { description: Waiting for a second person }
+  /v1/write-offs:
+    get:
+      summary: "Write-offs, newest first"
+      operationId: listWriteOffs
+      tags: [Monthly billing]
+      parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, POSTED, REJECTED] } }]
+      responses:
+        "200": { description: OK }
+  /v1/write-offs/{id}/approve:
+    post:
+      summary: "Approve a waiting write-off"
+      operationId: approveWriteOff
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: Posted }
+        "403": { description: The same person asked for it }
+  /v1/write-offs/{id}/reject:
+    post:
+      summary: "Reject a waiting write-off"
+      operationId: rejectWriteOff
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: Rejected }
+  /v1/write-off-settings:
+    get:
+      summary: "Whether the tenant staff need a second person"
+      operationId: getWriteOffSettings
+      tags: [Monthly billing]
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Choose whether the tenant staff need a second person"
+      operationId: saveWriteOffSettings
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [second_person_required, reason], properties: { second_person_required: { type: boolean }, reason: { type: string } } }
+      responses:
+        "200": { description: OK }
 
 components:
   parameters:

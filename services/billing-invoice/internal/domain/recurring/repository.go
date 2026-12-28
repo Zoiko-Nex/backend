@@ -57,6 +57,14 @@ type Repository interface {
 	// LockBalance locks the invoice and answers its balance.
 	LockBalance(ctx context.Context, tenantID, invoiceID string) (Balance, error)
 	SetPaymentStatus(ctx context.Context, tenantID, invoiceID, status string) error
+	// WriteOffSettings answers ErrNotFound until the tenant has chosen.
+	WriteOffSettings(ctx context.Context, tenantID string) (*WriteOffSettings, error)
+	SaveWriteOffSettings(ctx context.Context, s *WriteOffSettings) error
+	// AddWriteOff stores a waiting write-off; one bill has at most one.
+	AddWriteOff(ctx context.Context, w *WriteOff) error
+	LockWriteOff(ctx context.Context, tenantID, id string) (*WriteOff, error)
+	DecideWriteOff(ctx context.Context, w *WriteOff) error
+	ListWriteOffs(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]WriteOff, error)
 	// UnpaidBills lists up to limit issued bills for plans that still owe money,
 	// by invoice id after the given one. invoiceID narrows it to one bill.
 	UnpaidBills(ctx context.Context, tenantID, brandID, invoiceID, after string, limit int) ([]UnpaidBill, error)

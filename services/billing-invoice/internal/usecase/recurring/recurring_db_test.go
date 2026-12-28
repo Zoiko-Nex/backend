@@ -416,33 +416,37 @@ func TestDBWriteOff(t *testing.T) {
 	b.bill(2)
 	inv := b.bill1(account, 2)
 
-	for name, try := range map[string]func() error{
-		"no reason": func() error { _, e := b.WriteOff(b.ctx, b.tenant, inv.InvoiceID, "k1", 0, " ", "admin"); return e },
-		"no person": func() error { _, e := b.WriteOff(b.ctx, b.tenant, inv.InvoiceID, "k1", 0, "why", ""); return e },
-		"too much":  func() error { _, e := b.WriteOff(b.ctx, b.tenant, inv.InvoiceID, "k1", 2201, "why", "admin"); return e },
-		"another tenant": func() error {
-			_, e := b.WriteOff(b.ctx, uuid.NewString(), inv.InvoiceID, "k1", 0, "why", "admin")
-			return e
-		},
+	off := func(tenant, key string, amount int64, reason, actor string) (*dom.WriteOff, error) {
+		return b.WriteOff(b.ctx, tenant, inv.InvoiceID, key, amount, reason, actor, true)
+	}
+	for name, try := range map[string]func() (*dom.WriteOff, error){
+		"no reason":      func() (*dom.WriteOff, error) { return off(b.tenant, "k1", 0, " ", "admin") },
+		"no person":      func() (*dom.WriteOff, error) { return off(b.tenant, "k1", 0, "why", "") },
+		"too much":       func() (*dom.WriteOff, error) { return off(b.tenant, "k1", 2201, "why", "admin") },
+		"another tenant": func() (*dom.WriteOff, error) { return off(uuid.NewString(), "k1", 0, "why", "admin") },
 	} {
-		if try() == nil {
+		if _, err := try(); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	b.ledgerDown = true
-	if _, err := b.WriteOff(b.ctx, b.tenant, inv.InvoiceID, "k1", 0, "internal", "admin"); !errors.Is(err, evidenceclient.ErrUnavailable) {
+	if _, err := off(b.tenant, "k1", 0, "internal", "admin"); !errors.Is(err, evidenceclient.ErrUnavailable) {
 		t.Fatalf("written off without evidence: %v", err)
 	}
 	b.ledgerDown = false
 
-	got, err := b.WriteOff(b.ctx, b.tenant, inv.InvoiceID, "k1", 200, "goodwill", "admin")
+	// A super admin acts alone, whatever the tenant chose for its own staff.
+	w, err := off(b.tenant, "k1", 200, "goodwill", "admin")
 	b.must(err)
-	if got.PaymentStatus != dom.PartlyPaid {
-		t.Fatalf("after a part: %s", got.PaymentStatus)
+	if w.Status != dom.WriteOffPosted || w.DecidedBy != "admin" || w.EvidenceID == "" || b.bill1(account, 2).PaymentStatus != dom.PartlyPaid {
+		t.Fatalf("after a part: %+v", w)
 	}
-	got, err = b.WriteOff(b.ctx, b.tenant, inv.InvoiceID, "k2", 0, "internal line", "admin")
+	if _, err = off(b.tenant, "k1", 200, "goodwill", "admin"); !errors.Is(err, dom.ErrConflict) {
+		t.Fatalf("the same key wrote off twice: %v", err)
+	}
+	_, err = off(b.tenant, "k2", 0, "internal line", "admin")
 	b.must(err)
-	if got.PaymentStatus != dom.WrittenOff || got.TotalMinorUnits != 2200 || got.ClosedAt == nil {
+	if got := b.bill1(account, 2); got.PaymentStatus != dom.WrittenOff || got.TotalMinorUnits != 2200 || got.ClosedAt == nil {
 		t.Fatalf("after the rest: %s, total %d", got.PaymentStatus, got.TotalMinorUnits)
 	}
 	if n, _ := b.paidCycles(s.ID); n != 0 {

@@ -161,7 +161,17 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/bill-runs`, `GET /v1/bill-runs/{id}` | `?brand_id` | `200`; the single run lists each account's invoice or error |
 | `POST /v1/bill-runs` | `{brand_id}` | `202`. Asks for a run now instead of at the next hour |
 | `POST /v1/bill-runs/{id}/approve` | — | `200`. Approves the invoices prepared so far; one added later needs a new approval |
-| `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?}` | `201` Invoice. **Super admin only**; no amount writes off everything owed · `409` more than is owed |
+| `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?}` | `201` POSTED, or `202` PENDING when a second person must approve. No amount means everything owed · `409` more than is owed, or one is already waiting |
+| `GET /v1/write-offs` | `?invoice_id&status&limit&offset` | `200 {data}`, newest first: PENDING, POSTED and REJECTED |
+| `POST /v1/write-offs/{id}/approve` | `{note?}` | `200` POSTED · `403 SELF_APPROVAL` if you asked for it · `409` the customer has paid since, so it is more than is owed |
+| `POST /v1/write-offs/{id}/reject` | `{note}` | `200` REJECTED. The bill is unchanged |
+| `GET /v1/write-off-settings` | — | `200 {second_person_required}`. True until the tenant chooses |
+| `POST /v1/write-off-settings` | `{second_person_required, reason}` | `200`. Needs a tenant admin or `billing:write-off-settings:manage`; `billing:write` is not enough |
+
+**Who may write off a bill.** The platform's super admin may do it alone, for any
+tenant. For its own staff, each tenant decides whether a second person must approve.
+A write-off is an accounting entry. It is not a refund, sends the customer nothing and
+does not by itself release them from the debt.
 
 A super admin acts for a tenant by sending `X-Tenant-ID` on these routes and on the
 invoice reads. The three that ask another service with the caller's token
@@ -195,11 +205,10 @@ still needs a rule.
 |---|---|---|
 | `400` | `INVALID_INPUT` | Malformed body or missing required field. |
 | `401` | `UNAUTHORIZED` / `MISSING_TENANT` / `IDENTITY_REQUIRED` | Missing/invalid token, no tenant claim, or no caller identity to record on a submit/issue. |
-| `403` | `SELF_APPROVAL` | The caller submitted this invoice, so a different user must issue it. |
+| `403` | `SELF_APPROVAL` | The caller submitted this invoice, or asked for this write-off, so a different user must approve it. |
 | `403` | `UNAUTHORIZED` | Token lacks a billing scope / admin role. |
 | `404` | `NOT_FOUND` | No such invoice / bill cycle for this tenant. |
 | `403` | `PERSON_REQUIRED` | An approval was asked by a machine identity. |
-| `403` | `SUPER_ADMIN_ONLY` | Only a super admin can write off a bill. |
 | `409` | `CONFLICT` / `VERSION_CONFLICT` / `RUN_NOT_READY` / `MONTHLY_BILLING_OFF` | The current state does not allow it. |
 | `422` | `NOT_ELIGIBLE` / `PRICE_UNUSABLE` | The offer or the catalogue price cannot be used for this plan. |
 | `503` | `CATALOGUE_UNAVAILABLE` / `EVIDENCE_UNAVAILABLE` / `MONTHLY_BILLING_NOT_CONFIGURED` | A needed service is missing; nothing was changed. |
@@ -240,6 +249,11 @@ another reason is not resumed.
 for due months until none is new, and an account that had just failed was still due,
 so the run went back to `PREPARING` and could never be approved. Each month is now
 worked once per pass. Quick check: `TestDBApprovalAndRecovery`.
+
+**Lesson (2026-12-28), an event without a brand stopped the whole save:** saving the
+write-off choice failed with `invalid input syntax for type uuid: ""`, because it has no
+brand and the outbox was given an empty text. `CreateOutbox` now stores no brand. Quick
+check: `TestDBWriteOffSecondPersonIsTheTenantsChoice`.
 
 **Lesson (2026-12-28), a parameter used as two types:** PostgreSQL refuses a
 statement that uses one parameter as both `varchar` and `text` (`42P08`). Unit tests
