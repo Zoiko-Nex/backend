@@ -175,9 +175,10 @@ discounted bill is unpaid. Changing to another plan in the offer keeps the remai
 cycles; changing to one outside it ends the offer.
 
 **Not covered yet.** A fully refunded month must give the cycle back when the
-customer received no service that month (decided 2026-12-28, not built). A chargeback
-does not give the cycle back, and a partly credited bill that is then paid counts as
-paid; both still need a rule.
+customer received no service that month (decided 2026-12-28, not built). After a
+chargeback the tenant decides whether the cycle is given back (decided 2026-12-28, not
+built); today it is not. A partly credited bill that is then paid counts as paid; that
+still needs a rule.
 
 > JSON keys on returned objects are PascalCase (`InvoiceID`, `TotalMinorUnits`,
 > `Status`, …) — they mirror the Go aggregate. Read with that exact casing.
