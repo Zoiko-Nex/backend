@@ -988,6 +988,11 @@ files; it never stores, changes or deletes a file on the server.
       the file's line count less the header.
    3. Send its `batch` to order-management `POST /v1/sim-inventory/batches`, review
       the quarantined rows, then approve or reject. Nothing enters stock before.
+5. List the account's existing lines (#193): `GET /v1/connectors/{id}/sftp/lines`
+   (scope `integration:mft:line-export`: the answer holds full numbers and ICCIDs).
+   It reads the newest `subscriber_report`. Check `line_report.report_date` is
+   yesterday's or today's. The report has no customer name. Keep the answer out of
+   issues and chat.
 
 **What the files are (seen 2026-12-28):**
 

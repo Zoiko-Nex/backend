@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -46,8 +45,6 @@ var simLayouts = []simLayout{
 		iccid: "ICCID", code: "ActivationCode", esim: "eSIM"},
 }
 
-var reportName = regexp.MustCompile(`^DSR_([0-9]+)_([0-9]{8})\.csv$`)
-
 // SIMRow is one SIM, in the form order-management stages.
 type SIMRow struct {
 	ICCID          string `json:"iccid"`
@@ -64,14 +61,6 @@ type SIMBatch struct {
 	SourceFileSHA256 string    `json:"source_file_sha256"`
 	SnapshotAt       time.Time `json:"snapshot_at"`
 	Rows             []SIMRow  `json:"rows"`
-}
-
-// LineReport names the daily report the SIMs were checked against.
-type LineReport struct {
-	Path   string `json:"path"`
-	Date   string `json:"report_date"`
-	SHA256 string `json:"sha256"`
-	Lines  int    `json:"lines"`
 }
 
 // SIMExport is a batch ready to stage and what it was checked against.
@@ -103,33 +92,20 @@ func (u *Usecase) SIMBatch(ctx context.Context, connectorID, file string) (*SIME
 		return nil, err
 	}
 
-	entries, err := u.server.List(ctx, *ep, reportFolder)
+	report, err := u.newestLineReport(ctx, *ep)
 	if err != nil {
 		return nil, err
 	}
-	var name, account, date string
-	for _, e := range entries {
-		m := reportName.FindStringSubmatch(e.Name)
-		if m != nil && !e.IsDir && m[2] > date {
-			name, account, date = e.Name, m[1], m[2]
+	states := make(map[string]string, len(report.lines))
+	for _, l := range report.lines {
+		if d := digits(l.ICCID); d != "" {
+			states[d] = l.State
 		}
 	}
-	day, derr := time.Parse("20060102", date)
-	if derr != nil {
-		return nil, ErrNoLineReport
-	}
-	report, err := u.server.Read(ctx, *ep, path.Join(reportFolder, name), maxSIMFile)
-	if err != nil {
-		return nil, err
-	}
-	lines, count, err := parseLineReport(report.Data, account)
-	if err != nil {
-		return nil, err
-	}
 
-	out := &SIMExport{Rows: len(rows), LineReport: LineReport{Path: report.Path, Date: day.Format(time.DateOnly), SHA256: report.SHA256, Lines: count}}
+	out := &SIMExport{Rows: len(rows), LineReport: report.LineReport}
 	for i := range rows {
-		if state, ok := lines[digits(rows[i].ICCID)]; ok {
+		if state, ok := states[digits(rows[i].ICCID)]; ok {
 			rows[i].OnCarrierLine, rows[i].ProviderStatus = true, state
 			out.OnCarrierLine++
 		}
@@ -137,8 +113,8 @@ func (u *Usecase) SIMBatch(ctx context.Context, connectorID, file string) (*SIME
 	out.Batch = SIMBatch{
 		// The report date is part of the reference: the same SIM file checked
 		// against a later report is another batch.
-		BatchReference: fmt.Sprintf("mvnoc-%s-%.12s-%s", account, src.SHA256, date),
-		SourceAccount:  "MVNO-C account " + account,
+		BatchReference: fmt.Sprintf("mvnoc-%s-%.12s-%s", report.account, src.SHA256, strings.ReplaceAll(report.Date, "-", "")),
+		SourceAccount:  sourceAccount(report.account),
 		SourceFileName: path.Base(src.Path), SourceFileSHA256: src.SHA256, SnapshotAt: src.ModTime, Rows: rows,
 	}
 	return out, nil
@@ -202,32 +178,6 @@ func parseSIMs(data []byte) ([]SIMRow, error) {
 		return rows, nil
 	}
 	return nil, ErrUnknownLayout
-}
-
-// parseLineReport returns the state of each SIM on the report, by ICCID.
-// Every line must belong to the account the report is named after.
-func parseLineReport(data []byte, account string) (map[string]string, int, error) {
-	header, records, err := readTable(data)
-	if err != nil {
-		return nil, 0, fmt.Errorf("%w: %w", ErrNoLineReport, err)
-	}
-	at := columnIndex(header)
-	iccid, ok1 := at["ICCID"]
-	state, ok2 := at["SUBSCRIBER_STATE"]
-	owner, ok3 := at["TENANT_ID"]
-	if !ok1 || !ok2 || !ok3 {
-		return nil, 0, fmt.Errorf("%w: a column is missing (ICCID, SUBSCRIBER_STATE, TENANT_ID)", ErrNoLineReport)
-	}
-	out := make(map[string]string, len(records))
-	for _, rec := range records {
-		if rec[owner] != account {
-			return nil, 0, fmt.Errorf("%w: it holds a line of another account", ErrNoLineReport)
-		}
-		if d := digits(rec[iccid]); d != "" {
-			out[d] = rec[state]
-		}
-	}
-	return out, len(records), nil
 }
 
 func digits(s string) string {

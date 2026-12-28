@@ -85,6 +85,28 @@ func (h *HTTPHandler) SFTPSIMBatch(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, e)
 }
 
+// SFTPLines godoc
+// GET /v1/connectors/{id}/sftp/lines  (scope integration:mft:line-export)
+//
+// Answers the account's lines on MVNO-C's newest daily report, to adopt
+// existing lines (#193). Full numbers and ICCIDs are in the answer, so it has
+// its own scope and is never cached. IMSIs are not returned.
+func (h *HTTPHandler) SFTPLines(w http.ResponseWriter, r *http.Request) {
+	if h.sftpFiles == nil {
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "SFTP_UNAVAILABLE", "SFTP file reading needs the credential store; it is not configured.")
+		return
+	}
+	e, err := h.sftpFiles.Lines(r.Context(), r.PathValue("id"))
+	if err != nil {
+		h.sftpError(w, r, "SFTPLines", err)
+		return
+	}
+	h.logger.InfoContext(r.Context(), "carrier line report exported", slog.String("connector_id", r.PathValue("id")),
+		slog.String("file_sha256", e.LineReport.SHA256), slog.Int("lines", e.LineReport.Lines))
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, http.StatusOK, e)
+}
+
 func (h *HTTPHandler) sftpError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	switch {
 	case errors.Is(err, sftpfilesUC.ErrNotFound):

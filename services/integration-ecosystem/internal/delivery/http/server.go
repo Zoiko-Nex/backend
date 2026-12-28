@@ -220,6 +220,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/connectors/{id}/sftp/files", scoped("integration:mft:read", handler.ListSFTPFiles))
 	mux.Handle("GET /v1/connectors/{id}/sftp/preview", scoped("integration:mft:read", handler.PreviewSFTPFile))
 	mux.Handle("GET /v1/connectors/{id}/sftp/sim-batch", scoped("integration:mft:sim-export", handler.SFTPSIMBatch))
+	mux.Handle("GET /v1/connectors/{id}/sftp/lines", scoped("integration:mft:line-export", handler.SFTPLines))
 	// Manual provider-portal changes (MVNO-C business flows section 6): an
 	// approved exception is recorded; automated writes to the line wait until
 	// it is reconciled by re-reading the line from the provider.
