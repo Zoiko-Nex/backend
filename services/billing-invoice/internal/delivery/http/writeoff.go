@@ -35,6 +35,16 @@ func (h *RecurringHandler) WriteOff(w http.ResponseWriter, r *http.Request) {
 	replyWriteOff(w, out, err)
 }
 
+// BillBalance answers GET /v1/invoices/{id}/balance.
+func (h *RecurringHandler) BillBalance(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	out, err := h.uc.BillBalance(r.Context(), tenantID(r), id)
+	reply(w, http.StatusOK, out, err)
+}
+
 // CorrectWriteOff answers POST /v1/write-offs/{id}/correct, with the same statuses.
 func (h *RecurringHandler) CorrectWriteOff(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
@@ -74,7 +84,8 @@ func (h *RecurringHandler) ListWriteOffs(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	list, err := h.uc.WriteOffs(r.Context(), tenantID(r), invoice, status, limit, offset)
+	list, err := h.uc.WriteOffs(r.Context(), tenantID(r), dom.WriteOffFilter{InvoiceID: invoice, Status: status,
+		From: r.URL.Query().Get("from"), To: r.URL.Query().Get("to"), Limit: limit, Offset: offset})
 	if list == nil {
 		list = []dom.WriteOff{}
 	}

@@ -123,6 +123,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/bill-runs/{id}/approve", actingOnce(monthly.ApproveRun))
 	confirmed := requireStepUp(verifier, stepup.WriteOff)
 	mux.Handle("POST /v1/invoices/{id}/write-offs", actingOnce(confirmed(monthly.WriteOff)))
+	mux.Handle("GET /v1/invoices/{id}/balance", acting(http.HandlerFunc(monthly.BillBalance)))
 	mux.Handle("GET /v1/write-offs", acting(http.HandlerFunc(monthly.ListWriteOffs)))
 	mux.Handle("POST /v1/write-offs/{id}/approve", actingOnce(confirmed(monthly.DecideWriteOff(true))))
 	mux.Handle("POST /v1/write-offs/{id}/correct", actingOnce(confirmed(monthly.CorrectWriteOff)))

@@ -265,8 +265,11 @@ func (u *Usecase) DecideWriteOff(ctx context.Context, tenantID, id string, appro
 	return w, err
 }
 
-func (u *Usecase) WriteOffs(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]dom.WriteOff, error) {
-	return u.Repo.ListWriteOffs(ctx, tenantID, invoiceID, status, limit, offset)
+func (u *Usecase) WriteOffs(ctx context.Context, tenantID string, f dom.WriteOffFilter) ([]dom.WriteOff, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	return u.Repo.ListWriteOffs(ctx, tenantID, f)
 }
 
 // post takes the amount off the bill, inside the caller's transaction. The
@@ -307,6 +310,27 @@ func writable(owed dom.Balance, amount int64) error {
 		return fmt.Errorf("%w: the invoice owes %d minor units", dom.ErrConflict, max(owed.Outstanding(), 0))
 	}
 	return nil
+}
+
+// BillBalance answers what an issued bill still owes. The answer can change right
+// after: every write-off and refund checks again under a lock.
+func (u *Usecase) BillBalance(ctx context.Context, tenantID, invoiceID string) (*dom.BillBalance, error) {
+	inv, err := u.issued(ctx, tenantID, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	b, err := u.Repo.Balance(ctx, tenantID, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	out := &dom.BillBalance{InvoiceID: inv.InvoiceID, InvoiceNumber: inv.InvoiceNumber, BrandID: inv.BrandID, CurrencyCode: inv.CurrencyCode,
+		Due: b.Due, Settled: b.Settled, WrittenOff: b.WrittenOff, Owed: b.Outstanding(), PaymentStatus: b.Status()}
+	if u.Disputes != nil {
+		if open, err := u.Disputes.Open(ctx, tenantID, invoiceID); err == nil {
+			out.Disputed = &open
+		}
+	}
+	return out, nil
 }
 
 func (u *Usecase) issued(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error) {

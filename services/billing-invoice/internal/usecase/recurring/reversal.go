@@ -198,7 +198,7 @@ func (u *Usecase) owedAgain(ctx context.Context, tenantID, invoiceID string) (at
 	if err != nil {
 		return at, err
 	}
-	posted, err := u.Repo.ListWriteOffs(ctx, tenantID, invoiceID, dom.WriteOffPosted, 100, 0)
+	posted, err := u.Repo.ListWriteOffs(ctx, tenantID, dom.WriteOffFilter{InvoiceID: invoiceID, Status: dom.WriteOffPosted, Limit: 100})
 	for _, w := range posted {
 		if w.Corrects != "" && w.DecidedAt.After(at) {
 			at = *w.DecidedAt

@@ -43,8 +43,8 @@ func (u *billingUsecase) CancelInvoice(ctx context.Context, tenantID, invoiceID,
 	return invoice, err
 }
 
-func (u *billingUsecase) ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error) {
-	return u.repo.ListInvoices(ctx, tenantID, accountID, limit, offset)
+func (u *billingUsecase) ListInvoices(ctx context.Context, tenantID, accountID, number string, limit, offset int) ([]*billing.Invoice, error) {
+	return u.repo.ListInvoices(ctx, tenantID, accountID, number, limit, offset)
 }
 
 // ─── Bill cycles ──────────────────────────────────────────────────────────────

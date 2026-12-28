@@ -437,11 +437,16 @@ func (r *recurringRepository) LockBalance(ctx context.Context, tenantID, invoice
 		WHERE tenant_id = $1 AND invoice_id = $2 FOR UPDATE`, tenantID, invoiceID).Scan(&id); err != nil {
 		return b, found(err)
 	}
+	return r.Balance(ctx, tenantID, invoiceID)
+}
+
+func (r *recurringRepository) Balance(ctx context.Context, tenantID, invoiceID string) (dom.Balance, error) {
+	var b dom.Balance
 	err := r.q(ctx).QueryRow(ctx, `SELECT `+balanceColumns+`,
 			EXISTS (SELECT 1 FROM billing.invoice_receipts r WHERE r.tenant_id = i.tenant_id AND r.invoice_id = i.invoice_id AND r.kind = 'REFUND')
 		FROM billing.invoices i WHERE i.tenant_id = $1 AND i.invoice_id = $2`,
 		tenantID, invoiceID).Scan(&b.Due, &b.Settled, &b.WrittenOff, &b.Refunded)
-	return b, err
+	return b, found(err)
 }
 
 func (r *recurringRepository) SetPaymentStatus(ctx context.Context, tenantID, invoiceID, status string) error {

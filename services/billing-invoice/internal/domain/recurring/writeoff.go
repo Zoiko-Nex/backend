@@ -56,6 +56,22 @@ type WriteOff struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
+// WriteOffFilter narrows the history. From and To are accounting dates, both
+// included. An empty field does not filter.
+type WriteOffFilter struct {
+	InvoiceID, Status, From, To string
+	Limit, Offset               int
+}
+
+func (f WriteOffFilter) Validate() error {
+	for _, d := range []string{f.From, f.To} {
+		if d != "" && !isDate(d) {
+			return Invalid("from and to must be dates such as 2027-01-31")
+		}
+	}
+	return nil
+}
+
 // WriteOffSettings is the tenant's own choice of who may write off its bills. An
 // empty ApprovalMode is a tenant that has not chosen: nobody may.
 type WriteOffSettings struct {

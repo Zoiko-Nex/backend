@@ -118,7 +118,8 @@ integer minor units.
 | Method & Path | Body | Success |
 |---|---|---|
 | `POST /v1/invoices` | `{account_id, customer_id, currency_code, bill_cycle_id?, invoice_number?}` | `201` Invoice (DRAFT) · `404 ACCOUNT_NOT_FOUND` · `422 ACCOUNT_CUSTOMER_MISMATCH` / `ACCOUNT_JURISDICTION_MISSING` · `403 ACCOUNT_LOOKUP_FORBIDDEN` (the account is read with the caller's own token, so the caller also needs customer read access) · `503 ACCOUNT_LOOKUP_UNAVAILABLE` |
-| `GET /v1/invoices` | `?account_id&limit&offset` | `200 {items}` |
+| `GET /v1/invoices` | `?account_id&invoice_number&limit&offset` | `200 {items}`. `invoice_number` is the whole number |
+| `GET /v1/invoices/{id}/balance` | — | `200 {due_minor_units, paid_minor_units, written_off_minor_units, owed_minor_units, payment_status, disputed}` of an issued bill. `disputed: null` means disputes could not be checked · `409` not issued |
 | `GET /v1/invoices/{id}` | — | `200 {invoice, line_items}` · `404` |
 | `POST /v1/invoices/{id}/line-items` | `{line_description, unit_amount_minor_units, tax_amount_minor_units?, quantity?}` | `201` · `422` if not DRAFT |
 | `POST /v1/invoices/{id}/submit` | — | `200` PENDING_APPROVAL · `401` no identity · `422` not DRAFT |
@@ -165,7 +166,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/bill-runs` | `{brand_id}` | `202`. Asks for a run now instead of at the next hour |
 | `POST /v1/bill-runs/{id}/approve` | — | `200`. Approves the invoices prepared so far; one added later needs a new approval |
 | `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?, accounting_date?}` | `201` POSTED, or `202` PENDING when a second person must approve. No amount means everything owed · `409` more than is owed, or one is already waiting · `409 WRITE_OFFS_OFF`, `PERIOD_CLOSED` · `403 TENANT_PERMISSION_REQUIRED` |
-| `GET /v1/write-offs` | `?invoice_id&status&limit&offset` | `200 {data}`, newest first: PENDING, POSTED and REJECTED |
+| `GET /v1/write-offs` | `?invoice_id&status&from&to&limit&offset` | `200 {data}`, newest first: PENDING, POSTED and REJECTED. `from` and `to` are accounting dates |
 | `POST /v1/write-offs/{id}/approve` | `{note?}` | `200` POSTED · `403 SELF_APPROVAL` if you asked for it · `409` the customer has paid since, so it is more than is owed |
 | `POST /v1/write-offs/{id}/correct` | `{reason, accounting_date?}` | `201` or `202` as for a write-off · `409` not posted, already corrected, or `PERIOD_CLOSED` |
 | `POST /v1/write-offs/{id}/reject` | `{note}` | `200` REJECTED. The bill is unchanged |

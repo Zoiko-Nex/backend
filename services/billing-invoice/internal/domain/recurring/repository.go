@@ -56,6 +56,8 @@ type Repository interface {
 	AddReceipt(ctx context.Context, r *Receipt) (bool, error)
 	// LockBalance locks the invoice and answers its balance.
 	LockBalance(ctx context.Context, tenantID, invoiceID string) (Balance, error)
+	// Balance is LockBalance without the lock, for showing.
+	Balance(ctx context.Context, tenantID, invoiceID string) (Balance, error)
 	SetPaymentStatus(ctx context.Context, tenantID, invoiceID, status string) error
 	// WriteOffSettings answers ErrNotFound until the tenant has chosen.
 	WriteOffSettings(ctx context.Context, tenantID string) (*WriteOffSettings, error)
@@ -64,7 +66,7 @@ type Repository interface {
 	AddWriteOff(ctx context.Context, w *WriteOff) error
 	LockWriteOff(ctx context.Context, tenantID, id string) (*WriteOff, error)
 	DecideWriteOff(ctx context.Context, w *WriteOff) error
-	ListWriteOffs(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]WriteOff, error)
+	ListWriteOffs(ctx context.Context, tenantID string, f WriteOffFilter) ([]WriteOff, error)
 	AddFeeRule(ctx context.Context, r *FeeRule) error
 	// FeeRules lists a brand's rules, newest first.
 	FeeRules(ctx context.Context, tenantID, brandID string) ([]FeeRule, error)

@@ -94,10 +94,32 @@ func TestDBWriteOffIsTheTenantsChoice(t *testing.T) {
 	if other, err := b.WriteOffSettings(b.ctx, uuid.NewString()); err != nil || other.ApprovalMode != "" {
 		t.Fatalf("one tenant's choice reached another: %+v %v", other, err)
 	}
-	list, err := b.WriteOffs(b.ctx, b.tenant, inv.InvoiceID, "", 50, 0)
+	list, err := b.WriteOffs(b.ctx, b.tenant, dom.WriteOffFilter{InvoiceID: inv.InvoiceID, Limit: 50})
 	b.must(err)
 	if len(list) != 5 || list[0].ID != w.ID || list[0].RequestedBy != "clerk" {
 		t.Fatalf("history: %+v", list)
+	}
+	day := list[0].AccountingDate
+	for from, want := range map[string]int{day: 5, "2999-01-01": 0} {
+		if list, err = b.WriteOffs(b.ctx, b.tenant, dom.WriteOffFilter{From: from, Limit: 50}); err != nil || len(list) != want {
+			t.Fatalf("from %s: %d, %v", from, len(list), err)
+		}
+	}
+	_, err = b.WriteOffs(b.ctx, b.tenant, dom.WriteOffFilter{To: "soon", Limit: 50})
+	refused("a date that is not one", err, dom.ErrInvalid)
+
+	owes, err := b.BillBalance(b.ctx, b.tenant, inv.InvoiceID)
+	b.must(err)
+	if owes.Due != inv.TotalMinorUnits || owes.Settled != 200 || owes.WrittenOff != inv.TotalMinorUnits-200 || owes.Owed != 0 ||
+		owes.PaymentStatus != dom.WrittenOff || owes.Disputed == nil || *owes.Disputed {
+		t.Fatalf("balance: %+v", owes)
+	}
+	_, err = b.BillBalance(b.ctx, uuid.NewString(), inv.InvoiceID)
+	refused("another tenant's bill", err, dom.ErrNotFound)
+	found, err := b.Invoices.ListInvoices(b.ctx, b.tenant, "", inv.InvoiceNumber, 10, 0)
+	b.must(err)
+	if len(found) != 1 || found[0].InvoiceID != inv.InvoiceID {
+		t.Fatalf("by number: %+v", found)
 	}
 }
 
@@ -172,7 +194,7 @@ func TestDBWriteOffCorrection(t *testing.T) {
 	b.wants("corrected again", err, dom.ErrConflict)
 
 	// The first entry stays, and lateness starts again.
-	list, err := b.WriteOffs(b.ctx, b.tenant, inv.InvoiceID, dom.WriteOffPosted, 50, 0)
+	list, err := b.WriteOffs(b.ctx, b.tenant, dom.WriteOffFilter{InvoiceID: inv.InvoiceID, Status: dom.WriteOffPosted, Limit: 50})
 	b.must(err)
 	if len(list) != 2 || list[1].ID != wrong.ID || list[1].Amount != 2200 {
 		t.Fatalf("history: %+v", list)

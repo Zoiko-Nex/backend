@@ -50,7 +50,7 @@ type InvoiceRepository interface {
 	// amounts are structurally immutable on the cancel path (P1-6).
 	SetInvoiceStatus(ctx context.Context, inv *billing.Invoice) error
 	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, error)
-	ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error)
+	ListInvoices(ctx context.Context, tenantID, accountID, number string, limit, offset int) ([]*billing.Invoice, error)
 
 	CreateInvoiceLineItem(ctx context.Context, item *InvoiceLineItem) error
 	GetInvoiceLineItems(ctx context.Context, invoiceID string) ([]*InvoiceLineItem, error)
@@ -275,14 +275,14 @@ func (r *invoiceRepository) GetInvoice(ctx context.Context, tenantID, invoiceID 
 	return inv, nil
 }
 
-func (r *invoiceRepository) ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error) {
+func (r *invoiceRepository) ListInvoices(ctx context.Context, tenantID, accountID, number string, limit, offset int) ([]*billing.Invoice, error) {
 	queryer := GetQueryer(ctx, r.pool)
 	rows, err := queryer.Query(ctx, `SELECT `+invoiceSelectColumns+`
 		FROM billing.invoices
-		WHERE tenant_id = $1 AND ($2 = '' OR account_id = $2::uuid)
+		WHERE tenant_id = $1 AND ($2 = '' OR account_id = NULLIF($2, '')::uuid) AND ($3 = '' OR invoice_number = $3)
 		ORDER BY created_at DESC
-		LIMIT $3 OFFSET $4
-	`, tenantID, accountID, limit, offset)
+		LIMIT $4 OFFSET $5
+	`, tenantID, accountID, number, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("postgres.ListInvoices: %w", err)
 	}

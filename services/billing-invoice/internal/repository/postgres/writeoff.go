@@ -60,9 +60,10 @@ func (r *recurringRepository) DecideWriteOff(ctx context.Context, w *dom.WriteOf
 	return one(tag, err, dom.ErrConflict)
 }
 
-func (r *recurringRepository) ListWriteOffs(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]dom.WriteOff, error) {
+func (r *recurringRepository) ListWriteOffs(ctx context.Context, tenantID string, f dom.WriteOffFilter) ([]dom.WriteOff, error) {
 	rows, err := r.q(ctx).Query(ctx, `SELECT `+writeOffColumns+` FROM billing.write_offs
 		WHERE tenant_id = $1 AND ($2 = '' OR invoice_id::text = $2) AND ($3 = '' OR status = $3)
-		ORDER BY created_at DESC, write_off_id LIMIT $4 OFFSET $5`, tenantID, invoiceID, status, limit, offset)
+		  AND ($4 = '' OR accounting_date >= NULLIF($4, '')::date) AND ($5 = '' OR accounting_date <= NULLIF($5, '')::date)
+		ORDER BY created_at DESC, write_off_id LIMIT $6 OFFSET $7`, tenantID, f.InvoiceID, f.Status, f.From, f.To, f.Limit, f.Offset)
 	return collect(rows, err, scanWriteOff)
 }

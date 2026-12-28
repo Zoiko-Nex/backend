@@ -367,6 +367,21 @@ type Balance struct {
 	Refunded   bool
 }
 
+// BillBalance is a Balance as staff see it before they act on a bill.
+type BillBalance struct {
+	InvoiceID     string `json:"invoice_id"`
+	InvoiceNumber string `json:"invoice_number"`
+	BrandID       string `json:"brand_id"`
+	CurrencyCode  string `json:"currency_code"`
+	Due           int64  `json:"due_minor_units"` // the total with credit and debit notes applied
+	Settled       int64  `json:"paid_minor_units"`
+	WrittenOff    int64  `json:"written_off_minor_units"`
+	Owed          int64  `json:"owed_minor_units"`
+	PaymentStatus string `json:"payment_status"`
+	// Disputed is nil when dunning could not be asked: unknown, not "no".
+	Disputed *bool `json:"disputed"`
+}
+
 func (b Balance) Outstanding() int64 { return b.Due - b.Settled - b.WrittenOff }
 
 // Status names the balance. An invoice closed with any write-off is

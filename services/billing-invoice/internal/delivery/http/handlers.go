@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -211,7 +212,7 @@ func (h *HTTPHandler) GetInvoice(w http.ResponseWriter, r *http.Request) {
 // GET /v1/invoices
 func (h *HTTPHandler) ListInvoices(w http.ResponseWriter, r *http.Request) {
 	limit, offset := parsePagination(r)
-	invoices, err := h.usecase.ListInvoices(r.Context(), tenantID(r), r.URL.Query().Get("account_id"), limit, offset)
+	invoices, err := h.usecase.ListInvoices(r.Context(), tenantID(r), r.URL.Query().Get("account_id"), strings.TrimSpace(r.URL.Query().Get("invoice_number")), limit, offset)
 	if err != nil {
 		writeMappedError(w, err)
 		return

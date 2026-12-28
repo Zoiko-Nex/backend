@@ -27,7 +27,7 @@ type BillingUsecase interface {
 	IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error)
 	CancelInvoice(ctx context.Context, tenantID, invoiceID, reason, evidenceID string) (*billing.Invoice, error)
 	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, []*postgres.InvoiceLineItem, error)
-	ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error)
+	ListInvoices(ctx context.Context, tenantID, accountID, number string, limit, offset int) ([]*billing.Invoice, error)
 
 	OpenBillCycle(ctx context.Context, tenantID, brandID, accountID, customerID, cycleType, jurisdictionCode string, cycleStartAt, cycleEndAt time.Time) (*billing.BillCycle, error)
 	CloseBillCycle(ctx context.Context, tenantID, billCycleID string) (*billing.BillCycle, error)

@@ -97,6 +97,7 @@ paths:
       tags: [Invoices]
       parameters:
         - { $ref: "#/components/parameters/AccountIDQuery" }
+        - { name: invoice_number, in: query, required: false, schema: { type: string } }
         - { $ref: "#/components/parameters/Limit" }
         - { $ref: "#/components/parameters/Offset" }
       responses:
@@ -572,7 +573,7 @@ paths:
       summary: "Write-offs, newest first"
       operationId: listWriteOffs
       tags: [Monthly billing]
-      parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, POSTED, REJECTED] } }]
+      parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, POSTED, REJECTED] } }, { name: from, in: query, required: false, schema: { type: string, format: date } }, { name: to, in: query, required: false, schema: { type: string, format: date } }]
       responses:
         "200": { description: OK }
   /v1/write-offs/{id}/correct:
@@ -651,6 +652,15 @@ paths:
       responses:
         "200": { description: "Withdrawn" }
         "409": { description: "Already in force" }
+  /v1/invoices/{id}/balance:
+    get:
+      summary: "What an issued bill still owes"
+      operationId: billBalance
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: "OK" }
+        "409": { description: "The bill is not issued" }
   /v1/invoices/{id}/refund-quote:
     get:
       summary: "What the policy gives back"

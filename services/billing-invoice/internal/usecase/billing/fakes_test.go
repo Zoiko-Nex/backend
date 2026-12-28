@@ -118,7 +118,7 @@ func (f *fakeInvoiceRepository) GetInvoice(ctx context.Context, tenantID, invoic
 	return &cp, nil
 }
 
-func (f *fakeInvoiceRepository) ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error) {
+func (f *fakeInvoiceRepository) ListInvoices(ctx context.Context, tenantID, accountID, number string, limit, offset int) ([]*billing.Invoice, error) {
 	var out []*billing.Invoice
 	for _, inv := range f.invoices {
 		if inv.TenantID == tenantID && (accountID == "" || inv.AccountID == accountID) {

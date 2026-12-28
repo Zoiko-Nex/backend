@@ -159,7 +159,7 @@ func (b *bench) bill(month time.Month) {
 
 func (b *bench) invoices(account string) []*billing.Invoice {
 	b.t.Helper()
-	list, err := b.Invoices.ListInvoices(b.ctx, b.tenant, account, 100, 0)
+	list, err := b.Invoices.ListInvoices(b.ctx, b.tenant, account, "", 100, 0)
 	b.must(err)
 	return list
 }
