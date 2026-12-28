@@ -208,8 +208,9 @@ services:
     # 000007 adds each tenant's refund policies and bill refunds.
     # 000008 adds each tenant's fees, all off.
     # 000009 adds payments a customer's bank took back.
-    requires_schema: 9
-    ships_schema: 9
+    # 000010 lets a wrong write-off be undone.
+    requires_schema: 10
+    ships_schema: 10
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:
@@ -240,8 +241,9 @@ services:
     dir: finance-fabric-ledger
     table: finance_schema_migrations
     dsn_var: FINANCE_MIGRATE_DSN
-    requires_schema: 2
-    ships_schema: 2
+    # 000003 lets a tenant close a month of its books.
+    requires_schema: 3
+    ships_schema: 3
 
   # ── Domain 13 ─────────────────────────────────────────────────────────────
   evidence:

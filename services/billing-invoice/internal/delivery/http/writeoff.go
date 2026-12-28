@@ -5,6 +5,7 @@ import (
 	"time"
 
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/recurring"
 )
 
 // actionWriteOffPolicy changes who may write off a tenant's bills.
@@ -18,6 +19,7 @@ func (h *RecurringHandler) WriteOff(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	var b struct {
 		AmountMinorUnits *int64 `json:"amount_minor_units"`
+		AccountingDate   string `json:"accounting_date"`
 		Reason           string `json:"reason"`
 	}
 	if !ok || !decode(w, r, &b) {
@@ -27,7 +29,32 @@ func (h *RecurringHandler) WriteOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := h.uc.WriteOff(r.Context(), tenantID(r), id, r.Header.Get("Idempotency-Key"), amount, b.Reason, person(r), isSuperAdmin(r))
+	q := writeOffRequest(r, b.AccountingDate, b.Reason)
+	q.InvoiceID, q.Amount = id, amount
+	out, err := h.uc.WriteOff(r.Context(), q)
+	replyWriteOff(w, out, err)
+}
+
+// CorrectWriteOff answers POST /v1/write-offs/{id}/correct, with the same statuses.
+func (h *RecurringHandler) CorrectWriteOff(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	var b struct {
+		AccountingDate string `json:"accounting_date"`
+		Reason         string `json:"reason"`
+	}
+	if !ok || !decode(w, r, &b) {
+		return
+	}
+	out, err := h.uc.CorrectWriteOff(r.Context(), id, writeOffRequest(r, b.AccountingDate, b.Reason))
+	replyWriteOff(w, out, err)
+}
+
+func writeOffRequest(r *http.Request, date, reason string) recurring.WriteOffRequest {
+	return recurring.WriteOffRequest{TenantID: tenantID(r), Reference: r.Header.Get("Idempotency-Key"), AccountingDate: date,
+		Reason: reason, Actor: person(r), SuperAdmin: isSuperAdmin(r)}
+}
+
+func replyWriteOff(w http.ResponseWriter, out *dom.WriteOff, err error) {
 	status := http.StatusCreated
 	if err == nil && out.Status == dom.WriteOffPending {
 		status = http.StatusAccepted

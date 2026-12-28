@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"zoikonex/finance-fabric-ledger/internal/delivery/http/mapper"
+	"zoikonex/finance-fabric-ledger/internal/domain/journal"
 	journalUC "zoikonex/finance-fabric-ledger/internal/usecase/journal"
 )
 
@@ -135,7 +137,11 @@ func (h *HTTPHandler) PostJournalEntry(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.logger.Error("PostJournalEntry failed", slog.String("error", err.Error()))
-		respondError(w, r, http.StatusUnprocessableEntity, "INVALID_INPUT", fmt.Sprintf("Journal posting failed: %s", err.Error()))
+		code := "INVALID_INPUT"
+		if errors.Is(err, journal.ErrPeriodClosed) {
+			code = "PERIOD_CLOSED"
+		}
+		respondError(w, r, http.StatusUnprocessableEntity, code, fmt.Sprintf("Journal posting failed: %s", err.Error()))
 		return
 	}
 

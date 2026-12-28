@@ -49,7 +49,8 @@ type Deps struct {
 	Tax       Tax
 	Evidence  evidenceclient.Client
 	Refunds   Refunds // nil until the payments connection is set
-	Disputes Disputes
+	Disputes  Disputes
+	Periods   Periods
 	Now       func() time.Time
 }
 
@@ -440,6 +441,8 @@ func (u *Usecase) receive(ctx context.Context, r *dom.Receipt) error {
 		switch r.Kind {
 		case dom.ReceiptWriteOff:
 			event = "billing.invoice.written_off.v1"
+		case dom.ReceiptWriteOffReversal:
+			event = "billing.invoice.write_off_reversed.v1"
 		case dom.ReceiptRefund:
 			event = "billing.invoice.refunded.v1"
 		case dom.ReceiptReversal:

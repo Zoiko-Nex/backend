@@ -53,9 +53,10 @@ integrate against.
 | `CUSTOMER_ACCOUNT_URL` | No | `http://customer-account:8081` | REST URL of customer-account. Billing reads the invoiced account's jurisdiction and region from it, with the caller's token. |
 | `CATALOGUE_URL` | No | `http://product-catalogue-commercial:8082` | REST URL of the product catalogue. Plan prices are read from it, with the caller's token. |
 | `IDENTITY_TOKEN_URL` | For monthly billing | *(empty)* | identity-tenancy `POST /oauth/v1/token`, for this service's own account. |
-| `BILLING_CLIENT_ID` / `BILLING_CLIENT_SECRET` | For monthly billing | *(empty)* | A service account in the platform tenant with only the scopes `platform:tax:decide`, `platform:payments:bill-refund` and `platform:dunning:dispute-check`. Never commit the secret. |
+| `BILLING_CLIENT_ID` / `BILLING_CLIENT_SECRET` | For monthly billing | *(empty)* | A service account in the platform tenant with only the scopes `platform:tax:decide`, `platform:payments:bill-refund`, `platform:dunning:dispute-check` and `platform:finance:period-check`. Never commit the secret. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | For monthly billing | *(empty)* | Evidence Ledger address (`evidence-ledger:50056`). Without it no bill run is issued, no write-off made and no refund approved. |
 | `DUNNING_URL` | No | `http://dunning-collections-disputes:8095` | Asked for an open dispute before every refund. |
+| `FINANCE_LEDGER_URL` | No | `http://finance-fabric-ledger:8084` | Asked for a closed month before every write-off. |
 | `PAYMENTS_URL` | For refunds | *(empty)* | Payments service (`http://payments:8096`). Without it approved refunds wait. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, the payment settlements that mark invoices paid, the refunds, and the missed-payment events. |
 
@@ -163,9 +164,10 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/bill-runs`, `GET /v1/bill-runs/{id}` | `?brand_id` | `200`; the single run lists each account's invoice or error |
 | `POST /v1/bill-runs` | `{brand_id}` | `202`. Asks for a run now instead of at the next hour |
 | `POST /v1/bill-runs/{id}/approve` | — | `200`. Approves the invoices prepared so far; one added later needs a new approval |
-| `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?}` | `201` POSTED, or `202` PENDING when a second person must approve. No amount means everything owed · `409` more than is owed, or one is already waiting · `409 WRITE_OFFS_OFF` · `403 TENANT_PERMISSION_REQUIRED` |
+| `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?, accounting_date?}` | `201` POSTED, or `202` PENDING when a second person must approve. No amount means everything owed · `409` more than is owed, or one is already waiting · `409 WRITE_OFFS_OFF`, `PERIOD_CLOSED` · `403 TENANT_PERMISSION_REQUIRED` |
 | `GET /v1/write-offs` | `?invoice_id&status&limit&offset` | `200 {data}`, newest first: PENDING, POSTED and REJECTED |
 | `POST /v1/write-offs/{id}/approve` | `{note?}` | `200` POSTED · `403 SELF_APPROVAL` if you asked for it · `409` the customer has paid since, so it is more than is owed |
+| `POST /v1/write-offs/{id}/correct` | `{reason, accounting_date?}` | `201` or `202` as for a write-off · `409` not posted, already corrected, or `PERIOD_CLOSED` |
 | `POST /v1/write-offs/{id}/reject` | `{note}` | `200` REJECTED. The bill is unchanged |
 | `GET /v1/refund-policies` | `?brand_id` | `200 {data}`, newest version first, withdrawn ones too |
 | `POST /v1/refund-policies` | `{brand_id, effective_from, rules, disclosure, terms_reference, second_person_required?, reason}` | `201`. Needs a tenant admin or `billing:refund-policy:manage`; `billing:write` is not enough · `400` when `effective_from` is today or earlier · `409` when a scheduled version starts later |
@@ -197,6 +199,19 @@ that by itself. A super admin cannot switch it on: the tenant's own admin does, 
 own login. Every write-off stores its `approval_mode`.
 A write-off is an accounting entry. It is not a refund, sends the customer nothing and
 does not by itself release them from the debt.
+
+**Correcting a write-off.** A posted one is never edited. `correct` adds a linked entry
+(`corrects_write_off_id`) for the whole amount, under the same rules on who may; the
+customer owes that amount again, with lateness counted from then. To change the amount,
+correct it and write off the right one. A missed-payment case that already ended does not
+start again: staff chase the bill.
+
+**Closed months.** `accounting_date` (today if left out) is the day the entry belongs to. It
+cannot be in the future or before the bill, nor in a month the tenant closed in the finance
+ledger (`409 PERIOD_CLOSED`); this is checked again on approval. If the ledger does not
+answer, nothing is written off: `503 CHECK_UNAVAILABLE`. The ledger journal itself is not
+posted yet: `billing.write_off.posted.v1` carries what it needs, and Finance has to name the
+accounts.
 
 A super admin acts for a tenant by sending `X-Tenant-ID` on these routes and on the
 invoice reads. The three that ask another service with the caller's token
@@ -323,7 +338,7 @@ bill that is then paid counts as paid; that still needs a rule.
 Set up once per environment, or monthly billing stays off and says so at startup:
 
 1. In identity-tenancy, create a service account **in the platform tenant** with a
-   client credential with only the scopes `platform:tax:decide`, `platform:payments:bill-refund` and `platform:dunning:dispute-check`.
+   client credential with only the scopes `platform:tax:decide`, `platform:payments:bill-refund`, `platform:dunning:dispute-check` and `platform:finance:period-check`.
 2. Set `IDENTITY_TOKEN_URL`, `BILLING_CLIENT_ID`, `BILLING_CLIENT_SECRET` and
    `EVIDENCE_LEDGER_GRPC_ADDR` here.
 3. Each brand needs an active tax policy that covers its plans' tax category, or
@@ -337,6 +352,7 @@ Set up once per environment, or monthly billing stays off and says so at startup
 | `the tax service gave no real decision` | tax-jurisdiction answered with its fallback. A guessed tax is never billed. |
 | Alert `MISSED_PAYMENT_NOT_APPLIED` | The carrier suspended, restored or cancelled a line, but its plan is unknown here. Correct the plan by hand. |
 | Alert `BANK_REVERSAL_NOT_RECORDED` | A bank took back a payment that no bill here matches. Compare the payment in payments with its invoice. |
+| Write-offs answer `CHECK_UNAVAILABLE` | finance-fabric-ledger refuses or does not answer. Compare the service account's scopes with the list above. |
 | Refunds answer `CHECK_UNAVAILABLE` | dunning refuses or does not answer. Compare the service account's scopes with the list above. |
 | Alert `REFUND_NOT_RECORDED` | Payments sent money back that no approved refund here matches. Compare the refund in payments with `GET /v1/bill-refunds?invoice_id=`. |
 | A refund stays `APPROVED` | Read its `status_note`. `PAYMENT_GATEWAY_NOT_CONFIGURED`: Stripe is not connected yet. `FORBIDDEN`: the service account lacks `platform:payments:bill-refund`. Then call `/send`. |

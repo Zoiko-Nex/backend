@@ -35,6 +35,15 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/journal-entries/{id}", tenant(http.HandlerFunc(handler.GetJournalEntry)))
 	mux.Handle("POST /v1/journal-entries/{id}/reversal", tenant(http.HandlerFunc(handler.PostReversal)))
 
+	// Closed months. Closing one needs its own permission, not finance:write.
+	period := func(h http.HandlerFunc) http.Handler {
+		return standard(AuthMiddleware(verifier)(RequireScope(actionPeriod)(RequireTenantID(h))))
+	}
+	mux.Handle("GET /v1/accounting-periods", tenant(http.HandlerFunc(handler.ListPeriodChanges)))
+	mux.Handle("POST /v1/accounting-periods/{period}/close", period(handler.ChangePeriod(true)))
+	mux.Handle("POST /v1/accounting-periods/{period}/reopen", period(handler.ChangePeriod(false)))
+	mux.Handle("POST /v1/closed-period-checks", standard(AuthMiddleware(verifier)(http.HandlerFunc(handler.CheckPeriod))))
+
 	// Ledger Lines — query by account_code
 	mux.Handle("GET /v1/ledger-lines", tenant(http.HandlerFunc(handler.GetLedgerLines)))
 

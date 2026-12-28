@@ -28,6 +28,8 @@ type Config struct {
 	PaymentsURL             string
 	// DunningURL is asked for an open dispute before every refund.
 	DunningURL              string
+	// FinanceLedgerURL is asked for a closed month before every write-off.
+	FinanceLedgerURL        string
 	// AllowFallbackTax permits the NoOp tax client, which invents a flat 10%.
 	// Dev/CI only — there is no insecure default.
 	AllowFallbackTax        bool
@@ -64,6 +66,7 @@ func Load() Config {
 		EvidenceLedgerGRPCAddr:  os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
 		PaymentsURL:             os.Getenv("PAYMENTS_URL"),
 		DunningURL:              envOrDefault("DUNNING_URL", "http://dunning-collections-disputes:8095"),
+		FinanceLedgerURL:        envOrDefault("FINANCE_LEDGER_URL", "http://finance-fabric-ledger:8084"),
 		AllowFallbackTax:        os.Getenv("BILLING_ALLOW_FALLBACK_TAX") == "true",
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,

@@ -326,10 +326,11 @@ func (s *Settings) Today(now time.Time) (time.Time, error) {
 
 // Receipt kinds.
 const (
-	ReceiptSettlement = "SETTLEMENT"
-	ReceiptWriteOff   = "WRITE_OFF"
-	ReceiptRefund     = "REFUND"
-	ReceiptReversal = "REVERSAL" // the customer's bank took a payment back
+	ReceiptSettlement       = "SETTLEMENT"
+	ReceiptWriteOff         = "WRITE_OFF"
+	ReceiptWriteOffReversal = "WRITE_OFF_REVERSAL" // a wrong write-off undone
+	ReceiptRefund           = "REFUND"
+	ReceiptReversal         = "REVERSAL" // the customer's bank took a payment back
 )
 
 // Receipt is settled money or a write-off against one invoice.

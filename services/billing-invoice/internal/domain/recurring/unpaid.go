@@ -12,8 +12,8 @@ type UnpaidBill struct {
 	Outstanding   int64  `json:"outstanding_minor_units"`
 	CurrencyCode  string `json:"currency_code"`
 	// IssuedAt is when the bill was really issued. A monthly bill is dated the
-	// 1st even when it was approved days later. After a bank reversal it is when
-	// the bill was put back to the customer.
+	// 1st even when it was approved days later. After a bank reversal or
+	// an undone write-off it is when the customer owed the bill again.
 	IssuedAt time.Time    `json:"issued_at"`
 	DueDate  *time.Time   `json:"due_date"`
 	Plans    []BilledPlan `json:"plans"`

@@ -186,6 +186,42 @@ paths:
         "201": { description: Reversal entry posted }
         "422": { description: Cannot reverse this entry }
 
+  /v1/accounting-periods:
+    get:
+      summary: Decisions to close or reopen a month, newest first
+      operationId: listAccountingPeriods
+      tags: [AccountingPeriod]
+      parameters: [{ name: period, in: query, schema: { type: string, example: "2026-06" } }, { name: limit, in: query, schema: { type: integer, default: 50 } }, { name: offset, in: query, schema: { type: integer, default: 0 } }]
+      responses:
+        "200": { description: OK }
+  /v1/accounting-periods/{period}/close:
+    post:
+      summary: Close a month of the books
+      operationId: closeAccountingPeriod
+      tags: [AccountingPeriod]
+      parameters: [{ name: period, in: path, required: true, schema: { type: string, example: "2026-06" } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: Already so, no reason, or the month has not ended }
+  /v1/accounting-periods/{period}/reopen:
+    post:
+      summary: Open a closed month again
+      operationId: reopenAccountingPeriod
+      tags: [AccountingPeriod]
+      parameters: [{ name: period, in: path, required: true, schema: { type: string, example: "2026-06" } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: Already so, no reason, or the month has not ended }
   /v1/ledger-lines:
     get:
       summary: Query Ledger Lines by GL Account Code

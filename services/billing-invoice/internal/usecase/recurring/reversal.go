@@ -186,13 +186,22 @@ func (u *Usecase) notReversed(ctx context.Context, tenantID, invoiceID, paymentI
 	return nil
 }
 
-// owedAgain is when the bill was last put back to the customer after a bank
-// reversal: lateness counts from there, not from the first due date.
+// owedAgain is when the customer last owed the bill again, after a bank reversal
+// or an undone write-off: lateness counts from there, not from the first due date.
 func (u *Usecase) owedAgain(ctx context.Context, tenantID, invoiceID string) (at time.Time, err error) {
 	won, err := u.Repo.ListReversals(ctx, tenantID, invoiceID, dom.ReversalCustomerWon, 100, 0)
 	for _, v := range won {
 		if v.Bill == dom.BillOwed && v.DecidedAt.After(at) {
 			at = *v.DecidedAt
+		}
+	}
+	if err != nil {
+		return at, err
+	}
+	posted, err := u.Repo.ListWriteOffs(ctx, tenantID, invoiceID, dom.WriteOffPosted, 100, 0)
+	for _, w := range posted {
+		if w.Corrects != "" && w.DecidedAt.After(at) {
+			at = *w.DecidedAt
 		}
 	}
 	return at, err

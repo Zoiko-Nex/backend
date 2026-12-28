@@ -563,7 +563,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object, required: [reason], properties: { reason: { type: string }, amount_minor_units: { type: integer, format: int64 } } }
+            schema: { type: object, required: [reason], properties: { reason: { type: string }, amount_minor_units: { type: integer, format: int64 }, accounting_date: { type: string, format: date } } }
       responses:
         "201": { description: Posted }
         "202": { description: Waiting for a second person }
@@ -575,6 +575,21 @@ paths:
       parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, POSTED, REJECTED] } }]
       responses:
         "200": { description: OK }
+  /v1/write-offs/{id}/correct:
+    post:
+      summary: "Undo a posted write-off by a linked entry"
+      operationId: correctWriteOff
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string }, accounting_date: { type: string, format: date } } }
+      responses:
+        "201": { description: Posted }
+        "202": { description: Waiting for a second person }
+        "409": { description: Not posted, already corrected, or the month is closed }
   /v1/write-offs/{id}/approve:
     post:
       summary: "Approve a waiting write-off"

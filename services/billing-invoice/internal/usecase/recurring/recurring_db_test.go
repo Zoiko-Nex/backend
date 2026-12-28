@@ -30,8 +30,17 @@ type bench struct {
 	fallback      bool
 	ledgerDown    bool
 	evidence      int
-	disputed     bool
-	disputesDown bool
+	disputed      bool
+	disputesDown  bool
+	closed        string // the closed month
+	booksDown     bool
+}
+
+func (b *bench) Closed(_ context.Context, _, period string) (bool, error) {
+	if b.booksDown {
+		return false, errors.New("down")
+	}
+	return period == b.closed, nil
 }
 
 func (b *bench) Open(context.Context, string, string) (bool, error) {
@@ -91,7 +100,7 @@ func newBench(t *testing.T, autoIssue bool) *bench {
 	b := &bench{t: t, pool: pool, ctx: context.Background(), tenant: uuid.NewString(), brand: uuid.NewString(),
 		now: time.Date(2027, 1, 5, 15, 0, 0, 0, time.UTC), prices: map[string]dom.Price{}, taxErr: map[string]error{}}
 	b.Usecase = New(Deps{Repo: postgres.NewRecurringRepository(pool), Invoices: postgres.NewInvoiceRepository(pool),
-		Tx: postgres.NewTxManager(pool), Catalogue: b, Accounts: b, Tax: b, Evidence: b, Disputes: b, Now: func() time.Time { return b.now }})
+		Tx: postgres.NewTxManager(pool), Catalogue: b, Accounts: b, Tax: b, Evidence: b, Disputes: b, Periods: b, Now: func() time.Time { return b.now }})
 	_, err = b.SaveSettings(b.ctx, dom.Settings{TenantID: b.tenant, BrandID: b.brand, Timezone: "America/New_York", Enabled: true,
 		AutoIssue: autoIssue, ApprovedBy: "approver", Reason: "test"})
 	b.must(err)
@@ -427,7 +436,7 @@ func TestDBWriteOff(t *testing.T) {
 	b.writeOffRule(dom.WriteOffSettings{ApprovalMode: dom.DualControl, SuperAdminAllowed: true})
 
 	off := func(tenant, key string, amount int64, reason, actor string) (*dom.WriteOff, error) {
-		return b.WriteOff(b.ctx, tenant, inv.InvoiceID, key, amount, reason, actor, true)
+		return b.WriteOff(b.ctx, WriteOffRequest{TenantID: tenant, InvoiceID: inv.InvoiceID, Reference: key, Amount: amount, Reason: reason, Actor: actor, SuperAdmin: true})
 	}
 	for name, try := range map[string]func() (*dom.WriteOff, error){
 		"no reason":      func() (*dom.WriteOff, error) { return off(b.tenant, "k1", 0, " ", "admin") },

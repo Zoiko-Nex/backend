@@ -123,6 +123,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/invoices/{id}/write-offs", actingOnce(monthly.WriteOff))
 	mux.Handle("GET /v1/write-offs", acting(http.HandlerFunc(monthly.ListWriteOffs)))
 	mux.Handle("POST /v1/write-offs/{id}/approve", actingOnce(monthly.DecideWriteOff(true)))
+	mux.Handle("POST /v1/write-offs/{id}/correct", actingOnce(monthly.CorrectWriteOff))
 	mux.Handle("POST /v1/write-offs/{id}/reject", actingOnce(monthly.DecideWriteOff(false)))
 	mux.Handle("GET /v1/write-off-settings", acting(http.HandlerFunc(monthly.GetWriteOffSettings)))
 	mux.Handle("POST /v1/write-off-settings", acting(RequireScope(actionWriteOffPolicy)(idemMW(http.HandlerFunc(monthly.SaveWriteOffSettings)))))

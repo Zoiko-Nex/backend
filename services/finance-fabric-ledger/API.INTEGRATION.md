@@ -103,7 +103,15 @@ identity-tenancy's JWKS), the `ledger` scope, and a tenant bound to the token
 | `GET /v1/journal-entries` | Bearer + `ledger` scope | query: `ledger_period?, limit? (default 20), offset? (default 0)` | 200 `{journal_entries:[…], count}` |
 | `GET /v1/journal-entries/{id}` | Bearer + `ledger` scope | – | 200 journal entry / 404 |
 | `POST /v1/journal-entries/{id}/reversal` | Bearer + `ledger` scope | `{causation_id?}` (`created_by` is the token's `sub`) | 201 reversal journal entry (`entry_type: REVERSAL`) / 422 if already reversed |
+| `GET /v1/accounting-periods` | Bearer + `finance:read` | query: `period?, limit?, offset?` | 200 `{data:[{period, closed, reason, changed_by, created_at}]}`, newest decision first |
+| `POST /v1/accounting-periods/{period}/close`, `/reopen` | a person with `finance:period:manage` (tenant admins have it) | `{reason}` | 200 · 409 already so, no reason, or the month has not ended |
+| `POST /v1/closed-period-checks` | platform service, scope `platform:finance:period-check`, `X-Tenant-ID` | `{period}` | 200 `{closed}` |
 | `GET /v1/ledger-lines` | Bearer + `ledger` scope | query: `account_code` (**required**), `ledger_period?, limit? (default 50), offset? (default 0)` | 200 `{account_code, ledger_period, lines:[…]}` / 400 if `account_code` missing |
+
+**Closed months.** A month (`2026-06`) is open until the tenant closes it. Nothing can then
+be posted to it: 422 `PERIOD_CLOSED`. Reversing an entry of a closed month posts the
+reversal to the current month and leaves the closed one as it was. An entry sent without
+`ledger_period` belongs to the current month (UTC). Every decision is kept.
 
 Journal entry / line response fields carry `amount_minor_units` as `int64` plus
 `currency_code` (ISO 4217) per ZN-ADR-011 — never a decimal/float. For fully

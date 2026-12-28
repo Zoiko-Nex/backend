@@ -24,22 +24,24 @@ func (r *recurringRepository) SaveWriteOffSettings(ctx context.Context, s *dom.W
 }
 
 const writeOffColumns = `write_off_id, tenant_id, brand_id, data_residency_region, invoice_id, invoice_number, reference, amount_minor_units,
-	currency_code, reason, status, approval_mode, requested_by, decided_by, decided_at, decision_note, evidence_id, created_at`
+	currency_code, reason, status, approval_mode, requested_by, decided_by, decided_at, decision_note, evidence_id, created_at,
+	accounting_date::text, COALESCE(corrects_write_off_id::text, '')`
 
 func scanWriteOff(row rowScanner) (dom.WriteOff, error) {
 	var w dom.WriteOff
 	return w, row.Scan(&w.ID, &w.TenantID, &w.BrandID, &w.Region, &w.InvoiceID, &w.InvoiceNumber, &w.Reference, &w.Amount,
-		&w.CurrencyCode, &w.Reason, &w.Status, &w.ApprovalMode, &w.RequestedBy, &w.DecidedBy, &w.DecidedAt, &w.DecisionNote, &w.EvidenceID, &w.CreatedAt)
+		&w.CurrencyCode, &w.Reason, &w.Status, &w.ApprovalMode, &w.RequestedBy, &w.DecidedBy, &w.DecidedAt, &w.DecisionNote, &w.EvidenceID, &w.CreatedAt,
+		&w.AccountingDate, &w.Corrects)
 }
 
 func (r *recurringRepository) AddWriteOff(ctx context.Context, w *dom.WriteOff) error {
 	err := r.q(ctx).QueryRow(ctx, `INSERT INTO billing.write_offs (tenant_id, brand_id, data_residency_region, invoice_id, invoice_number,
-			reference, amount_minor_units, currency_code, reason, status, approval_mode, requested_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING', $10, $11) RETURNING write_off_id, status, created_at`,
-		w.TenantID, w.BrandID, w.Region, w.InvoiceID, w.InvoiceNumber, w.Reference, w.Amount, w.CurrencyCode, w.Reason, w.ApprovalMode, w.RequestedBy).
+			reference, amount_minor_units, currency_code, reason, status, approval_mode, requested_by, accounting_date, corrects_write_off_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING', $10, $11, $12::date, NULLIF($13, '')::uuid) RETURNING write_off_id, status, created_at`,
+		w.TenantID, w.BrandID, w.Region, w.InvoiceID, w.InvoiceNumber, w.Reference, w.Amount, w.CurrencyCode, w.Reason, w.ApprovalMode, w.RequestedBy, w.AccountingDate, w.Corrects).
 		Scan(&w.ID, &w.Status, &w.CreatedAt)
 	if isUnique(err) {
-		return fmt.Errorf("%w: a write-off of this bill is already waiting, or this Idempotency-Key was used", dom.ErrConflict)
+		return fmt.Errorf("%w: a write-off or correction of this bill is already waiting, this one was already corrected, or this Idempotency-Key was used", dom.ErrConflict)
 	}
 	return err
 }

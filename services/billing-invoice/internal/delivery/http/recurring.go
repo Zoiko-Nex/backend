@@ -156,6 +156,7 @@ func writeRecurringError(w http.ResponseWriter, err error) {
 		{dom.ErrTenantOwnDecision, http.StatusForbidden, "TENANT_DECISION"},
 		{dom.ErrSuperAdminBarred, http.StatusForbidden, "TENANT_PERMISSION_REQUIRED"},
 		{dom.ErrWriteOffsOff, http.StatusConflict, "WRITE_OFFS_OFF"},
+		{dom.ErrPeriodClosed, http.StatusConflict, "PERIOD_CLOSED"},
 		{dom.ErrRefundBlocked, http.StatusConflict, "REFUND_BLOCKED"},
 		{dom.ErrUnchecked, http.StatusServiceUnavailable, "CHECK_UNAVAILABLE"},
 		{dom.ErrVersionConflict, http.StatusConflict, "VERSION_CONFLICT"},

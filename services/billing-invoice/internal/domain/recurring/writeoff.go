@@ -18,6 +18,7 @@ const (
 var (
 	ErrWriteOffsOff      = errors.New("no write-off is possible until this tenant has chosen who approves one")
 	ErrSuperAdminBarred  = errors.New("this tenant does not allow the platform's super admin to write off its bills")
+	ErrPeriodClosed      = errors.New("this month of the books is closed")
 	ErrTenantOwnDecision = errors.New("only the tenant's own admin can change this")
 )
 
@@ -31,24 +32,28 @@ const (
 // WriteOff is an accounting entry: it is not a refund and does not itself
 // release the customer from the debt.
 type WriteOff struct {
-	ID            string     `json:"write_off_id"`
-	TenantID      string     `json:"-"`
-	BrandID       string     `json:"brand_id"`
-	Region        string     `json:"-"`
-	InvoiceID     string     `json:"invoice_id"`
-	InvoiceNumber string     `json:"invoice_number"`
-	Reference     string     `json:"-"`
-	Amount        int64      `json:"amount_minor_units"`
-	CurrencyCode  string     `json:"currency_code"`
-	Reason        string     `json:"reason"`
-	Status        string     `json:"status"`
-	ApprovalMode  string     `json:"approval_mode"`
-	RequestedBy   string     `json:"requested_by"`
-	DecidedBy     string     `json:"decided_by,omitempty"`
-	DecidedAt     *time.Time `json:"decided_at,omitempty"`
-	DecisionNote  string     `json:"decision_note,omitempty"`
-	EvidenceID    string     `json:"evidence_id,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
+	ID            string `json:"write_off_id"`
+	TenantID      string `json:"-"`
+	BrandID       string `json:"brand_id"`
+	Region        string `json:"-"`
+	InvoiceID     string `json:"invoice_id"`
+	InvoiceNumber string `json:"invoice_number"`
+	Reference     string `json:"-"`
+	Amount        int64  `json:"amount_minor_units"`
+	CurrencyCode  string `json:"currency_code"`
+	Reason        string `json:"reason"`
+	// AccountingDate is the day it belongs to in the books, YYYY-MM-DD.
+	AccountingDate string `json:"accounting_date"`
+	// Corrects is the posted write-off this one undoes, in full.
+	Corrects     string     `json:"corrects_write_off_id,omitempty"`
+	Status       string     `json:"status"`
+	ApprovalMode string     `json:"approval_mode"`
+	RequestedBy  string     `json:"requested_by"`
+	DecidedBy    string     `json:"decided_by,omitempty"`
+	DecidedAt    *time.Time `json:"decided_at,omitempty"`
+	DecisionNote string     `json:"decision_note,omitempty"`
+	EvidenceID   string     `json:"evidence_id,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 // WriteOffSettings is the tenant's own choice of who may write off its bills. An

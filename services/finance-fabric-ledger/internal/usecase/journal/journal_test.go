@@ -27,6 +27,18 @@ type fakeJournalRepo struct {
 	createCalls []*journal.JournalEntry
 }
 
+func (f *fakeJournalRepo) PeriodClosed(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeJournalRepo) AddPeriodChange(context.Context, *journal.PeriodChange) (bool, error) {
+	return true, nil
+}
+
+func (f *fakeJournalRepo) ListPeriodChanges(context.Context, string, string, int, int) ([]journal.PeriodChange, error) {
+	return nil, nil
+}
+
 func newFakeJournalRepo() *fakeJournalRepo {
 	return &fakeJournalRepo{entries: map[string]*journal.JournalEntry{}}
 }
