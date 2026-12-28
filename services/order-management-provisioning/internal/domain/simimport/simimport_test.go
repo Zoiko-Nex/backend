@@ -7,22 +7,23 @@ import (
 
 func TestClassifyGivesEveryRowAnOutcome(t *testing.T) {
 	src := []SourceRow{
-		{ICCID: "8901 2401 8711 5556 6664", SIMType: "physical"},                      // 1 accepted, spaces allowed
-		{ICCID: "89012401871155566664", SIMType: "ESIM"},                              // 2 duplicate of row 1
-		{ICCID: "8901240187115556667x", SIMType: "ESIM"},                              // 3 bad ICCID
-		{ICCID: "123", SIMType: "ESIM"},                                               // 4 too short
-		{ICCID: "89012401871155566665", SIMType: "USIM"},                              // 5 bad type
-		{ICCID: "89012401871155566666", SIMType: "ESIM", EID: "E1"},                   // 6 another tenant
-		{ICCID: "89012401871155566667", SIMType: "ESIM", ProviderStatus: "AVAILABLE"}, // 7 accepted
-		{ICCID: "89012401871155566665", SIMType: "ESIM"},                              // 8 duplicate of a quarantined ICCID
-		{ICCID: "89012401871155566668", SIMType: "ESIM"},                              // 9 another brand of the tenant
+		{ICCID: "8901 2401 8711 5556 6664", SIMType: "physical"},                                        // 1 accepted, spaces allowed
+		{ICCID: "89012401871155566664", SIMType: "ESIM"},                                                // 2 duplicate of row 1
+		{ICCID: "8901240187115556667x", SIMType: "ESIM"},                                                // 3 bad ICCID
+		{ICCID: "123", SIMType: "ESIM"},                                                                 // 4 too short
+		{ICCID: "89012401871155566665", SIMType: "USIM"},                                                // 5 bad type
+		{ICCID: "89012401871155566666", SIMType: "ESIM", EID: "E1"},                                     // 6 another tenant
+		{ICCID: "89012401871155566667", SIMType: "ESIM", ProviderStatus: "AVAILABLE"},                   // 7 accepted
+		{ICCID: "89012401871155566665", SIMType: "ESIM"},                                                // 8 duplicate of a quarantined ICCID
+		{ICCID: "89012401871155566668", SIMType: "ESIM"},                                                // 9 another brand of the tenant
+		{ICCID: "89012401871155566669", SIMType: "ESIM", ProviderStatus: "ACTIVE", OnCarrierLine: true}, // 10 already on a line
 	}
 	rows := Classify(src, map[string]bool{"89012401871155566666": true}, map[string]bool{"89012401871155566668": true})
 	want := []struct{ outcome, reason string }{
 		{OutcomeAccepted, ""}, {OutcomeDuplicate, ReasonDuplicateICCID}, {OutcomeQuarantined, ReasonInvalidICCID},
 		{OutcomeQuarantined, ReasonInvalidICCID}, {OutcomeQuarantined, ReasonInvalidSIMType},
 		{OutcomeQuarantined, ReasonOtherTenant}, {OutcomeAccepted, ""}, {OutcomeDuplicate, ReasonDuplicateICCID},
-		{OutcomeQuarantined, ReasonOtherBrand},
+		{OutcomeQuarantined, ReasonOtherBrand}, {OutcomeQuarantined, ReasonOnCarrierLine},
 	}
 	if len(rows) != len(want) {
 		t.Fatalf("%d rows", len(rows))
@@ -39,7 +40,7 @@ func TestClassifyGivesEveryRowAnOutcome(t *testing.T) {
 		t.Fatal("a quarantined ICCID must be kept as given, for the reviewer")
 	}
 	a, q, d := Totals(rows)
-	if a != 2 || q != 5 || d != 2 || a+q+d != len(src) {
+	if a != 2 || q != 6 || d != 2 || a+q+d != len(src) {
 		t.Fatalf("totals %d %d %d", a, q, d)
 	}
 }

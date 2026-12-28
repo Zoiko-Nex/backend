@@ -564,7 +564,7 @@ website developers is
 | `POST /v1/sim-inventory/imports` | `order:sim-inventory` | ✅ | `{batch_reference, jurisdiction_code?, sims[{iccid, sim_type, eid?}]}` (1–5000) | `200 {added, already_held[], refused_held_by_another_tenant[], batch_reference, provider_verification: "UNVERIFIED"}` |
 | `POST /v1/sim-inventory/verifications` | `order:sim-inventory` | – | `{verifications[{iccid, result: VERIFIED\|REJECTED, evidence_reference}]}` | `200 {recorded, not_found_or_not_in_inventory[]}` |
 | `GET /v1/sim-inventory/summary` | `order:sim-inventory` | – | – | `200 {summary[{status, provider_verification, sim_type, count}]}` |
-| `POST /v1/sim-inventory/batches` | `order:sim-inventory` | ✅ | `{batch_reference, source_account, source_file_name, source_file_sha256, snapshot_at, jurisdiction_code?, rows[{iccid, sim_type, eid?, provider_status?}]}` (1–50000) | `201` batch (STAGED) / `200` the same batch (same reference and file) / `409` reference used for another file |
+| `POST /v1/sim-inventory/batches` | `order:sim-inventory` | ✅ | `{batch_reference, source_account, source_file_name, source_file_sha256, snapshot_at, jurisdiction_code?, rows[{iccid, sim_type, eid?, provider_status?, on_carrier_line?}]}` (1–50000) | `201` batch (STAGED) / `200` the same batch (same reference and file) / `409` reference used for another file |
 | `GET /v1/sim-inventory/batches` | `order:sim-inventory` | – | `?page_size` | `200 {data[batch]}` newest first |
 | `GET /v1/sim-inventory/batches/{id}` | `order:sim-inventory` | – | – | `200` batch with control totals / `404` |
 | `GET /v1/sim-inventory/batches/{id}/rows` | `order:sim-inventory` | – | `?outcome=ACCEPTED\|QUARANTINED\|DUPLICATE&page_size&offset` | `200 {data[{row_number, iccid, sim_type, eid, provider_status, outcome, reason}]}` |
@@ -592,7 +592,8 @@ published:
 1. **Stage** records the source account, file name, the file's SHA-256 and the
    snapshot time, and gives every row an outcome: `ACCEPTED`; `QUARANTINED` with a
    reason (`INVALID_ICCID`, `INVALID_SIM_TYPE`, `HELD_BY_ANOTHER_TENANT`,
-   `HELD_BY_ANOTHER_BRAND` for another brand of the same tenant); or
+   `HELD_BY_ANOTHER_BRAND` for another brand of the same tenant, `ON_CARRIER_LINE`
+   when the carrier's line report lists the SIM on a line: `on_carrier_line`); or
    `DUPLICATE` (`DUPLICATE_IN_FILE`, the first occurrence is judged). The control
    totals are stored and enforced by the database: `total_rows = accepted_rows +
    quarantined_rows + duplicate_rows`. A quarantined ICCID is kept exactly as given.
@@ -613,9 +614,10 @@ published:
    5,000 in ascending ICCID order within the one transaction; no per-ICCID lock is
    taken (see "One holder per ICCID" below).
 
-The rows are in ZoikoNex's own format. Turning the MVNO-C SFTP export into these
-rows waits for its format (issue #191). `provider_status` is kept as given: the
-MVNO-C status vocabulary is not known yet, so it is not used to quarantine.
+The rows are in ZoikoNex's own format. For MVNO-C, integration-ecosystem
+`GET /v1/connectors/{id}/sftp/sim-batch` turns a SIM file into this body.
+`provider_status` is kept as given and never interpreted; only `on_carrier_line`
+quarantines.
 Reconciling against the physical stock register is not built: no register exists
 in ZoikoNex. Events: `ordering.sim_import_batch.staged.v1`, `.approved.v1`,
 `.rejected.v1`.

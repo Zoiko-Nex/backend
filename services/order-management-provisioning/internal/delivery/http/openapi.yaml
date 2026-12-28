@@ -802,6 +802,7 @@ paths:
                       sim_type: { type: string, enum: [PHYSICAL, ESIM] }
                       eid: { type: string }
                       provider_status: { type: string, description: As given by the carrier; not interpreted }
+                      on_carrier_line: { type: boolean, description: The carrier line report lists this SIM on a line; the row is quarantined as ON_CARRIER_LINE }
       responses:
         "201": { description: Batch STAGED with every row's outcome and the control totals. }
         "200": { description: The same file was already staged under this reference. }
