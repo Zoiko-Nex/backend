@@ -174,9 +174,10 @@ written-off or unpaid bill does not count, and no new discount is given while a
 discounted bill is unpaid. Changing to another plan in the offer keeps the remaining
 cycles; changing to one outside it ends the offer.
 
-**Not covered yet.** A refund or chargeback after a cycle was counted does not give
-the cycle back, and a partly credited bill that is then paid counts as paid. Both
-wait for Finance's rule.
+**Not covered yet.** A fully refunded month must give the cycle back when the
+customer received no service that month (decided 2026-12-28, not built). A chargeback
+does not give the cycle back, and a partly credited bill that is then paid counts as
+paid; both still need a rule.
 
 > JSON keys on returned objects are PascalCase (`InvoiceID`, `TotalMinorUnits`,
 > `Status`, …) — they mirror the Go aggregate. Read with that exact casing.
