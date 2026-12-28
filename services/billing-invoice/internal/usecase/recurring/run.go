@@ -231,6 +231,11 @@ type charge struct {
 	tax       *tax.DecisionResponse
 }
 
+type feeLine struct {
+	fee dom.FeeCharge
+	tax *tax.DecisionResponse
+}
+
 // invoice makes one account's invoice for the month.
 func (u *Usecase) invoice(ctx context.Context, run dom.Run, plans []dom.Subscription) error {
 	invoiceID := uuid.NewString()
@@ -242,6 +247,10 @@ func (u *Usecase) invoice(ctx context.Context, run dom.Run, plans []dom.Subscrip
 		}
 		charges = append(charges, c)
 	}
+	fees, err := u.pendingFees(ctx, invoiceID, &plans[0])
+	if err != nil {
+		return err
+	}
 	return u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		for _, c := range charges {
 			now, err := u.Repo.GetSubscriptionForUpdate(ctx, c.plan.TenantID, c.plan.ID)
@@ -252,7 +261,7 @@ func (u *Usecase) invoice(ctx context.Context, run dom.Run, plans []dom.Subscrip
 				return dom.ErrVersionConflict
 			}
 		}
-		return u.write(ctx, run, invoiceID, charges)
+		return u.write(ctx, run, invoiceID, charges, fees)
 	})
 }
 
@@ -270,21 +279,26 @@ func (u *Usecase) price(ctx context.Context, invoiceID string, s dom.Subscriptio
 	for _, d := range c.discounts {
 		c.net -= d.AmountMinorUnits
 	}
-	c.tax, err = u.Tax.DetermineTaxFor(ctx, s.TenantID, &tax.DecisionRequest{AggregateType: "Invoice", AggregateID: invoiceID,
-		JurisdictionCode: s.JurisdictionCode, TaxCategory: s.TaxCategory, TaxableAmountMinorUnits: c.net,
+	c.tax, err = u.taxOn(ctx, invoiceID, &s, s.TaxCategory, c.net)
+	return c, err
+}
+
+func (u *Usecase) taxOn(ctx context.Context, invoiceID string, s *dom.Subscription, category string, amount int64) (*tax.DecisionResponse, error) {
+	t, err := u.Tax.DetermineTaxFor(ctx, s.TenantID, &tax.DecisionRequest{AggregateType: "Invoice", AggregateID: invoiceID,
+		JurisdictionCode: s.JurisdictionCode, TaxCategory: category, TaxableAmountMinorUnits: amount,
 		CurrencyCode: s.CurrencyCode, CustomerID: s.CustomerID})
 	switch {
 	case err != nil:
-		return c, fmt.Errorf("%w: %v", billing.ErrTaxDeterminationFailed, err)
-	case c.tax == nil || c.tax.TaxDecisionID == "" || c.tax.IsFallback:
-		return c, fmt.Errorf("%w: the tax service gave no real decision", billing.ErrTaxDeterminationFailed)
-	case c.tax.TaxAmountMinorUnits < 0 || c.tax.CurrencyCode != s.CurrencyCode || c.tax.TaxableAmountMinorUnits != c.net:
-		return c, fmt.Errorf("%w: the tax decision does not match the charge", billing.ErrTaxDeterminationFailed)
+		return nil, fmt.Errorf("%w: %v", billing.ErrTaxDeterminationFailed, err)
+	case t == nil || t.TaxDecisionID == "" || t.IsFallback:
+		return nil, fmt.Errorf("%w: the tax service gave no real decision", billing.ErrTaxDeterminationFailed)
+	case t.TaxAmountMinorUnits < 0 || t.CurrencyCode != s.CurrencyCode || t.TaxableAmountMinorUnits != amount:
+		return nil, fmt.Errorf("%w: the tax decision does not match the charge", billing.ErrTaxDeterminationFailed)
 	}
-	return c, nil
+	return t, nil
 }
 
-func (u *Usecase) write(ctx context.Context, run dom.Run, invoiceID string, charges []charge) error {
+func (u *Usecase) write(ctx context.Context, run dom.Run, invoiceID string, charges []charge, fees []feeLine) error {
 	first := charges[0].plan
 	number, err := u.Repo.NextInvoiceNumber(ctx, run.TenantID, run.PeriodStart)
 	if err != nil {
@@ -342,6 +356,18 @@ func (u *Usecase) write(ctx context.Context, run dom.Run, invoiceID string, char
 		}
 		s.NextBillOn, s.UpdatedBy = next, serviceActor
 		if err := u.Repo.UpdateSubscription(ctx, &s); err != nil {
+			return err
+		}
+	}
+
+	for _, f := range fees {
+		f.fee.Tax = f.tax.TaxAmountMinorUnits
+		if err := u.Repo.BillFee(ctx, &f.fee, inv.InvoiceID); err != nil {
+			return err
+		}
+		if err := add(postgres.InvoiceLineItem{LineKind: dom.LineFee, SubscriptionID: f.fee.SubscriptionID, LineDescription: f.fee.Label,
+			LineAmountMinorUnits: f.fee.Amount, TaxAmountMinorUnits: f.fee.Tax, TaxCategory: f.fee.TaxCategory,
+			TaxDecisionID: f.tax.TaxDecisionID}); err != nil {
 			return err
 		}
 	}

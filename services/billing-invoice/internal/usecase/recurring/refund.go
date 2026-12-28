@@ -96,7 +96,7 @@ func (u *Usecase) quote(ctx context.Context, inv *billing.Invoice, q *RefundRequ
 	}
 	ask.DaysSincePaid = int(today.Sub(paidOn).Hours() / 24)
 
-	lines, err := u.billLines(ctx, inv.InvoiceID, q.SubscriptionID)
+	lines, err := u.billLines(ctx, inv.TenantID, inv.InvoiceID, q.SubscriptionID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -146,8 +146,9 @@ func (u *Usecase) cancelledAfter(ctx context.Context, tenantID string, s *dom.Se
 	return out, nil
 }
 
-// billLines adds a plan's discounts to its price, tax included.
-func (u *Usecase) billLines(ctx context.Context, invoiceID, subscriptionID string) ([]dom.BillLine, error) {
+// billLines adds a plan's discounts to its price, tax included. Of the fees only
+// the refundable ones are in it.
+func (u *Usecase) billLines(ctx context.Context, tenantID, invoiceID, subscriptionID string) ([]dom.BillLine, error) {
 	items, err := u.Invoices.GetInvoiceLineItems(ctx, invoiceID)
 	if err != nil {
 		return nil, err
@@ -157,6 +158,9 @@ func (u *Usecase) billLines(ctx context.Context, invoiceID, subscriptionID strin
 	known := subscriptionID == ""
 	for _, it := range items {
 		known = known || it.SubscriptionID == subscriptionID
+		if it.LineKind == dom.LineFee {
+			continue
+		}
 		key := it.SubscriptionID + "|" + it.ProductID
 		i, ok := at[key]
 		if !ok {
@@ -169,7 +173,13 @@ func (u *Usecase) billLines(ctx context.Context, invoiceID, subscriptionID strin
 	if !known {
 		return nil, dom.Invalid("subscription_id is not on this invoice")
 	}
-	return out, nil
+	fees, err := u.Repo.FeeCharges(ctx, tenantID, "", invoiceID, dom.FeeBilled, 1000, 0)
+	for _, f := range fees {
+		if f.Refundable {
+			out = append(out, dom.BillLine{SubscriptionID: f.SubscriptionID, AmountMinorUnits: f.Amount + f.Tax})
+		}
+	}
+	return out, err
 }
 
 // RequestRefund asks for money back on a paid bill. A super admin's is approved

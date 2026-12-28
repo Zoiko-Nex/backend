@@ -175,6 +175,13 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/bill-refunds/{id}/approve` | `{note?}` | `200` · `403 SELF_APPROVAL` if you asked for it |
 | `POST /v1/bill-refunds/{id}/reject` | `{note}` | `200`. Only while PENDING |
 | `POST /v1/bill-refunds/{id}/send` | — | `200`. Sends an APPROVED refund again; safe to repeat |
+| `GET /v1/fee-rules` | `?brand_id` | `200 {data}`, newest version first |
+| `POST /v1/fee-rules` | `{fee_type, kind, effective_from, ...}`, see **Fees** | `201` DRAFT. Fees need a tenant admin or `billing:fee-rule:manage` |
+| `POST /v1/fee-rules/{id}/submit` `/publish` `/suspend` `/retire` | `{reason}` | `200` · `400` on publish lists every missing field |
+| `GET /v1/fee-quotes` | `?brand_id&product_id&jurisdiction_code` | `200 {data}`: what checkout must show. An off fee is not in it; a promised one has `free: true` |
+| `GET /v1/fees` | `?account_id&invoice_id&status&limit&offset` | `200 {data}`: PENDING, BILLED and WAIVED |
+| `POST /v1/fees/{id}/waive` | `{reason}` | `200`. Only while PENDING; a billed fee is refunded instead |
+| `POST /v1/fee-events` | `{fee_type, event_reference, subscription_id, occurred_at, no_hold}`, or for LATE_PAYMENT `{fee_type, invoice_id, no_hold}` | `200 {charged, reason?, fee?}`. **Service only**: scope `platform:billing:fee-event`, tenant in `X-Tenant-ID` |
 | `GET /v1/write-off-settings` | — | `200 {approval_mode, super_admin_allowed, super_admin_until}`. `approval_mode` is empty until the tenant chooses |
 | `POST /v1/write-off-settings` | `{approval_mode, super_admin_allowed?, super_admin_until?, reason}` | `200`. Needs a tenant admin or `billing:write-off-settings:manage`; `billing:write` is not enough · `403 TENANT_DECISION` for a super admin |
 
@@ -225,6 +232,32 @@ in force on its issue date, so new terms never reach back.
   went back. The credit note carries tax in the same share as the whole bill.
 - A payment that paid a bill can be refunded only here. Payments refuses it by hand.
 
+**Fees.** Every fee is off until the tenant publishes a rule for it (ZN-CLO-61-DEC-001).
+Nothing is seeded and no amount is assumed. `fee_type`: `ACTIVATION`, `SIM_CARD`,
+`STANDARD_DELIVERY`, `EXPRESS_DELIVERY`, `LATE_PAYMENT`, `REACTIVATION`,
+`SIM_REPLACEMENT`, `RESTOCKING`.
+
+- `PROMISED_FREE` is not the same as off. It beats every charge for the plans it names,
+  and a customer who joined under it keeps it after it is retired. It cannot be suspended.
+- `CHARGE` is published only with an amount (`amount_minor_units`; for a late payment
+  also `percent_bps` with `max_minor_units`), `label`, `disclosure`, `terms_reference`,
+  `seller_legal_name`, `tax_category`, `commercial_sign_off`, `finance_sign_off` and at
+  least one of `legal_reviews`. The tenant publishes alone; nobody on the platform approves.
+- `legal_reviews` clears one state each, until `valid_until`. A customer in a state without
+  one is not charged; other states are not affected.
+- A rule's terms never change: write a new version. It reaches only customers who took
+  their plan on or after its start.
+- `suspend` stops a fee at once, also for fees waiting for a bill. `publish` starts it again.
+- The service that saw the event reports it, after checking that no dispute, fraud or Safe
+  Connections case holds the customer (`no_hold`). One event is charged once. The fee goes
+  on the account's next monthly bill as its own line, with its own tax.
+- A bill is late once. The fee counts from the due date plus `grace_days`, on what is still
+  owed without earlier late fees. It must name its plans: a prepaid plan that ran out is not
+  a debt.
+- Refund rules leave fees out, unless the fee is `refundable`.
+
+**Nothing reports fee events yet**, so no fee can be charged even when one is published.
+
 **The discount month.** When a bill is fully refunded and every refund on it was
 `NO_SERVICE`, its discount month is given back, once. An offer that had ended because its
 months were used opens again. A part refund or another case gives nothing back.
@@ -233,7 +266,8 @@ months were used opens again. A part refund or another case gives nothing back.
 reaches it: a guarantee refund here covers the monthly bills only, and the sign-up payment
 must be refunded in payments. After a chargeback the tenant decides whether the cycle is given back
 (decided 2026-12-28): payments does not tell billing about chargebacks yet, so today it is
-not. Activation, SIM and late fees wait for the fees rules. Billing does not know about an
+not. A fee is billed with the next monthly bill, not at sign-up,
+and an account that has no further bill is never charged a waiting one. Billing does not know about an
 open dispute, so check for one before refunding. A partly credited bill that is then paid counts as paid; that
 still needs a rule.
 

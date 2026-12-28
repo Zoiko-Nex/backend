@@ -14,6 +14,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
+	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
 
 //go:embed openapi.yaml
@@ -125,6 +126,16 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/write-offs/{id}/reject", actingOnce(monthly.DecideWriteOff(false)))
 	mux.Handle("GET /v1/write-off-settings", acting(http.HandlerFunc(monthly.GetWriteOffSettings)))
 	mux.Handle("POST /v1/write-off-settings", acting(RequireScope(actionWriteOffPolicy)(idemMW(http.HandlerFunc(monthly.SaveWriteOffSettings)))))
+
+	mux.Handle("GET /v1/fee-rules", acting(http.HandlerFunc(monthly.ListFeeRules)))
+	mux.Handle("POST /v1/fee-rules", acting(RequireScope(actionFeeRule)(idemMW(http.HandlerFunc(monthly.DraftFeeRule)))))
+	for path, to := range map[string]string{"submit": dom.FeeReview, "publish": dom.FeePublished, "suspend": dom.FeeSuspended, "retire": dom.FeeRetired} {
+		mux.Handle("POST /v1/fee-rules/{id}/"+path, acting(RequireScope(actionFeeRule)(idemMW(monthly.MoveFeeRule(to)))))
+	}
+	mux.Handle("GET /v1/fee-quotes", acting(http.HandlerFunc(monthly.FeeQuotes)))
+	mux.Handle("GET /v1/fees", acting(http.HandlerFunc(monthly.ListFees)))
+	mux.Handle("POST /v1/fees/{id}/waive", actingOnce(monthly.WaiveFee()))
+	mux.Handle("POST /v1/fee-events", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeFeeEvent)(http.HandlerFunc(monthly.FeeEvent)))))
 
 	mux.Handle("GET /v1/refund-policies", acting(http.HandlerFunc(monthly.ListRefundPolicies)))
 	mux.Handle("POST /v1/refund-policies", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.PublishRefundPolicy)))))

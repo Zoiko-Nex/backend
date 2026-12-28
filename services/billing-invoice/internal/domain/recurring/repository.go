@@ -65,6 +65,21 @@ type Repository interface {
 	LockWriteOff(ctx context.Context, tenantID, id string) (*WriteOff, error)
 	DecideWriteOff(ctx context.Context, w *WriteOff) error
 	ListWriteOffs(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]WriteOff, error)
+	AddFeeRule(ctx context.Context, r *FeeRule) error
+	// FeeRules lists a brand's rules, newest first.
+	FeeRules(ctx context.Context, tenantID, brandID string) ([]FeeRule, error)
+	LockFeeRule(ctx context.Context, tenantID, id string) (*FeeRule, error)
+	SetFeeRuleStatus(ctx context.Context, r *FeeRule, from string) error
+	// AddFeeCharge answers false, and the recorded one, when this event was
+	// already charged.
+	AddFeeCharge(ctx context.Context, c *FeeCharge) (bool, error)
+	FeeChargeFor(ctx context.Context, tenantID, feeType, eventReference string) (*FeeCharge, error)
+	// PendingFees lists what waits for the account's next bill. A fee whose rule
+	// has been suspended or retired waits with it.
+	PendingFees(ctx context.Context, tenantID, brandID, accountID, currency string) ([]FeeCharge, error)
+	BillFee(ctx context.Context, c *FeeCharge, invoiceID string) error
+	WaiveFee(ctx context.Context, tenantID, id, reason, actor string) (*FeeCharge, error)
+	FeeCharges(ctx context.Context, tenantID, accountID, invoiceID, status string, limit, offset int) ([]FeeCharge, error)
 	AddRefundPolicy(ctx context.Context, p *RefundPolicy) error
 	// RefundPolicies lists a brand's versions, newest first.
 	RefundPolicies(ctx context.Context, tenantID, brandID string) ([]RefundPolicy, error)

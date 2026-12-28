@@ -206,8 +206,9 @@ services:
     # 000005 adds monthly billing: plans, offers, bill runs and what is paid.
     # 000006 adds write-offs and each tenant's choice of who may make them.
     # 000007 adds each tenant's refund policies and bill refunds.
-    requires_schema: 7
-    ships_schema: 7
+    # 000008 adds each tenant's fees, all off.
+    requires_schema: 8
+    ships_schema: 8
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

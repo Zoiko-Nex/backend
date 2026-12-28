@@ -702,6 +702,118 @@ paths:
       parameters: [{ $ref: "#/components/parameters/PathID" }]
       responses:
         "200": { description: "OK" }
+  /v1/fee-rules:
+    get:
+      summary: "A brand's fee rules, newest first"
+      operationId: listFeeRules
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "OK" }
+    post:
+      summary: "Write a fee rule. It charges nothing until published"
+      operationId: draftFeeRule
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [fee_type, kind, effective_from], properties: { brand_id: { type: string, format: uuid }, fee_type: { type: string, enum: [ACTIVATION, SIM_CARD, STANDARD_DELIVERY, EXPRESS_DELIVERY, LATE_PAYMENT, REACTIVATION, SIM_REPLACEMENT, RESTOCKING] }, kind: { type: string, enum: [CHARGE, PROMISED_FREE] }, effective_from: { type: string, format: date }, product_ids: { type: array, items: { type: string, format: uuid } }, amount_minor_units: { type: integer, format: int64 }, percent_bps: { type: integer }, max_minor_units: { type: integer, format: int64 }, currency_code: { type: string }, grace_days: { type: integer }, refundable: { type: boolean }, label: { type: string }, disclosure: { type: string }, terms_reference: { type: string }, seller_legal_name: { type: string }, tax_category: { type: string }, commercial_sign_off: { type: object, properties: { by: { type: string }, on: { type: string, format: date }, reference: { type: string } } }, finance_sign_off: { type: object, properties: { by: { type: string }, on: { type: string, format: date }, reference: { type: string } } }, legal_reviews: { type: array, items: { type: object, properties: { jurisdiction_code: { type: string }, by: { type: string }, on: { type: string, format: date }, source: { type: string }, valid_until: { type: string, format: date }, max_minor_units: { type: integer, format: int64 } } } } } }
+      responses:
+        "201": { description: "Draft" }
+  /v1/fee-rules/{id}/submit:
+    post:
+      summary: "Send a draft for review"
+      operationId: submitFeeRule
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-rules/{id}/publish:
+    post:
+      summary: "Publish a rule, or switch a suspended one on again"
+      operationId: publishFeeRule
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-rules/{id}/suspend:
+    post:
+      summary: "Stop a fee at once"
+      operationId: suspendFeeRule
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-rules/{id}/retire:
+    post:
+      summary: "End a rule for good"
+      operationId: retireFeeRule
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-quotes:
+    get:
+      summary: "What a new customer would be charged, and what is promised free"
+      operationId: quoteFees
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: product_id, in: query, required: true, schema: { type: string, format: uuid } }, { name: jurisdiction_code, in: query, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/fees:
+    get:
+      summary: "Fees charged, newest first"
+      operationId: listFees
+      tags: [Monthly billing]
+      parameters: [{ name: account_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string } }, { name: limit, in: query, required: false, schema: { type: integer } }, { name: offset, in: query, required: false, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/fees/{id}/waive:
+    post:
+      summary: "Drop a fee that is not billed yet"
+      operationId: waiveFee
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-events:
+    post:
+      summary: "Report something that may carry a fee. Services only"
+      operationId: reportFeeEvent
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [fee_type, no_hold], properties: { fee_type: { type: string, enum: [ACTIVATION, SIM_CARD, STANDARD_DELIVERY, EXPRESS_DELIVERY, LATE_PAYMENT, REACTIVATION, SIM_REPLACEMENT, RESTOCKING] }, event_reference: { type: string }, subscription_id: { type: string, format: uuid }, invoice_id: { type: string, format: uuid }, occurred_at: { type: string, format: date-time }, no_hold: { type: boolean } } }
+      responses:
+        "200": { description: "OK" }
   /v1/write-off-settings:
     get:
       summary: "Who may write off this tenant's bills"
