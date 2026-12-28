@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
+	"github.com/zoiko/zoikonex/packages/platform/stepup"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
@@ -120,10 +121,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/bill-runs", actingOnce(monthly.RequestRun))
 	mux.Handle("GET /v1/bill-runs/{id}", acting(http.HandlerFunc(monthly.GetRun)))
 	mux.Handle("POST /v1/bill-runs/{id}/approve", actingOnce(monthly.ApproveRun))
-	mux.Handle("POST /v1/invoices/{id}/write-offs", actingOnce(monthly.WriteOff))
+	confirmed := requireStepUp(verifier, stepup.WriteOff)
+	mux.Handle("POST /v1/invoices/{id}/write-offs", actingOnce(confirmed(monthly.WriteOff)))
 	mux.Handle("GET /v1/write-offs", acting(http.HandlerFunc(monthly.ListWriteOffs)))
-	mux.Handle("POST /v1/write-offs/{id}/approve", actingOnce(monthly.DecideWriteOff(true)))
-	mux.Handle("POST /v1/write-offs/{id}/correct", actingOnce(monthly.CorrectWriteOff))
+	mux.Handle("POST /v1/write-offs/{id}/approve", actingOnce(confirmed(monthly.DecideWriteOff(true))))
+	mux.Handle("POST /v1/write-offs/{id}/correct", actingOnce(confirmed(monthly.CorrectWriteOff)))
 	mux.Handle("POST /v1/write-offs/{id}/reject", actingOnce(monthly.DecideWriteOff(false)))
 	mux.Handle("GET /v1/write-off-settings", acting(http.HandlerFunc(monthly.GetWriteOffSettings)))
 	mux.Handle("POST /v1/write-off-settings", acting(RequireScope(actionWriteOffPolicy)(idemMW(http.HandlerFunc(monthly.SaveWriteOffSettings)))))
@@ -249,7 +251,7 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Tenant-ID, X-Brand-ID, X-Correlation-ID")
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Tenant-ID, X-Brand-ID, X-Correlation-ID, Idempotency-Key, "+stepup.Header)
 
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

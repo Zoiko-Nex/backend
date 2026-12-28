@@ -163,6 +163,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 |---|:---:|:---:|---|---|
 | `POST /v1/sessions` | – | ✅ | `{email, password, device_fingerprint?}` | 200 tokens |
 | `POST /v1/sessions/mfa` | – | – | `{step_up_token, mfa_code}` | 200 tokens |
+| `POST /v1/me/step-up` | ✅ | – | `{code, purpose}` | 200 `{step_up_token, expires_in}` · 403 `MFA_INVALID_CODE` · 409 `MFA_NOT_ENROLLED` · 429 after five wrong codes in 15 minutes. Confirms one kind of action (`billing.write-off`) for five minutes: send the token as `X-Step-Up-Token` to that service. It is not a session |
 | `POST /v1/sessions/refresh` | – | – | `{refresh_token}` | 200 tokens |
 | `GET /v1/sessions` | ✅ | – | – | 200 `{sessions:[…]}` |
 | `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |

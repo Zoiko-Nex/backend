@@ -558,7 +558,7 @@ paths:
       summary: "Write off a bill, or ask for it"
       operationId: writeOffInvoice
       tags: [Monthly billing]
-      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      parameters: [{ $ref: "#/components/parameters/PathID" }, { name: X-Step-Up-Token, in: header, required: true, schema: { type: string } }]
       requestBody:
         required: true
         content:
@@ -580,7 +580,7 @@ paths:
       summary: "Undo a posted write-off by a linked entry"
       operationId: correctWriteOff
       tags: [Monthly billing]
-      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      parameters: [{ $ref: "#/components/parameters/PathID" }, { name: X-Step-Up-Token, in: header, required: true, schema: { type: string } }]
       requestBody:
         required: true
         content:
@@ -595,7 +595,7 @@ paths:
       summary: "Approve a waiting write-off"
       operationId: approveWriteOff
       tags: [Monthly billing]
-      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      parameters: [{ $ref: "#/components/parameters/PathID" }, { name: X-Step-Up-Token, in: header, required: true, schema: { type: string } }]
       requestBody:
         required: true
         content:

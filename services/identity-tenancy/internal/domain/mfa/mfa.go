@@ -103,6 +103,9 @@ type Repository interface {
 	// already consumed — the single-use guarantee, enforced in one statement
 	// so two concurrent requests cannot both mint a session.
 	ConsumeChallenge(ctx context.Context, id string, at time.Time) (bool, error)
+	// LockFailures counts a person's wrong codes since a moment, and makes their
+	// other tries wait until the transaction ends.
+	LockFailures(ctx context.Context, identityID string, since time.Time) (int, error)
 	DeleteExpiredChallenges(ctx context.Context, before time.Time) (int64, error)
 }
 

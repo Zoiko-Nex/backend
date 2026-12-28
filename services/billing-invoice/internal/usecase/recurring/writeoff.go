@@ -44,6 +44,14 @@ func (u *Usecase) SaveWriteOffSettings(ctx context.Context, s dom.WriteOffSettin
 	return &s, err
 }
 
+type confirmation struct{}
+
+// WithConfirmation notes when the person confirmed with their second factor, for
+// the evidence of a write-off.
+func WithConfirmation(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, confirmation{}, at.UTC())
+}
+
 // Periods tells whether a month of the tenant's books, such as 2026-06, is closed.
 type Periods interface {
 	Closed(ctx context.Context, tenantID, period string) (bool, error)
@@ -279,7 +287,7 @@ func (u *Usecase) post(ctx context.Context, w *dom.WriteOff, approver, note stri
 		return err
 	}
 	if w.EvidenceID, err = u.record(ctx, inv, action, map[string]any{"write_off_id": w.ID, "corrects_write_off_id": w.Corrects, "accounting_date": w.AccountingDate, "amount_minor_units": w.Amount,
-		"reason": w.Reason, "approval_mode": w.ApprovalMode, "requested_by": w.RequestedBy, "approved_by": approver}); err != nil {
+		"reason": w.Reason, "approval_mode": w.ApprovalMode, "requested_by": w.RequestedBy, "approved_by": approver, "approver_confirmed_at": ctx.Value(confirmation{})}); err != nil {
 		return err
 	}
 	now := u.Now().UTC()

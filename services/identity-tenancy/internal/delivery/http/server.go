@@ -127,6 +127,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// them may touch anybody else's. Adding a scope here would let an admin
 	// role reach these routes for other users, which is exactly what the
 	// handlers refuse to do.
+	mux.Handle("POST /v1/me/step-up", selfChain(http.HandlerFunc(handler.StepUp)))
 	mux.Handle("GET /v1/me/mfa", selfChain(http.HandlerFunc(handler.GetMFAStatus)))
 	mux.Handle("POST /v1/me/mfa/enrol", selfChain(http.HandlerFunc(handler.BeginMFAEnrolment)))
 	mux.Handle("POST /v1/me/mfa/activate", selfChain(http.HandlerFunc(handler.ConfirmMFAEnrolment)))

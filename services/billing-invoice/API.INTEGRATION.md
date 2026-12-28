@@ -200,6 +200,13 @@ own login. Every write-off stores its `approval_mode`.
 A write-off is an accounting entry. It is not a refund, sends the customer nothing and
 does not by itself release them from the debt.
 
+**Confirming with the authenticator app.** Asking for, approving and correcting a write-off
+need `X-Step-Up-Token`: the person sends their current code to identity-tenancy, `POST
+/v1/me/step-up` with purpose `billing.write-off`, and uses the token for up to five minutes.
+Without it the answer is `403 STEP_UP_REQUIRED`. A person with no authenticator app set up
+cannot write off a bill (`POST /v1/me/mfa/enrol`). Rejecting one needs no confirmation. The
+time is kept in the evidence.
+
 **Correcting a write-off.** A posted one is never edited. `correct` adds a linked entry
 (`corrects_write_off_id`) for the whole amount, under the same rules on who may; the
 customer owes that amount again, with lateness counted from then. To change the amount,

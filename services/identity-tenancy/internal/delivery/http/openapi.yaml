@@ -423,6 +423,28 @@ paths:
                           type: boolean
                           example: true
 
+  /v1/me/step-up:
+    post:
+      summary: Confirm a sensitive action with the second factor
+      description: >
+        Checks the caller's current authenticator or recovery code and returns a
+        five-minute token for one kind of action. Send it as X-Step-Up-Token to
+        the service that does the action. It is not a session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, purpose]
+              properties:
+                code: { type: string }
+                purpose: { type: string, enum: [billing.write-off] }
+      responses:
+        "200": { description: "step_up_token and expires_in" }
+        "403": { description: Wrong code }
+        "409": { description: No second factor is set up }
+        "429": { description: Too many wrong codes in 15 minutes }
   /v1/me/mfa:
     get:
       summary: Own second-factor status

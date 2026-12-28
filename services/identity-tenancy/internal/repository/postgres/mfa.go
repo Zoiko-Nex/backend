@@ -227,6 +227,22 @@ func (r *mfaRepository) ConsumeChallenge(ctx context.Context, id string, at time
 	return cmd.RowsAffected() > 0, nil
 }
 
+func (r *mfaRepository) LockFailures(ctx context.Context, identityID string, since time.Time) (int, error) {
+	db := GetQueryer(ctx, r.pool)
+
+	// Locked first, in its own statement, so the count includes what a
+	// transaction that held the lock has just recorded.
+	if _, err := db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "mfa-step-up:"+identityID); err != nil {
+		return 0, fmt.Errorf("failed to lock MFA attempts: %w", err)
+	}
+	var n int
+	if err := db.QueryRow(ctx, `SELECT COALESCE(SUM(attempts), 0) FROM credential.mfa_challenges
+		WHERE identity_id = $1::uuid AND created_at > $2`, identityID, since).Scan(&n); err != nil {
+		return 0, fmt.Errorf("failed to count MFA attempts: %w", err)
+	}
+	return n, nil
+}
+
 func (r *mfaRepository) DeleteExpiredChallenges(ctx context.Context, before time.Time) (int64, error) {
 	db := GetQueryer(ctx, r.pool)
 

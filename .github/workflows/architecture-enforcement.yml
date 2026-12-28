@@ -718,7 +718,7 @@ jobs:
             echo "FAILED: a database test skipped instead of running against PostgreSQL."
             exit 1
           fi
-          required="TestPIIVaultStoreReadErase TestPIIVaultFirstStoresAtTheSameTimeShareOneKey TestPIIVaultStoresNothingWhileTheKeyServiceIsDown"
+          required="TestPIIVaultStoreReadErase TestPIIVaultFirstStoresAtTheSameTimeShareOneKey TestPIIVaultStoresNothingWhileTheKeyServiceIsDown TestStepUpAgainstPostgreSQL"
           for t in $required; do
             if ! grep -q -- "--- PASS: ${t} " integration.log; then
               echo "FAILED: ${t} did not run and pass."
