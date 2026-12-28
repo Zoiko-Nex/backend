@@ -51,7 +51,11 @@ integrate against.
 | `TAX_JURISDICTION_GRPC_ADDR` | No | `localhost:50065` | gRPC address of the Tax & Jurisdiction service. |
 | `TAX_JURISDICTION_URL` | No | `http://localhost:8089` | REST URL of the Tax & Jurisdiction service. |
 | `CUSTOMER_ACCOUNT_URL` | No | `http://customer-account:8081` | REST URL of customer-account. Billing reads the invoiced account's jurisdiction and region from it, with the caller's token. |
-| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
+| `CATALOGUE_URL` | No | `http://product-catalogue-commercial:8082` | REST URL of the product catalogue. Plan prices are read from it, with the caller's token. |
+| `IDENTITY_TOKEN_URL` | For monthly billing | *(empty)* | identity-tenancy `POST /oauth/v1/token`, for this service's own account. |
+| `BILLING_CLIENT_ID` / `BILLING_CLIENT_SECRET` | For monthly billing | *(empty)* | A service account in the platform tenant whose only scope is `platform:tax:decide`. Never commit the secret. |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | For monthly billing | *(empty)* | Evidence Ledger address (`evidence-ledger:50056`). Without it no bill run is issued and no write-off made. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, and the payment settlements that mark invoices paid. |
 
 ---
 
@@ -84,6 +88,17 @@ Invoice:    DRAFT ──submit──▶ PENDING_APPROVAL ──issue──▶ IS
                                                                   CANCELLED
             (maker-checker: the user who submits cannot issue; ISSUED is
              monetarily immutable)
+
+Payment:    UNPAID ──▶ PARTLY_PAID ──▶ PAID
+                 ↘ write-off closes it ──▶ WRITTEN_OFF
+                 ↘ credit notes cover all of it ──▶ CREDITED
+
+Running plan: ACTIVE ◀──▶ SUSPENDED ──▶ CANCELLED (also from ACTIVE)
+
+Bill run:   PREPARING ──▶ READY ──approve──▶ ISSUED
+                      ↘ NEEDS_ATTENTION (some accounts failed; tried again hourly)
+
+Offer:      DRAFT ──approve──▶ ACTIVE ──close──▶ CLOSED
 
 Bill cycle: OPEN ──close──▶ CLOSED ──(invoiced)──▶ INVOICED
                  ◀──reopen──┘
@@ -123,6 +138,46 @@ integer minor units.
 | `GET /v1/bill-cycles/{id}` | — | `200` · `404` |
 | `POST /v1/bill-cycles/{id}/close` | — | `200` CLOSED · `422` |
 
+### Monthly billing
+Every line's plan is billed on the 1st of the month, in the brand's time zone, one
+invoice per account and currency. A customer who joins mid-month pays only the
+remaining days at sign-up (`signup-quotes`); their first full bill is the next 1st.
+
+| Method & Path | Body | Success |
+|---|---|---|
+| `GET /v1/billing-settings` | `?brand_id` | `200` · `404` never set |
+| `POST /v1/billing-settings` | `{brand_id, timezone, enabled, auto_issue, reason}` | `200`. The person saving it is the recorded approver. `auto_issue: true` issues each month without a person approving · `503 MONTHLY_BILLING_NOT_CONFIGURED` |
+| `GET /v1/signup-quotes` | `?brand_id&product_id&price_rule_id` | `200 {monthly_minor_units, due_now_minor_units, days_charged, days_in_month, next_bill_on}`, before discount and tax |
+| `POST /v1/subscriptions` | `{brand_id, account_id, customer_id, line_reference, product_id, price_rule_id}` | `201`. The price is read from the catalogue · `409` the line already has a plan · `422 PRICE_UNUSABLE` |
+| `GET /v1/subscriptions` | `?account_id&limit&offset` | `200 {data}` |
+| `GET /v1/subscriptions/{id}` | — | `200` with its offers and paid cycles |
+| `POST /v1/subscriptions/{id}/change-plan` | `{product_id, price_rule_id}` | `200`. Billed from the next bill on; earlier bills do not change |
+| `POST /v1/subscriptions/{id}/suspend`, `/resume`, `/cancel` | `{reason}` | `200`. Months begun while suspended are not billed later |
+| `POST /v1/subscriptions/{id}/promotions` | `{promotion_id}` | `201` · `422 NOT_ELIGIBLE` |
+| `GET /v1/promotions` | — | `200 {data}` |
+| `POST /v1/promotions` | `{brand_id, code, name, percent_bps, max_paid_cycles, product_ids, combinable, enrol_from, enrol_until, terms_reference}` | `201` DRAFT; the same `code` again makes the next version |
+| `POST /v1/promotions/{id}/approve` | — | `200` · `403 SELF_APPROVAL` (a super admin may approve their own) |
+| `POST /v1/promotions/{id}/close` | — | `200`. No new customers; those in it keep their cycles |
+| `GET /v1/bill-runs`, `GET /v1/bill-runs/{id}` | `?brand_id` | `200`; the single run lists each account's invoice or error |
+| `POST /v1/bill-runs` | `{brand_id}` | `202`. Asks for a run now instead of at the next hour |
+| `POST /v1/bill-runs/{id}/approve` | — | `200`. Approves the invoices prepared so far; one added later needs a new approval |
+| `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?}` | `201` Invoice. **Super admin only**; no amount writes off everything owed · `409` more than is owed |
+
+A super admin acts for a tenant by sending `X-Tenant-ID` on these routes and on the
+invoice reads. The three that ask another service with the caller's token
+(`signup-quotes`, starting a plan, `change-plan`) use the caller's own tenant.
+
+**Discount rules.** One discount per plan charge: the one that saves the most, or
+several together only when every one of them allows it. It comes off the plan price
+before tax, as its own line. A cycle counts once, when that invoice is fully paid. A
+written-off or unpaid bill does not count, and no new discount is given while a
+discounted bill is unpaid. Changing to another plan in the offer keeps the remaining
+cycles; changing to one outside it ends the offer.
+
+**Not covered yet.** A refund or chargeback after a cycle was counted does not give
+the cycle back, and a partly credited bill that is then paid counts as paid. Both
+wait for Finance's rule.
+
 > JSON keys on returned objects are PascalCase (`InvoiceID`, `TotalMinorUnits`,
 > `Status`, …) — they mirror the Go aggregate. Read with that exact casing.
 
@@ -141,12 +196,46 @@ integer minor units.
 | `403` | `SELF_APPROVAL` | The caller submitted this invoice, so a different user must issue it. |
 | `403` | `UNAUTHORIZED` | Token lacks a billing scope / admin role. |
 | `404` | `NOT_FOUND` | No such invoice / bill cycle for this tenant. |
+| `403` | `PERSON_REQUIRED` | An approval was asked by a machine identity. |
+| `403` | `SUPER_ADMIN_ONLY` | Only a super admin can write off a bill. |
+| `409` | `CONFLICT` / `VERSION_CONFLICT` / `RUN_NOT_READY` / `MONTHLY_BILLING_OFF` | The current state does not allow it. |
+| `422` | `NOT_ELIGIBLE` / `PRICE_UNUSABLE` | The offer or the catalogue price cannot be used for this plan. |
+| `503` | `CATALOGUE_UNAVAILABLE` / `EVIDENCE_UNAVAILABLE` / `MONTHLY_BILLING_NOT_CONFIGURED` | A needed service is missing; nothing was changed. |
 | `422` | `BUSINESS_ERROR` | Illegal transition, immutability violation, or note on a non-issued invoice. |
 | `500` | `INTERNAL_ERROR` | Unexpected fault (`retryable: true`). |
 
 ---
 
-## 7. Quick verification
+## 7. Monthly billing: setup and problems
+
+Set up once per environment, or monthly billing stays off and says so at startup:
+
+1. In identity-tenancy, create a service account **in the platform tenant** with a
+   client credential whose only scope is `platform:tax:decide`.
+2. Set `IDENTITY_TOKEN_URL`, `BILLING_CLIENT_ID`, `BILLING_CLIENT_SECRET` and
+   `EVIDENCE_LEDGER_GRPC_ADDR` here.
+3. Each brand needs an active tax policy that covers its plans' tax category, or
+   its run ends in `NEEDS_ATTENTION`.
+4. Switch the brand on with `POST /v1/billing-settings`.
+
+| What you see | Cause and fix |
+|---|---|
+| Startup logs `monthly billing is OFF` | A setting from step 2 is missing. |
+| Run is `NEEDS_ATTENTION` | Open the run: each failed account shows its error. Fix it; the next hourly pass bills only those accounts. |
+| `the tax service gave no real decision` | tax-jurisdiction answered with its fallback. A guessed tax is never billed. |
+| Alert `SETTLEMENT_NOT_RECORDED` | A payment names an invoice that is unknown, not issued or in another currency. Record it by hand. |
+
+**Lesson (2026-12-28), a finished run was reopened at once:** the run looks again
+for due months until none is new, and an account that had just failed was still due,
+so the run went back to `PREPARING` and could never be approved. Each month is now
+worked once per pass. Quick check: `TestDBApprovalAndRecovery`.
+
+**Lesson (2026-12-28), a parameter used as two types:** PostgreSQL refuses a
+statement that uses one parameter as both `varchar` and `text` (`42P08`). Unit tests
+with fakes cannot see it. Cast it (`$3::varchar`) and run the statement on a real
+database.
+
+## 8. Quick verification
 
 ```bash
 bash ./scripts/smoke_test.sh    # expect: ✔ All N endpoint checks passed.

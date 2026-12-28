@@ -11,15 +11,20 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
 	delivery "github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/kafka"
 	pgrepo "github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/catalogue"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/recurring"
 
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"net"
 	"time"
@@ -92,7 +97,8 @@ func main() {
 	// ─── Use Cases ───────────────────────────────────────────────────────────
 	accountClient := customeraccount.NewHTTPClient(cfg.CustomerAccountURL)
 	logger.Info("customer-account HTTP client initialized", slog.String("url", cfg.CustomerAccountURL))
-	usecase := billing.NewBillingUsecase(repo, txManager, taxClient, accountClient)
+	monthly := recurring.New(recurringDeps(cfg, logger, pool, repo, txManager, accountClient))
+	usecase := billing.NewBillingUsecase(repo, txManager, taxClient, accountClient, billing.WithBalance(monthly.Refresh))
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	verifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -131,7 +137,7 @@ func main() {
 		})
 	}
 
-	server := delivery.NewHTTPServer(cfg, logger, handler, verifier, healthHandler, idemStore)
+	server := delivery.NewHTTPServer(cfg, logger, handler, delivery.NewRecurringHandler(monthly), verifier, healthHandler, idemStore)
 
 	// ─── Outbox Relay ─────────────────────────────────────────────────────────
 	relayAdapter := &outboxRelayAdapter{repo: repo, pool: pool}
@@ -148,6 +154,22 @@ func main() {
 	// table does not grow unbounded (the retry window is far shorter than 72h).
 	idemSweeper := idempotency.NewSweeper(idemStore, 72*time.Hour, time.Hour, logger)
 	go idemSweeper.Run(outboxCtx)
+
+	// ─── Payment Settlements ──────────────────────────────────────────────────
+	if len(cfg.KafkaBrokers) > 0 {
+		go kafka.Run(outboxCtx, cfg.KafkaBrokers, monthly, logger)
+	} else {
+		logger.Error("KAFKA_BROKERS not set: payments are not recorded on invoices")
+	}
+
+	// ─── Monthly Billing (backend #227) ───────────────────────────────────────
+	// Every hour, so each brand is billed soon after its own midnight on the 1st
+	// and a month missed while the service was down is caught up.
+	if monthly.Ready() {
+		go monthly.Start(outboxCtx, time.Hour, logger)
+	} else {
+		logger.Error("monthly billing is OFF: set IDENTITY_TOKEN_URL, BILLING_CLIENT_ID, BILLING_CLIENT_SECRET and EVIDENCE_LEDGER_GRPC_ADDR")
+	}
 
 	// ─── Start + Graceful Shutdown ────────────────────────────────────────────
 	quit := make(chan os.Signal, 1)
@@ -169,6 +191,33 @@ func main() {
 		logger.Error("HTTP server shutdown failed", slog.String("error", err.Error()))
 	}
 	logger.Info("billing-invoice service stopped gracefully")
+}
+
+// recurringDeps wires monthly billing. Tax and Evidence stay nil when they are
+// not configured, and monthly billing then refuses to run.
+func recurringDeps(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, repo pgrepo.InvoiceRepository, tx pgrepo.TxManager, accounts customeraccount.Client) recurring.Deps {
+	d := recurring.Deps{Repo: pgrepo.NewRecurringRepository(pool), Invoices: repo, Tx: tx,
+		Catalogue: catalogue.NewHTTPClient(cfg.CatalogueURL), Accounts: accountLocator{accounts}}
+	sc := serviceclient.Config{BaseURL: cfg.TaxJurisdictionURL, TokenURL: cfg.IdentityTokenURL,
+		ClientID: cfg.BillingClientID, ClientSecret: cfg.BillingClientSecret}
+	if sc.Complete() {
+		d.Tax = tax.NewServiceClient(sc)
+	}
+	if cfg.EvidenceLedgerGRPCAddr != "" {
+		c, _, err := evidenceclient.Dial(cfg.EvidenceLedgerGRPCAddr)
+		if err != nil {
+			logger.Error("evidence ledger address is not usable; bill runs and write-offs are refused", slog.String("error", err.Error()))
+			return d
+		}
+		d.Evidence = c
+	}
+	return d
+}
+
+type accountLocator struct{ client customeraccount.Client }
+
+func (a accountLocator) AccountLocation(ctx context.Context, accountID, customerID string) (string, string, error) {
+	return billing.AccountLocation(ctx, a.client, accountID, customerID)
 }
 
 // outboxRelayAdapter adapts the service's invoice repository to the platform outbox relay.

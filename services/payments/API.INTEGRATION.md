@@ -233,7 +233,7 @@ correlation are read from request **metadata** (`x-tenant-id`, `x-brand-id`,
 | `payment.capture.succeeded.v1` | Captured |
 | `payment.payment.failed.v1` | Provider declined |
 | `payment.intent.voided.v1` | Voided |
-| `payment.settlement.recorded.v1` | Settled |
+| `payment.settlement.recorded.v1` | Settled. Carries `invoice_id`, `invoice_amount_minor_units` (what the customer paid, before the provider fee), `invoice_currency_code` and `simulated`; billing-invoice reads it to mark the invoice paid |
 | `payment.refund.completed.v1` | Refund accepted/completed |
 | `payment.chargeback.recorded.v1` | Chargeback webhook received (dispute lifecycle owned by Dunning/Disputes) |
 

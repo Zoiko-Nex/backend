@@ -33,6 +33,13 @@ type InvoiceLineItem struct {
 	TaxDecisionID         string
 	SortOrder             int
 	CreatedAt             time.Time
+
+	// Recurring billing: PLAN and DISCOUNT lines name the subscription and the
+	// service period. Empty LineKind is an ordinary CHARGE.
+	LineKind       string
+	SubscriptionID string
+	PeriodStart    *time.Time
+	PeriodEnd      *time.Time
 }
 
 type InvoiceRepository interface {
@@ -196,7 +203,7 @@ const invoiceSelectColumns = `
 	tax_decision_id, issue_date, due_date, issued_at,
 	immutable_after_status, policy_version_id, workflow_id, approval_id, ledger_entry_id, evidence_id,
 	correlation_id, causation_id, trace_id, version, created_by, updated_by, created_at, updated_at,
-	submitted_by, submitted_at, approved_by, approved_at`
+	submitted_by, submitted_at, approved_by, approved_at, payment_status, closed_at`
 
 // rowScanner is satisfied by both pgx.Row and pgx.Rows, letting GetInvoice and
 // ListInvoices share one column-mapping routine.
@@ -223,7 +230,7 @@ func scanInvoice(row rowScanner) (*billing.Invoice, error) {
 		&taxDecID, &inv.IssueDate, &inv.DueDate, &inv.IssuedAt,
 		&inv.ImmutableAfterStatus, &policyVersionID, &workflowID, &approvalID, &ledgerEntryID, &evidenceID,
 		&inv.CorrelationID, &inv.CausationID, &inv.TraceID, &inv.Version, &inv.CreatedBy, &inv.UpdatedBy, &inv.CreatedAt, &inv.UpdatedAt,
-		&submittedBy, &inv.SubmittedAt, &approvedBy, &inv.ApprovedAt,
+		&submittedBy, &inv.SubmittedAt, &approvedBy, &inv.ApprovedAt, &inv.PaymentStatus, &inv.ClosedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -300,9 +307,11 @@ func (r *invoiceRepository) CreateInvoiceLineItem(ctx context.Context, item *Inv
 			rated_charge_id, product_id, catalog_version_id, line_description,
 			usage_type, quantity, quantity_unit,
 			unit_amount_minor_units, line_amount_minor_units, tax_amount_minor_units, total_amount_minor_units,
-			currency_code, tax_category, tax_decision_id, sort_order, created_at
+			currency_code, tax_category, tax_decision_id, sort_order,
+			line_kind, subscription_id, period_start, period_end, created_at
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NOW()
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
+			COALESCE(NULLIF($20, ''), 'CHARGE'), $21, $22, $23, NOW()
 		)
 	`,
 		item.LineItemID, item.InvoiceID, item.TenantID, item.DataResidencyRegion,
@@ -310,6 +319,7 @@ func (r *invoiceRepository) CreateInvoiceLineItem(ctx context.Context, item *Inv
 		nullString(item.UsageType), item.Quantity, item.QuantityUnit,
 		item.UnitAmountMinorUnits, item.LineAmountMinorUnits, item.TaxAmountMinorUnits, item.TotalAmountMinorUnits,
 		item.CurrencyCode, nullString(item.TaxCategory), nullString(item.TaxDecisionID), item.SortOrder,
+		item.LineKind, nullUUID(item.SubscriptionID), item.PeriodStart, item.PeriodEnd,
 	)
 	if err != nil {
 		return fmt.Errorf("postgres.CreateInvoiceLineItem: %w", err)
@@ -325,7 +335,8 @@ func (r *invoiceRepository) GetInvoiceLineItems(ctx context.Context, invoiceID s
 			rated_charge_id, product_id, catalog_version_id, line_description,
 			usage_type, quantity, quantity_unit,
 			unit_amount_minor_units, line_amount_minor_units, tax_amount_minor_units, total_amount_minor_units,
-			currency_code, tax_category, tax_decision_id, sort_order, created_at
+			currency_code, tax_category, tax_decision_id, sort_order, created_at,
+			line_kind, subscription_id, period_start, period_end
 		FROM billing.invoice_line_items
 		WHERE invoice_id = $1
 		ORDER BY sort_order ASC
@@ -338,18 +349,20 @@ func (r *invoiceRepository) GetInvoiceLineItems(ctx context.Context, invoiceID s
 	var items []*InvoiceLineItem
 	for rows.Next() {
 		var item InvoiceLineItem
-		var rcID, pID, uType, tCat, tDecID sql.NullString
+		var rcID, pID, uType, tCat, tDecID, subID sql.NullString
 		err := rows.Scan(
 			&item.LineItemID, &item.InvoiceID, &item.TenantID, &item.DataResidencyRegion,
 			&rcID, &pID, &item.CatalogVersionID, &item.LineDescription,
 			&uType, &item.Quantity, &item.QuantityUnit,
 			&item.UnitAmountMinorUnits, &item.LineAmountMinorUnits, &item.TaxAmountMinorUnits, &item.TotalAmountMinorUnits,
 			&item.CurrencyCode, &tCat, &tDecID, &item.SortOrder, &item.CreatedAt,
+			&item.LineKind, &subID, &item.PeriodStart, &item.PeriodEnd,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("postgres.scanLineItem: %w", err)
 		}
 		item.RatedChargeID = rcID.String
+		item.SubscriptionID = subID.String
 		item.ProductID = pID.String
 		item.UsageType = uType.String
 		item.TaxCategory = tCat.String

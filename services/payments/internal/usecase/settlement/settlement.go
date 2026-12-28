@@ -148,7 +148,7 @@ func (uc *settlementUsecase) RecordSettlement(ctx context.Context, tenantID stri
 		if err := uc.paymentRepo.AppendEvent(txCtx, ev); err != nil {
 			return err
 		}
-		return uc.emit(txCtx, s)
+		return uc.emit(txCtx, s, pi)
 	})
 	if err != nil {
 		return nil, err
@@ -171,8 +171,20 @@ func (uc *settlementUsecase) ListByIntent(ctx context.Context, tenantID, payment
 	return uc.settlementRepo.ListByIntent(ctx, tenantID, paymentIntentID)
 }
 
-func (uc *settlementUsecase) emit(ctx context.Context, s *domain.Settlement) error {
-	envelopeJSON, err := pgstore.WrapEvent(paymentDomain.EventSettlementRecorded, s.TenantID, s.CorrelationID, s)
+// recordedEvent is the settlement plus what it paid, so billing can mark the
+// invoice without asking payments. The invoice amount is what the customer paid
+// in the invoice's currency, before the provider's fee and any FX.
+type recordedEvent struct {
+	*domain.Settlement
+	InvoiceID               string `json:"invoice_id,omitempty"`
+	InvoiceAmountMinorUnits int64  `json:"invoice_amount_minor_units"`
+	InvoiceCurrencyCode     string `json:"invoice_currency_code"`
+	Simulated               bool   `json:"simulated"`
+}
+
+func (uc *settlementUsecase) emit(ctx context.Context, s *domain.Settlement, pi *paymentDomain.PaymentIntent) error {
+	envelopeJSON, err := pgstore.WrapEvent(paymentDomain.EventSettlementRecorded, s.TenantID, s.CorrelationID, recordedEvent{
+		Settlement: s, InvoiceID: pi.InvoiceID, InvoiceAmountMinorUnits: pi.AmountMinorUnits, InvoiceCurrencyCode: pi.CurrencyCode, Simulated: pi.Simulated})
 	if err != nil {
 		return err
 	}

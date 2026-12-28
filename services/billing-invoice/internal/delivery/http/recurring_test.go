@@ -1,0 +1,102 @@
+package http
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
+	uc "github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/recurring"
+)
+
+const (
+	ownTenant   = "10000000-0000-0000-0000-000000000001"
+	otherTenant = "20000000-0000-0000-0000-000000000002"
+)
+
+// Only a super admin of the platform tenant may name another tenant; a tenant
+// that calls its own role "Platform Owner" may not.
+func TestActForTenant(t *testing.T) {
+	t.Setenv("ALLOW_DEV_JWT", "true")
+	verifier, err := NewJWTVerifier("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var saw string
+	h := AuthMiddleware(verifier)(ActForTenant(quiet)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { saw = tenantID(r) })))
+	for name, c := range map[string]struct {
+		roles    []string
+		platform bool
+		header   string
+		want     string
+		status   int
+	}{
+		"super admin":             {[]string{"role_platform_admin"}, true, otherTenant, otherTenant, 200},
+		"super admin, own tenant": {[]string{"role_platform_admin"}, true, "", ownTenant, 200},
+		"super admin, bad id":     {[]string{"role_platform_admin"}, true, "x", "", 400},
+		"look-alike role":         {[]string{"Platform Owner"}, false, otherTenant, ownTenant, 200},
+		"tenant admin":            {[]string{"role_tenant_admin"}, false, otherTenant, ownTenant, 200},
+	} {
+		saw = ""
+		tok, err := verifier.SignToken(JWTClaims{Sub: "u", TenantID: ownTenant, Roles: c.roles, PlatformTenant: c.platform,
+			Iat: time.Now().Unix(), Exp: time.Now().Add(time.Minute).Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "/v1/bill-runs", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("X-Tenant-ID", c.header)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if saw != c.want || rec.Code != c.status {
+			t.Errorf("%s: tenant %q status %d, want %q %d", name, saw, rec.Code, c.want, c.status)
+		}
+	}
+}
+
+// The routes refuse before any storage is touched: the usecase here has none.
+func TestMonthlyBillingRouteGuards(t *testing.T) {
+	t.Setenv("ALLOW_DEV_JWT", "true")
+	verifier, err := NewJWTVerifier("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := NewHTTPServer(config.Config{}, quiet, NewHTTPHandler(quiet, nil), NewRecurringHandler(uc.New(uc.Deps{})), verifier,
+		http.NotFoundHandler(), idempotency.NewMemoryStore(time.Hour)).server.Handler
+	id := "/v1/invoices/" + otherTenant + "/write-offs"
+	for name, c := range map[string]struct {
+		path, body, identity string
+		roles                []string
+		want                 int
+		code                 string
+	}{
+		"write-off by a tenant admin": {id, `{"reason":"x"}`, "Human", []string{"role_tenant_admin"}, 403, "SUPER_ADMIN_ONLY"},
+		"reader starts a plan":        {"/v1/subscriptions", `{}`, "Human", []string{"billing:read"}, 403, "UNAUTHORIZED"},
+		"machine approves a run":      {"/v1/bill-runs/" + otherTenant + "/approve", `{}`, "Machine", []string{"billing:write"}, 403, "PERSON_REQUIRED"},
+		"machine switches it on":      {"/v1/billing-settings", `{"brand_id":"` + otherTenant + `","timezone":"UTC","reason":"x"}`, "Machine", []string{"billing:write"}, 403, "PERSON_REQUIRED"},
+		"switched on, not configured": {"/v1/billing-settings", `{"brand_id":"` + otherTenant + `","timezone":"UTC","enabled":true,"reason":"x"}`, "Human", []string{"billing:write"}, 503, "MONTHLY_BILLING_NOT_CONFIGURED"},
+		"a price in the request":      {"/v1/subscriptions", `{"amount_minor_units":1}`, "Human", []string{"billing:write"}, 400, "INVALID_INPUT"},
+		"bad id":                      {"/v1/subscriptions/7/suspend", `{"reason":"x"}`, "Human", []string{"billing:write"}, 400, "INVALID_INPUT"},
+	} {
+		tok, err := verifier.SignToken(JWTClaims{Sub: "u", TenantID: ownTenant, Roles: c.roles, IdentityType: c.identity,
+			Iat: time.Now().Unix(), Exp: time.Now().Add(time.Minute).Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, c.path, strings.NewReader(c.body))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Idempotency-Key", name)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, r)
+		if rec.Code != c.want || !strings.Contains(rec.Body.String(), c.code) {
+			t.Errorf("%s: %d %s, want %d %s", name, rec.Code, rec.Body.String(), c.want, c.code)
+		}
+	}
+}

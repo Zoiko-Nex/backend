@@ -17,6 +17,13 @@ type Config struct {
 	TaxJurisdictionGRPCAddr string
 	CustomerAccountURL      string
 	TaxJurisdictionURL      string
+	CatalogueURL            string
+	// The service account the monthly bill run asks tax-jurisdiction with, and
+	// the evidence ledger. Without them monthly billing stays off.
+	IdentityTokenURL        string
+	BillingClientID         string
+	BillingClientSecret     string
+	EvidenceLedgerGRPCAddr  string
 	// AllowFallbackTax permits the NoOp tax client, which invents a flat 10%.
 	// Dev/CI only — there is no insecure default.
 	AllowFallbackTax        bool
@@ -46,6 +53,11 @@ func Load() Config {
 		TaxJurisdictionURL:      envOrDefault("TAX_JURISDICTION_URL", "http://localhost:8089"),
 		// Same in-network default as order-management uses for customer-account.
 		CustomerAccountURL:      envOrDefault("CUSTOMER_ACCOUNT_URL", "http://customer-account:8081"),
+		CatalogueURL:            envOrDefault("CATALOGUE_URL", "http://product-catalogue-commercial:8082"),
+		IdentityTokenURL:        os.Getenv("IDENTITY_TOKEN_URL"),
+		BillingClientID:         os.Getenv("BILLING_CLIENT_ID"),
+		BillingClientSecret:     os.Getenv("BILLING_CLIENT_SECRET"),
+		EvidenceLedgerGRPCAddr:  os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
 		AllowFallbackTax:        os.Getenv("BILLING_ALLOW_FALLBACK_TAX") == "true",
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,

@@ -87,6 +87,19 @@ func AllowsExplicit(roles []string, action string) bool {
 	return false
 }
 
+// IsPlatformAdmin reports whether a verified token is a super admin's: a
+// platform-admin role and identity-tenancy's platform_tenant assertion. The
+// role name alone is not enough, because tenants can name their own roles.
+func IsPlatformAdmin(platformTenant bool, roles []string) bool {
+	return platformTenant && hasRole(roles, PlatformAdminRoles)
+}
+
+// IsPlatformService reports whether a verified token is a machine identity of
+// the platform tenant that was given exactly scope. Admin roles do not pass.
+func IsPlatformService(platformTenant bool, identityType string, roles []string, scope string) bool {
+	return platformTenant && identityType == "Machine" && AllowsExplicit(roles, scope)
+}
+
 // MethodAction names the action an HTTP route of a domain needs from its
 // method: GET and HEAD read ("<domain>:read"); every other method writes
 // ("<domain>:write"). A "<domain>:*" grant passes both.

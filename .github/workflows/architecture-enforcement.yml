@@ -552,12 +552,12 @@ jobs:
           # Every package whose tests read INTEGRATION_TEST_DSN; -p 1 so the
           # packages do not run against the shared database at the same time.
           go test -count=1 -p 1 -v -timeout 600s \
-            ./internal/repository/postgres/ 2>&1 | tee integration.log
+            ./internal/repository/postgres/ ./internal/usecase/recurring/ 2>&1 | tee integration.log
           if grep -q -- '--- SKIP' integration.log; then
             echo "FAILED: a database test skipped instead of running against PostgreSQL."
             exit 1
           fi
-          required="TestInvoiceApprovalRecordRoundTrips TestIntegrationIdempotencyRecovery"
+          required="TestInvoiceApprovalRecordRoundTrips TestIntegrationIdempotencyRecovery TestDBSixPaidCyclesThenNormalPrice TestDBLatePaymentCountsOnce TestDBPlanChangesAndCancellation TestDBApprovalAndRecovery TestDBCatchesUpMissedMonths TestDBFailedAccountIsBilledLater TestDBWriteOff TestDBPromotionApprovalAndFixedTerms TestDBOnePlanPerLineAndNoSecondWorker"
           for t in $required; do
             if ! grep -q -- "--- PASS: ${t} " integration.log; then
               echo "FAILED: ${t} did not run and pass."

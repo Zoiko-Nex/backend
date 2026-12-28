@@ -132,6 +132,12 @@ type Invoice struct {
 	SubmittedAt *time.Time
 	ApprovedBy  string
 	ApprovedAt  *time.Time
+
+	// PaymentStatus follows the settled payments and write-offs recorded
+	// against the invoice; ClosedAt is when nothing was left to pay.
+	PaymentStatus string
+	ClosedAt      *time.Time
+
 	// EvidenceID MUST be populated before Issue() is called.
 	EvidenceID string
 

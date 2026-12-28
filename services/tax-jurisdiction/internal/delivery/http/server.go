@@ -53,9 +53,17 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	authed = RequireDomain("tax")(authed)
 	authed = AuthMiddleware(verifier)(authed)
 
+	// The one route for platform services: the tenant is named by the caller,
+	// which only a platform machine identity with this scope may do.
+	service := AuthMiddleware(verifier)(RequirePlatformService(ScopeTaxDecide)(http.HandlerFunc(handler.DetermineTax)))
+
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
 			mux.ServeHTTP(w, r)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/service-tax-decisions" {
+			service.ServeHTTP(w, r)
 			return
 		}
 		authed.ServeHTTP(w, r)

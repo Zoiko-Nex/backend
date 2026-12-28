@@ -30,7 +30,7 @@ type HTTPServer struct {
 // NewHTTPServer builds the REST gateway. All /v1 routes are protected: the JWT is
 // verified against identity-tenancy's JWKS and the tenant is taken from its claims
 // (architecture rule — never from the X-Tenant-ID header or request body).
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, monthly *RecurringHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) *HTTPServer {
 	mux := http.NewServeMux()
 
 	recovery := RecoveryMiddleware(logger)
@@ -56,6 +56,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return authed(idemMW(h))
 	}
 
+	// acting = authed, but a super admin may name the tenant they act for. Only
+	// for routes that ask no other service with the caller's token.
+	acting := func(h http.Handler) http.Handler {
+		return standardChain(AuthMiddleware(verifier)(ActForTenant(logger)(RequireDomain("billing")(RequireTenantID(h)))))
+	}
+	actingOnce := func(h http.HandlerFunc) http.Handler { return acting(idemMW(h)) }
+
 	// ─── Docs (public) ──────────────────────────────────────────────────────────
 	mux.Handle("GET /swagger/openapi.yaml", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-yaml")
@@ -72,8 +79,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// ─── Invoices ───────────────────────────────────────────────────────────────
 	// Financial mutations require an Idempotency-Key (P1-4); reads do not.
 	mux.Handle("POST /v1/invoices", idempotent(handler.CreateInvoice))
-	mux.Handle("GET /v1/invoices", authed(http.HandlerFunc(handler.ListInvoices)))
-	mux.Handle("GET /v1/invoices/{id}", authed(http.HandlerFunc(handler.GetInvoice)))
+	mux.Handle("GET /v1/invoices", acting(http.HandlerFunc(handler.ListInvoices)))
+	mux.Handle("GET /v1/invoices/{id}", acting(http.HandlerFunc(handler.GetInvoice)))
 	mux.Handle("POST /v1/invoices/{id}/line-items", idempotent(handler.AddLineItem))
 	// Maker-checker: one identity submits, a different identity issues.
 	mux.Handle("POST /v1/invoices/{id}/submit", idempotent(handler.SubmitInvoice))
@@ -91,6 +98,28 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/bill-cycles", authed(http.HandlerFunc(handler.ListBillCycles)))
 	mux.Handle("GET /v1/bill-cycles/{id}", authed(http.HandlerFunc(handler.GetBillCycle)))
 	mux.Handle("POST /v1/bill-cycles/{id}/close", idempotent(handler.CloseBillCycle))
+
+	// ─── Monthly billing (backend #227, #224) ─────────────────────────────────
+	mux.Handle("GET /v1/signup-quotes", authed(http.HandlerFunc(monthly.SignupQuote)))
+	mux.Handle("POST /v1/subscriptions", idempotent(monthly.StartPlan))
+	mux.Handle("GET /v1/subscriptions", acting(http.HandlerFunc(monthly.ListPlans)))
+	mux.Handle("GET /v1/subscriptions/{id}", acting(http.HandlerFunc(monthly.GetPlan)))
+	mux.Handle("POST /v1/subscriptions/{id}/change-plan", idempotent(monthly.ChangePlan))
+	for _, to := range []string{"suspend", "resume", "cancel"} {
+		mux.Handle("POST /v1/subscriptions/{id}/"+to, actingOnce(monthly.PlanStatus(to)))
+	}
+	mux.Handle("POST /v1/subscriptions/{id}/promotions", actingOnce(monthly.Enrol))
+	mux.Handle("POST /v1/promotions", actingOnce(monthly.CreatePromotion))
+	mux.Handle("GET /v1/promotions", acting(http.HandlerFunc(monthly.ListPromotions)))
+	mux.Handle("POST /v1/promotions/{id}/approve", actingOnce(monthly.ApprovePromotion))
+	mux.Handle("POST /v1/promotions/{id}/close", actingOnce(monthly.ClosePromotion))
+	mux.Handle("GET /v1/billing-settings", acting(http.HandlerFunc(monthly.GetSettings)))
+	mux.Handle("POST /v1/billing-settings", actingOnce(monthly.SaveSettings))
+	mux.Handle("GET /v1/bill-runs", acting(http.HandlerFunc(monthly.ListRuns)))
+	mux.Handle("POST /v1/bill-runs", actingOnce(monthly.RequestRun))
+	mux.Handle("GET /v1/bill-runs/{id}", acting(http.HandlerFunc(monthly.GetRun)))
+	mux.Handle("POST /v1/bill-runs/{id}/approve", actingOnce(monthly.ApproveRun))
+	mux.Handle("POST /v1/invoices/{id}/write-offs", acting(RequireSuperAdmin(idemMW(http.HandlerFunc(monthly.WriteOff)))))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,

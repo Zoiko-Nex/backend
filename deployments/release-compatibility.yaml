@@ -201,8 +201,9 @@ services:
     dir: billing-invoice
     table: billing_schema_migrations
     dsn_var: BILLING_MIGRATE_DSN
-    requires_schema: 4
-    ships_schema: 4
+    # 000005 adds monthly billing: plans, offers, bill runs and what is paid.
+    requires_schema: 5
+    ships_schema: 5
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

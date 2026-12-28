@@ -603,6 +603,14 @@ services:
       # determination failed to connect and the line silently kept the
       # caller-supplied tax amount instead.
       TAX_JURISDICTION_URL: http://tax-jurisdiction:8089
+      CUSTOMER_ACCOUNT_URL: http://customer-account:8081
+      CATALOGUE_URL:        http://product-catalogue-commercial:8082
+      # Monthly billing (backend #227). Until the service account is set it is
+      # off: no bill run is made.
+      EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
+      IDENTITY_TOKEN_URL:    http://identity-tenancy:8080/oauth/v1/token
+      BILLING_CLIENT_ID:     ${BILLING_CLIENT_ID:-}
+      BILLING_CLIENT_SECRET: ${BILLING_CLIENT_SECRET:-}
     ports:
       - "8092:8092"
     depends_on:

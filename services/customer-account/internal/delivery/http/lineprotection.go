@@ -52,7 +52,7 @@ func RequirePlatformService(scope string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c := GetClaims(r.Context())
-			if c == nil || !c.PlatformTenant || c.IdentityType != "Machine" || !hasExactRole(c.Roles, scope) {
+			if c == nil || !authz.IsPlatformService(c.PlatformTenant, c.IdentityType, c.Roles, scope) {
 				respondMiddlewareError(w, r, http.StatusForbidden, "FORBIDDEN", "Requires a platform service identity with scope "+scope+".")
 				return
 			}
@@ -69,15 +69,6 @@ func RequirePlatformService(scope string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
-}
-
-func hasExactRole(roles []string, want string) bool {
-	for _, r := range roles {
-		if r == want {
-			return true
-		}
-	}
-	return false
 }
 
 func actorOf(ctx context.Context) string {

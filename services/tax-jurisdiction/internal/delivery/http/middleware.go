@@ -7,6 +7,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -186,6 +187,36 @@ func requirePermission(action func(*http.Request) string) func(http.Handler) htt
 				return
 			}
 			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// ScopeTaxDecide lets a platform service ask for a tenant's tax decision: the
+// monthly bill run has no user, so no tenant token (backend #227).
+const ScopeTaxDecide = "platform:tax:decide"
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// RequirePlatformService admits only a machine identity of the platform tenant
+// holding exactly scope, and takes the tenant from X-Tenant-ID.
+func RequirePlatformService(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c := GetClaims(r.Context())
+			if c == nil || !authz.IsPlatformService(c.PlatformTenant, c.IdentityType, c.Roles, scope) {
+				writeError(w, http.StatusForbidden, "FORBIDDEN", "requires a platform service identity with scope "+scope, false)
+				return
+			}
+			tenant := normalizeID(strings.TrimSpace(r.Header.Get("X-Tenant-ID")))
+			if !uuidPattern.MatchString(tenant) {
+				writeError(w, http.StatusBadRequest, "INVALID_INPUT", "X-Tenant-ID must name the tenant the request is for", false)
+				return
+			}
+			ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenant)
+			ctx = context.WithValue(ctx, postgres.TenantIDKey, tenant)
+			ctx = context.WithValue(ctx, brandIDCtxKey, "")
+			ctx = context.WithValue(ctx, postgres.BrandIDKey, "")
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }

@@ -182,6 +182,12 @@ Returns **201** with the recorded decision:
   cached table is not presented as their answer (backend #112). Local decisions
   carry no `provider_request_id` or provider response.
 
+#### `POST /v1/service-tax-decisions` — determine tax for a named tenant (service only)
+Same body and answer as `POST /v1/tax-decisions`. For work with no signed-in
+user, such as billing's monthly bill run: the caller must be a machine identity
+of the platform tenant holding exactly the scope `platform:tax:decide`, and names
+the tenant in `X-Tenant-ID`. No person and no admin role is accepted.
+
 #### `GET /v1/tax-decisions`
 List by `jurisdiction_code` (+`page_size`/`cursor`), **or** all decisions for one
 source via `?aggregate_type=Invoice&aggregate_id=…`.
