@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -384,6 +385,34 @@ func (u *Usecase) MatchPending(ctx context.Context, tenantID, connectorID, provi
 
 var errNoPortOutAlerts = errors.New("no port-out alert queue is configured: a port-out is not released without a customer alert")
 
+// portOutDecisionTime is how long the validator may take. MVNO-C expects the
+// answer within 3 to 5 seconds (Intake Forms, "PortOut Validation response
+// time"); the rest of the 3 is for storing the record and the network.
+const portOutDecisionTime = 2 * time.Second
+
+// validatePortOut asks the validator and stops waiting after
+// portOutDecisionTime, even for one that does not watch its context: the
+// customer-account client may first wait for another call's token renewal.
+func (u *Usecase) validatePortOut(ctx context.Context, req domcb.PortOutRequest) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, portOutDecisionTime)
+	defer cancel()
+	type answer struct {
+		code string
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		code, err := u.validator.ValidatePortOut(ctx, req)
+		done <- answer{code, err}
+	}()
+	select {
+	case a := <-done:
+		return a.code, a.err
+	case <-ctx.Done():
+		return "", fmt.Errorf("no decision within %s: %w", portOutDecisionTime, ctx.Err())
+	}
+}
+
 // answerPortOut decides a port-out validation. Only the validator can release a
 // number, and only with exactly 7A. Anything else — no validator, a failure, an
 // answer the spec does not list — gets the endpoint's fallback code, which can
@@ -397,7 +426,7 @@ func (u *Usecase) answerPortOut(ctx context.Context, parser Parser, ep *domcb.En
 		u.logger.ErrorContext(ctx, "port-out validation answered with fallback: no validator is configured",
 			slog.String("connector_id", ep.ConnectorID), slog.String("answered", code))
 	} else {
-		got, err := u.validator.ValidatePortOut(ctx, req)
+		got, err := u.validatePortOut(ctx, req)
 		switch {
 		case err != nil:
 			u.logger.ErrorContext(ctx, "port-out validator failed; answered with fallback",

@@ -819,6 +819,17 @@ lock, SIM-change lock) and answers two questions from this service:
 
 The full answer tables are in customer-account's API.INTEGRATION.md.
 
+**Time limit (2026-12-28).** MVNO-C expects the port-out answer in 3 to 5 seconds
+(Intake Forms of both brands). customer-account gets 2 seconds; after that the
+answer is the fallback code, never `7A`, and the log says `no decision within 2s`.
+
+**Lesson (2026-12-28), a limit per call is not a limit on the answer:** each HTTP
+call had a 5 second limit, but one answer can take several (token, question, again
+after a rejected token) and can wait for another caller's token renewal. A slow
+identity-tenancy would have made the answer too late for MVNO-C. The limit is now
+on the whole decision. Quick check:
+`TestUnitASlowPortOutDecisionIsAnsweredInTimeWithTheFallback`.
+
 **Setup per environment** (all four, or line protection stays off: every port-out
 is held and every SIM change and Nexus cancellation refused):
 
