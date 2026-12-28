@@ -34,6 +34,20 @@ type bench struct {
 	mailStatus    string // how customer-account answers; ACCEPTED when empty
 	mailDown      bool
 	mail          []string
+	fee           dom.LateFee // billing's answer; OFF when empty
+	feeDown       bool
+	feeAsks       int
+}
+
+func (b *bench) Late(context.Context, string, string) (dom.LateFee, error) {
+	b.feeAsks++
+	if b.feeDown {
+		return dom.LateFee{}, errors.New("down")
+	}
+	if b.fee == (dom.LateFee{}) {
+		return dom.LateFee{Reason: "OFF"}, nil
+	}
+	return b.fee, nil
 }
 
 func (b *bench) Unpaid(_ context.Context, _, _, invoice string) ([]dom.Bill, error) {
@@ -106,7 +120,7 @@ func newBench(t *testing.T) *bench {
 	t.Cleanup(pool.Close)
 	b := &bench{t: t, pool: pool, ctx: context.Background(), tenant: uuid.NewString(), brand: uuid.NewString(), bills: map[string]dom.Bill{}}
 	b.Usecase = New(Deps{Repo: pg.NewMissedPaymentRepository(pool), Outbox: pg.NewOutboxRepository(pool), Tx: pg.NewTxManager(pool),
-		Bills: b, Reviews: b, Notices: b, Evidence: b, Now: func() time.Time { return b.now }})
+		Bills: b, Reviews: b, Notices: b, Fees: b, Evidence: b, Now: func() time.Time { return b.now }})
 	b.on(1)
 	b.settings(true)
 	return b
@@ -502,4 +516,47 @@ func TestDBNoSuspensionWithoutAWarning(t *testing.T) {
 	b.work(27)
 	b.want(inv, "OPEN  SUSPEND=TO_DO")
 	b.do(called, dom.Suspend)
+}
+
+// Billing is asked once a day, never on hold or before the warning, and no more
+// once there is a fee. Its silence never stops the schedule.
+func TestDBLateFeeIsReported(t *testing.T) {
+	b := newBench(t)
+	inv := b.bill(uuid.NewString())
+	asked := func(want int) {
+		t.Helper()
+		if b.feeAsks != want {
+			t.Fatalf("%s: billing asked %d times, want %d", b.now.Format(time.DateOnly), b.feeAsks, want)
+		}
+	}
+	b.work(2) // the warning goes out today
+	asked(0)
+	b.work(3)
+	b.work(3)
+	asked(1)
+	if f := b.of(inv).LateFee; f.Reason != "OFF" || f.ID != "" || f.AskedOn == nil {
+		t.Fatalf("%+v", f)
+	}
+	b.held = true
+	b.work(4)
+	b.held, b.reviewDown = false, true
+	b.work(5)
+	asked(1)
+	b.reviewDown, b.feeDown = false, true
+	b.work(6) // warned again after the hold
+	b.on(7)
+	if b.pass() == nil {
+		t.Error("a bill billing could not be asked about was not reported")
+	}
+	asked(2)
+	b.feeDown, b.fee = false, dom.LateFee{ID: uuid.NewString(), Amount: 100}
+	b.work(7)
+	b.work(8)
+	b.work(9)
+	asked(3)
+	if f := b.of(inv).LateFee; f.ID != b.fee.ID || f.Amount != 100 || f.Reason != "" {
+		t.Fatalf("%+v", f)
+	}
+	b.work(12)
+	b.want(inv, "OPEN  SUSPEND=TO_DO")
 }

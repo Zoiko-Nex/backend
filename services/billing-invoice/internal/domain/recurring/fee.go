@@ -54,6 +54,7 @@ const (
 	NoFeeNoLegalReview = "NO_LEGAL_REVIEW"
 	NoFeeLegalExpired  = "LEGAL_REVIEW_EXPIRED"
 	NoFeeMixedPlans    = "PLANS_HAVE_DIFFERENT_RULES"
+	NoFeeNotLate       = "NOT_LATE_YET"
 	NoFeeNothingOwed   = "NOTHING_TO_CHARGE"
 )
 

@@ -119,7 +119,8 @@ func (r *missedPaymentRepository) AddCase(ctx context.Context, c *dom.Case) (boo
 
 const missedColumns = `missed_payment_id, tenant_id, brand_id, data_residency_region, invoice_id, invoice_number, account_id, customer_id,
 	outstanding_minor_units, currency_code, plans, day_zero, retry_days, suspend_day, cancel_day, status, hold, suspended_on, paid_at,
-	closed_at, version, warn_day, warned_on, warning_round, warning_message_id, warning_status, warning_reason, warned_by, warned_how`
+	closed_at, version, warn_day, warned_on, warning_round, warning_message_id, warning_status, warning_reason, warned_by, warned_how,
+	late_fee_asked_on, late_fee_reason, COALESCE(late_fee_id::text, ''), late_fee_minor_units`
 
 func scanMissed(row pgx.Row) (dom.Case, error) {
 	var c dom.Case
@@ -127,7 +128,8 @@ func scanMissed(row pgx.Row) (dom.Case, error) {
 	if err := row.Scan(&c.ID, &c.TenantID, &c.BrandID, &c.Region, &c.InvoiceID, &c.InvoiceNumber, &c.AccountID, &c.CustomerID,
 		&c.Outstanding, &c.CurrencyCode, &plans, &c.DayZero, &c.RetryDays, &c.SuspendDay, &c.CancelDay, &c.Status, &c.Hold,
 		&c.SuspendedOn, &c.PaidAt, &c.ClosedAt, &c.Version, &c.WarnDay, &c.Warning.On, &c.Warning.Round, &c.Warning.MessageID,
-		&c.Warning.Status, &c.Warning.Reason, &c.Warning.By, &c.Warning.How); err != nil {
+		&c.Warning.Status, &c.Warning.Reason, &c.Warning.By, &c.Warning.How,
+		&c.LateFee.AskedOn, &c.LateFee.Reason, &c.LateFee.ID, &c.LateFee.Amount); err != nil {
 		return c, err
 	}
 	return c, json.Unmarshal(plans, &c.Plans)
@@ -178,10 +180,12 @@ func (r *missedPaymentRepository) SaveCase(ctx context.Context, c *dom.Case) err
 	tag, err := r.q(ctx).Exec(ctx, `UPDATE dunning.missed_payments SET outstanding_minor_units = $3, status = $4, hold = $5,
 			suspended_on = $6, paid_at = $7, closed_at = $8, day_zero = $9, plans = $10::jsonb,
 			warned_on = $11, warning_round = $12, warning_message_id = $13, warning_status = $14, warning_reason = $15, warned_by = $16,
-			warned_how = $17, version = version + 1, updated_at = NOW()
+			warned_how = $17, late_fee_asked_on = $18, late_fee_reason = $19, late_fee_id = NULLIF($20, '')::uuid,
+			late_fee_minor_units = $21, version = version + 1, updated_at = NOW()
 		WHERE tenant_id = $1 AND missed_payment_id = $2`,
 		c.TenantID, c.ID, c.Outstanding, c.Status, c.Hold, c.SuspendedOn, c.PaidAt, c.ClosedAt,
-		c.DayZero, string(plans), c.Warning.On, c.Warning.Round, c.Warning.MessageID, c.Warning.Status, c.Warning.Reason, c.Warning.By, c.Warning.How)
+		c.DayZero, string(plans), c.Warning.On, c.Warning.Round, c.Warning.MessageID, c.Warning.Status, c.Warning.Reason, c.Warning.By, c.Warning.How,
+		c.LateFee.AskedOn, c.LateFee.Reason, c.LateFee.ID, c.LateFee.Amount)
 	if err == nil && tag.RowsAffected() == 0 {
 		return dom.ErrNotFound
 	}

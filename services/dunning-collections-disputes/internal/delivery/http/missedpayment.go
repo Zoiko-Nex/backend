@@ -227,12 +227,20 @@ type caseJSON struct {
 	Status        string      `json:"status"`
 	Hold          string      `json:"hold"`
 	Warning       warningJSON `json:"warning"`
+	LateFee       lateFeeJSON `json:"late_fee"`
 	SuspendOn     string      `json:"suspend_on,omitempty"`
 	SuspendedOn   string      `json:"suspended_on,omitempty"`
 	CancelOn      string      `json:"cancel_on,omitempty"`
 	PaidAt        *time.Time  `json:"paid_at,omitempty"`
 	ClosedAt      *time.Time  `json:"closed_at,omitempty"`
 	Steps         []stepJSON  `json:"steps"`
+}
+
+type lateFeeJSON struct {
+	AskedOn string `json:"asked_on,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	ID      string `json:"fee_charge_id,omitempty"`
+	Amount  int64  `json:"amount_minor_units,omitempty"`
 }
 
 func caseBody(c *dom.Case) any {
@@ -242,6 +250,7 @@ func caseBody(c *dom.Case) any {
 	out := caseJSON{ID: c.ID, BrandID: c.BrandID, InvoiceID: c.InvoiceID, InvoiceNumber: c.InvoiceNumber, AccountID: c.AccountID,
 		CustomerID: c.CustomerID, Outstanding: c.Outstanding, CurrencyCode: c.CurrencyCode, Plans: c.Plans, DayZero: date(&c.DayZero),
 		Warning: warningJSON{noticeJSON{c.Warning.MessageID, c.Warning.Status, c.Warning.Reason}, date(c.Warning.On), c.Warning.By, c.Warning.How},
+		LateFee: lateFeeJSON{date(c.LateFee.AskedOn), c.LateFee.Reason, c.LateFee.ID, c.LateFee.Amount},
 		WarnDay: c.WarnDay, RetryDays: c.RetryDays, SuspendDay: c.SuspendDay, CancelDay: c.CancelDay, Status: c.Status, Hold: c.Hold,
 		SuspendedOn: date(c.SuspendedOn), PaidAt: c.PaidAt, ClosedAt: c.ClosedAt, Steps: []stepJSON{}}
 	if c.Status == dom.Open && c.Warning.On != nil {

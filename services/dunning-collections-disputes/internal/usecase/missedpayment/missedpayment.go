@@ -40,6 +40,12 @@ type Notices interface {
 	Send(ctx context.Context, c *dom.Case, n dom.Notice) (dom.NoticeAnswer, error)
 }
 
+// Fees asks billing for the late fee of a bill, if the tenant has one. The caller
+// has checked that nothing holds the customer.
+type Fees interface {
+	Late(ctx context.Context, tenantID, invoiceID string) (dom.LateFee, error)
+}
+
 type Deps struct {
 	Repo     dom.Repository
 	Outbox   outbox.Repository
@@ -47,6 +53,7 @@ type Deps struct {
 	Bills    Bills
 	Reviews  Reviews
 	Notices  Notices
+	Fees     Fees
 	Evidence evidenceclient.Client
 	Now      func() time.Time
 }
@@ -61,9 +68,9 @@ func New(d Deps) *Usecase {
 }
 
 // Ready reports whether this server can run the schedule: it needs billing, the
-// hold checks, a way to warn the customer and the Evidence Ledger.
+// hold checks, a way to warn the customer, the fees and the Evidence Ledger.
 func (u *Usecase) Ready() bool {
-	return u.Bills != nil && u.Reviews != nil && u.Notices != nil && u.Evidence != nil
+	return u.Bills != nil && u.Reviews != nil && u.Notices != nil && u.Fees != nil && u.Evidence != nil
 }
 
 func (u *Usecase) emit(ctx context.Context, id, event, tenantID, brandID string, payload map[string]any) error {
@@ -226,6 +233,11 @@ func (u *Usecase) workUnpaid(ctx context.Context, s dom.Settings, seen dom.Case,
 	if hold == "" && s.Enabled && b.Running() && !b.AlreadySuspended() && seen.WarnDue(today) {
 		warned, warnErr = u.warn(ctx, s, &seen, today)
 	}
+	var fee *dom.LateFee
+	var feeErr error
+	if hold == "" && s.Enabled && b.Running() && seen.LateFeeDue(today) {
+		fee, feeErr = u.lateFee(ctx, &seen, today)
+	}
 	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		c, err := u.Repo.Lock(ctx, seen.TenantID, seen.ID)
 		if err != nil {
@@ -233,6 +245,9 @@ func (u *Usecase) workUnpaid(ctx context.Context, s dom.Settings, seen dom.Case,
 		}
 		if c.Status != dom.Open && c.Status != dom.Suspended {
 			return nil
+		}
+		if fee != nil && c.LateFee.ID == "" {
+			c.LateFee = *fee
 		}
 		c.Outstanding, c.Hold, c.Plans = b.Outstanding, hold, b.Plans
 		switch {
@@ -286,7 +301,18 @@ func (u *Usecase) workUnpaid(ctx context.Context, s dom.Settings, seen dom.Case,
 		}
 		return u.Repo.SaveCase(ctx, c)
 	})
-	return errors.Join(err, warnErr)
+	return errors.Join(err, warnErr, feeErr)
+}
+
+// lateFee asks billing. A bill it could not ask about is asked again next pass;
+// billing charges a bill once, however often it is asked.
+func (u *Usecase) lateFee(ctx context.Context, c *dom.Case, today time.Time) (*dom.LateFee, error) {
+	f, err := u.Fees.Late(ctx, c.TenantID, c.InvoiceID)
+	if err != nil {
+		return nil, fmt.Errorf("billing could not be asked about a late fee: %w", err)
+	}
+	f.AskedOn = &today
+	return &f, nil
 }
 
 // ─── Telling the customer ────────────────────────────────────────────────────

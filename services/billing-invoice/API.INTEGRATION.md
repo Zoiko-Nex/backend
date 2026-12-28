@@ -251,12 +251,14 @@ Nothing is seeded and no amount is assumed. `fee_type`: `ACTIVATION`, `SIM_CARD`
 - The service that saw the event reports it, after checking that no dispute, fraud or Safe
   Connections case holds the customer (`no_hold`). One event is charged once. The fee goes
   on the account's next monthly bill as its own line, with its own tax.
-- A bill is late once. The fee counts from the due date plus `grace_days`, on what is still
+- A bill is late once. The fee counts from the due date, or the day the bill was
+  really issued when that is later, plus `grace_days`, on what is still
   owed without earlier late fees. It must name its plans: a prepaid plan that ran out is not
   a debt.
 - Refund rules leave fees out, unless the fee is `refundable`.
 
-**Nothing reports fee events yet**, so no fee can be charged even when one is published.
+**Late payments are reported** by dunning's missed-payment schedule. Nothing reports the other
+events yet, so no other fee can be charged even when one is published.
 
 **The discount month.** When a bill is fully refunded and every refund on it was
 `NO_SERVICE`, its discount month is given back, once. An offer that had ended because its

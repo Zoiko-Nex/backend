@@ -211,7 +211,8 @@ func (u *Usecase) ChargeFee(ctx context.Context, e FeeEvent) (*dom.FeeOutcome, e
 		}
 		if late {
 			if last := due.AddDate(0, 0, *rule.GraceDays).Format(time.DateOnly); day <= last {
-				return fmt.Errorf("%w: the bill is not late until after %s", dom.ErrConflict, last)
+				out = &dom.FeeOutcome{Reason: dom.NoFeeNotLate}
+				return nil
 			}
 		}
 		amount, err := rule.Amount(owed, s.JurisdictionCode)
@@ -265,7 +266,8 @@ func (u *Usecase) feeFor(ctx context.Context, s *dom.Subscription, e FeeEvent) (
 }
 
 // overdue answers the plans on a bill, what is owed on it without earlier late
-// fees, and its due date.
+// fees, and the day it became due: never before the day it was issued, because a
+// monthly bill is dated the 1st even when it is approved later.
 func (u *Usecase) overdue(ctx context.Context, tenantID, invoiceID string) (plans []string, owed int64, due time.Time, err error) {
 	balance, err := u.Repo.LockBalance(ctx, tenantID, invoiceID)
 	if err != nil {
@@ -275,8 +277,18 @@ func (u *Usecase) overdue(ctx context.Context, tenantID, invoiceID string) (plan
 	if err != nil {
 		return nil, 0, due, err
 	}
-	if inv.DueDate == nil {
-		return nil, 0, due, fmt.Errorf("%w: the invoice has no due date", dom.ErrConflict)
+	if inv.DueDate == nil || inv.IssuedAt == nil {
+		return nil, 0, due, fmt.Errorf("%w: the invoice has no due date or issue time", dom.ErrConflict)
+	}
+	settings, err := u.Repo.GetSettings(ctx, tenantID, inv.BrandID)
+	if err != nil {
+		return nil, 0, due, err
+	}
+	if due, err = settings.Today(*inv.IssuedAt); err != nil {
+		return nil, 0, due, err
+	}
+	if inv.DueDate.After(due) {
+		due = *inv.DueDate
 	}
 	owed = balance.Outstanding()
 	items, err := u.Invoices.GetInvoiceLineItems(ctx, invoiceID)
@@ -296,7 +308,7 @@ func (u *Usecase) overdue(ctx context.Context, tenantID, invoiceID string) (plan
 			owed -= f.Amount + f.Tax
 		}
 	}
-	return plans, max(owed, 0), *inv.DueDate, err
+	return plans, max(owed, 0), due, err
 }
 
 // pendingFees prices the tax of what waits for an account's bill.

@@ -164,6 +164,7 @@ type Case struct {
 	Status      string
 	Hold        string
 	Warning     Warning
+	LateFee     LateFee
 	SuspendedOn *time.Time
 	PaidAt      *time.Time
 	ClosedAt    *time.Time

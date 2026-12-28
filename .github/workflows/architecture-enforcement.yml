@@ -797,7 +797,7 @@ jobs:
             echo "FAILED: a database test skipped instead of running against PostgreSQL."
             exit 1
           fi
-          required="TestDBUnpaidBillIsSuspendedThenCancelled TestDBPaidBillIsClosedOrRestored TestDBNothingIsSuspendedOnHold TestDBBillingDownChangesNothing TestDBSwitchedOffAndOnAgain TestDBPersonAtTheCarrier TestDBPlansSuspendedOrCancelledElsewhere TestDBManualCaseIsLeftAlone TestDBEventsAreNotLostOrReordered TestDBNoSuspensionWithoutAWarning"
+          required="TestDBUnpaidBillIsSuspendedThenCancelled TestDBPaidBillIsClosedOrRestored TestDBNothingIsSuspendedOnHold TestDBBillingDownChangesNothing TestDBSwitchedOffAndOnAgain TestDBPersonAtTheCarrier TestDBPlansSuspendedOrCancelledElsewhere TestDBManualCaseIsLeftAlone TestDBEventsAreNotLostOrReordered TestDBNoSuspensionWithoutAWarning TestDBLateFeeIsReported"
           for t in $required; do
             if ! grep -q -- "--- PASS: ${t} " integration.log; then
               echo "FAILED: ${t} did not run and pass."

@@ -272,8 +272,9 @@ services:
     dsn_var: DUNNING_MIGRATE_DSN
     # 000003 adds the missed-payment schedule: settings, missed bills and steps.
     # 000004 adds the warning before a suspension; the schedule reads it.
-    requires_schema: 4
-    ships_schema: 4
+    # 000005 adds what billing answered about a late fee.
+    requires_schema: 5
+    ships_schema: 5
 
   # ── Domain 16 ─────────────────────────────────────────────────────────────
   fraud:

@@ -125,11 +125,27 @@ func TestDBLateFee(t *testing.T) {
 	inv := b.bill1(account, 2)
 	late := FeeEvent{TenantID: b.tenant, Type: dom.FeeLatePayment, InvoiceID: inv.InvoiceID, NoHold: true}
 	b.now = time.Date(2027, 2, 6, 17, 0, 0, 0, time.UTC)
-	_, err := b.ChargeFee(b.ctx, late)
-	b.wants("inside the grace days", err, dom.ErrConflict)
+	early, err := b.ChargeFee(b.ctx, late)
+	b.must(err)
+	if early.Charged || early.Reason != dom.NoFeeNotLate {
+		t.Fatalf("inside the grace days: %+v", early)
+	}
 
 	b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), uuid.NewString(), 1200, "USD", b.now))
 	b.now = b.now.AddDate(0, 0, 1)
+	issued := func(at time.Time) {
+		t.Helper()
+		_, err := b.pool.Exec(b.ctx, `UPDATE billing.invoices SET issued_at = $2 WHERE invoice_id = $1`, inv.InvoiceID, at)
+		b.must(err)
+	}
+	// Dated the 1st but approved on the 3rd: the grace days run from the 3rd.
+	issued(b.now.AddDate(0, 0, -4))
+	early, err = b.ChargeFee(b.ctx, late)
+	b.must(err)
+	if early.Reason != dom.NoFeeNotLate {
+		t.Fatalf("a bill issued late: %+v", early)
+	}
+	issued(b.now.AddDate(0, 0, -6))
 	first, err := b.ChargeFee(b.ctx, late)
 	b.must(err)
 	b.now = b.now.AddDate(0, 0, 10)

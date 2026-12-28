@@ -85,3 +85,31 @@ func TestNoticeBodyAndAnswer(t *testing.T) {
 		t.Error("an empty answer passed as sent")
 	}
 }
+
+// The body is what billing's TestFeeEventBodyFromDunning reads.
+func TestLateFeeBodyAndAnswer(t *testing.T) {
+	answer, body := "", ""
+	f := Fees{client(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = r.Header.Get("X-Tenant-ID") + " " + r.URL.Path + " " + string(b)
+		_, _ = w.Write([]byte(answer))
+	})}
+	for _, c := range []struct {
+		answer string
+		want   dom.LateFee
+		ok     bool
+	}{
+		{`{"charged":true,"fee":{"fee_charge_id":"f","amount_minor_units":500}}`, dom.LateFee{ID: "f", Amount: 500}, true},
+		{`{"charged":false,"reason":"OFF"}`, dom.LateFee{Reason: "OFF"}, true},
+		{`{}`, dom.LateFee{}, false}, {`{"charged":true}`, dom.LateFee{}, false}, {`{"charged":false}`, dom.LateFee{}, false},
+	} {
+		answer = c.answer
+		got, err := f.Late(context.Background(), "tenant", "inv")
+		if got != c.want || (err == nil) != c.ok {
+			t.Errorf("%s: %+v %v", c.answer, got, err)
+		}
+	}
+	if want := `tenant /v1/fee-events {"fee_type":"LATE_PAYMENT","invoice_id":"inv","no_hold":true}`; strings.TrimSpace(body) != want {
+		t.Errorf("sent %s", body)
+	}
+}

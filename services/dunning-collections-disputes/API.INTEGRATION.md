@@ -212,6 +212,10 @@ on day 7, cancel on day 30. A tenant may set its own days per brand. A change ap
   steps with status `TO_DO`. `start` checks the bill and the holds again, right before
   the person acts; `finish` records the carrier's reference. Billing then suspends,
   resumes or cancels the plans from the event.
+- **Late fee.** From the day after the warning, billing is asked once a day whether the
+  tenant charges one ("Fees" in billing's guide). Every fee is off until a tenant publishes
+  it, and nothing is asked while the bill is on hold. `late_fee` on the bill shows the fee,
+  or why there is none, such as `OFF`. The fee goes on the next monthly bill.
 - **Holds:** nothing is suspended or cancelled while the bill is disputed (`DISPUTE`),
   the account has an open fraud case or a lock (`UNDER_REVIEW`, which never says
   which), or a check failed (`CHECK_FAILED`).
@@ -237,7 +241,7 @@ Set up once per environment, or the schedule stays off and says so at startup:
 
 1. In identity-tenancy, create a service account **in the platform tenant** with a client
    credential whose only scopes are `platform:billing:unpaid`,
-   `platform:fraud:case-check`, `platform:account:hold-check` and `platform:message:send`.
+   `platform:billing:fee-event`, `platform:fraud:case-check`, `platform:account:hold-check` and `platform:message:send`.
 2. Set the four variables marked "For the schedule" in section 2.
 3. Set up the brand's sender and the four wordings in customer-account.
 4. Switch each brand on with `POST /v1/missed-payment-settings`.
@@ -248,6 +252,7 @@ Set up once per environment, or the schedule stays off and says so at startup:
 | Alert `MISSED_PAYMENTS_NOT_WORKED` | Billing or the database did not answer. Nothing was changed; the next pass tries again. |
 | `warning.status` is `NOT_SENT` | `warning.reason` says why: the brand's sender or wording is missing, or the customer has no verified email. |
 | `warning.status` is `NOT_ASKED` | customer-account refuses or does not answer. Compare the service account's scopes with step 1. |
+| The alert says `billing could not be asked about a late fee` | billing refuses or does not answer; the rest of the schedule went on. Compare the service account's scopes with step 1. |
 | Hold `CHECK_FAILED` stays | fraud-risk or customer-account refuses the check. Compare the service account's scopes with step 1. |
 | Billing alert `MISSED_PAYMENT_NOT_APPLIED` | The carrier step was done but billing does not know the plan. Suspend or cancel it by hand in billing. |
 

@@ -44,6 +44,29 @@ func (b Bills) Unpaid(ctx context.Context, tenantID, brandID, invoiceID string) 
 	}
 }
 
+// Fees reports a late bill to billing, which charges the tenant's fee or says why
+// there is none.
+type Fees struct{ Client *serviceclient.Client }
+
+func (f Fees) Late(ctx context.Context, tenantID, invoiceID string) (dom.LateFee, error) {
+	var a struct {
+		Charged *bool  `json:"charged"`
+		Reason  string `json:"reason"`
+		Fee     struct {
+			ID     string `json:"fee_charge_id"`
+			Amount int64  `json:"amount_minor_units"`
+		} `json:"fee"`
+	}
+	err := f.Client.Do(ctx, http.MethodPost, tenantID, "/v1/fee-events",
+		map[string]any{"fee_type": "LATE_PAYMENT", "invoice_id": invoiceID, "no_hold": true}, &a)
+	switch {
+	case err != nil:
+	case a.Charged == nil || *a.Charged != (a.Fee.ID != "") || (!*a.Charged && a.Reason == ""):
+		err = errors.New("no answer from /v1/fee-events")
+	}
+	return dom.LateFee{Reason: a.Reason, ID: a.Fee.ID, Amount: a.Fee.Amount}, err
+}
+
 type Reviews struct{ Fraud, Customers *serviceclient.Client }
 
 func (r Reviews) Held(ctx context.Context, tenantID, accountID, customerID string) (bool, error) {
