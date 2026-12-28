@@ -18,21 +18,23 @@ func TestRefundPolicyValidate(t *testing.T) {
 		edit func(*RefundPolicy)
 		ok   bool
 	}{
-		"good":             {func(*RefundPolicy) {}, true},
-		"starts today":     {func(p *RefundPolicy) { p.EffectiveFrom = "2027-01-05" }, false},
-		"starts in past":   {func(p *RefundPolicy) { p.EffectiveFrom = "2026-12-01" }, false},
-		"no date":          {func(p *RefundPolicy) { p.EffectiveFrom = "" }, false},
-		"not disclosed":    {func(p *RefundPolicy) { p.Disclosure = " " }, false},
-		"no terms":         {func(p *RefundPolicy) { p.TermsReference = "" }, false},
-		"no reason":        {func(p *RefundPolicy) { p.Reason = "" }, false},
-		"no rules":         {func(p *RefundPolicy) { p.Rules = nil }, false},
-		"unknown case":     {func(p *RefundPolicy) { p.Rules[0].Case = "X" }, false},
-		"unknown pays":     {func(p *RefundPolicy) { p.Rules[0].Pays = "X" }, false},
-		"no percentage":    {func(p *RefundPolicy) { p.Rules[0].Pays = PaysPercent }, false},
-		"over 100 percent": {func(p *RefundPolicy) { p.Rules[0].Pays, p.Rules[0].PercentBps = PaysPercent, 10001 }, false},
-		"stray percentage": {func(p *RefundPolicy) { p.Rules[0].PercentBps = 100 }, false},
-		"bad product":      {func(p *RefundPolicy) { p.Rules[0].ProductIDs = []string{"x"} }, false},
-		"covered twice":    {func(p *RefundPolicy) { p.Rules = append(p.Rules, full) }, false},
+		"good":               {func(*RefundPolicy) {}, true},
+		"starts today":       {func(p *RefundPolicy) { p.EffectiveFrom = "2027-01-05" }, false},
+		"starts in past":     {func(p *RefundPolicy) { p.EffectiveFrom = "2026-12-01" }, false},
+		"no date":            {func(p *RefundPolicy) { p.EffectiveFrom = "" }, false},
+		"not disclosed":      {func(p *RefundPolicy) { p.Disclosure = " " }, false},
+		"no terms":           {func(p *RefundPolicy) { p.TermsReference = "" }, false},
+		"no reason":          {func(p *RefundPolicy) { p.Reason = "" }, false},
+		"no rules":           {func(p *RefundPolicy) { p.Rules = nil }, false},
+		"unknown case":       {func(p *RefundPolicy) { p.Rules[0].Case = "X" }, false},
+		"unknown pays":       {func(p *RefundPolicy) { p.Rules[0].Pays = "X" }, false},
+		"no percentage":      {func(p *RefundPolicy) { p.Rules[0].Pays = PaysPercent }, false},
+		"over 100 percent":   {func(p *RefundPolicy) { p.Rules[0].Pays, p.Rules[0].PercentBps = PaysPercent, 10001 }, false},
+		"stray percentage":   {func(p *RefundPolicy) { p.Rules[0].PercentBps = 100 }, false},
+		"bad product":        {func(p *RefundPolicy) { p.Rules[0].ProductIDs = []string{"x"} }, false},
+		"covered twice":      {func(p *RefundPolicy) { p.Rules = append(p.Rules, full) }, false},
+		"guarantee, no days": {func(p *RefundPolicy) { p.Rules[0] = RefundRule{Case: CaseGuarantee, Pays: PaysFull} }, false},
+		"guarantee":          {func(p *RefundPolicy) { p.Rules[0] = RefundRule{Case: CaseGuarantee, Pays: PaysFull, WithinDays: 14} }, true},
 		"product as well": {func(p *RefundPolicy) {
 			p.Rules = append(p.Rules, RefundRule{Case: CaseNoService, Pays: PaysNone, ProductIDs: []string{planA}})
 		}, true},
@@ -52,6 +54,7 @@ func TestRefundAllowed(t *testing.T) {
 	p := terms(
 		RefundRule{Case: CaseNoService, Pays: PaysFull},
 		RefundRule{Case: CaseCancelled, Pays: PaysUnusedDays, WithinDays: 30},
+		RefundRule{Case: CaseGuarantee, Pays: PaysFull, WithinDays: 14},
 		RefundRule{Case: CasePartService, Pays: PaysPercent, PercentBps: 5000, ProofRequired: true},
 		RefundRule{Case: CasePartService, Pays: PaysNone, ProductIDs: []string{planA}})
 	ended := func(s string) *time.Time { d := day(s); return &d }
@@ -69,6 +72,8 @@ func TestRefundAllowed(t *testing.T) {
 		"too late":               {p, RefundAsk{Case: CaseCancelled, DaysSincePaid: 31, ServiceEndedOn: ended("2027-02-14")}, 0, false},
 		"last day":               {p, RefundAsk{Case: CaseCancelled, DaysSincePaid: 30, SubscriptionID: "1", ServiceEndedOn: ended("2027-02-27")}, 100, false},
 		"product rule wins":      {p, RefundAsk{Case: CasePartService}, 501, true},
+		"guarantee, day 14":      {p, RefundAsk{Case: CaseGuarantee, DaysSincePaid: 40, CancelledAfter: map[string]int{"1": 14, "2": 15}}, 2800, false},
+		"guarantee, running":     {p, RefundAsk{Case: CaseGuarantee}, 0, false},
 		"case not covered":       {p, RefundAsk{Case: CaseOther}, 0, false},
 		"no policy":              {nil, RefundAsk{Case: CaseNoService}, 0, true},
 	} {

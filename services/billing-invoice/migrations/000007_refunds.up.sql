@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS billing.bill_refunds (
     subscription_id       UUID         REFERENCES billing.subscriptions(subscription_id) ON DELETE RESTRICT,
     reference             VARCHAR(255) NOT NULL, -- the request's Idempotency-Key
     refund_case           VARCHAR(30)  NOT NULL
-                              CHECK (refund_case IN ('NO_SERVICE','PART_SERVICE','ACTIVATION_FAILED','CANCELLED','OTHER')),
+                              CHECK (refund_case IN ('NO_SERVICE','PART_SERVICE','ACTIVATION_FAILED','CANCELLED','GUARANTEE','OTHER')),
     policy_id             UUID         REFERENCES billing.refund_policies(policy_id) ON DELETE RESTRICT,
     allowed_minor_units   BIGINT       NOT NULL CHECK (allowed_minor_units >= 0),
     amount_minor_units    BIGINT       NOT NULL CHECK (amount_minor_units > 0),

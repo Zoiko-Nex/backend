@@ -10,21 +10,28 @@ import (
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
 
-// WriteOffSettings answers the tenant's choice, or the default until it makes one.
+// WriteOffSettings answers the tenant's choice; no approval mode until it makes one.
 func (u *Usecase) WriteOffSettings(ctx context.Context, tenantID string) (*dom.WriteOffSettings, error) {
 	s, err := u.Repo.WriteOffSettings(ctx, tenantID)
 	if errors.Is(err, dom.ErrNotFound) {
-		return dom.DefaultWriteOffSettings(tenantID), nil
+		return &dom.WriteOffSettings{TenantID: tenantID}, nil
 	}
 	return s, err
 }
 
-func (u *Usecase) SaveWriteOffSettings(ctx context.Context, s dom.WriteOffSettings) (*dom.WriteOffSettings, error) {
+// SaveWriteOffSettings is the tenant's own decision: a super admin who could make
+// it would be giving themselves the tenant's permission.
+func (u *Usecase) SaveWriteOffSettings(ctx context.Context, s dom.WriteOffSettings, superAdmin bool) (*dom.WriteOffSettings, error) {
 	switch {
 	case s.UpdatedBy == "":
 		return nil, dom.ErrIdentityRequired
+	case superAdmin:
+		return nil, dom.ErrTenantOwnDecision
 	case strings.TrimSpace(s.Reason) == "":
 		return nil, dom.Invalid("reason is required")
+	}
+	if err := s.Validate(u.Now()); err != nil {
+		return nil, err
 	}
 	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		if err := u.Repo.SaveWriteOffSettings(ctx, &s); err != nil {
@@ -37,8 +44,8 @@ func (u *Usecase) SaveWriteOffSettings(ctx context.Context, s dom.WriteOffSettin
 }
 
 // WriteOff takes what a bill still owes, or part of it, off the books. amount 0
-// is all of it. A super admin's is posted at once. A tenant's own staff follow
-// the tenant's choice: posted at once, or left for a second person.
+// is all of it. The tenant's choice decides whether it is posted at once, left for
+// a second person, or refused; a super admin needs the tenant's permission.
 func (u *Usecase) WriteOff(ctx context.Context, tenantID, invoiceID, reference string, amount int64, reason, actor string, superAdmin bool) (*dom.WriteOff, error) {
 	switch {
 	case actor == "":
@@ -50,6 +57,10 @@ func (u *Usecase) WriteOff(ctx context.Context, tenantID, invoiceID, reference s
 	}
 	var w *dom.WriteOff
 	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		mode, err := u.writeOffMode(ctx, tenantID, superAdmin)
+		if err != nil {
+			return err
+		}
 		owed, err := u.Repo.LockBalance(ctx, tenantID, invoiceID)
 		if err != nil {
 			return err
@@ -65,15 +76,11 @@ func (u *Usecase) WriteOff(ctx context.Context, tenantID, invoiceID, reference s
 			return err
 		}
 		w = &dom.WriteOff{TenantID: tenantID, BrandID: inv.BrandID, Region: inv.DataResidencyRegion, InvoiceID: invoiceID,
-			InvoiceNumber: inv.InvoiceNumber, Reference: reference, Amount: amount, CurrencyCode: inv.CurrencyCode, Reason: reason, RequestedBy: actor}
+			InvoiceNumber: inv.InvoiceNumber, Reference: reference, Amount: amount, CurrencyCode: inv.CurrencyCode, Reason: reason, ApprovalMode: mode, RequestedBy: actor}
 		if err := u.Repo.AddWriteOff(ctx, w); err != nil {
 			return err
 		}
-		settings, err := u.WriteOffSettings(ctx, tenantID)
-		if err != nil {
-			return err
-		}
-		if superAdmin || !settings.SecondPersonRequired {
+		if mode != dom.DualControl {
 			return u.post(ctx, w, actor, "")
 		}
 		return u.emitWriteOff(ctx, w, "requested")
@@ -81,8 +88,17 @@ func (u *Usecase) WriteOff(ctx context.Context, tenantID, invoiceID, reference s
 	return w, err
 }
 
-// DecideWriteOff posts or rejects a waiting write-off. The person who asked for
-// it cannot approve it, unless they are a super admin. Anyone may reject.
+func (u *Usecase) writeOffMode(ctx context.Context, tenantID string, superAdmin bool) (string, error) {
+	s, err := u.WriteOffSettings(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	return s.ModeFor(superAdmin, u.Now())
+}
+
+// DecideWriteOff posts or rejects a waiting write-off. It keeps the rule it was
+// asked under: the person who asked cannot approve it, even if the tenant has
+// since chosen one person. A super admin needs the tenant's permission for either.
 func (u *Usecase) DecideWriteOff(ctx context.Context, tenantID, id string, approve bool, note, actor string, superAdmin bool) (*dom.WriteOff, error) {
 	switch {
 	case actor == "":
@@ -98,6 +114,11 @@ func (u *Usecase) DecideWriteOff(ctx context.Context, tenantID, id string, appro
 		}
 		if w.Status != dom.WriteOffPending {
 			return fmt.Errorf("%w: this write-off is already %s", dom.ErrConflict, strings.ToLower(w.Status))
+		}
+		if superAdmin {
+			if _, err := u.writeOffMode(ctx, tenantID, true); err != nil {
+				return err
+			}
 		}
 		if approve {
 			if !superAdmin && strings.EqualFold(w.RequestedBy, actor) {
@@ -134,7 +155,7 @@ func (u *Usecase) post(ctx context.Context, w *dom.WriteOff, approver, note stri
 		return err
 	}
 	if w.EvidenceID, err = u.record(ctx, inv, "write_off", map[string]any{"write_off_id": w.ID, "amount_minor_units": w.Amount,
-		"reason": w.Reason, "requested_by": w.RequestedBy, "approved_by": approver}); err != nil {
+		"reason": w.Reason, "approval_mode": w.ApprovalMode, "requested_by": w.RequestedBy, "approved_by": approver}); err != nil {
 		return err
 	}
 	now := u.Now().UTC()

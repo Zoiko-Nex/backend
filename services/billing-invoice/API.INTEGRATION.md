@@ -162,7 +162,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/bill-runs`, `GET /v1/bill-runs/{id}` | `?brand_id` | `200`; the single run lists each account's invoice or error |
 | `POST /v1/bill-runs` | `{brand_id}` | `202`. Asks for a run now instead of at the next hour |
 | `POST /v1/bill-runs/{id}/approve` | — | `200`. Approves the invoices prepared so far; one added later needs a new approval |
-| `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?}` | `201` POSTED, or `202` PENDING when a second person must approve. No amount means everything owed · `409` more than is owed, or one is already waiting |
+| `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?}` | `201` POSTED, or `202` PENDING when a second person must approve. No amount means everything owed · `409` more than is owed, or one is already waiting · `409 WRITE_OFFS_OFF` · `403 TENANT_PERMISSION_REQUIRED` |
 | `GET /v1/write-offs` | `?invoice_id&status&limit&offset` | `200 {data}`, newest first: PENDING, POSTED and REJECTED |
 | `POST /v1/write-offs/{id}/approve` | `{note?}` | `200` POSTED · `403 SELF_APPROVAL` if you asked for it · `409` the customer has paid since, so it is more than is owed |
 | `POST /v1/write-offs/{id}/reject` | `{note}` | `200` REJECTED. The bill is unchanged |
@@ -175,11 +175,16 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/bill-refunds/{id}/approve` | `{note?}` | `200` · `403 SELF_APPROVAL` if you asked for it |
 | `POST /v1/bill-refunds/{id}/reject` | `{note}` | `200`. Only while PENDING |
 | `POST /v1/bill-refunds/{id}/send` | — | `200`. Sends an APPROVED refund again; safe to repeat |
-| `GET /v1/write-off-settings` | — | `200 {second_person_required}`. True until the tenant chooses |
-| `POST /v1/write-off-settings` | `{second_person_required, reason}` | `200`. Needs a tenant admin or `billing:write-off-settings:manage`; `billing:write` is not enough |
+| `GET /v1/write-off-settings` | — | `200 {approval_mode, super_admin_allowed, super_admin_until}`. `approval_mode` is empty until the tenant chooses |
+| `POST /v1/write-off-settings` | `{approval_mode, super_admin_allowed?, super_admin_until?, reason}` | `200`. Needs a tenant admin or `billing:write-off-settings:manage`; `billing:write` is not enough · `403 TENANT_DECISION` for a super admin |
 
-**Who may write off a bill.** The platform's super admin may do it alone, for any
-tenant. For its own staff, each tenant decides whether a second person must approve.
+**Who may write off a bill.** The tenant decides (ZN-CLO-61-DEC-001, section 6). Until
+its admin sends `approval_mode`, nobody can: `WRITE_OFFS_OFF`. `SINGLE_AUTHORIZED` posts
+what one authorised person asks; `DUAL_CONTROL` waits for someone else. A waiting
+write-off keeps the rule it was asked under. The platform's super admin may write off,
+alone, only while the tenant has `super_admin_allowed` on, and `super_admin_until` can end
+that by itself. A super admin cannot switch it on: the tenant's own admin does, with their
+own login. Every write-off stores its `approval_mode`.
 A write-off is an accounting entry. It is not a refund, sends the customer nothing and
 does not by itself release them from the debt.
 
@@ -199,10 +204,15 @@ approves it. A version never changes and starts on a later day. A bill keeps the
 in force on its issue date, so new terms never reach back.
 
 - `rules` is a list of `{case, pays, product_ids?, percent_bps?, within_days?, proof_required?}`.
-  `case`: `NO_SERVICE`, `PART_SERVICE`, `ACTIVATION_FAILED`, `CANCELLED`, `OTHER`.
+  `case`: `NO_SERVICE`, `PART_SERVICE`, `ACTIVATION_FAILED`, `CANCELLED`, `GUARANTEE`, `OTHER`.
   `pays`: `FULL`, `UNUSED_DAYS` (needs `service_ended_on`, the last day with service),
   `PERCENT` or `NONE`. A rule that names products beats a general one. `within_days`
   counts from the payment.
+- `GUARANTEE` is a money-back promise such as "cancel within 14 days". `within_days` is
+  required and runs from the day the plan started to the day it was cancelled; the refund
+  may be asked for later, and use of the service does not matter. It gives nothing while
+  the plan still runs. The plan's start is taken as the activation, so start a plan here
+  on the day its line is activated.
 - More than the policy allows, or a refund where there is no policy, needs an
   `exception_reason`, which is kept.
 - `NO_SERVICE` needs `service_not_available: true` and `proof`. A customer who had
@@ -219,7 +229,9 @@ in force on its issue date, so new terms never reach back.
 `NO_SERVICE`, its discount month is given back, once. An offer that had ended because its
 months were used opens again. A part refund or another case gives nothing back.
 
-**Not covered yet.** After a chargeback the tenant decides whether the cycle is given back
+**Not covered yet.** The part month paid at sign-up has no invoice, so no refund rule
+reaches it: a guarantee refund here covers the monthly bills only, and the sign-up payment
+must be refunded in payments. After a chargeback the tenant decides whether the cycle is given back
 (decided 2026-12-28): payments does not tell billing about chargebacks yet, so today it is
 not. Activation, SIM and late fees wait for the fees rules. Billing does not know about an
 open dispute, so check for one before refunding. A partly credited bill that is then paid counts as paid; that
@@ -290,7 +302,7 @@ worked once per pass. Quick check: `TestDBApprovalAndRecovery`.
 **Lesson (2026-12-28), an event without a brand stopped the whole save:** saving the
 write-off choice failed with `invalid input syntax for type uuid: ""`, because it has no
 brand and the outbox was given an empty text. `CreateOutbox` now stores no brand. Quick
-check: `TestDBWriteOffSecondPersonIsTheTenantsChoice`.
+check: `TestDBWriteOffIsTheTenantsChoice`.
 
 **Lesson (2026-12-28), a parameter used as two types:** PostgreSQL refuses a
 statement that uses one parameter as both `varchar` and `text` (`42P08`). Unit tests

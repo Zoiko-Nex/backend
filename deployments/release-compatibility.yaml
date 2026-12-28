@@ -204,7 +204,7 @@ services:
     table: billing_schema_migrations
     dsn_var: BILLING_MIGRATE_DSN
     # 000005 adds monthly billing: plans, offers, bill runs and what is paid.
-    # 000006 adds write-offs and each tenant's choice about a second person.
+    # 000006 adds write-offs and each tenant's choice of who may make them.
     # 000007 adds each tenant's refund policies and bill refunds.
     requires_schema: 7
     ships_schema: 7

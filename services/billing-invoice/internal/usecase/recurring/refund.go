@@ -100,6 +100,11 @@ func (u *Usecase) quote(ctx context.Context, inv *billing.Invoice, q *RefundRequ
 	if err != nil {
 		return nil, nil, err
 	}
+	if q.Case == dom.CaseGuarantee {
+		if ask.CancelledAfter, err = u.cancelledAfter(ctx, inv.TenantID, s, lines); err != nil {
+			return nil, nil, err
+		}
+	}
 	policy, err := u.policyOn(ctx, inv.TenantID, inv.BrandID, inv.IssueDate.Format(time.DateOnly))
 	if err != nil {
 		return nil, nil, err
@@ -117,6 +122,28 @@ func (u *Usecase) quote(ctx context.Context, inv *billing.Invoice, q *RefundRequ
 		out.PolicyID, out.PolicyVersion, out.Disclosure = policy.ID, policy.Version, policy.Disclosure
 	}
 	return out, pay, nil
+}
+
+func (u *Usecase) cancelledAfter(ctx context.Context, tenantID string, s *dom.Settings, lines []dom.BillLine) (map[string]int, error) {
+	out := map[string]int{}
+	for _, l := range lines {
+		if l.SubscriptionID == "" {
+			continue
+		}
+		plan, err := u.Repo.GetSubscription(ctx, tenantID, l.SubscriptionID)
+		if err != nil {
+			return nil, err
+		}
+		if plan.CancelledAt == nil {
+			continue
+		}
+		on, err := s.Today(*plan.CancelledAt)
+		if err != nil {
+			return nil, err
+		}
+		out[plan.ID] = int(on.Sub(plan.StartedOn).Hours() / 24)
+	}
+	return out, nil
 }
 
 // billLines adds a plan's discounts to its price, tax included.

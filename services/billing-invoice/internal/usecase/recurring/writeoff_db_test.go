@@ -3,13 +3,22 @@ package recurring
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
 
-// A tenant's own staff: a second person until the tenant chooses otherwise.
-func TestDBWriteOffSecondPersonIsTheTenantsChoice(t *testing.T) {
+func (b *bench) writeOffRule(s dom.WriteOffSettings) {
+	b.t.Helper()
+	s.TenantID, s.UpdatedBy, s.Reason = b.tenant, "owner", "test"
+	_, err := b.SaveWriteOffSettings(b.ctx, s, false)
+	b.must(err)
+}
+
+// ZN-CLO-61-DEC-001 section 6: nobody until the tenant chooses, then its own
+// staff by its rule, and the platform's super admin only with its permission.
+func TestDBWriteOffIsTheTenantsChoice(t *testing.T) {
 	b := newBench(t, true)
 	account := uuid.NewString()
 	b.plan(b.product(2000), account, uuid.NewString())
@@ -32,11 +41,25 @@ func TestDBWriteOffSecondPersonIsTheTenantsChoice(t *testing.T) {
 		}
 	}
 
+	off := func(tenant, actor string, super bool) error {
+		_, err := b.WriteOff(b.ctx, tenant, inv.InvoiceID, uuid.NewString(), 100, "why", actor, super)
+		return err
+	}
+	refused("staff, nothing chosen", off(b.tenant, "clerk", false), dom.ErrWriteOffsOff)
+	refused("super admin, nothing chosen", off(b.tenant, "admin", true), dom.ErrWriteOffsOff)
+	allow := dom.WriteOffSettings{TenantID: b.tenant, ApprovalMode: dom.DualControl, SuperAdminAllowed: true, UpdatedBy: "admin", Reason: "mine"}
+	_, err := b.SaveWriteOffSettings(b.ctx, allow, true)
+	refused("a super admin permits themselves", err, dom.ErrTenantOwnDecision)
+
+	b.writeOffRule(dom.WriteOffSettings{ApprovalMode: dom.DualControl})
+	refused("super admin, not permitted", off(b.tenant, "admin", true), dom.ErrSuperAdminBarred)
 	w := ask(500)
 	if w.Status != dom.WriteOffPending || b.bill1(account, 2).PaymentStatus != dom.Unpaid {
 		t.Fatalf("not left waiting: %+v", w)
 	}
-	_, err := b.WriteOff(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), 500, "again", "clerk", false)
+	refused("super admin approves, not permitted", decide(w, true, "admin", true), dom.ErrSuperAdminBarred)
+	refused("super admin rejects, not permitted", decide(w, false, "admin", true), dom.ErrSuperAdminBarred)
+	_, err = b.WriteOff(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), 500, "again", "clerk", false)
 	refused("a second request", err, dom.ErrConflict)
 	refused("own approval", decide(w, true, "Clerk", false), dom.ErrSelfApproval)
 	_, err = b.DecideWriteOff(b.ctx, uuid.NewString(), w.ID, true, "", "finance", false)
@@ -53,22 +76,27 @@ func TestDBWriteOffSecondPersonIsTheTenantsChoice(t *testing.T) {
 	refused("more than is still owed", decide(w, true, "finance", false), dom.ErrConflict)
 	b.must(decide(w, false, "finance", false))
 	w = ask(500)
+	b.writeOffRule(dom.WriteOffSettings{ApprovalMode: dom.SingleAuthorized})
+	refused("own approval after the rule changed", decide(w, true, "clerk", false), dom.ErrSelfApproval)
 	b.must(decide(w, true, "finance", false))
 	if got := b.bill1(account, 2); got.PaymentStatus != dom.PartlyPaid {
 		t.Fatalf("after approval: %s", got.PaymentStatus)
 	}
 
-	_, err = b.SaveWriteOffSettings(b.ctx, dom.WriteOffSettings{TenantID: b.tenant, UpdatedBy: "owner", Reason: "small team"})
-	b.must(err)
-	if w = ask(0); w.Status != dom.WriteOffPosted || w.Amount != 1500 || b.bill1(account, 2).PaymentStatus != dom.WrittenOff {
+	until := b.now.Add(time.Hour)
+	b.writeOffRule(dom.WriteOffSettings{ApprovalMode: dom.SingleAuthorized, SuperAdminAllowed: true, SuperAdminUntil: &until})
+	b.must(off(b.tenant, "admin", true))
+	b.now = until
+	refused("super admin, permission ended", off(b.tenant, "admin", true), dom.ErrSuperAdminBarred)
+	if w = ask(0); w.Status != dom.WriteOffPosted || w.Amount != 1400 || w.ApprovalMode != dom.SingleAuthorized || b.bill1(account, 2).PaymentStatus != dom.WrittenOff {
 		t.Fatalf("the tenant's choice was not followed: %+v", w)
 	}
-	if other, err := b.WriteOffSettings(b.ctx, uuid.NewString()); err != nil || !other.SecondPersonRequired {
+	if other, err := b.WriteOffSettings(b.ctx, uuid.NewString()); err != nil || other.ApprovalMode != "" {
 		t.Fatalf("one tenant's choice reached another: %+v %v", other, err)
 	}
 	list, err := b.WriteOffs(b.ctx, b.tenant, inv.InvoiceID, "", 50, 0)
 	b.must(err)
-	if len(list) != 4 || list[0].ID != w.ID || list[0].RequestedBy != "clerk" {
+	if len(list) != 5 || list[0].ID != w.ID || list[0].RequestedBy != "clerk" {
 		t.Fatalf("history: %+v", list)
 	}
 }

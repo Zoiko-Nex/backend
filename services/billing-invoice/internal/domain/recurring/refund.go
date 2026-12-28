@@ -15,7 +15,10 @@ const (
 	CasePartService      = "PART_SERVICE"
 	CaseActivationFailed = "ACTIVATION_FAILED"
 	CaseCancelled        = "CANCELLED"
-	CaseOther            = "OTHER"
+	// CaseGuarantee is a promise to give the plan's price back to a customer who
+	// cancels within so many days of starting. Using the service does not end it.
+	CaseGuarantee = "GUARANTEE"
+	CaseOther     = "OTHER"
 )
 
 // What a rule gives back.
@@ -35,7 +38,7 @@ const (
 	RefundRejected = "REJECTED"
 )
 
-var refundCases = []string{CaseNoService, CasePartService, CaseActivationFailed, CaseCancelled, CaseOther}
+var refundCases = []string{CaseNoService, CasePartService, CaseActivationFailed, CaseCancelled, CaseGuarantee, CaseOther}
 
 // RefundRule is one line of a tenant's policy. A rule that names products beats
 // one for every product.
@@ -44,7 +47,7 @@ type RefundRule struct {
 	ProductIDs    []string `json:"product_ids,omitempty"`
 	Pays          string   `json:"pays"`
 	PercentBps    int      `json:"percent_bps,omitempty"`
-	WithinDays    int      `json:"within_days,omitempty"` // of the payment; 0 is no limit
+	WithinDays    int      `json:"within_days,omitempty"` // of the payment, 0 is no limit; for GUARANTEE, from the plan's start to its cancellation
 	ProofRequired bool     `json:"proof_required,omitempty"`
 }
 
@@ -97,6 +100,8 @@ func (p *RefundPolicy) Validate(today time.Time) error {
 			return Invalid("rule %d: percent_bps must be 1 to 10000", n)
 		case r.Pays != PaysPercent && r.PercentBps != 0:
 			return Invalid("rule %d: percent_bps belongs to PERCENT only", n)
+		case r.Case == CaseGuarantee && r.WithinDays == 0:
+			return Invalid("rule %d: GUARANTEE needs within_days", n)
 		case r.WithinDays < 0:
 			return Invalid("rule %d: within_days cannot be negative", n)
 		}
@@ -147,6 +152,19 @@ type RefundAsk struct {
 	SubscriptionID string     // empty is the whole bill
 	ServiceEndedOn *time.Time // the last day the customer had service
 	DaysSincePaid  int
+	// CancelledAfter is, per cancelled plan, the days from its start to its
+	// cancellation. A plan still running is not in it.
+	CancelledAfter map[string]int
+}
+
+// inTime answers whether a rule still covers a line. A guarantee runs to the
+// cancellation, whenever the refund itself is asked for.
+func (r *RefundRule) inTime(ask RefundAsk, l BillLine) bool {
+	if r.Case == CaseGuarantee {
+		after, cancelled := ask.CancelledAfter[l.SubscriptionID]
+		return cancelled && after <= r.WithinDays
+	}
+	return r.WithinDays == 0 || ask.DaysSincePaid <= r.WithinDays
 }
 
 // Allowed is the most the policy gives back of a bill, tax included, and whether
@@ -163,7 +181,7 @@ func (p *RefundPolicy) Allowed(ask RefundAsk, lines []BillLine, total int64, cur
 			continue
 		}
 		r := p.rule(ask.Case, l.ProductID)
-		if r == nil || r.Pays == PaysNone || (r.WithinDays > 0 && ask.DaysSincePaid > r.WithinDays) {
+		if r == nil || r.Pays == PaysNone || !r.inTime(ask, l) {
 			continue
 		}
 		proof = proof || r.ProofRequired

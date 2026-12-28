@@ -1,15 +1,17 @@
--- Bill write-offs (backend #227). Every write-off is kept here, posted or not. A
--- tenant decides whether its own staff need a second person; the platform's super
--- admin does not.
+-- Bill write-offs (#60, backend #227). Every write-off is kept here, posted or not.
+-- The tenant chooses who may write off. Without a row nobody may.
 
 CREATE TABLE IF NOT EXISTS billing.write_off_settings (
     tenant_id              UUID         PRIMARY KEY,
-    second_person_required BOOLEAN      NOT NULL,
+    approval_mode          VARCHAR(20)  NOT NULL CHECK (approval_mode IN ('SINGLE_AUTHORIZED','DUAL_CONTROL')),
+    super_admin_allowed    BOOLEAN      NOT NULL DEFAULT FALSE, -- the platform's super admin may write off, alone
+    super_admin_until      TIMESTAMPTZ,                         -- NULL is until the tenant takes it back
     updated_by             VARCHAR(255) NOT NULL,
     reason                 TEXT         NOT NULL,
     version                INT          NOT NULL DEFAULT 1,
     created_at             TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    updated_at             TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+    updated_at             TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    CHECK (super_admin_allowed OR super_admin_until IS NULL)
 );
 COMMENT ON TABLE billing.write_off_settings IS 'owner:billing-invoice | class:B | data_residency:required';
 
@@ -25,6 +27,8 @@ CREATE TABLE IF NOT EXISTS billing.write_offs (
     currency_code         CHAR(3)      NOT NULL,
     reason                TEXT         NOT NULL CHECK (reason <> ''),
     status                VARCHAR(20)  NOT NULL CHECK (status IN ('PENDING','POSTED','REJECTED')),
+    approval_mode         VARCHAR(20)  NOT NULL -- the rule it was asked under
+                              CHECK (approval_mode IN ('SINGLE_AUTHORIZED','DUAL_CONTROL','SUPER_ADMIN')),
     requested_by          VARCHAR(255) NOT NULL,
     decided_by            VARCHAR(255) NOT NULL DEFAULT '',
     decided_at            TIMESTAMPTZ,

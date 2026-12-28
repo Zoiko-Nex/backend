@@ -415,6 +415,7 @@ func TestDBWriteOff(t *testing.T) {
 	b.must(err)
 	b.bill(2)
 	inv := b.bill1(account, 2)
+	b.writeOffRule(dom.WriteOffSettings{ApprovalMode: dom.DualControl, SuperAdminAllowed: true})
 
 	off := func(tenant, key string, amount int64, reason, actor string) (*dom.WriteOff, error) {
 		return b.WriteOff(b.ctx, tenant, inv.InvoiceID, key, amount, reason, actor, true)
@@ -435,7 +436,8 @@ func TestDBWriteOff(t *testing.T) {
 	}
 	b.ledgerDown = false
 
-	// A super admin acts alone, whatever the tenant chose for its own staff.
+	// With the tenant's permission a super admin acts alone, though its own staff
+	// need a second person.
 	w, err := off(b.tenant, "k1", 200, "goodwill", "admin")
 	b.must(err)
 	if w.Status != dom.WriteOffPosted || w.DecidedBy != "admin" || w.EvidenceID == "" || b.bill1(account, 2).PaymentStatus != dom.PartlyPaid {

@@ -2,11 +2,12 @@ package http
 
 import (
 	"net/http"
+	"time"
 
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
 
-// actionWriteOffPolicy changes whether a tenant's staff need a second person.
+// actionWriteOffPolicy changes who may write off a tenant's bills.
 // Tenant admins have it. billing:write does not give it: someone who may write
 // off a bill must not be able to switch their own check off.
 const actionWriteOffPolicy = "billing:write-off-settings:manage"
@@ -60,17 +61,15 @@ func (h *RecurringHandler) GetWriteOffSettings(w http.ResponseWriter, r *http.Re
 
 func (h *RecurringHandler) SaveWriteOffSettings(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		SecondPersonRequired *bool  `json:"second_person_required"`
-		Reason               string `json:"reason"`
+		ApprovalMode      string     `json:"approval_mode"`
+		SuperAdminAllowed bool       `json:"super_admin_allowed"`
+		SuperAdminUntil   *time.Time `json:"super_admin_until"`
+		Reason            string     `json:"reason"`
 	}
 	if !decode(w, r, &b) {
 		return
 	}
-	if b.SecondPersonRequired == nil {
-		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "second_person_required must be true or false")
-		return
-	}
-	s, err := h.uc.SaveWriteOffSettings(r.Context(), dom.WriteOffSettings{TenantID: tenantID(r), SecondPersonRequired: *b.SecondPersonRequired,
-		UpdatedBy: person(r), Reason: b.Reason})
+	s, err := h.uc.SaveWriteOffSettings(r.Context(), dom.WriteOffSettings{TenantID: tenantID(r), ApprovalMode: b.ApprovalMode,
+		SuperAdminAllowed: b.SuperAdminAllowed, SuperAdminUntil: b.SuperAdminUntil, UpdatedBy: person(r), Reason: b.Reason}, isSuperAdmin(r))
 	reply(w, http.StatusOK, s, err)
 }

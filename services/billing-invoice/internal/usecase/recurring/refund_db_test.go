@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
@@ -221,4 +222,48 @@ func TestDBRefundGivesTheMonthBackOnce(t *testing.T) {
 	}))
 	b.bill(5)
 	b.subtotal(account, 5, 4000)
+}
+
+// The 14-day guarantee DriverX publishes: counted from the plan's start to its
+// cancellation, whether or not the service was used.
+func TestDBGuaranteeRefund(t *testing.T) {
+	b := newBench(t, true)
+	pay := &provider{answer: RefundAnswer{Status: "COMPLETED", EvidenceID: "ev"}}
+	b.Refunds = pay
+	b.policy("2027-01-20", false, dom.RefundRule{Case: dom.CaseGuarantee, Pays: dom.PaysFull, WithinDays: 14})
+	for name, c := range map[string]struct {
+		cancelDay int
+		want      int64
+	}{"day 14": {8, 2200}, "day 15": {9, 0}} {
+		b.now = time.Date(2027, 1, 25, 17, 0, 0, 0, time.UTC)
+		account := uuid.NewString()
+		s := b.plan(b.product(2000), account, uuid.NewString())
+		b.bill(2)
+		inv := b.bill1(account, 2)
+		b.must(b.Settle(b.ctx, b.tenant, inv.InvoiceID, uuid.NewString(), uuid.NewString(), inv.TotalMinorUnits, "USD", b.now))
+		quote := func() int64 {
+			t.Helper()
+			q, err := b.QuoteRefund(b.ctx, b.ask(inv, dom.CaseGuarantee, 0))
+			b.must(err)
+			return q.Allowed
+		}
+		if got := quote(); got != 0 {
+			t.Fatalf("%s: %d allowed while the plan runs", name, got)
+		}
+		b.now = time.Date(2027, 2, c.cancelDay, 17, 0, 0, 0, time.UTC)
+		_, err := b.Cancel(b.ctx, b.tenant, s.ID, "not satisfied", "agent")
+		b.must(err)
+		b.now = b.now.AddDate(0, 0, 10) // asked for later than the 14 days
+		if got := quote(); got != c.want {
+			t.Fatalf("%s: %d allowed, want %d", name, got, c.want)
+		}
+		if c.want == 0 {
+			continue
+		}
+		x, err := b.RequestRefund(b.ctx, b.ask(inv, dom.CaseGuarantee, 0))
+		b.must(err)
+		if x.Status != dom.RefundPaid || b.bill1(account, 2).PaymentStatus != dom.Refunded {
+			t.Fatalf("%s: %+v", name, x)
+		}
+	}
 }
