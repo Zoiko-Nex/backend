@@ -207,8 +207,9 @@ services:
     # 000006 adds write-offs and each tenant's choice of who may make them.
     # 000007 adds each tenant's refund policies and bill refunds.
     # 000008 adds each tenant's fees, all off.
-    requires_schema: 8
-    ships_schema: 8
+    # 000009 adds payments a customer's bank took back.
+    requires_schema: 9
+    ships_schema: 9
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

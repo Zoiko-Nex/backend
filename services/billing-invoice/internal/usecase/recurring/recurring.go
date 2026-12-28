@@ -49,6 +49,7 @@ type Deps struct {
 	Tax       Tax
 	Evidence  evidenceclient.Client
 	Refunds   Refunds // nil until the payments connection is set
+	Disputes Disputes
 	Now       func() time.Time
 }
 
@@ -441,6 +442,8 @@ func (u *Usecase) receive(ctx context.Context, r *dom.Receipt) error {
 			event = "billing.invoice.written_off.v1"
 		case dom.ReceiptRefund:
 			event = "billing.invoice.refunded.v1"
+		case dom.ReceiptReversal:
+			event = "billing.invoice.payment_reversed.v1"
 		}
 		return u.emit(ctx, "Invoice", inv.InvoiceID, event, r.TenantID, inv.BrandID, map[string]any{
 			"invoice_id": inv.InvoiceID, "invoice_number": inv.InvoiceNumber, "tenant_id": r.TenantID, "brand_id": inv.BrandID,

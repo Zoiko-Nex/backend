@@ -26,6 +26,8 @@ type Config struct {
 	EvidenceLedgerGRPCAddr  string
 	// PaymentsURL is where approved refunds are sent. Empty: they wait.
 	PaymentsURL             string
+	// DunningURL is asked for an open dispute before every refund.
+	DunningURL              string
 	// AllowFallbackTax permits the NoOp tax client, which invents a flat 10%.
 	// Dev/CI only — there is no insecure default.
 	AllowFallbackTax        bool
@@ -61,6 +63,7 @@ func Load() Config {
 		BillingClientSecret:     os.Getenv("BILLING_CLIENT_SECRET"),
 		EvidenceLedgerGRPCAddr:  os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
 		PaymentsURL:             os.Getenv("PAYMENTS_URL"),
+		DunningURL:              envOrDefault("DUNNING_URL", "http://dunning-collections-disputes:8095"),
 		AllowFallbackTax:        os.Getenv("BILLING_ALLOW_FALLBACK_TAX") == "true",
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,

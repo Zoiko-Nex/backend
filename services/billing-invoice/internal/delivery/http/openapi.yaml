@@ -702,6 +702,28 @@ paths:
       parameters: [{ $ref: "#/components/parameters/PathID" }]
       responses:
         "200": { description: "OK" }
+  /v1/payment-reversals:
+    get:
+      summary: "Bill payments a customer's bank took back, newest first"
+      operationId: listPaymentReversals
+      tags: [Monthly billing]
+      parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string } }, { name: limit, in: query, required: false, schema: { type: integer } }, { name: offset, in: query, required: false, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/payment-reversals/{id}/decide:
+    post:
+      summary: "Record how a bank reversal ended"
+      operationId: decidePaymentReversal
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [outcome, reason], properties: { outcome: { type: string, enum: [CUSTOMER_WON, TENANT_WON] }, bill: { type: string, enum: [OWED, CLOSED] }, discount_month: { type: string, enum: [KEEP, GIVE_BACK] }, reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+        "409": { description: "Already decided" }
   /v1/fee-rules:
     get:
       summary: "A brand's fee rules, newest first"

@@ -137,6 +137,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/fees/{id}/waive", actingOnce(monthly.WaiveFee()))
 	mux.Handle("POST /v1/fee-events", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeFeeEvent)(http.HandlerFunc(monthly.FeeEvent)))))
 
+	mux.Handle("GET /v1/payment-reversals", acting(http.HandlerFunc(monthly.ListReversals)))
+	mux.Handle("POST /v1/payment-reversals/{id}/decide", actingOnce(monthly.DecideReversal))
+
 	mux.Handle("GET /v1/refund-policies", acting(http.HandlerFunc(monthly.ListRefundPolicies)))
 	mux.Handle("POST /v1/refund-policies", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.PublishRefundPolicy)))))
 	mux.Handle("POST /v1/refund-policies/{id}/withdraw", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.WithdrawRefundPolicy)))))

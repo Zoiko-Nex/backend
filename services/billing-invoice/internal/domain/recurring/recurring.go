@@ -329,6 +329,7 @@ const (
 	ReceiptSettlement = "SETTLEMENT"
 	ReceiptWriteOff   = "WRITE_OFF"
 	ReceiptRefund     = "REFUND"
+	ReceiptReversal = "REVERSAL" // the customer's bank took a payment back
 )
 
 // Receipt is settled money or a write-off against one invoice.
@@ -360,7 +361,7 @@ const (
 // total with credit and debit notes applied.
 type Balance struct {
 	Due        int64
-	Settled    int64 // less what was refunded
+	Settled    int64 // less what was refunded or taken back by the bank
 	WrittenOff int64
 	Refunded   bool
 }

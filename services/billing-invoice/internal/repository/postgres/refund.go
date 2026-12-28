@@ -52,7 +52,9 @@ const liveRefunds = `f.status IN ('PENDING','APPROVED','PAID')`
 func (r *recurringRepository) BillPayments(ctx context.Context, tenantID, invoiceID string) ([]dom.BillPayment, error) {
 	rows, err := r.q(ctx).Query(ctx, `SELECT s.payment_id, SUM(s.amount_minor_units)::bigint, MIN(s.occurred_at),
 			(SUM(s.amount_minor_units) - COALESCE((SELECT SUM(f.amount_minor_units) FROM billing.bill_refunds f
-				WHERE f.tenant_id = $1 AND f.invoice_id = $2 AND f.payment_id = s.payment_id AND `+liveRefunds+`), 0))::bigint
+				WHERE f.tenant_id = $1 AND f.invoice_id = $2 AND f.payment_id = s.payment_id AND `+liveRefunds+`), 0)
+				- COALESCE((SELECT SUM(v.amount_minor_units) FROM billing.payment_reversals v
+				WHERE v.tenant_id = $1 AND v.invoice_id = $2 AND v.payment_id = s.payment_id AND v.status <> 'TENANT_WON'), 0))::bigint
 		FROM billing.invoice_receipts s
 		WHERE s.tenant_id = $1 AND s.invoice_id = $2 AND s.kind = 'SETTLEMENT' AND s.payment_id IS NOT NULL
 		GROUP BY s.payment_id ORDER BY MIN(s.occurred_at), s.payment_id`, tenantID, invoiceID)
@@ -121,15 +123,16 @@ func (r *recurringRepository) ListRefunds(ctx context.Context, tenantID, invoice
 
 // RestoreCycles also reopens an offer that had ended only because its months
 // were used up. An offer the customer left stays ended.
-func (r *recurringRepository) RestoreCycles(ctx context.Context, tenantID, invoiceID, refundID string) (int64, error) {
-	tag, err := r.q(ctx).Exec(ctx, `UPDATE billing.promotion_cycles SET restored_at = NOW(), restored_by_refund_id = $3
-		WHERE tenant_id = $1 AND invoice_id = $2 AND counted_at IS NOT NULL AND restored_at IS NULL`, tenantID, invoiceID, refundID)
+func (r *recurringRepository) RestoreCycles(ctx context.Context, tenantID, invoiceID, refundID, reversalID string) (int64, error) {
+	tag, err := r.q(ctx).Exec(ctx, `UPDATE billing.promotion_cycles SET restored_at = NOW(), restored_by_refund_id = NULLIF($3, '')::uuid,
+			restored_by_reversal_id = NULLIF($4, '')::uuid
+		WHERE tenant_id = $1 AND invoice_id = $2 AND counted_at IS NOT NULL AND restored_at IS NULL`, tenantID, invoiceID, refundID, reversalID)
 	if err != nil || tag.RowsAffected() == 0 {
 		return 0, err
 	}
 	_, err = r.q(ctx).Exec(ctx, `UPDATE billing.promotion_enrolments SET status = 'ACTIVE', end_reason = '', updated_at = NOW()
 		WHERE tenant_id = $1 AND status = 'EXHAUSTED'
-			AND enrolment_id IN (SELECT enrolment_id FROM billing.promotion_cycles WHERE tenant_id = $1 AND restored_by_refund_id = $2)`,
-		tenantID, refundID)
+			AND enrolment_id IN (SELECT enrolment_id FROM billing.promotion_cycles WHERE tenant_id = $1 AND invoice_id = $2 AND restored_at IS NOT NULL)`,
+		tenantID, invoiceID)
 	return tag.RowsAffected(), err
 }

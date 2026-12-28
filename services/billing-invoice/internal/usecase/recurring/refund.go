@@ -198,9 +198,19 @@ func (u *Usecase) RequestRefund(ctx context.Context, q RefundRequest) (*dom.Bill
 	case q.Case == dom.CaseNoService && !q.ServiceNotAvailable:
 		return nil, dom.Invalid("NO_SERVICE needs service_not_available: true. A customer who had service but did not use it is another case")
 	}
+	// Another service is asked before the transaction: it may be slow.
+	if _, err := u.issued(ctx, q.TenantID, q.InvoiceID); err != nil {
+		return nil, err
+	}
+	if err := u.mayRefund(ctx, q.TenantID, q.InvoiceID, ""); err != nil {
+		return nil, err
+	}
 	var x *dom.BillRefund
 	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		if _, err := u.Repo.LockBalance(ctx, q.TenantID, q.InvoiceID); err != nil {
+			return err
+		}
+		if err := u.notReversed(ctx, q.TenantID, q.InvoiceID, ""); err != nil { // one may have come in since
 			return err
 		}
 		inv, err := u.issued(ctx, q.TenantID, q.InvoiceID)
@@ -270,6 +280,15 @@ func (u *Usecase) DecideRefund(ctx context.Context, tenantID, id string, approve
 	case !approve && strings.TrimSpace(note) == "":
 		return nil, dom.Invalid("note is required: say why it is rejected")
 	}
+	if approve {
+		seen, err := u.refund(ctx, tenantID, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := u.mayRefund(ctx, tenantID, seen.InvoiceID, seen.PaymentID); err != nil {
+			return nil, err
+		}
+	}
 	var x *dom.BillRefund
 	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		var err error
@@ -303,7 +322,10 @@ func (u *Usecase) DecideRefund(ctx context.Context, tenantID, id string, approve
 }
 
 func (u *Usecase) approveRefund(ctx context.Context, inv *billing.Invoice, x *dom.BillRefund, approver, note string) error {
-	var err error
+	err := u.notReversed(ctx, x.TenantID, x.InvoiceID, x.PaymentID)
+	if err != nil {
+		return err
+	}
 	if x.EvidenceID, err = u.record(ctx, inv, "refund_approved", map[string]any{"bill_refund_id": x.ID, "refund_amount_minor_units": x.Amount,
 		"allowed_minor_units": x.Allowed, "policy_id": x.PolicyID, "case": x.Case, "reason": x.Reason, "proof": x.Proof,
 		"exception_reason": x.ExceptionReason, "requested_by": x.RequestedBy, "approved_by": approver}); err != nil {
@@ -319,18 +341,25 @@ func (u *Usecase) approveRefund(ctx context.Context, inv *billing.Invoice, x *do
 
 // SendRefund sends an approved refund again, for example after payments was down.
 func (u *Usecase) SendRefund(ctx context.Context, tenantID, id string) (*dom.BillRefund, error) {
-	var x *dom.BillRefund
-	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) (err error) {
-		x, err = u.Repo.LockRefund(ctx, tenantID, id)
-		return err
-	})
+	x, err := u.refund(ctx, tenantID, id)
 	if err != nil {
 		return nil, err
 	}
 	if x.Status != dom.RefundApproved {
 		return nil, fmt.Errorf("%w: this refund is %s, not approved and unsent", dom.ErrConflict, strings.ToLower(x.Status))
 	}
+	if err := u.mayRefund(ctx, tenantID, x.InvoiceID, x.PaymentID); err != nil {
+		return nil, err
+	}
 	return u.sendApproved(ctx, x)
+}
+
+func (u *Usecase) refund(ctx context.Context, tenantID, id string) (x *dom.BillRefund, err error) {
+	err = u.Tx.WithinTransaction(ctx, func(ctx context.Context) (err error) {
+		x, err = u.Repo.LockRefund(ctx, tenantID, id)
+		return err
+	})
+	return x, err
 }
 
 // sendApproved runs after the decision is saved, so a fault here never loses it:
@@ -409,7 +438,7 @@ func (u *Usecase) RefundPaid(ctx context.Context, tenantID, id, invoiceID string
 		// Money the customer had overpaid goes back first; only the rest lowers
 		// the bill.
 		if credit := x.Amount - max(-owed.Outstanding(), 0); credit > 0 {
-			if err := u.creditRefund(ctx, inv, x, credit); err != nil {
+			if x.CreditNoteID, err = u.credit(ctx, inv, "CN-R-"+x.ID, "REFUND_"+x.Case, x.Reason, x.EvidenceID, credit, true); err != nil {
 				return err
 			}
 		}
@@ -430,10 +459,11 @@ func (u *Usecase) RefundPaid(ctx context.Context, tenantID, id, invoiceID string
 	return x, err
 }
 
-func (u *Usecase) creditRefund(ctx context.Context, inv *billing.Invoice, x *dom.BillRefund, credit int64) error {
+// credit makes a credit note with its share of the tax, and answers its id.
+func (u *Usecase) credit(ctx context.Context, inv *billing.Invoice, number, code, reason, evidenceID string, credit int64, refunded bool) (string, error) {
 	notes, err := u.Invoices.ListCreditNotesByInvoice(ctx, inv.TenantID, inv.InvoiceID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var before, taxBefore int64
 	for _, n := range notes {
@@ -444,18 +474,19 @@ func (u *Usecase) creditRefund(ctx context.Context, inv *billing.Invoice, x *dom
 	}
 	tax, err := dom.CreditTax(credit, before, taxBefore, inv.TaxAmountMinorUnits, inv.TotalMinorUnits, inv.CurrencyCode)
 	if err != nil {
-		return err
+		return "", err
 	}
-	cn, event, err := billing.NewCreditNote(uuid.NewString(), inv, "CN-R-"+x.ID, "REFUND_"+x.Case, x.Reason, credit-tax, tax, inv.TaxDecisionID, x.EvidenceID, correlation(ctx))
+	cn, event, err := billing.NewCreditNote(uuid.NewString(), inv, number, code, reason, credit-tax, tax, inv.TaxDecisionID, evidenceID, correlation(ctx))
 	if err != nil {
-		return err
+		return "", err
 	}
-	cn.Status, event.Status = billing.NoteRefunded, billing.NoteRefunded
+	if refunded {
+		cn.Status, event.Status = billing.NoteRefunded, billing.NoteRefunded
+	}
 	if err := u.Invoices.CreateCreditNote(ctx, cn); err != nil {
-		return err
+		return "", err
 	}
-	x.CreditNoteID = cn.CreditNoteID
-	return u.emit(ctx, "CreditNote", cn.CreditNoteID, event.EventType, inv.TenantID, inv.BrandID, event)
+	return cn.CreditNoteID, u.emit(ctx, "CreditNote", cn.CreditNoteID, event.EventType, inv.TenantID, inv.BrandID, event)
 }
 
 // restoreMonth gives a discount month back when the whole bill was refunded
@@ -475,12 +506,18 @@ func (u *Usecase) restoreMonth(ctx context.Context, x *dom.BillRefund) error {
 			return nil
 		}
 	}
-	n, err := u.Repo.RestoreCycles(ctx, x.TenantID, x.InvoiceID, x.ID)
+	n, err := u.Repo.RestoreCycles(ctx, x.TenantID, x.InvoiceID, x.ID, "")
 	if err != nil || n == 0 {
 		return err
 	}
-	return u.emit(ctx, "Invoice", x.InvoiceID, "billing.promotion_cycle.restored.v1", x.TenantID, x.BrandID, map[string]any{
-		"tenant_id": x.TenantID, "brand_id": x.BrandID, "invoice_id": x.InvoiceID, "bill_refund_id": x.ID, "months": n,
+	return u.emitRestored(ctx, x.TenantID, x.BrandID, x.InvoiceID, "bill_refund_id", x.ID, n)
+}
+
+// emitRestored tells what gave the discount month back: because is the field
+// that names it.
+func (u *Usecase) emitRestored(ctx context.Context, tenantID, brandID, invoiceID, because, id string, months int64) error {
+	return u.emit(ctx, "Invoice", invoiceID, "billing.promotion_cycle.restored.v1", tenantID, brandID, map[string]any{
+		"tenant_id": tenantID, "brand_id": brandID, "invoice_id": invoiceID, because: id, "months": months,
 		"correlation_id": correlation(ctx), "timestamp": u.Now().UTC()})
 }
 

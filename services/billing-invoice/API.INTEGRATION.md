@@ -53,8 +53,9 @@ integrate against.
 | `CUSTOMER_ACCOUNT_URL` | No | `http://customer-account:8081` | REST URL of customer-account. Billing reads the invoiced account's jurisdiction and region from it, with the caller's token. |
 | `CATALOGUE_URL` | No | `http://product-catalogue-commercial:8082` | REST URL of the product catalogue. Plan prices are read from it, with the caller's token. |
 | `IDENTITY_TOKEN_URL` | For monthly billing | *(empty)* | identity-tenancy `POST /oauth/v1/token`, for this service's own account. |
-| `BILLING_CLIENT_ID` / `BILLING_CLIENT_SECRET` | For monthly billing | *(empty)* | A service account in the platform tenant with only the scopes `platform:tax:decide` and `platform:payments:bill-refund`. Never commit the secret. |
+| `BILLING_CLIENT_ID` / `BILLING_CLIENT_SECRET` | For monthly billing | *(empty)* | A service account in the platform tenant with only the scopes `platform:tax:decide`, `platform:payments:bill-refund` and `platform:dunning:dispute-check`. Never commit the secret. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | For monthly billing | *(empty)* | Evidence Ledger address (`evidence-ledger:50056`). Without it no bill run is issued, no write-off made and no refund approved. |
+| `DUNNING_URL` | No | `http://dunning-collections-disputes:8095` | Asked for an open dispute before every refund. |
 | `PAYMENTS_URL` | For refunds | *(empty)* | Payments service (`http://payments:8096`). Without it approved refunds wait. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, the payment settlements that mark invoices paid, the refunds, and the missed-payment events. |
 
@@ -175,6 +176,8 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/bill-refunds/{id}/approve` | `{note?}` | `200` · `403 SELF_APPROVAL` if you asked for it |
 | `POST /v1/bill-refunds/{id}/reject` | `{note}` | `200`. Only while PENDING |
 | `POST /v1/bill-refunds/{id}/send` | — | `200`. Sends an APPROVED refund again; safe to repeat |
+| `GET /v1/payment-reversals` | `?invoice_id&status&limit&offset` | `200 {data}`: bill payments a customer's bank took back |
+| `POST /v1/payment-reversals/{id}/decide` | `{outcome, bill?, discount_month?, reason}` | `200` · `409` already decided. See **Bank reversals** |
 | `GET /v1/fee-rules` | `?brand_id` | `200 {data}`, newest version first |
 | `POST /v1/fee-rules` | `{fee_type, kind, effective_from, ...}`, see **Fees** | `201` DRAFT. Fees need a tenant admin or `billing:fee-rule:manage` |
 | `POST /v1/fee-rules/{id}/submit` `/publish` `/suspend` `/retire` | `{reason}` | `200` · `400` on publish lists every missing field |
@@ -260,18 +263,33 @@ Nothing is seeded and no amount is assumed. `fee_type`: `ACTIVATION`, `SIM_CARD`
 **Late payments are reported** by dunning's missed-payment schedule. Nothing reports the other
 events yet, so no other fee can be charged even when one is published.
 
+**Bank reversals.** When a customer's bank takes a payment back (a chargeback), payments
+reports it and it appears here as `OPEN`. The bill stays paid until a person records the end
+with `decide`; payments does not report who won.
+
+- `TENANT_WON`: the payment stands. Nothing changes.
+- `CUSTOMER_WON`: the payment comes off the bill. `bill: OWED` means the customer still owes
+  it; `CLOSED` makes a credit note, so nothing is owed.
+- `discount_month` is the tenant's choice, only with `CLOSED`: `KEEP` (the default) leaves the
+  month used, `GIVE_BACK` returns it. Nothing gives it back by itself.
+- Lateness of a bill that is `OWED` again counts from the decision: no fee for the past.
+- A bill that is `OWED` again is followed by the missed-payment schedule only if it was never
+  followed before. Otherwise staff chase it.
+
+**No refund while the customer could be paid twice.** Asking for, approving or sending a
+refund answers `409 REFUND_BLOCKED` while a bank reversal is open or the bill has an open
+dispute, and for good once the bank took that payment back; a refund that is still waiting
+then can only be rejected. It answers `503 CHECK_UNAVAILABLE` when disputes cannot be checked.
+
 **The discount month.** When a bill is fully refunded and every refund on it was
 `NO_SERVICE`, its discount month is given back, once. An offer that had ended because its
 months were used opens again. A part refund or another case gives nothing back.
 
 **Not covered yet.** The part month paid at sign-up has no invoice, so no refund rule
 reaches it: a guarantee refund here covers the monthly bills only, and the sign-up payment
-must be refunded in payments. After a chargeback the tenant decides whether the cycle is given back
-(decided 2026-12-28): payments does not tell billing about chargebacks yet, so today it is
-not. A fee is billed with the next monthly bill, not at sign-up,
-and an account that has no further bill is never charged a waiting one. Billing does not know about an
-open dispute, so check for one before refunding. A partly credited bill that is then paid counts as paid; that
-still needs a rule.
+must be refunded in payments. A fee is billed with the next monthly bill, not at sign-up,
+and an account that has no further bill is never charged a waiting one. A partly credited
+bill that is then paid counts as paid; that still needs a rule.
 
 > JSON keys on returned objects are PascalCase (`InvoiceID`, `TotalMinorUnits`,
 > `Status`, …) — they mirror the Go aggregate. Read with that exact casing.
@@ -305,7 +323,7 @@ still needs a rule.
 Set up once per environment, or monthly billing stays off and says so at startup:
 
 1. In identity-tenancy, create a service account **in the platform tenant** with a
-   client credential with only the scopes `platform:tax:decide` and `platform:payments:bill-refund`.
+   client credential with only the scopes `platform:tax:decide`, `platform:payments:bill-refund` and `platform:dunning:dispute-check`.
 2. Set `IDENTITY_TOKEN_URL`, `BILLING_CLIENT_ID`, `BILLING_CLIENT_SECRET` and
    `EVIDENCE_LEDGER_GRPC_ADDR` here.
 3. Each brand needs an active tax policy that covers its plans' tax category, or
@@ -318,6 +336,8 @@ Set up once per environment, or monthly billing stays off and says so at startup
 | Run is `NEEDS_ATTENTION` | Open the run: each failed account shows its error. Fix it; the next hourly pass bills only those accounts. |
 | `the tax service gave no real decision` | tax-jurisdiction answered with its fallback. A guessed tax is never billed. |
 | Alert `MISSED_PAYMENT_NOT_APPLIED` | The carrier suspended, restored or cancelled a line, but its plan is unknown here. Correct the plan by hand. |
+| Alert `BANK_REVERSAL_NOT_RECORDED` | A bank took back a payment that no bill here matches. Compare the payment in payments with its invoice. |
+| Refunds answer `CHECK_UNAVAILABLE` | dunning refuses or does not answer. Compare the service account's scopes with the list above. |
 | Alert `REFUND_NOT_RECORDED` | Payments sent money back that no approved refund here matches. Compare the refund in payments with `GET /v1/bill-refunds?invoice_id=`. |
 | A refund stays `APPROVED` | Read its `status_note`. `PAYMENT_GATEWAY_NOT_CONFIGURED`: Stripe is not connected yet. `FORBIDDEN`: the service account lacks `platform:payments:bill-refund`. Then call `/send`. |
 | Alert `SETTLEMENT_NOT_RECORDED` | A payment names an invoice that is unknown, not issued or in another currency. Record it by hand. |

@@ -214,7 +214,7 @@ func TestDBRefundGivesTheMonthBackOnce(t *testing.T) {
 	b.pay(b.bill1(account, 4))
 	cycles(2, dom.EnrolmentExhausted)
 	b.must(b.Tx.WithinTransaction(b.ctx, func(ctx context.Context) error {
-		n, err := b.Repo.RestoreCycles(ctx, b.tenant, feb.InvoiceID, uuid.NewString())
+		n, err := b.Repo.RestoreCycles(ctx, b.tenant, feb.InvoiceID, uuid.NewString(), "")
 		if n != 0 {
 			t.Errorf("given back twice")
 		}

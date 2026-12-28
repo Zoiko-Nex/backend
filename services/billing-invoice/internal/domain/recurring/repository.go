@@ -80,6 +80,13 @@ type Repository interface {
 	BillFee(ctx context.Context, c *FeeCharge, invoiceID string) error
 	WaiveFee(ctx context.Context, tenantID, id, reason, actor string) (*FeeCharge, error)
 	FeeCharges(ctx context.Context, tenantID, accountID, invoiceID, status string, limit, offset int) ([]FeeCharge, error)
+	// AddReversal answers false when this report is already recorded, or the
+	// payment is already in an open one.
+	AddReversal(ctx context.Context, v *Reversal) (bool, error)
+	GetReversal(ctx context.Context, tenantID, id string) (*Reversal, error)
+	LockReversal(ctx context.Context, tenantID, id string) (*Reversal, error)
+	DecideReversal(ctx context.Context, v *Reversal) error
+	ListReversals(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]Reversal, error)
 	AddRefundPolicy(ctx context.Context, p *RefundPolicy) error
 	// RefundPolicies lists a brand's versions, newest first.
 	RefundPolicies(ctx context.Context, tenantID, brandID string) ([]RefundPolicy, error)
@@ -96,7 +103,7 @@ type Repository interface {
 	UpdateRefund(ctx context.Context, r *BillRefund, from string) error
 	ListRefunds(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]BillRefund, error)
 	// RestoreCycles gives back the discount months counted on a bill, once.
-	RestoreCycles(ctx context.Context, tenantID, invoiceID, refundID string) (int64, error)
+	RestoreCycles(ctx context.Context, tenantID, invoiceID, refundID, reversalID string) (int64, error)
 	// UnpaidBills lists up to limit issued bills for plans that still owe money,
 	// by invoice id after the given one. invoiceID narrows it to one bill.
 	UnpaidBills(ctx context.Context, tenantID, brandID, invoiceID, after string, limit int) ([]UnpaidBill, error)

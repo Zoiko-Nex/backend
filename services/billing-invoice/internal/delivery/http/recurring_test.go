@@ -91,6 +91,8 @@ func TestMonthlyBillingRouteGuards(t *testing.T) {
 		"staff report a fee event":    {"/v1/fee-events", `{}`, "Human", []string{"role_tenant_admin"}, 403, "FORBIDDEN"},
 		"tenant machine reports one":  {"/v1/fee-events", `{}`, "Machine", []string{"platform:billing:fee-event"}, 403, "FORBIDDEN"},
 		"a machine waives a fee":      {"/v1/fees/" + otherTenant + "/waive", `{"reason":"x"}`, "Machine", []string{"billing:write"}, 403, "PERSON_REQUIRED"},
+		"a machine decides a reversal": {"/v1/payment-reversals/" + otherTenant + "/decide", `{}`, "Machine", []string{"billing:write"}, 403, "PERSON_REQUIRED"},
+		"a reversal with no outcome": {"/v1/payment-reversals/" + otherTenant + "/decide", `{"reason":"x"}`, "Human", []string{"billing:write"}, 400, "INVALID_INPUT"},
 		"staff write refund rules":    {"/v1/refund-policies", `{"reason":"x"}`, "Human", []string{"billing:write"}, 403, "UNAUTHORIZED"},
 		"staff withdraw the rules":    {"/v1/refund-policies/" + otherTenant + "/withdraw", `{"reason":"x"}`, "Human", []string{"billing:write"}, 403, "UNAUTHORIZED"},
 		"admin gives no choice":       {"/v1/write-off-settings", `{"reason":"x"}`, "Human", []string{"role_tenant_admin"}, 400, "INVALID_INPUT"},

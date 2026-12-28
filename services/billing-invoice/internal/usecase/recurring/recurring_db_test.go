@@ -30,6 +30,15 @@ type bench struct {
 	fallback      bool
 	ledgerDown    bool
 	evidence      int
+	disputed     bool
+	disputesDown bool
+}
+
+func (b *bench) Open(context.Context, string, string) (bool, error) {
+	if b.disputesDown {
+		return false, errors.New("down")
+	}
+	return b.disputed, nil
 }
 
 func (b *bench) MonthlyPrice(_ context.Context, product, _ string) (dom.Price, error) {
@@ -82,7 +91,7 @@ func newBench(t *testing.T, autoIssue bool) *bench {
 	b := &bench{t: t, pool: pool, ctx: context.Background(), tenant: uuid.NewString(), brand: uuid.NewString(),
 		now: time.Date(2027, 1, 5, 15, 0, 0, 0, time.UTC), prices: map[string]dom.Price{}, taxErr: map[string]error{}}
 	b.Usecase = New(Deps{Repo: postgres.NewRecurringRepository(pool), Invoices: postgres.NewInvoiceRepository(pool),
-		Tx: postgres.NewTxManager(pool), Catalogue: b, Accounts: b, Tax: b, Evidence: b, Now: func() time.Time { return b.now }})
+		Tx: postgres.NewTxManager(pool), Catalogue: b, Accounts: b, Tax: b, Evidence: b, Disputes: b, Now: func() time.Time { return b.now }})
 	_, err = b.SaveSettings(b.ctx, dom.Settings{TenantID: b.tenant, BrandID: b.brand, Timezone: "America/New_York", Enabled: true,
 		AutoIssue: autoIssue, ApprovedBy: "approver", Reason: "test"})
 	b.must(err)

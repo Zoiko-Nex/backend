@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	dom "zoikonex/dunning-collections-disputes/internal/domain/missedpayment"
 	uc "zoikonex/dunning-collections-disputes/internal/usecase/missedpayment"
@@ -31,6 +32,31 @@ func (h *MissedPaymentHandler) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/missed-payment-steps/{id}/start", h.person(h.start))
 	mux.HandleFunc("POST /v1/missed-payment-steps/{id}/release", h.person(h.release))
 	mux.HandleFunc("POST /v1/missed-payment-steps/{id}/finish", h.person(h.finish))
+}
+
+// ScopeDisputeCheck lets billing ask whether a bill is disputed.
+const ScopeDisputeCheck = "platform:dunning:dispute-check"
+
+// checkDispute answers POST /v1/open-dispute-checks, for platform services only.
+func (h *MissedPaymentHandler) checkDispute(w http.ResponseWriter, r *http.Request) {
+	var tenant string
+	allowed := false
+	if c := GetClaims(r.Context()); c != nil {
+		tenant, allowed = authz.ServiceTenant(c.PlatformTenant, c.IdentityType, c.Roles, ScopeDisputeCheck, r.Header.Get("X-Tenant-ID"))
+	}
+	if !allowed {
+		respondError(w, r, http.StatusForbidden, "FORBIDDEN", "requires a platform service identity with scope "+ScopeDisputeCheck)
+		return
+	}
+	var req struct {
+		InvoiceID string `json:"invoice_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil || tenant == "" || !uuidPattern.MatchString(req.InvoiceID) {
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "X-Tenant-ID and an invoice_id, a UUID, are required.")
+		return
+	}
+	open, err := h.uc.Disputed(r.Context(), tenant, req.InvoiceID)
+	h.reply(w, r, map[string]bool{"open": open}, err)
 }
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

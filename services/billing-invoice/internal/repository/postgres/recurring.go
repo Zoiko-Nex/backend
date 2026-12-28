@@ -419,13 +419,13 @@ func (r *recurringRepository) AddReceipt(ctx context.Context, x *dom.Receipt) (b
 	return false, err
 }
 
-// balanceColumns are the due, settled (less what was refunded) and written-off
+// balanceColumns are the due, settled (less what was refunded or reversed) and written-off
 // amounts of invoice i.
 const balanceColumns = `(i.total_minor_units
 	+ COALESCE((SELECT SUM(d.total_debit_minor_units) FROM billing.debit_notes d WHERE d.tenant_id = i.tenant_id AND d.invoice_id = i.invoice_id AND d.status <> 'VOIDED'), 0)
 	- COALESCE((SELECT SUM(c.total_credit_minor_units) FROM billing.credit_notes c WHERE c.tenant_id = i.tenant_id AND c.invoice_id = i.invoice_id AND c.status <> 'VOIDED'), 0))::bigint AS due,
-	COALESCE((SELECT SUM(CASE s.kind WHEN 'REFUND' THEN -s.amount_minor_units ELSE s.amount_minor_units END) FROM billing.invoice_receipts s
-		WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.invoice_id AND s.kind IN ('SETTLEMENT','REFUND')), 0)::bigint AS settled,
+	COALESCE((SELECT SUM(CASE s.kind WHEN 'SETTLEMENT' THEN s.amount_minor_units ELSE -s.amount_minor_units END) FROM billing.invoice_receipts s
+		WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.invoice_id AND s.kind IN ('SETTLEMENT','REFUND','REVERSAL')), 0)::bigint AS settled,
 	COALESCE((SELECT SUM(w.amount_minor_units) FROM billing.invoice_receipts w WHERE w.tenant_id = i.tenant_id AND w.invoice_id = i.invoice_id AND w.kind = 'WRITE_OFF'), 0)::bigint AS written_off`
 
 func (r *recurringRepository) LockBalance(ctx context.Context, tenantID, invoiceID string) (dom.Balance, error) {
@@ -457,7 +457,8 @@ func (r *recurringRepository) UnpaidBills(ctx context.Context, tenantID, brandID
 		SELECT b.invoice_id, b.invoice_number, b.account_id, b.customer_id, b.data_residency_region, b.due, b.settled, b.written_off,
 		       b.currency_code, b.issued_at, b.due_date, p.plans
 		FROM (SELECT i.invoice_id, i.tenant_id, i.invoice_number, i.account_id, i.customer_id, i.data_residency_region, i.currency_code,
-		             COALESCE(i.approved_at, i.issued_at, i.created_at) AS issued_at, COALESCE(i.due_date, i.issue_date) AS due_date, `+balanceColumns+`
+		             GREATEST(COALESCE(i.approved_at, i.issued_at, i.created_at), (SELECT MAX(v.decided_at) FROM billing.payment_reversals v
+		               WHERE v.tenant_id = i.tenant_id AND v.invoice_id = i.invoice_id AND v.bill = 'OWED')) AS issued_at, COALESCE(i.due_date, i.issue_date) AS due_date, `+balanceColumns+`
 		      FROM billing.invoices i
 		      WHERE i.tenant_id = $1 AND i.brand_id = $2 AND i.status = 'ISSUED' AND i.payment_status IN ('UNPAID','PARTLY_PAID')
 		        AND i.invoice_id > COALESCE(NULLIF($4, '')::uuid, '00000000-0000-0000-0000-000000000000')

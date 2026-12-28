@@ -284,7 +284,14 @@ func (u *Usecase) overdue(ctx context.Context, tenantID, invoiceID string) (plan
 	if err != nil {
 		return nil, 0, due, err
 	}
-	if due, err = settings.Today(*inv.IssuedAt); err != nil {
+	from, err := u.owedAgain(ctx, tenantID, invoiceID)
+	if err != nil {
+		return nil, 0, due, err
+	}
+	if inv.IssuedAt.After(from) {
+		from = *inv.IssuedAt
+	}
+	if due, err = settings.Today(from); err != nil {
 		return nil, 0, due, err
 	}
 	if inv.DueDate.After(due) {

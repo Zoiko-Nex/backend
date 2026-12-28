@@ -67,6 +67,7 @@ func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedO
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(verifier.GetJWKS())
 	})
+	root.Handle("POST /v1/open-dispute-checks", auth(http.HandlerFunc(missed.checkDispute)))
 	root.Handle("/", tenantChain)
 
 	chain := RecoveryMiddleware(logger)(

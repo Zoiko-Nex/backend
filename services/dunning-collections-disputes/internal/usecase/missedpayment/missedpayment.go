@@ -475,6 +475,12 @@ func (u *Usecase) drop(ctx context.Context, c *dom.Case, why string) error {
 	return nil
 }
 
+// Disputed reports whether a bill has an open dispute. Billing asks before it
+// gives money back.
+func (u *Usecase) Disputed(ctx context.Context, tenantID, invoiceID string) (bool, error) {
+	return u.Repo.InDispute(ctx, tenantID, invoiceID)
+}
+
 // hold says why a line may not be suspended or cancelled now, or "". A check
 // that fails is itself a reason.
 func (u *Usecase) hold(ctx context.Context, c *dom.Case) string {

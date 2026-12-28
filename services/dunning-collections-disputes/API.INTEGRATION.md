@@ -169,6 +169,10 @@ POST /v1/disputes
 `dispute_reason ∈ {INCORRECT_AMOUNT, SERVICE_NOT_RECEIVED, ALREADY_PAID,
 UNAUTHORIZED_CHARGE, OTHER}`.
 
+`POST /v1/open-dispute-checks` `{invoice_id}` answers `{open}`: whether the bill has a
+dispute that is `OPEN` or `INVESTIGATING`. **Service only**: scope
+`platform:dunning:dispute-check`, tenant in `X-Tenant-ID`. Billing asks before every refund.
+
 ---
 
 ## 7. Dispute Evidence Pack
