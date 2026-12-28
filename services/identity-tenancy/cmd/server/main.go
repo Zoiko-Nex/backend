@@ -16,19 +16,22 @@ import (
 
 	"github.com/zoiko/zoikonex/packages/platform/tlsconf"
 
+	"github.com/zoiko/zoikonex/packages/platform/mailer"
+	"github.com/zoiko/zoikonex/packages/platform/vaulttoken"
 	"zoikonex/identity-tenancy/internal/bootstrap"
 	"zoikonex/identity-tenancy/internal/config"
 	grpcDelivery "zoikonex/identity-tenancy/internal/delivery/grpc"
 	"zoikonex/identity-tenancy/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/identity-tenancy/internal/delivery/http"
-	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	pgstore "zoikonex/identity-tenancy/internal/repository/postgres"
 	redisRepo "zoikonex/identity-tenancy/internal/repository/redis"
+	"zoikonex/identity-tenancy/internal/repository/transit"
 	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
+	piiUC "zoikonex/identity-tenancy/internal/usecase/piivault"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
@@ -203,6 +206,17 @@ func main() {
 		cfg.SMTPFromName,
 		cfg.PolicyHMACKey,
 	)
+
+	// ─── Personal data vault (ZN-ADR-013) ─────────────────────────────────────
+	if cfg.VaultAddr != "" && cfg.PIIVaultToken != "" {
+		httpHandler.SetPIIVault(piiUC.New(pgstore.NewPIIVaultRepository(pool), transit.New(cfg.VaultAddr, cfg.PIIVaultToken, nil),
+			outboxRepo, auditUsecase, txManager, logger))
+		renewCtx, stopRenewal := context.WithCancel(context.Background())
+		defer stopRenewal()
+		go vaulttoken.NewTokenRenewer(cfg.VaultAddr, cfg.PIIVaultToken, nil, logger).Run(renewCtx)
+	} else {
+		logger.Warn("personal data vault OFF: set VAULT_ADDR and PII_VAULT_TOKEN; customer contact details cannot be stored or read")
+	}
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("identity-tenancy").

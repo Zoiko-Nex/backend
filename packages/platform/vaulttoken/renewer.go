@@ -1,4 +1,5 @@
-package credential
+// Package vaulttoken keeps a service's HashiCorp Vault token alive.
+package vaulttoken
 
 import (
 	"context"

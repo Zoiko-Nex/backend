@@ -74,6 +74,8 @@ func mapEventName(eventType string) string {
 		return "authorization.permission.created.v1"
 	case "GroupMemberAdded":
 		return "authorization.group.member_added.v1"
+	case "SubjectErased":
+		return "identity.subject.erased.v1"
 	case "GroupMemberRemoved":
 		return "authorization.group.member_removed.v1"
 	default:

@@ -646,3 +646,83 @@ jobs:
             fi
           done
           echo "PASSED: integration tests ran against PostgreSQL."
+
+  # ─── Identity & Tenancy PostgreSQL Integration Tests ──────────────────────────
+  # The personal data vault (ZN-ADR-013, #219) against PostgreSQL. Same shape as
+  # Job 10.
+  identity-postgres-integration:
+    name: "Identity & Tenancy · PostgreSQL Integration Tests"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Same major version as deployments/docker-compose.production.yml.
+        image: postgres:16-alpine
+        env:
+          # Ephemeral CI-only container credentials; not a deployment secret.
+          POSTGRES_USER: ident_it
+          POSTGRES_PASSWORD: ident_it_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ident_it -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PG_ADMIN_DSN: postgres://ident_it:ident_it_ci_only@localhost:5432/postgres?sslmode=disable
+      INTEGRATION_TEST_DSN: postgres://ident_it:ident_it_ci_only@localhost:5432/identity_integration?sslmode=disable
+      MIGRATIONS_DIR: services/identity-tenancy/migrations
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.0"
+          cache: true
+          cache-dependency-path: services/identity-tenancy/go.sum
+
+      - name: Create the test database
+        run: psql "$PG_ADMIN_DSN" -v ON_ERROR_STOP=1 -c "CREATE DATABASE identity_integration"
+
+      - name: Apply Identity & Tenancy migrations in order (golang-migrate)
+        run: |
+          set -euo pipefail
+          migrate() {
+            local db="${INTEGRATION_TEST_DSN}&x-migrations-table=identity_schema_migrations"
+            docker run --rm --network host -v "$GITHUB_WORKSPACE/$MIGRATIONS_DIR:/migrations:ro" migrate/migrate:v4.18.1 -path=/migrations -database "$db" "$@"
+          }
+          migrate up
+          # Exercise the newest migration's down script, then re-apply it.
+          migrate down 1
+          migrate up
+
+      - name: Verify the schema is at the newest migration
+        run: |
+          set -euo pipefail
+          expected=$(ls "$MIGRATIONS_DIR"/*.up.sql | xargs -n1 basename | cut -d_ -f1 | sed "s/^0*//" | sort -n | tail -1)
+          actual=$(psql "$INTEGRATION_TEST_DSN" -v ON_ERROR_STOP=1 -tAc "SELECT version FROM identity_schema_migrations WHERE NOT dirty")
+          echo "expected schema ${expected}, database at ${actual:-<none>}"
+          [ "$actual" = "$expected" ]
+
+      - name: Run PostgreSQL integration tests (fail on skip)
+        working-directory: services/identity-tenancy
+        run: |
+          set -euo pipefail
+          # Every package whose tests read INTEGRATION_TEST_DSN; -p 1 so the
+          # packages do not run against the shared database at the same time.
+          go test -count=1 -p 1 -v -timeout 600s \
+            ./internal/repository/postgres/ 2>&1 | tee integration.log
+          if grep -q -- '--- SKIP' integration.log; then
+            echo "FAILED: a database test skipped instead of running against PostgreSQL."
+            exit 1
+          fi
+          required="TestPIIVaultStoreReadErase TestPIIVaultFirstStoresAtTheSameTimeShareOneKey TestPIIVaultStoresNothingWhileTheKeyServiceIsDown"
+          for t in $required; do
+            if ! grep -q -- "--- PASS: ${t} " integration.log; then
+              echo "FAILED: ${t} did not run and pass."
+              exit 1
+            fi
+          done
+          echo "PASSED: integration tests ran against PostgreSQL."

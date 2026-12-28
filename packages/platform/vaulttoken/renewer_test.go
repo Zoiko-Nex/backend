@@ -1,4 +1,4 @@
-package credential
+package vaulttoken
 
 import (
 	"context"

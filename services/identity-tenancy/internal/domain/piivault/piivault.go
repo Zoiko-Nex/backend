@@ -1,78 +1,149 @@
-// Package piivault provides the core domain and HTTP interface for the PII Vault.
+// Package piivault holds the rules of the personal data vault (ZN-ADR-013).
 //
-// ZN-ADR-013 (Privacy vs. Immutability) mandates that NO raw PII
-// (name, DOB, email, phone, physical address, full passport numbers)
-// is stored in domain tables (like customer.parties).
-//
-// Instead, domain tables store an opaque `pii_token`. The actual PII
-// is stored here, encrypted with a subject-specific Data Encryption Key (DEK).
-//
-// When a privacy erasure request is processed, the subject's DEK is deleted,
-// instantly rendering all of their PII unreadable across all regions and backups
-// (crypto-shredding), while leaving the financial transaction chains perfectly
-// intact and auditable.
+// Domain tables keep an opaque pii_token; the details live here, encrypted with
+// a data key (DEK) of the subject's own. Destroying that key on an erasure
+// request makes every detail of the subject unreadable, backups included, while
+// the records that carry the token stay intact.
 package piivault
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 )
 
 var (
-	ErrMissingTenantID = errors.New("tenant_id is required")
-	ErrMissingSubjectID = errors.New("subject_id is required")
-	ErrTokenNotFound   = errors.New("pii_token not found or has been shredded")
+	ErrNotFound       = errors.New("pii_token not found")
+	ErrShredded       = errors.New("the subject's details were erased")
+	ErrInvalid        = errors.New("invalid request")
+	ErrPurpose        = errors.New("unknown purpose")
+	ErrKeyUnavailable = errors.New("the key service cannot be used")
 )
 
-// PIIFields contains the actual sensitive information.
-type PIIFields struct {
-	FirstName    string `json:"first_name,omitempty"`
-	MiddleName   string `json:"middle_name,omitempty"`
-	LastName     string `json:"last_name,omitempty"`
-	LegalName    string `json:"legal_name,omitempty"`
-	DateOfBirth  string `json:"date_of_birth,omitempty"` // YYYY-MM-DD
-	Nationality  string `json:"nationality,omitempty"`
-	PlaceOfBirth string `json:"place_of_birth,omitempty"`
-	Email        string `json:"email,omitempty"`
-	Phone        string `json:"phone,omitempty"`
-	TaxID        string `json:"tax_id,omitempty"` // Sensitive tax identifier
+const (
+	StatusActive   = "ACTIVE"
+	StatusShredded = "SHREDDED"
+
+	maxFieldLength = 500
+)
+
+// Fields are details by field name.
+type Fields map[string]string
+
+var (
+	names   = []string{"first_name", "middle_name", "last_name", "legal_name"}
+	contact = []string{"email", "phone"}
+	address = []string{"address_line_1", "address_line_2", "city", "state", "postal_code", "country_code"}
+	// Sensitive details: readable for KYC and regulatory purposes only.
+	sensitive = []string{"date_of_birth", "nationality", "place_of_birth", "tax_id", "national_id"}
+
+	allFields = slices.Concat(names, contact, address, sensitive)
+)
+
+// purposes are the consent scopes a read may declare and the fields each may
+// see (ZN-ADR-013 section 7). Billing reads a name and address for an invoice;
+// a security alert needs a way to reach the customer and nothing else.
+var purposes = map[string][]string{
+	"billing":        slices.Concat(names, address),
+	"customer_care":  slices.Concat(names, contact, address),
+	"dispute":        slices.Concat(names, contact, address),
+	"security_alert": contact,
+	"kyc":            allFields,
+	"regulatory":     allFields,
 }
 
-// VaultRecord is the internal storage representation of a PII entry.
-type VaultRecord struct {
-	PIIToken    string
-	TenantID    string
-	SubjectID   string // The identity/subject this PII belongs to (for DEK grouping)
-	
-	// The encrypted payload containing the JSON-serialised PIIFields.
-	EncryptedPayload []byte
-	
-	// The ID of the KMS DEK used to encrypt this payload.
-	DEKID string
+// Purposes lists the purposes a read may declare, sorted.
+func Purposes() []string {
+	out := make([]string, 0, len(purposes))
+	for p := range purposes {
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
+}
 
+// Readable returns the fields a purpose may see.
+func Readable(purpose string) ([]string, error) {
+	f, ok := purposes[purpose]
+	if !ok {
+		return nil, fmt.Errorf("%w: use one of %s", ErrPurpose, strings.Join(Purposes(), ", "))
+	}
+	return f, nil
+}
+
+// Clean trims the fields, drops empty ones and refuses unknown or oversized
+// ones. The messages name the field, never its value.
+func Clean(in Fields) (Fields, error) {
+	out := Fields{}
+	for k, v := range in {
+		if !slices.Contains(allFields, k) {
+			return nil, fmt.Errorf("%w: unknown field %q", ErrInvalid, k)
+		}
+		if v = strings.TrimSpace(v); v == "" {
+			continue
+		}
+		if len(v) > maxFieldLength {
+			return nil, fmt.Errorf("%w: field %q is longer than %d bytes", ErrInvalid, k, maxFieldLength)
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: no field given", ErrInvalid)
+	}
+	return out, nil
+}
+
+// reasonPattern keeps free text, which could itself be personal data, out of
+// the erasure record.
+var reasonPattern = regexp.MustCompile(`^[A-Z][A-Z_]{2,49}$`)
+
+// ValidReason reports whether reason is a reason code such as ERASURE_REQUEST.
+func ValidReason(reason string) bool { return reasonPattern.MatchString(reason) }
+
+// Subject is whose details are held.
+type Subject struct {
+	ID         string
+	TenantID   string
+	BrandID    string
+	SubjectID  string
+	WrappedDEK string // empty before the first store and after erasure
+	Status     string
+	ShreddedAt *time.Time
+}
+
+// KeyName names the subject's own key in the key service.
+func (s Subject) KeyName() string { return "pii-" + s.TenantID + "-" + s.SubjectID }
+
+// Record is one stored set of details, each field encrypted.
+type Record struct {
+	Token     string
+	Fields    map[string]string // base64(nonce || ciphertext) by field name
 	CreatedAt time.Time
-	UpdatedAt time.Time
+	Subject   Subject
 }
 
-// Service is the interface for the PII vault operations.
-type Service interface {
-	// Store encrypts and stores PII, returning an opaque token.
-	// SubjectID groups records under a single DEK for one-click erasure.
-	Store(ctx context.Context, tenantID, subjectID string, fields PIIFields) (piiToken string, err error)
+// Repository stores subjects and records. Methods run in the caller's
+// transaction when there is one.
+type Repository interface {
+	// LockSubject returns the subject, created if new, locked until the
+	// transaction ends.
+	LockSubject(ctx context.Context, tenantID, brandID, subjectID, actor string) (*Subject, error)
+	SetWrappedDEK(ctx context.Context, s *Subject, actor string) error
+	Create(ctx context.Context, r *Record, actor string) error
+	// Get returns nil when the tenant has no such token.
+	Get(ctx context.Context, tenantID, token string) (*Record, error)
+	Shred(ctx context.Context, s *Subject, reason, evidenceID, actor string) error
+}
 
-	// Retrieve fetches and decrypts PII using the token.
-	// This MUST write to an audit log.
-	// Returns ErrTokenNotFound if the DEK has been deleted (crypto-shredded).
-	Retrieve(ctx context.Context, tenantID, piiToken, callerService, reason string) (*PIIFields, error)
-
-	// Update stores a new version of the PII under a NEW token.
-	// Domain records must update their pii_token reference.
-	// The old token is optionally retained for history, but encrypted under the same DEK.
-	Update(ctx context.Context, tenantID, subjectID, oldToken string, fields PIIFields) (newPIIToken string, err error)
-
-	// Shred deletes the DEK for a given SubjectID.
-	// This instantly renders all PII for this subject unreadable.
-	// This action is IRREVERSIBLE.
-	Shred(ctx context.Context, tenantID, subjectID, reason, authzProof string) error
+// KeyService wraps data keys with a key per subject that never leaves it.
+type KeyService interface {
+	CreateKey(ctx context.Context, name string) error
+	Wrap(ctx context.Context, name string, dek []byte) (string, error)
+	Unwrap(ctx context.Context, name, wrapped string) ([]byte, error)
+	// DestroyKey succeeds when the key is already gone.
+	DestroyKey(ctx context.Context, name string) error
 }

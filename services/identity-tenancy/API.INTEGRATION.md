@@ -257,6 +257,61 @@ A ready-to-copy template with placeholder values lives at
 
 ---
 
+## 7b. Personal data vault (ZN-ADR-013)
+
+Names, email, phone, address and identity numbers live here, encrypted. Other
+services keep the returned `pii_token`. **Services only:** the caller must be a
+service account of the platform tenant (client credentials) holding exactly the
+scope; administrators and browsers get `403`. `X-Tenant-ID` names the customer's tenant.
+
+| Route | Scope | Answer |
+|---|---|---|
+| `POST /v1/pii/store` `{brand_id, subject_id, fields}` | `platform:pii:store` | `201 {pii_token, status}` |
+| `GET /v1/pii/{token}?purpose=` | `platform:pii:read:<purpose>` | `200 {pii_token, fields}` |
+| `GET /v1/pii/{token}/status` | `platform:pii:store` | `200 {status}`: `ACTIVE` or `SHREDDED` |
+| `DELETE /v1/pii/{token}?reason=ERASURE_REQUEST&evidence_id=` | `platform:pii:erase` | `200 {status: SHREDDED}` |
+
+- `subject_id` is the UUID of the person or company. Everything stored under it is
+  erased together. A changed detail is stored again and gets a new token; the
+  earlier token keeps the earlier detail.
+- Fields: `first_name`, `middle_name`, `last_name`, `legal_name`, `email`, `phone`,
+  `address_line_1`, `address_line_2`, `city`, `state`, `postal_code`, `country_code`,
+  `date_of_birth`, `nationality`, `place_of_birth`, `tax_id`, `national_id`.
+- A purpose returns only its own fields:
+
+| Purpose | Fields |
+|---|---|
+| `billing` | names, address |
+| `security_alert` | email, phone |
+| `customer_care`, `dispute` | names, email, phone, address |
+| `kyc`, `regulatory` | all |
+
+- Every read is written to the audit trail (`PII_READ`) before it is answered. If it
+  cannot be written, nothing is returned.
+- Erasing cannot be undone. It publishes `identity.subject.erased.v1`.
+- Errors: `410 SHREDDED`, `404 NOT_FOUND`, `503 KEY_SERVICE_UNAVAILABLE` (Vault is
+  sealed or unreachable: nothing was read or changed), `503 PII_VAULT_NOT_CONFIGURED`.
+
+**Setup per environment** (once, by the holder of Vault's root or admin token):
+
+1. `vault secrets enable transit`
+2. `vault audit enable file file_path=stdout`, so Vault records every key use.
+3. Write this policy as `identity-pii`:
+   ```
+   path "transit/keys/pii-*"    { capabilities = ["create", "read", "update", "delete"] }
+   path "transit/encrypt/pii-*" { capabilities = ["update"] }
+   path "transit/decrypt/pii-*" { capabilities = ["update"] }
+   ```
+4. `vault token create -policy=identity-pii -period=768h` and set the result as
+   `PII_VAULT_TOKEN`, with `VAULT_ADDR`. The service renews it.
+5. Back up Vault's storage. **If Vault's data is lost, every stored detail is lost.**
+   Keep its backups for no longer than the erasure deadline: a restored backup
+   would bring an erased subject's key back.
+
+**Not proven yet:** the calls to Vault are tested against a test double that follows
+the documented API, not against a running Vault. After step 4, store, read and
+erase one made-up subject before any customer's details go in.
+
 ## 8. Gotchas / things that will surprise you
 
 1. **JWTs do not survive a backend restart.** The RS256 signing key is regenerated on

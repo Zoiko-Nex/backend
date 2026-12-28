@@ -375,6 +375,10 @@ services:
       POLICY_HMAC_KEY: ${POLICY_HMAC_KEY:?required}
       KAFKA_BROKERS:   kafka:29092
       JWT_SIGNING_KEY_FILE: /run/secrets/jwt_signing_key
+      # Personal data vault (ZN-ADR-013). Its own Vault token, limited to the
+      # transit keys pii-*: never the connector token. Unset: the vault is off.
+      VAULT_ADDR:      ${VAULT_ADDR:-}
+      PII_VAULT_TOKEN: ${PII_VAULT_TOKEN:-}
       BOOTSTRAP_SUPERADMIN_ENABLED: "${BOOTSTRAP_SUPERADMIN_ENABLED}"
       BOOTSTRAP_SUPERADMIN_EMAIL: "${BOOTSTRAP_SUPERADMIN_EMAIL}"
       BOOTSTRAP_SUPERADMIN_PASSWORD: "${BOOTSTRAP_SUPERADMIN_PASSWORD}"

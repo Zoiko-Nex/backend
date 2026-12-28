@@ -73,8 +73,12 @@ services:
     # 19 adds the <domain>:read and <domain>:write catalog entries the 11
     # domain services now check exactly (issue #117, A6). Catalog metadata
     # only, like 17 and 18, so requires_schema stays at 16.
+    #
+    # 20 adds schema pii_vault (ZN-ADR-013, issue #219). Only the /v1/pii routes
+    # use it, and they are off until PII_VAULT_TOKEN is set, so requires_schema
+    # stays at 16.
     requires_schema: 16
-    ships_schema: 19
+    ships_schema: 20
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:

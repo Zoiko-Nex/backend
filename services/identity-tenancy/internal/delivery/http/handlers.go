@@ -33,6 +33,7 @@ import (
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
+	piiUC "zoikonex/identity-tenancy/internal/usecase/piivault"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 )
 
@@ -52,6 +53,7 @@ type HTTPHandler struct {
 	sessionRepo session.SessionRepository
 	inviteUC    inviteUC.InviteUsecase
 	mfaUC       mfaUC.Usecase
+	piiUC       *piiUC.Usecase // nil: the vault is not set up
 	mailer      mailer.Mailer
 	// platformDomainSuffix identifies the synthetic platform tenant (see
 	// migrations/000009) so deriveRoles can tell a platform-wide wildcard

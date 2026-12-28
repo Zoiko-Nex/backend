@@ -62,6 +62,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"github.com/zoiko/zoikonex/packages/platform/vaulttoken"
 	"time"
 	"zoikonex/integration-ecosystem/internal/scheduler"
 )
@@ -649,7 +650,7 @@ func main() {
 	// Shares the dispatcher's context so it stops on the same shutdown, and is
 	// started only when Vault is configured: NewTokenRenewer returns nil
 	// otherwise, so a deployment without Vault stays silent.
-	if renewer := credstore.NewTokenRenewer(cfg.VaultAddr, cfg.VaultToken, nil, logger); renewer != nil {
+	if renewer := vaulttoken.NewTokenRenewer(cfg.VaultAddr, cfg.VaultToken, nil, logger); renewer != nil {
 		go renewer.Run(dispatcherCtx)
 		logger.Info("vault token renewal started")
 	}
