@@ -87,3 +87,6 @@ deployments/.env.production
 
 # Locally built request-forms binary (was committed by mistake, backend #120)
 /services/request-forms/request-forms-server
+
+# Archives: commit the source, never a zip of it
+*.zip
