@@ -3,7 +3,9 @@ package sftpfiles
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"zoikonex/integration-ecosystem/internal/adapter/sftpfile"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
@@ -43,10 +45,26 @@ func (f *fakeCreds) Resolve(_ context.Context, path string) (*domcred.Credential
 }
 func (f *fakeCreds) Name() string { return "fake" }
 
-type fakeServer struct{ ep sftpfile.Endpoint }
+type fakeServer struct {
+	ep      sftpfile.Endpoint
+	entries []sftpfile.Entry
+	files   map[string]string
+}
+
+func (s *fakeServer) Read(_ context.Context, ep sftpfile.Endpoint, file string, _ int64) (*sftpfile.File, error) {
+	s.ep = ep
+	data, ok := s.files[file]
+	if !ok {
+		return nil, errors.New("no such file")
+	}
+	return &sftpfile.File{Path: file, SHA256: strings.Repeat("ab", 32), ModTime: time.Unix(1700000000, 0).UTC(), Data: []byte(data)}, nil
+}
 
 func (s *fakeServer) List(_ context.Context, ep sftpfile.Endpoint, _ string) ([]sftpfile.Entry, error) {
 	s.ep = ep
+	if s.entries != nil {
+		return s.entries, nil
+	}
 	return []sftpfile.Entry{{Name: "inventory", IsDir: true}}, nil
 }
 func (s *fakeServer) Preview(_ context.Context, ep sftpfile.Endpoint, file string, _ int) (*sftpfile.Preview, error) {

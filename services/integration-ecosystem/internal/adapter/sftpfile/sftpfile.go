@@ -4,7 +4,7 @@
 //
 // A preview gives what is needed to learn a file's format without keeping the
 // file: size, SHA-256, line count, delimiter, header and a few sample rows in
-// which every long digit run (ICCID, MSISDN, IMSI, PUK) is masked.
+// which identifiers, secret columns and eSIM activation codes are masked.
 package sftpfile
 
 import (
@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/pkg/sftp"
@@ -34,6 +35,7 @@ var (
 	ErrHostKeyMismatch = errors.New("the SFTP server presented a host key other than the pinned one; refusing to connect")
 	ErrNoPinnedKey     = errors.New("no host key is pinned for this SFTP server")
 	ErrNotAFile        = errors.New("the path is a folder, not a file")
+	ErrTooLarge        = errors.New("the file is larger than this operation reads")
 	ErrBadAddress      = errors.New("base_url must be sftp://host:port")
 )
 
@@ -213,6 +215,47 @@ func PreviewFile(ctx context.Context, ep Endpoint, file string, sampleRows int) 
 	return out, nil
 }
 
+// File is one small file read whole, in memory only.
+type File struct {
+	Path    string
+	ModTime time.Time
+	SHA256  string
+	Data    []byte
+}
+
+// ReadFile reads a whole file of at most maxBytes, read-only. A larger file is
+// refused rather than cut short.
+func ReadFile(ctx context.Context, ep Endpoint, file string, maxBytes int64) (*File, error) {
+	sshc, s, err := dial(ctx, ep)
+	if err != nil {
+		return nil, err
+	}
+	defer sshc.Close()
+	defer s.Close()
+	p := cleanPath(file)
+	fi, err := s.Stat(p)
+	if err != nil {
+		return nil, fmt.Errorf("read %q: %w", p, err)
+	}
+	if fi.IsDir() {
+		return nil, ErrNotAFile
+	}
+	f, err := s.Open(p) // read-only
+	if err != nil {
+		return nil, fmt.Errorf("open %q: %w", p, err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %q: %w", p, err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, ErrTooLarge
+	}
+	sum := sha256.Sum256(data)
+	return &File{Path: p, ModTime: fi.ModTime().UTC(), SHA256: hex.EncodeToString(sum[:]), Data: data}, nil
+}
+
 // describe fills a preview from a file's bytes. Separate from the transport
 // so it is tested without a server.
 func describe(r io.Reader, gz bool, sampleRows int, maxBytes int64, out *Preview) error {
@@ -238,6 +281,7 @@ func describe(r io.Reader, gz bool, sampleRows int, maxBytes int64, out *Preview
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	out.Text = true
 	var lines int64
+	var secret []bool // columns whose name says they hold a secret
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
 		lines++
@@ -249,12 +293,22 @@ func describe(r io.Reader, gz bool, sampleRows int, maxBytes int64, out *Preview
 			}
 			out.Delimiter = detectDelimiter(line)
 			out.Header = split(line, out.Delimiter)
+			secret = make([]bool, len(out.Header))
+			for i := range out.Header {
+				secret[i] = secretColumn.MatchString(out.Header[i])
+				// A file without a header has data in its first line.
+				out.Header[i] = Mask(out.Header[i])
+			}
 			continue
 		}
 		if int(lines-1) <= sampleRows && strings.TrimSpace(line) != "" {
 			cells := split(line, out.Delimiter)
 			for i := range cells {
-				cells[i] = Mask(cells[i])
+				if i < len(secret) && secret[i] {
+					cells[i] = hidden(cells[i])
+				} else {
+					cells[i] = Mask(cells[i])
+				}
 			}
 			out.SampleRows = append(out.SampleRows, cells)
 		}
@@ -293,12 +347,38 @@ func split(line, delim string) []string {
 	return parts
 }
 
-var digitRun = regexp.MustCompile(`[0-9]{4,}`)
+var (
+	digitRun = regexp.MustCompile(`[0-9]{4,}`)
+	// secretColumn names columns never shown, whatever they hold: PINs, PUKs,
+	// eSIM activation codes and SIM keys.
+	secretColumn = regexp.MustCompile(`(?i)(^|[^a-z])(pin|puk|adm|ki|opc?|qr)[0-9]*($|[^a-z])|activation_?code|^qr|confirmation|password|secret|token|key`)
+	// activationCode is an SGP.22 eSIM activation code (LPA:1$server$id): with
+	// it anyone can install the profile, so nothing of it is shown.
+	activationCode = regexp.MustCompile(`(?i)(LPA:)?1\$[^\s]+`)
+	codeRun        = regexp.MustCompile(`[A-Za-z0-9-]{12,}`)
+)
 
-// Mask hides identifiers in a sample cell: a run of 8 or more digits keeps
-// only its last 4; a run of 4 to 7 digits (a PIN, a short code) is hidden
-// entirely.
+const hiddenText = "***"
+
+func hidden(cell string) string {
+	if cell == "" {
+		return ""
+	}
+	return hiddenText
+}
+
+// Mask hides identifiers in a sample cell: an eSIM activation code and a run
+// of 12 or more characters mixing letters and digits (a code or key) are hidden
+// entirely; a run of 8 or more digits keeps only its last 4; a run of 4 to 7
+// digits (a PIN, a short code) is hidden entirely.
 func Mask(cell string) string {
+	cell = activationCode.ReplaceAllString(cell, hiddenText)
+	cell = codeRun.ReplaceAllStringFunc(cell, func(c string) string {
+		if strings.ContainsAny(c, "0123456789") && strings.IndexFunc(c, unicode.IsLetter) >= 0 {
+			return hiddenText
+		}
+		return c
+	})
 	return digitRun.ReplaceAllStringFunc(cell, func(d string) string {
 		if len(d) >= 8 {
 			return strings.Repeat("*", len(d)-4) + d[len(d)-4:]

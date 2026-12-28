@@ -38,7 +38,8 @@ func (h *HTTPHandler) ListSFTPFiles(w http.ResponseWriter, r *http.Request) {
 // GET /v1/connectors/{id}/sftp/preview?path=&rows=  (scope integration:mft:read)
 //
 // Describes one file without keeping it: size, SHA-256, line count,
-// delimiter, header and up to 20 sample rows with long digit runs masked.
+// delimiter, header and up to 20 sample rows. Identifiers, PINs, PUKs and eSIM
+// activation codes are masked.
 func (h *HTTPHandler) PreviewSFTPFile(w http.ResponseWriter, r *http.Request) {
 	if h.sftpFiles == nil {
 		respondHTTPError(w, r, http.StatusServiceUnavailable, "SFTP_UNAVAILABLE", "SFTP file reading needs the credential store; it is not configured.")
@@ -61,16 +62,41 @@ func (h *HTTPHandler) PreviewSFTPFile(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, p)
 }
 
+// SFTPSIMBatch godoc
+// GET /v1/connectors/{id}/sftp/sim-batch?path=  (scope integration:mft:sim-export)
+//
+// Reads one MVNO-C SIM file and answers the batch to stage in
+// order-management (POST /v1/sim-inventory/batches). Full ICCIDs are in the
+// answer, so it has its own scope and is never cached. PINs, PUKs and
+// activation codes are not returned.
+func (h *HTTPHandler) SFTPSIMBatch(w http.ResponseWriter, r *http.Request) {
+	if h.sftpFiles == nil {
+		respondHTTPError(w, r, http.StatusServiceUnavailable, "SFTP_UNAVAILABLE", "SFTP file reading needs the credential store; it is not configured.")
+		return
+	}
+	e, err := h.sftpFiles.SIMBatch(r.Context(), r.PathValue("id"), r.URL.Query().Get("path"))
+	if err != nil {
+		h.sftpError(w, r, "SFTPSIMBatch", err)
+		return
+	}
+	h.logger.InfoContext(r.Context(), "SIM file read for staging", slog.String("connector_id", r.PathValue("id")),
+		slog.String("file_sha256", e.Batch.SourceFileSHA256), slog.Int("rows", e.Rows), slog.Int("on_carrier_line", e.OnCarrierLine))
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, http.StatusOK, e)
+}
+
 func (h *HTTPHandler) sftpError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	switch {
 	case errors.Is(err, sftpfilesUC.ErrNotFound):
 		respondHTTPError(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
-	case errors.Is(err, sftpfilesUC.ErrNotSFTP), errors.Is(err, sftpfile.ErrBadAddress), errors.Is(err, sftpfile.ErrNotAFile):
+	case errors.Is(err, sftpfilesUC.ErrNotSFTP), errors.Is(err, sftpfile.ErrBadAddress), errors.Is(err, sftpfile.ErrNotAFile), errors.Is(err, sftpfilesUC.ErrNotSIMFile):
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 	case errors.Is(err, sftpfilesUC.ErrNotUsable):
 		respondHTTPError(w, r, http.StatusConflict, "CONNECTOR_NOT_USABLE", err.Error())
 	case errors.Is(err, sftpfilesUC.ErrNoCredential), errors.Is(err, sftpfilesUC.ErrNotPinned), errors.Is(err, sftpfile.ErrNoPinnedKey):
 		respondHTTPError(w, r, http.StatusUnprocessableEntity, "NOT_CONFIGURED", err.Error())
+	case errors.Is(err, sftpfilesUC.ErrUnknownLayout), errors.Is(err, sftpfilesUC.ErrNoLineReport), errors.Is(err, sftpfile.ErrTooLarge):
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "FILE_NOT_USABLE", err.Error())
 	case errors.Is(err, sftpfilesUC.ErrStoreUnavailable):
 		// The cause names the Vault path: logged, not returned.
 		h.logger.ErrorContext(r.Context(), op+": credential store unavailable", slog.String("connector_id", r.PathValue("id")), slog.String("error", err.Error()))

@@ -31,6 +31,7 @@ var (
 type FileServer interface {
 	List(ctx context.Context, ep sftpfile.Endpoint, dir string) ([]sftpfile.Entry, error)
 	Preview(ctx context.Context, ep sftpfile.Endpoint, file string, sampleRows int) (*sftpfile.Preview, error)
+	Read(ctx context.Context, ep sftpfile.Endpoint, file string, maxBytes int64) (*sftpfile.File, error)
 }
 
 type liveServer struct{}
@@ -40,6 +41,9 @@ func (liveServer) List(ctx context.Context, ep sftpfile.Endpoint, dir string) ([
 }
 func (liveServer) Preview(ctx context.Context, ep sftpfile.Endpoint, file string, rows int) (*sftpfile.Preview, error) {
 	return sftpfile.PreviewFile(ctx, ep, file, rows)
+}
+func (liveServer) Read(ctx context.Context, ep sftpfile.Endpoint, file string, maxBytes int64) (*sftpfile.File, error) {
+	return sftpfile.ReadFile(ctx, ep, file, maxBytes)
 }
 
 // LiveServer is the real SFTP transport.

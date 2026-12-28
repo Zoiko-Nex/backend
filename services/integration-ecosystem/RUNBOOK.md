@@ -967,8 +967,38 @@ files; it never stores, changes or deletes a file on the server.
    for the tenant and connector, and gets no display hint.
 3. List: `GET /v1/connectors/{id}/sftp/files?path=` (scope `integration:mft:read`).
    Preview: `GET /v1/connectors/{id}/sftp/preview?path=&rows=` gives size,
-   SHA-256, line count, delimiter, header and up to 20 sample rows with every run
-   of 8+ digits masked to its last 4 and every 4-7 digit run hidden.
+   SHA-256, line count, delimiter, header and up to 20 sample rows. A run of 8+
+   digits is masked to its last 4 and a 4-7 digit run is hidden. PIN, PUK, key and
+   activation code columns, and any `LPA:1$...` code, are hidden whole.
+4. Import SIMs (#192), per `sim_out` file:
+   1. `GET /v1/connectors/{id}/sftp/sim-batch?path=sim_out/<file>` (scope
+      `integration:mft:sim-export`, granted by name: the answer holds full ICCIDs).
+   2. Check `line_report.report_date` is yesterday's or today's, and `rows` against
+      the file's line count less the header.
+   3. Send its `batch` to order-management `POST /v1/sim-inventory/batches`, review
+      the quarantined rows, then approve or reject. Nothing enters stock before.
+
+**What the files are (seen 2026-12-28):**
+
+| Folder | Content |
+|---|---|
+| `sim_out` | One file per SIM order MVNO-C fulfilled (`.csv`, and the same as `.txt`). No status column: it says what the brand received, not what is still free |
+| `subscriber_report` | `DSR_<account>_<date>.csv`, daily: each line's number, ICCID, state, billing code and bundle. Account 47 is ZM USA, 70 is DriverX |
+| `report` | Monthly service invoices (`.xlsx`) |
+| `cdr`, `pr_cdr`, `pr_subscriber_report` | Not read yet. The `pr_` folders exist on DriverX only; opening a `pr_subscriber_report` file was refused ("permission denied"), asked MVNO-C |
+
+A `sim_out` file with an activation code column holds eSIMs; one without holds
+physical SIMs. Only the four column layouts seen are accepted; another answers
+`422 FILE_NOT_USABLE` until its mapping is checked and added to `simLayouts`.
+A SIM on the newest line report is quarantined as `ON_CARRIER_LINE`. A SIM whose
+line ended before that report is not caught here: the carrier verification that
+every imported SIM needs before it can be reserved decides that.
+
+**Lesson (2026-12-28), activation codes in the preview:** the preview masked only
+digit runs, so eSIM activation codes, which mix letters and digits, were shown.
+Anyone holding an unused code can install that eSIM. Now hidden by column name and
+by pattern, also when a file has no header line. Quick check:
+`TestPreviewShowsNoActivationCodePINOrPUK`.
 
 **Host key pin.** The catalogue pins the server's ED25519 key
 `SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8` (first contact 2026-12-19).
@@ -994,7 +1024,7 @@ separate whitelist entry. A non-allowed address is not refused at connection: it
 reaches the server and fails at the password step, so "the server is reachable"
 proves nothing about the allowlist. Fix: ask MVNO-C to whitelist the backend IP
 for SFTP explicitly, for each account (their IT takes up to 5 days; requested
-2026-12-21). When a backend IP changes, request API and SFTP separately.
+2026-12-21, working for both accounts since 2026-12-28). When a backend IP changes, request API and SFTP separately.
 Quick check: `GET /v1/connectors/{id}/sftp/files` from the deployed backend; a
 `502 SFTP_FAILED` with "unable to authenticate" means the login or the IP
 allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`). Before
