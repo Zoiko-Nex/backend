@@ -282,7 +282,7 @@ scope; administrators and browsers get `403`. `X-Tenant-ID` names the customer's
 | Purpose | Fields |
 |---|---|
 | `billing` | names, address |
-| `security_alert` | email, phone |
+| `security_alert`, `service_message` | email, phone |
 | `customer_care`, `dispute` | names, email, phone, address |
 | `kyc`, `regulatory` | all |
 

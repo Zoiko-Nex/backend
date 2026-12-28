@@ -35,12 +35,18 @@ type Reviews interface {
 	Held(ctx context.Context, tenantID, accountID, customerID string) (bool, error)
 }
 
+// Notices asks for a message to the customer in the brand's own wording.
+type Notices interface {
+	Send(ctx context.Context, c *dom.Case, n dom.Notice) (dom.NoticeAnswer, error)
+}
+
 type Deps struct {
 	Repo     dom.Repository
 	Outbox   outbox.Repository
 	Tx       pg.TxManager
 	Bills    Bills
 	Reviews  Reviews
+	Notices  Notices
 	Evidence evidenceclient.Client
 	Now      func() time.Time
 }
@@ -55,8 +61,10 @@ func New(d Deps) *Usecase {
 }
 
 // Ready reports whether this server can run the schedule: it needs billing, the
-// hold checks and the Evidence Ledger.
-func (u *Usecase) Ready() bool { return u.Bills != nil && u.Reviews != nil && u.Evidence != nil }
+// hold checks, a way to warn the customer and the Evidence Ledger.
+func (u *Usecase) Ready() bool {
+	return u.Bills != nil && u.Reviews != nil && u.Notices != nil && u.Evidence != nil
+}
 
 func (u *Usecase) emit(ctx context.Context, id, event, tenantID, brandID string, payload map[string]any) error {
 	payload["tenant_id"], payload["brand_id"], payload["timestamp"] = tenantID, brandID, u.Now().UTC()
@@ -99,7 +107,7 @@ func (u *Usecase) SaveSettings(ctx context.Context, s dom.Settings) (*dom.Settin
 			return err
 		}
 		return u.emit(ctx, s.BrandID, "dunning.missed_payment_settings.saved.v1", s.TenantID, s.BrandID, map[string]any{
-			"enabled": s.Enabled, "timezone": s.Timezone, "retry_days": s.RetryDays, "suspend_day": s.SuspendDay,
+			"enabled": s.Enabled, "timezone": s.Timezone, "warn_day": s.WarnDay, "retry_days": s.RetryDays, "suspend_day": s.SuspendDay,
 			"cancel_day": s.CancelDay, "approved_by": s.ApprovedBy, "reason": s.Reason, "version": s.Version})
 	})
 	return &s, err
@@ -130,7 +138,7 @@ func (u *Usecase) Start(ctx context.Context, every time.Duration, logger *slog.L
 }
 
 func (u *Usecase) Pass(ctx context.Context, logger *slog.Logger) {
-	brands, err := u.Repo.WorkingSettings(ctx)
+	brands, err := u.Repo.WorkingSettings(ctx, u.Now().Add(-dom.NoticePeriod))
 	if err != nil {
 		logger.Error("missed payments: the brands could not be read", slog.String("error", err.Error()))
 		return
@@ -182,7 +190,7 @@ func (u *Usecase) WorkBrand(ctx context.Context, s dom.Settings) error {
 			errs = append(errs, fmt.Errorf("bill %s: %w", live[i].InvoiceNumber, err))
 		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, u.tell(ctx, s))...)
 }
 
 func (u *Usecase) open(ctx context.Context, s dom.Settings, b dom.Bill) error {
@@ -206,12 +214,19 @@ func facts(c *dom.Case) map[string]any {
 }
 
 func (u *Usecase) workUnpaid(ctx context.Context, s dom.Settings, seen dom.Case, b dom.Bill, today time.Time) error {
-	// Asked before the transaction: another service may be slow.
+	seen.CountFrom(s.StartsOn)
+	seen.Outstanding = b.Outstanding
+	// Other services are asked before the transaction: they may be slow.
 	hold := ""
-	if !today.Before(seen.DayZero.AddDate(0, 0, seen.SuspendDay)) {
+	if !today.Before(seen.DayZero.AddDate(0, 0, seen.WarnDay)) {
 		hold = u.hold(ctx, &seen)
 	}
-	return u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
+	var warned *dom.Warning
+	var warnErr error
+	if hold == "" && s.Enabled && b.Running() && !b.AlreadySuspended() && seen.WarnDue(today) {
+		warned, warnErr = u.warn(ctx, s, &seen, today)
+	}
+	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		c, err := u.Repo.Lock(ctx, seen.TenantID, seen.ID)
 		if err != nil {
 			return err
@@ -246,6 +261,18 @@ func (u *Usecase) workUnpaid(ctx context.Context, s dom.Settings, seen dom.Case,
 				return err
 			}
 		}
+		if c.Status == dom.Open {
+			switch {
+			case hold == dom.HoldDispute || hold == dom.HoldReview:
+				// The date the customer was given passes while it is on hold.
+				c.ForgetWarning()
+				if err := u.drop(ctx, c, "on hold: the customer is warned again first"); err != nil {
+					return err
+				}
+			case warned != nil && c.Warning.On == nil && c.Warning.Round == warned.Round:
+				c.Warning = *warned
+			}
+		}
 		for _, step := range c.Due(today) {
 			switch {
 			case step.Kind == dom.Retry:
@@ -259,6 +286,103 @@ func (u *Usecase) workUnpaid(ctx context.Context, s dom.Settings, seen dom.Case,
 		}
 		return u.Repo.SaveCase(ctx, c)
 	})
+	return errors.Join(err, warnErr)
+}
+
+// ─── Telling the customer ────────────────────────────────────────────────────
+
+// warn asks for the warning, or how the one asked for earlier stands. The
+// customer counts as warned once the mail server took it.
+func (u *Usecase) warn(ctx context.Context, s dom.Settings, c *dom.Case, today time.Time) (*dom.Warning, error) {
+	w := c.Warning
+	a, err := u.Notices.Send(ctx, c, c.WarningNotice(today))
+	if err != nil {
+		if w.MessageID == "" {
+			w.Status, w.Reason = dom.NoticeUnasked, dom.NoAnswer
+		}
+		return &w, fmt.Errorf("the customer could not be warned: %w", err)
+	}
+	w.MessageID, w.Status, w.Reason = a.MessageID, a.Status, a.Reason
+	if a.Status == dom.NoticeAccepted && a.AcceptedAt != nil {
+		on, err := s.Date(*a.AcceptedAt)
+		if err != nil {
+			return nil, err
+		}
+		w.On = &on
+	}
+	return &w, nil
+}
+
+// tell sends the message for each step finished lately.
+func (u *Usecase) tell(ctx context.Context, s dom.Settings) error {
+	steps, err := u.Repo.Untold(ctx, s.TenantID, s.BrandID, u.Now().Add(-dom.NoticePeriod))
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for i := range steps {
+		if err := u.tellStep(ctx, &steps[i]); err != nil {
+			errs = append(errs, fmt.Errorf("step %s: the customer could not be told: %w", steps[i].ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (u *Usecase) tellStep(ctx context.Context, s *dom.Step) error {
+	var c *dom.Case
+	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) (err error) {
+		c, err = u.Repo.Lock(ctx, s.TenantID, s.CaseID)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	a, err := u.Notices.Send(ctx, c, c.StepNotice(s))
+	if err != nil {
+		return err
+	}
+	s.NoticeMessageID, s.NoticeStatus, s.NoticeReason = a.MessageID, a.Status, a.Reason
+	return u.Repo.SaveStep(ctx, s)
+}
+
+// RecordWarning keeps that a person warned the customer another way, such as by
+// phone, when no email can reach them. The customer still gets the full time.
+func (u *Usecase) RecordWarning(ctx context.Context, tenantID, id, how, actor string) (*dom.Case, error) {
+	if how = strings.TrimSpace(how); how == "" || actor == "" {
+		return nil, dom.Invalid("how the customer was warned is required")
+	}
+	if u.Evidence == nil {
+		return nil, dom.ErrNotConfigured
+	}
+	var out *dom.Case
+	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		c, err := u.Repo.Lock(ctx, tenantID, id)
+		if err != nil {
+			return err
+		}
+		s, err := u.Repo.GetSettings(ctx, tenantID, c.BrandID)
+		if err != nil {
+			return err
+		}
+		today, err := s.Date(u.Now())
+		if err != nil {
+			return err
+		}
+		if !c.WarnDue(today) {
+			return fmt.Errorf("%w: this bill needs no warning now", dom.ErrConflict)
+		}
+		if c.Hold != "" {
+			return fmt.Errorf("%w: warn the customer once the hold is over", dom.ErrHeld)
+		}
+		c.Warning.On, c.Warning.By, c.Warning.How = &today, actor, how
+		if _, err := u.evidence(ctx, c, map[string]any{"action": "warned", "how": how, "actor": actor,
+			"suspend_on": c.SuspendOn(today).Format(time.DateOnly)}); err != nil {
+			return err
+		}
+		out = c
+		return u.Repo.SaveCase(ctx, c)
+	})
+	return out, err
 }
 
 // workPaid closes a paid bill. A suspended line first needs its restore, once
@@ -384,6 +508,9 @@ func (u *Usecase) Begin(ctx context.Context, tenantID, stepID, actor string) (*d
 		if s.Status != dom.ToDo {
 			return fmt.Errorf("%w: this step is %s", dom.ErrConflict, strings.ToLower(s.Status))
 		}
+		if s.Kind == dom.Suspend && c.Warning.On == nil {
+			return fmt.Errorf("%w: the customer has not been warned", dom.ErrConflict)
+		}
 		now := u.Now().UTC()
 		s.Status, s.StartedBy, s.StartedAt = dom.Started, actor, &now
 		return u.record(ctx, c, s, "start", actor)
@@ -491,12 +618,20 @@ func (u *Usecase) step(ctx context.Context, seen *dom.Case, stepID string, fn fu
 
 // record writes the step to the Evidence Ledger; without it the step does not
 // happen (ZN-ADR-012). The case version makes a second start a new fact.
-func (u *Usecase) record(ctx context.Context, c *dom.Case, s *dom.Step, action, actor string) error {
-	id, err := evidenceclient.Record(ctx, u.Evidence, &evidenceclient.AppendRequest{TenantID: c.TenantID, BrandID: c.BrandID,
-		AggregateType: "MissedPayment", AggregateID: c.ID, ProducerService: source, OccurredAt: u.Now().UTC(), DataResidencyRegion: c.Region,
-		Payload: map[string]any{"action": action, "step": s.Kind, "step_id": s.ID, "case_version": c.Version, "invoice_id": c.InvoiceID,
-			"outstanding_minor_units": c.Outstanding, "currency_code": c.CurrencyCode, "actor": actor,
-			"carrier_reference": s.CarrierReference, "note": s.Note}})
-	s.EvidenceID = id
+func (u *Usecase) record(ctx context.Context, c *dom.Case, s *dom.Step, action, actor string) (err error) {
+	fact := map[string]any{"action": action, "step": s.Kind, "step_id": s.ID, "actor": actor,
+		"carrier_reference": s.CarrierReference, "note": s.Note}
+	if s.Kind == dom.Suspend && c.Warning.On != nil {
+		fact["warned_on"], fact["warning_message_id"], fact["warned_by"], fact["warned_how"] =
+			c.Warning.On.Format(time.DateOnly), c.Warning.MessageID, c.Warning.By, c.Warning.How
+	}
+	s.EvidenceID, err = u.evidence(ctx, c, fact)
 	return err
+}
+
+func (u *Usecase) evidence(ctx context.Context, c *dom.Case, fact map[string]any) (string, error) {
+	fact["case_version"], fact["invoice_id"], fact["outstanding_minor_units"], fact["currency_code"] = c.Version, c.InvoiceID, c.Outstanding, c.CurrencyCode
+	return evidenceclient.Record(ctx, u.Evidence, &evidenceclient.AppendRequest{TenantID: c.TenantID, BrandID: c.BrandID,
+		AggregateType: "MissedPayment", AggregateID: c.ID, ProducerService: source, OccurredAt: u.Now().UTC(), DataResidencyRegion: c.Region,
+		Payload: fact})
 }

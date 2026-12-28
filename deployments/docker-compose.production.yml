@@ -426,12 +426,13 @@ services:
       # every port-out is held and every SIM change and lock change refused.
       EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
       # The PII vault in identity-tenancy (ZN-ADR-013) and this service's account
-      # there. Unset: contact details, alert emails and erasure are refused.
+      # there. Unset: contact details, alert emails and erasure are refused,
+      # and no customer message is sent.
       IDENTITY_URL:       http://identity-tenancy:8080
       IDENTITY_TOKEN_URL: http://identity-tenancy:8080/oauth/v1/token
       PII_CLIENT_ID:      ${PII_CLIENT_ID:-}
       PII_CLIENT_SECRET:  ${PII_CLIENT_SECRET:-}
-      # Verification codes by email. Empty SMTP_HOST: none is sent.
+      # Verification codes and customer messages. Empty SMTP_HOST: none is sent.
       SMTP_HOST:         "${SMTP_HOST:-}"
       SMTP_PORT:         "${SMTP_PORT:-465}"
       SMTP_USE_TLS:      "${SMTP_USE_TLS:-true}"

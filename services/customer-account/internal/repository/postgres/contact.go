@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"zoikonex/customer-account/internal/domain/contact"
+	"zoikonex/customer-account/internal/domain/emailcode"
 )
 
 type contactRepository struct{ pool *pgxpool.Pool }
@@ -73,7 +74,7 @@ func (r *contactRepository) SaveCode(ctx context.Context, h *contact.Holder, id,
 		SET verification_code_hash = $4, verification_sent_at = $5, verification_expires_at = $6, verification_attempts = 0,
 		    updated_at = NOW(), updated_by = $7
 		WHERE contact_method_id = $1::uuid AND party_id = $2::uuid AND tenant_id = $3::uuid AND status = 'ACTIVE' AND NOT is_verified`,
-		id, h.PartyID, h.TenantID, hash, sentAt, sentAt.Add(contact.CodeLifetime), actor)
+		id, h.PartyID, h.TenantID, hash, sentAt, sentAt.Add(emailcode.Lifetime), actor)
 }
 
 func (r *contactRepository) UseAttempt(ctx context.Context, h *contact.Holder, id string, at time.Time) (string, error) {
@@ -81,7 +82,7 @@ func (r *contactRepository) UseAttempt(ctx context.Context, h *contact.Holder, i
 	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `UPDATE customer.contact_methods SET verification_attempts = verification_attempts + 1
 		WHERE contact_method_id = $1::uuid AND party_id = $2::uuid AND tenant_id = $3::uuid AND status = 'ACTIVE' AND NOT is_verified
 		  AND verification_code_hash IS NOT NULL AND verification_expires_at > $4 AND verification_attempts < $5
-		RETURNING verification_code_hash`, id, h.PartyID, h.TenantID, at, contact.CodeAttempts).Scan(&hash)
+		RETURNING verification_code_hash`, id, h.PartyID, h.TenantID, at, emailcode.Attempts).Scan(&hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -159,6 +160,12 @@ func (r *contactRepository) Clear(ctx context.Context, h *contact.Holder, actor 
 		postal_code = NULL, ended_at = COALESCE(ended_at, NOW()), updated_at = NOW(), updated_by = $3, version = version + 1
 		WHERE party_id = $1::uuid AND tenant_id = $2::uuid`, h.PartyID, h.TenantID, actor); err != nil {
 		return fmt.Errorf("clear addresses: %w", err)
+	}
+	if _, err := db.Exec(ctx, `WITH mine AS (UPDATE customer.messages m SET masked_recipient = '', updated_at = NOW()
+			FROM customer.customers c WHERE c.customer_id = m.customer_id AND c.party_id = $1::uuid AND m.tenant_id = $2::uuid RETURNING m.message_id)
+		UPDATE customer.message_attempts a SET masked_recipient = '' FROM mine WHERE a.message_id = mine.message_id AND a.tenant_id = $2::uuid`,
+		h.PartyID, h.TenantID); err != nil {
+		return fmt.Errorf("clear message recipients: %w", err)
 	}
 	return nil
 }

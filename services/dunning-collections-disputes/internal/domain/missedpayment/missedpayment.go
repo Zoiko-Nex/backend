@@ -53,14 +53,16 @@ const (
 
 // Schedule is in days after the bill.
 type Schedule struct {
+	WarnDay    int // the customer is warned before a suspension
 	RetryDays  []int
 	SuspendDay int
 	CancelDay  int
 }
 
-// DefaultSchedule was decided for both US brands on 2026-12-28. A tenant may
-// change its own.
-var DefaultSchedule = Schedule{RetryDays: []int{1, 3, 5}, SuspendDay: 7, CancelDay: 30}
+// DefaultSchedule was decided for both US brands on 2026-12-28, except the
+// warning day: that is the earliest useful one, so the customer has the most
+// time to pay. A tenant may change its own.
+var DefaultSchedule = Schedule{WarnDay: 1, RetryDays: []int{1, 3, 5}, SuspendDay: 7, CancelDay: 30}
 
 func (s Schedule) Check() error {
 	last := 0
@@ -72,6 +74,9 @@ func (s Schedule) Check() error {
 	}
 	if s.SuspendDay <= last {
 		return Invalid("the suspend day must come after the last retry day")
+	}
+	if s.WarnDay < 0 || s.WarnDay >= s.SuspendDay {
+		return Invalid("the warning day must come before the suspend day")
 	}
 	if s.CancelDay <= s.SuspendDay {
 		return Invalid("the cancel day must come after the suspend day")
@@ -158,6 +163,7 @@ type Case struct {
 	Schedule
 	Status      string
 	Hold        string
+	Warning     Warning
 	SuspendedOn *time.Time
 	PaidAt      *time.Time
 	ClosedAt    *time.Time
@@ -178,6 +184,8 @@ type Step struct {
 	DoneBy               string
 	DoneAt               *time.Time
 	EvidenceID           string
+	// What the customer was told once the step was done.
+	NoticeMessageID, NoticeStatus, NoticeReason string
 }
 
 // NewCase starts the count on the latest of the day the bill was issued, the day
@@ -193,14 +201,17 @@ func NewCase(s Settings, b Bill) (*Case, error) {
 			zero = *d
 		}
 	}
-	return &Case{TenantID: s.TenantID, BrandID: s.BrandID, Bill: b, DayZero: zero, Schedule: s.Schedule, Status: Open, Version: 1}, nil
+	return &Case{TenantID: s.TenantID, BrandID: s.BrandID, Bill: b, DayZero: zero, Schedule: s.Schedule, Status: Open,
+		Warning: Warning{Round: 1}, Version: 1}, nil
 }
 
 // CountFrom moves the count of a bill that is not suspended yet to the day the
-// brand's schedule was switched on again.
+// brand's schedule was switched on again. An earlier warning named an earlier
+// date, so it no longer counts.
 func (c *Case) CountFrom(startsOn *time.Time) {
 	if c.Status == Open && startsOn != nil && startsOn.After(c.DayZero) {
 		c.DayZero = *startsOn
+		c.ForgetWarning()
 	}
 }
 
@@ -229,7 +240,8 @@ func (c *Case) CancelOn() time.Time {
 }
 
 // Due lists the steps that have fallen due by today and are not on the case yet.
-// A line is cancelled only after it was suspended.
+// A line is suspended only after the customer was warned, and cancelled only
+// after it was suspended.
 func (c *Case) Due(today time.Time) []Step {
 	var out []Step
 	add := func(kind string, day int, on time.Time) {
@@ -246,7 +258,9 @@ func (c *Case) Due(today time.Time) []Step {
 		for _, d := range c.RetryDays {
 			add(Retry, d, c.on(d))
 		}
-		add(Suspend, 0, c.on(c.SuspendDay))
+		if c.Warning.On != nil {
+			add(Suspend, 0, c.SuspendOn(today))
+		}
 	case c.Status == Suspended:
 		add(Cancel, 0, c.CancelOn())
 	}

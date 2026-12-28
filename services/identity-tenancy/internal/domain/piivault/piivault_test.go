@@ -29,10 +29,11 @@ func TestCleanNamesTheFieldNeverTheValue(t *testing.T) {
 
 func TestEachPurposeSeesOnlyWhatItNeeds(t *testing.T) {
 	for purpose, never := range map[string][]string{
-		"billing":        {"email", "phone", "date_of_birth", "national_id"},
-		"security_alert": {"first_name", "address_line_1", "date_of_birth"},
-		"customer_care":  {"date_of_birth", "tax_id", "national_id"},
-		"dispute":        {"date_of_birth", "national_id"},
+		"billing":         {"email", "phone", "date_of_birth", "national_id"},
+		"security_alert":  {"first_name", "address_line_1", "date_of_birth"},
+		"service_message": {"first_name", "address_line_1", "date_of_birth"},
+		"customer_care":   {"date_of_birth", "tax_id", "national_id"},
+		"dispute":         {"date_of_birth", "national_id"},
 	} {
 		f, err := Readable(purpose)
 		if err != nil {

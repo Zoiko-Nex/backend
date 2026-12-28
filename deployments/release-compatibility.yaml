@@ -97,8 +97,10 @@ services:
     # the disposal sweep read it.
     # 000013 moves contact details and addresses to the PII vault; the port-out
     # check reads addresses.status and the alert email lookup reads pii_token.
-    requires_schema: 13
-    ships_schema: 13
+    # 000014 adds each brand's message sender and wording and the message log;
+    # the message sender and customer erasure read them.
+    requires_schema: 14
+    ships_schema: 14
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:
@@ -268,8 +270,9 @@ services:
     table: dunning_schema_migrations
     dsn_var: DUNNING_MIGRATE_DSN
     # 000003 adds the missed-payment schedule: settings, missed bills and steps.
-    requires_schema: 3
-    ships_schema: 3
+    # 000004 adds the warning before a suspension; the schedule reads it.
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 16 ─────────────────────────────────────────────────────────────
   fraud:

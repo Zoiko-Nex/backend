@@ -46,14 +46,16 @@ var (
 
 // purposes are the consent scopes a read may declare and the fields each may
 // see (ZN-ADR-013 section 7). Billing reads a name and address for an invoice;
-// a security alert needs a way to reach the customer and nothing else.
+// a security alert or a message about the service needs a way to reach the customer
+// and nothing else.
 var purposes = map[string][]string{
-	"billing":        slices.Concat(names, address),
-	"customer_care":  slices.Concat(names, contact, address),
-	"dispute":        slices.Concat(names, contact, address),
-	"security_alert": contact,
-	"kyc":            allFields,
-	"regulatory":     allFields,
+	"billing":         slices.Concat(names, address),
+	"customer_care":   slices.Concat(names, contact, address),
+	"dispute":         slices.Concat(names, contact, address),
+	"security_alert":  contact,
+	"service_message": contact,
+	"kyc":             allFields,
+	"regulatory":      allFields,
 }
 
 // Purposes lists the purposes a read may declare, sorted.

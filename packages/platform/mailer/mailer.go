@@ -6,13 +6,18 @@
 package mailer
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
+	"mime/quotedprintable"
 	"net"
+	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 )
@@ -51,103 +56,165 @@ type smtpMailer struct {
 }
 
 func (m *smtpMailer) Send(ctx context.Context, to, subject, htmlBody, textBody string) error {
-	addr := net.JoinHostPort(m.cfg.Host, m.cfg.Port)
-	msg := buildMIME(m.fromHeader(), to, subject, htmlBody, textBody)
-
-	var auth smtp.Auth
-	if m.cfg.Username != "" {
-		auth = smtp.PlainAuth("", m.cfg.Username, m.cfg.Password, m.cfg.Host)
-	}
-
-	deadline := 15 * time.Second
-	if dl, ok := ctx.Deadline(); ok {
-		if d := time.Until(dl); d > 0 && d < deadline {
-			deadline = d
-		}
-	}
-
-	if m.cfg.UseTLS {
-		return m.sendImplicitTLS(addr, auth, to, msg, deadline)
-	}
-	// STARTTLS path (port 587 and friends).
-	return smtp.SendMail(addr, auth, m.cfg.FromAddress, []string{to}, msg)
+	return m.SendMessage(ctx, Message{To: to, Subject: subject, HTML: htmlBody, Text: textBody, FromName: m.cfg.FromName})
 }
 
-// sendImplicitTLS dials a TLS connection first (SMTPS / port 465). Go's
-// smtp.SendMail only speaks STARTTLS, so implicit-TLS servers like
-// smtpout.secureserver.net:465 must be driven manually.
-func (m *smtpMailer) sendImplicitTLS(addr string, auth smtp.Auth, to string, msg []byte, timeout time.Duration) error {
-	dialer := &net.Dialer{Timeout: timeout}
-	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
-		ServerName: m.cfg.Host,
-		MinVersion: tls.VersionTLS12,
-	})
-	if err != nil {
-		return fmt.Errorf("smtp: tls dial %s: %w", addr, err)
-	}
+// Message is one email with its own sender name and addresses.
+type Message struct {
+	To, Subject, HTML, Text string
+	FromName                string
+	FromAddress             string // empty: the server's own address
+	ReplyTo                 string
+	MessageID               string // the Message-ID header, without the angle brackets
+}
 
-	c, err := smtp.NewClient(conn, m.cfg.Host)
+// Sender sends with a sender name per message, as a brand's email needs.
+type Sender interface {
+	SendMessage(ctx context.Context, m Message) error
+}
+
+func NewSender(cfg Config, logger *slog.Logger) Sender { return &smtpMailer{cfg: cfg, logger: logger} }
+
+var (
+	// ErrRefused: the mail server refused this message or recipient for good.
+	ErrRefused = errors.New("the mail server refused the message")
+	// ErrOutcomeUnknown: the whole message was handed over but no answer came
+	// back, so it may have been accepted. Sending again could send it twice.
+	ErrOutcomeUnknown = errors.New("the mail server did not say whether it accepted the message")
+)
+
+// ReplyCode is the mail server's code in err, or 0. The server's text can
+// repeat the recipient's address, so callers keep the code only.
+func ReplyCode(err error) int {
+	var r *textproto.Error
+	if errors.As(err, &r) {
+		return r.Code
+	}
+	return 0
+}
+
+func (m *smtpMailer) SendMessage(ctx context.Context, msg Message) error {
+	if msg.FromAddress == "" {
+		msg.FromAddress = m.cfg.FromAddress
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	c, err := m.connect(deadline)
 	if err != nil {
-		_ = conn.Close()
-		return fmt.Errorf("smtp: new client: %w", err)
+		return err
 	}
 	defer func() { _ = c.Close() }()
 
-	if auth != nil {
-		if ok, _ := c.Extension("AUTH"); ok {
-			if err := c.Auth(auth); err != nil {
-				return fmt.Errorf("smtp: auth: %w", err)
-			}
-		}
-	}
-	if err := c.Mail(m.cfg.FromAddress); err != nil {
+	if err := c.Mail(msg.FromAddress); err != nil {
 		return fmt.Errorf("smtp: mail from: %w", err)
 	}
-	if err := c.Rcpt(to); err != nil {
-		return fmt.Errorf("smtp: rcpt to: %w", err)
+	if err := c.Rcpt(msg.To); err != nil {
+		return refusal("rcpt to", err)
 	}
 	w, err := c.Data()
 	if err != nil {
-		return fmt.Errorf("smtp: data: %w", err)
+		return refusal("data", err)
 	}
-	if _, err := w.Write(msg); err != nil {
+	if _, err := w.Write(buildMIME(msg)); err != nil {
 		return fmt.Errorf("smtp: write body: %w", err)
 	}
 	if err := w.Close(); err != nil {
-		return fmt.Errorf("smtp: close body: %w", err)
+		if ReplyCode(err) == 0 {
+			return fmt.Errorf("%w: %v", ErrOutcomeUnknown, err)
+		}
+		return refusal("body", err)
 	}
-	return c.Quit()
+	// Accepted. A failed goodbye does not change that.
+	_ = c.Quit()
+	return nil
 }
 
-func (m *smtpMailer) fromHeader() string {
-	if m.cfg.FromName != "" {
-		return fmt.Sprintf("%s <%s>", m.cfg.FromName, m.cfg.FromAddress)
+func refusal(stage string, err error) error {
+	if ReplyCode(err) >= 500 {
+		return fmt.Errorf("%w: %s: %w", ErrRefused, stage, err)
 	}
-	return m.cfg.FromAddress
+	return fmt.Errorf("smtp: %s: %w", stage, err)
+}
+
+// connect opens a signed-in session: TLS from the start, or STARTTLS when the
+// server offers it.
+func (m *smtpMailer) connect(deadline time.Time) (*smtp.Client, error) {
+	addr := net.JoinHostPort(m.cfg.Host, m.cfg.Port)
+	tlsCfg := &tls.Config{ServerName: m.cfg.Host, MinVersion: tls.VersionTLS12}
+	dialer := &net.Dialer{Deadline: deadline}
+	var conn net.Conn
+	var err error
+	if m.cfg.UseTLS {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
+	} else {
+		conn, err = dialer.Dial("tcp", addr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("smtp: dial %s: %w", addr, err)
+	}
+	_ = conn.SetDeadline(deadline)
+	c, err := smtp.NewClient(conn, m.cfg.Host)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("smtp: new client: %w", err)
+	}
+	if ok, _ := c.Extension("STARTTLS"); ok && !m.cfg.UseTLS {
+		if err := c.StartTLS(tlsCfg); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("smtp: starttls: %w", err)
+		}
+	}
+	if m.cfg.Username != "" {
+		if ok, _ := c.Extension("AUTH"); ok {
+			if err := c.Auth(smtp.PlainAuth("", m.cfg.Username, m.cfg.Password, m.cfg.Host)); err != nil {
+				_ = c.Close()
+				return nil, fmt.Errorf("smtp: auth: %w", err)
+			}
+		}
+	}
+	return c, nil
 }
 
 // buildMIME assembles a multipart/alternative message with plain-text and HTML
-// parts. CRLF line endings per RFC 5322.
-func buildMIME(fromHeader, to, subject, htmlBody, textBody string) []byte {
+// parts. Names and subjects outside ASCII are encoded (RFC 2047), and so is the
+// body, because a mail server may cut or refuse a line over 998 bytes.
+func buildMIME(m Message) []byte {
 	const boundary = "zoikonex_alt_boundary_9f2c"
-	var b strings.Builder
-	b.WriteString("From: " + fromHeader + "\r\n")
-	b.WriteString("To: " + to + "\r\n")
-	b.WriteString("Subject: " + subject + "\r\n")
-	b.WriteString("Date: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\n")
-	b.WriteString("MIME-Version: 1.0\r\n")
-	b.WriteString("Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n")
-
-	b.WriteString("--" + boundary + "\r\n")
-	b.WriteString("Content-Type: text/plain; charset=\"UTF-8\"\r\n\r\n")
-	b.WriteString(textBody + "\r\n\r\n")
-
-	b.WriteString("--" + boundary + "\r\n")
-	b.WriteString("Content-Type: text/html; charset=\"UTF-8\"\r\n\r\n")
-	b.WriteString(htmlBody + "\r\n\r\n")
-
+	var b bytes.Buffer
+	from := m.FromAddress
+	if m.FromName != "" {
+		from = (&mail.Address{Name: m.FromName, Address: m.FromAddress}).String()
+	}
+	header := func(name, value string) {
+		if value != "" {
+			b.WriteString(name + ": " + strings.NewReplacer("\r", "", "\n", "").Replace(value) + "\r\n")
+		}
+	}
+	header("From", from)
+	header("To", m.To)
+	header("Reply-To", m.ReplyTo)
+	header("Subject", mime.QEncoding.Encode("utf-8", m.Subject))
+	header("Date", time.Now().UTC().Format(time.RFC1123Z))
+	if m.MessageID != "" {
+		header("Message-ID", "<"+m.MessageID+">")
+	}
+	header("MIME-Version", "1.0")
+	header("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
+	b.WriteString("\r\n")
+	for _, part := range []struct{ kind, body string }{{"text/plain", m.Text}, {"text/html", m.HTML}} {
+		b.WriteString("--" + boundary + "\r\n")
+		header("Content-Type", part.kind+`; charset="UTF-8"`)
+		header("Content-Transfer-Encoding", "quoted-printable")
+		b.WriteString("\r\n")
+		q := quotedprintable.NewWriter(&b)
+		_, _ = q.Write([]byte(part.body))
+		_ = q.Close()
+		b.WriteString("\r\n\r\n")
+	}
 	b.WriteString("--" + boundary + "--\r\n")
-	return []byte(b.String())
+	return b.Bytes()
 }
 
 // ─── Log-only fallback ─────────────────────────────────────────────────────────

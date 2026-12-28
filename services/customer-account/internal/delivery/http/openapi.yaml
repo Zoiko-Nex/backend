@@ -615,6 +615,217 @@ paths:
         "410": { description: "ERASED" }
         "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
 
+  /v1/message-kinds:
+    get:
+      summary: "Messages the platform sends and the fields their wording must use"
+      operationId: listMessageKinds
+      tags: [Messages]
+      responses:
+        "200": { description: OK }
+  /v1/message-settings:
+    get:
+      summary: "A brand's sender"
+      operationId: getMessageSettings
+      tags: [Messages]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: "Not found" }
+    post:
+      summary: "Save a brand's sender; a new reply address must be confirmed again"
+      operationId: saveMessageSettings
+      tags: [Messages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id, sender_name, reply_address, locale, second_person_required, reason], properties: { brand_id: { type: string, format: uuid }, sender_name: { type: string, maxLength: 100 }, reply_address: { type: string, format: email }, send_from_reply_address: { type: boolean }, locale: { type: string, example: en-US }, second_person_required: { type: boolean }, reason: { type: string }, version: { type: integer } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-settings/send-code:
+    post:
+      summary: "Email a code to the reply address"
+      operationId: sendMessageSenderCode
+      tags: [Messages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id], properties: { brand_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "429": { description: "A code was sent less than a minute ago" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-settings/confirm:
+    post:
+      summary: "Confirm the reply address with the code"
+      operationId: confirmMessageSender
+      tags: [Messages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id, code], properties: { brand_id: { type: string, format: uuid }, code: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "422": { description: "The code is wrong, expired or used up" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-templates:
+    get:
+      summary: "Wordings, newest version first"
+      operationId: listMessageTemplates
+      tags: [Messages]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: kind, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer } }
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Add a wording as a draft; wording never changes afterwards"
+      operationId: addMessageTemplate
+      tags: [Messages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id, kind, locale, subject, body], properties: { brand_id: { type: string, format: uuid }, kind: { type: string }, locale: { type: string }, subject: { type: string, maxLength: 150 }, body: { type: string, maxLength: 5000 } } }
+      responses:
+        "201": { description: OK }
+        "400": { description: "A field is missing, unknown or not valid" }
+  /v1/message-templates/{id}:
+    get:
+      summary: "A wording with a preview in example facts"
+      operationId: getMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: "Not found" }
+  /v1/message-templates/{id}/test:
+    post:
+      summary: "Email the example to the person asking"
+      operationId: testMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-templates/{id}/approve:
+    post:
+      summary: "Put a tested wording in force"
+      operationId: approveMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "403": { description: "Not allowed, or another person must approve" }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-templates/{id}/reject:
+    post:
+      summary: "Turn down a draft"
+      operationId: rejectMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-templates/{id}/withdraw:
+    post:
+      summary: "Take a wording out of force; its kind is then not sent"
+      operationId: withdrawMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/messages:
+    get:
+      summary: "The message log, newest first"
+      operationId: listMessages
+      tags: [Messages]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: account_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: kind, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer } }
+      responses:
+        "200": { description: OK }
+  /v1/messages/{id}:
+    get:
+      summary: "One message, its text and every try"
+      operationId: getMessage
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: "Not found" }
+  /v1/messages/{id}/resend:
+    post:
+      summary: "Send a message again"
+      operationId: resendMessage
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-requests:
+    post:
+      summary: "Ask for a message to the customer of an account (platform service only, scope platform:message:send)"
+      operationId: requestMessage
+      tags: [Messages]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id, account_id, kind, reference, facts], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, kind: { type: string }, reference: { type: string }, facts: { type: object, properties: { invoice_number: { type: string }, amount_due_minor_units: { type: integer, format: int64 }, currency_code: { type: string }, suspend_on: { type: string, format: date }, cancel_on: { type: string, format: date } } } } }
+      responses:
+        "200": { description: OK }
+        "403": { description: "Not allowed, or another person must approve" }
+        "404": { description: "Not found" }
+        "409": { description: "Not possible in its present state" }
   /v1/account-hold-checks:
     post:
       summary: "May this account be suspended or cancelled for a missed payment? (platform service only)"

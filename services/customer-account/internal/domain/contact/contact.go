@@ -35,10 +35,6 @@ const (
 
 	StatusActive = "ACTIVE"
 
-	CodeLifetime = 15 * time.Minute
-	CodeInterval = time.Minute
-	CodeAttempts = 5
-
 	// EarlierContactPeriod: for this long after an email is replaced, security
 	// notices go to the earlier one, so whoever changed it cannot intercept
 	// them. 30 days as in the FCC's definition of an address of record

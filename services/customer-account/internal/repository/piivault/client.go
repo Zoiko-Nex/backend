@@ -18,7 +18,10 @@ var (
 )
 
 // Purposes customer-account reads for, each a scope of its service account.
-const PurposeSecurityAlert = "security_alert"
+const (
+	PurposeSecurityAlert  = "security_alert"
+	PurposeServiceMessage = "service_message"
+)
 
 type Client struct{ svc *serviceclient.Client }
 

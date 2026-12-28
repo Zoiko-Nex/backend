@@ -31,6 +31,9 @@ type bench struct {
 	held          bool
 	reviewDown    bool
 	ledgerDown    bool
+	mailStatus    string // how customer-account answers; ACCEPTED when empty
+	mailDown      bool
+	mail          []string
 }
 
 func (b *bench) Unpaid(_ context.Context, _, _, invoice string) ([]dom.Bill, error) {
@@ -51,6 +54,31 @@ func (b *bench) Held(context.Context, string, string, string) (bool, error) {
 		return false, errors.New("down")
 	}
 	return b.held, nil
+}
+
+func (b *bench) Send(_ context.Context, _ *dom.Case, n dom.Notice) (dom.NoticeAnswer, error) {
+	if b.mailDown {
+		return dom.NoticeAnswer{}, errors.New("down")
+	}
+	line := n.Kind
+	for _, d := range []*time.Time{n.SuspendOn, n.CancelOn} {
+		if d != nil {
+			line += " " + d.Format("01-02")
+		}
+	}
+	b.mail = append(b.mail, line)
+	if b.mailStatus != "" {
+		return dom.NoticeAnswer{MessageID: n.Reference, Status: b.mailStatus, Reason: "WHY"}, nil
+	}
+	at := b.now
+	return dom.NoticeAnswer{MessageID: n.Reference, Status: dom.NoticeAccepted, AcceptedAt: &at}, nil
+}
+
+func (b *bench) told(want string) {
+	b.t.Helper()
+	if got := strings.Join(b.mail, ", "); got != want {
+		b.t.Fatalf("%s: the customer was told %q, want %q", b.now.Format(time.DateOnly), got, want)
+	}
 }
 
 func (b *bench) Append(context.Context, *evidenceclient.AppendRequest) (*evidenceclient.AppendResponse, error) {
@@ -78,7 +106,7 @@ func newBench(t *testing.T) *bench {
 	t.Cleanup(pool.Close)
 	b := &bench{t: t, pool: pool, ctx: context.Background(), tenant: uuid.NewString(), brand: uuid.NewString(), bills: map[string]dom.Bill{}}
 	b.Usecase = New(Deps{Repo: pg.NewMissedPaymentRepository(pool), Outbox: pg.NewOutboxRepository(pool), Tx: pg.NewTxManager(pool),
-		Bills: b, Reviews: b, Evidence: b, Now: func() time.Time { return b.now }})
+		Bills: b, Reviews: b, Notices: b, Evidence: b, Now: func() time.Time { return b.now }})
 	b.on(1)
 	b.settings(true)
 	return b
@@ -116,7 +144,7 @@ func (b *bench) work(day int) {
 }
 
 func (b *bench) pass() error {
-	all, err := b.Repo.WorkingSettings(b.ctx)
+	all, err := b.Repo.WorkingSettings(b.ctx, b.now.Add(-dom.NoticePeriod))
 	b.must(err)
 	for _, s := range all {
 		if s.TenantID == b.tenant {
@@ -210,6 +238,9 @@ func TestDBUnpaidBillIsSuspendedThenCancelled(t *testing.T) {
 	inv := b.bill(uuid.NewString())
 	b.work(1)
 	b.want(inv, "OPEN ")
+	b.told("")
+	b.work(2)
+	b.told("PAYMENT_WARNING 01-08")
 	b.work(7)
 	b.want(inv, "OPEN ")
 	b.work(8)
@@ -228,12 +259,16 @@ func TestDBUnpaidBillIsSuspendedThenCancelled(t *testing.T) {
 	b.refused(err, dom.ErrConflict) // not without the checks of Begin
 	b.do(inv, dom.Suspend)
 	b.want(inv, "SUSPENDED  SUSPEND=DONE")
+	b.work(8)
+	b.told("PAYMENT_WARNING 01-08, LINE_SUSPENDED 01-31")
 	b.work(30)
 	b.want(inv, "SUSPENDED  SUSPEND=DONE")
 	b.work(31)
 	b.want(inv, "SUSPENDED  SUSPEND=DONE CANCEL=TO_DO")
 	b.do(inv, dom.Cancel)
+	b.work(32)
 	b.work(60)
+	b.told("PAYMENT_WARNING 01-08, LINE_SUSPENDED 01-31, LINE_CANCELLED")
 	b.want(inv, "CANCELLED  SUSPEND=DONE CANCEL=DONE")
 	if got := b.events(); got != "opened suspended cancelled" {
 		t.Errorf("events %q", got)
@@ -244,6 +279,7 @@ func TestDBPaidBillIsClosedOrRestored(t *testing.T) {
 	b := newBench(t)
 	account := uuid.NewString()
 	early, late, other := b.bill(uuid.NewString()), b.bill(account), b.bill(account)
+	b.work(2)
 	b.work(8)
 	b.do(late, dom.Suspend)
 	delete(b.bills, early)
@@ -256,6 +292,11 @@ func TestDBPaidBillIsClosedOrRestored(t *testing.T) {
 	b.want(late, "SUSPENDED  SUSPEND=DONE RESTORE=TO_DO")
 	b.do(late, dom.Restore)
 	b.want(late, "CLOSED  SUSPEND=DONE RESTORE=DONE")
+	b.settings(false) // the brand is switched off, and still tells its customer
+	b.work(11)
+	if last := b.mail[len(b.mail)-1]; last != dom.RestoredMessage {
+		t.Errorf("last message %q", last)
+	}
 	b.work(60)
 	b.want(late, "CLOSED  SUSPEND=DONE RESTORE=DONE")
 }
@@ -272,6 +313,9 @@ func TestDBNothingIsSuspendedOnHold(t *testing.T) {
 	b.want(inv, "OPEN CHECK_FAILED")
 	b.reviewDown = false
 	b.work(10)
+	b.want(inv, "OPEN ") // the date in the first warning passed while on hold
+	b.told("PAYMENT_WARNING 01-08, PAYMENT_WARNING 01-16")
+	b.work(16)
 	b.want(inv, "OPEN  SUSPEND=TO_DO")
 	id := b.step(inv, dom.Suspend)
 
@@ -289,10 +333,10 @@ func TestDBNothingIsSuspendedOnHold(t *testing.T) {
 	_, err = b.pool.Exec(b.ctx, `INSERT INTO dunning.disputes (tenant_id, brand_id, invoice_id, dispute_reason, disputed_amount_minor_units, currency_code)
 		VALUES ($1, $2, $3, 'INCORRECT_AMOUNT', 100, 'USD')`, b.tenant, b.brand, inv)
 	b.must(err)
-	b.work(11)
-	b.want(inv, "OPEN DISPUTE SUSPEND=TO_DO")
 	_, err = b.Begin(b.ctx, b.tenant, id, "agent")
 	b.refused(err, dom.ErrHeld)
+	b.work(17)
+	b.want(inv, "OPEN DISPUTE SUSPEND=DROPPED")
 
 	_, err = b.Begin(b.ctx, uuid.NewString(), id, "agent") // another tenant
 	b.refused(err, dom.ErrNotFound)
@@ -302,6 +346,7 @@ func TestDBNothingIsSuspendedOnHold(t *testing.T) {
 func TestDBBillingDownChangesNothing(t *testing.T) {
 	b := newBench(t)
 	inv := b.bill(uuid.NewString())
+	b.work(2)
 	b.work(8)
 	b.billingDown = true
 	b.on(9)
@@ -314,6 +359,7 @@ func TestDBBillingDownChangesNothing(t *testing.T) {
 func TestDBSwitchedOffAndOnAgain(t *testing.T) {
 	b := newBench(t)
 	open, suspended := b.bill(uuid.NewString()), b.bill(uuid.NewString())
+	b.work(2)
 	b.work(8)
 	b.do(suspended, dom.Suspend)
 	b.settings(false)
@@ -331,6 +377,7 @@ func TestDBSwitchedOffAndOnAgain(t *testing.T) {
 	b.settings(true)
 	b.work(40)
 	b.want(open, "OPEN  SUSPEND=DROPPED") // counted again from the day it was switched on
+	b.work(41)
 	b.work(47)
 	b.want(open, "OPEN  SUSPEND=TO_DO")
 	b.want(later, "OPEN  SUSPEND=TO_DO")
@@ -339,6 +386,7 @@ func TestDBSwitchedOffAndOnAgain(t *testing.T) {
 func TestDBPersonAtTheCarrier(t *testing.T) {
 	b := newBench(t)
 	inv := b.bill(uuid.NewString())
+	b.work(2)
 	b.work(8)
 	id := b.step(inv, dom.Suspend)
 	_, err := b.Begin(b.ctx, b.tenant, id, "agent")
@@ -382,6 +430,7 @@ func TestDBPlansSuspendedOrCancelledElsewhere(t *testing.T) {
 func TestDBEventsAreNotLostOrReordered(t *testing.T) {
 	b := newBench(t)
 	inv := b.bill(uuid.NewString())
+	b.work(2)
 	b.work(8)
 	b.do(inv, dom.Suspend)
 	pending := func() (id, event string) {
@@ -411,4 +460,46 @@ func TestDBEventsAreNotLostOrReordered(t *testing.T) {
 	if _, event = pending(); event != "dunning.missed_payment.suspended.v1" {
 		t.Fatalf("next event %s", event)
 	}
+}
+
+// Nobody is suspended without a warning, and a late one moves the suspension.
+func TestDBNoSuspensionWithoutAWarning(t *testing.T) {
+	b := newBench(t)
+	inv, called := b.bill(uuid.NewString()), b.bill(uuid.NewString())
+	b.mailStatus = "NOT_SENT"
+	b.work(2)
+	b.work(20)
+	b.want(inv, "OPEN ")
+	if w := b.of(inv).Warning; w.On != nil || w.Status != "NOT_SENT" || w.Reason != "WHY" || w.MessageID == "" {
+		t.Fatalf("%+v", w)
+	}
+	b.mailDown = true
+	if b.pass() == nil {
+		t.Error("a warning nobody could ask for was not reported")
+	}
+
+	// No email reaches this customer, so a person phones.
+	id := b.of(called).ID
+	_, err := b.RecordWarning(b.ctx, b.tenant, id, " ", "agent")
+	b.refused(err, dom.ErrInvalid)
+	b.ledgerDown = true
+	_, err = b.RecordWarning(b.ctx, b.tenant, id, "phone", "agent")
+	b.refused(err, evidenceclient.ErrUnavailable)
+	b.ledgerDown = false
+	_, err = b.RecordWarning(b.ctx, uuid.NewString(), id, "phone", "agent")
+	b.refused(err, dom.ErrNotFound)
+	_, err = b.RecordWarning(b.ctx, b.tenant, id, "phone", "agent")
+	b.must(err)
+	_, err = b.RecordWarning(b.ctx, b.tenant, id, "phone", "agent")
+	b.refused(err, dom.ErrConflict)
+
+	b.mailDown, b.mailStatus, b.mail = false, "", nil
+	b.work(21)
+	b.told("PAYMENT_WARNING 01-27")
+	b.work(26)
+	b.want(called, "OPEN  SUSPEND=TO_DO")
+	b.want(inv, "OPEN ")
+	b.work(27)
+	b.want(inv, "OPEN  SUSPEND=TO_DO")
+	b.do(called, dom.Suspend)
 }

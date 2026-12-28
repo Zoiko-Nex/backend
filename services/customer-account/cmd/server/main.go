@@ -28,6 +28,7 @@ import (
 	accountUC "zoikonex/customer-account/internal/usecase/account"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
+	messageUC "zoikonex/customer-account/internal/usecase/message"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
@@ -123,18 +124,20 @@ func main() {
 	// Personal details are in identity-tenancy's vault (ZN-ADR-013).
 	var vault contactUC.Vault
 	var details lpUC.DetailReader
+	messageDeps := messageUC.Deps{Repo: pgstore.NewMessageRepository(pool), Evidence: lineEvidence, Outbox: outboxRepo, Tx: txManager}
 	if cfg.Vault.Complete() {
 		c := piivault.New(cfg.Vault, nil)
-		vault, details = c, c
+		vault, details, messageDeps.Vault = c, c, c
 	} else {
 		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found and erasure is REFUSED")
 	}
 	var mail mailer.Mailer
 	if mailCfg, ok := mailer.ConfigFromEnv(); ok {
-		mail = mailer.New(mailCfg, logger)
+		mail, messageDeps.Mail = mailer.New(mailCfg, logger), mailer.NewSender(mailCfg, logger)
 	} else {
-		logger.Warn("email verification OFF: set SMTP_HOST and SMTP_FROM_ADDRESS")
+		logger.Warn("email OFF: set SMTP_HOST and SMTP_FROM_ADDRESS; until then no code and no customer message is sent")
 	}
+	messages := messageUC.New(messageDeps)
 	contacts := contactUC.New(pgstore.NewContactRepository(pool), vault, lineEvidence, mail, outboxRepo, txManager)
 	customerOpts = append(customerOpts, customerUC.WithDetailsEraser(contacts))
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
@@ -156,6 +159,7 @@ func main() {
 	safeConnections := scUC.New(pgstore.NewSafeConnectionsRepository(pool), lineProtectionUsecase, txManager, lineEvidence)
 	httpHandler.SetSafeConnections(safeConnections)
 	httpHandler.SetContacts(contacts)
+	httpHandler.SetMessages(messages)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("customer-account").
@@ -206,6 +210,9 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+	if messages.Ready() {
+		go messages.Start(outboxCtx, 15*time.Second, logger)
+	}
 	// 64.6401(d): submitted detail is disposed of within 90 days of receipt.
 	go func() {
 		t := time.NewTicker(time.Hour)

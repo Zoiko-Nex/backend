@@ -27,6 +27,7 @@ func (h *MissedPaymentHandler) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/missed-payment-settings", h.getSettings)
 	mux.HandleFunc("POST /v1/missed-payment-settings", h.person(h.saveSettings))
 	mux.HandleFunc("GET /v1/missed-payments", h.list)
+	mux.HandleFunc("POST /v1/missed-payments/{id}/warning", h.person(h.warning))
 	mux.HandleFunc("POST /v1/missed-payment-steps/{id}/start", h.person(h.start))
 	mux.HandleFunc("POST /v1/missed-payment-steps/{id}/release", h.person(h.release))
 	mux.HandleFunc("POST /v1/missed-payment-steps/{id}/finish", h.person(h.finish))
@@ -102,6 +103,7 @@ type settingsJSON struct {
 	Timezone   string `json:"timezone"`
 	Enabled    bool   `json:"enabled"`
 	StartsOn   string `json:"starts_on,omitempty"`
+	WarnDay    int    `json:"warn_day"`
 	RetryDays  []int  `json:"retry_days"`
 	SuspendDay int    `json:"suspend_day"`
 	CancelDay  int    `json:"cancel_day"`
@@ -124,7 +126,7 @@ func (h *MissedPaymentHandler) settingsBody(s *dom.Settings) any {
 	if s == nil {
 		return nil
 	}
-	return settingsJSON{BrandID: s.BrandID, Timezone: s.Timezone, Enabled: s.Enabled, StartsOn: date(s.StartsOn), RetryDays: s.RetryDays,
+	return settingsJSON{BrandID: s.BrandID, Timezone: s.Timezone, Enabled: s.Enabled, StartsOn: date(s.StartsOn), WarnDay: s.WarnDay, RetryDays: s.RetryDays,
 		SuspendDay: s.SuspendDay, CancelDay: s.CancelDay, ApprovedBy: s.ApprovedBy, Reason: s.Reason, Version: s.Version, Ready: h.uc.Ready()}
 }
 
@@ -143,6 +145,7 @@ func (h *MissedPaymentHandler) saveSettings(w http.ResponseWriter, r *http.Reque
 		BrandID    string `json:"brand_id"`
 		Timezone   string `json:"timezone"`
 		Enabled    bool   `json:"enabled"`
+		WarnDay    *int   `json:"warn_day"`
 		RetryDays  *[]int `json:"retry_days"`
 		SuspendDay *int   `json:"suspend_day"`
 		CancelDay  *int   `json:"cancel_day"`
@@ -157,6 +160,9 @@ func (h *MissedPaymentHandler) saveSettings(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	days := dom.DefaultSchedule
+	if req.WarnDay != nil {
+		days.WarnDay = *req.WarnDay
+	}
 	if req.RetryDays != nil {
 		days.RetryDays = *req.RetryDays
 	}
@@ -184,29 +190,49 @@ type stepJSON struct {
 	DoneBy           string     `json:"done_by,omitempty"`
 	DoneAt           *time.Time `json:"done_at,omitempty"`
 	EvidenceID       string     `json:"evidence_id,omitempty"`
+	// Notice is the message that told the customer about the finished step.
+	Notice *noticeJSON `json:"notice,omitempty"`
+}
+
+// noticeJSON: ACCEPTED means the mail server took the message, not that the
+// customer has it. The full log is in customer-account under message_id.
+type noticeJSON struct {
+	MessageID string `json:"message_id,omitempty"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type warningJSON struct {
+	noticeJSON
+	WarnedOn  string `json:"warned_on,omitempty"`
+	WarnedBy  string `json:"warned_by,omitempty"`
+	WarnedHow string `json:"warned_how,omitempty"`
 }
 
 type caseJSON struct {
-	ID            string     `json:"missed_payment_id"`
-	BrandID       string     `json:"brand_id"`
-	InvoiceID     string     `json:"invoice_id"`
-	InvoiceNumber string     `json:"invoice_number"`
-	AccountID     string     `json:"account_id"`
-	CustomerID    string     `json:"customer_id"`
-	Outstanding   int64      `json:"outstanding_minor_units"`
-	CurrencyCode  string     `json:"currency_code"`
-	Plans         []dom.Plan `json:"plans"`
-	DayZero       string     `json:"day_zero"`
-	RetryDays     []int      `json:"retry_days"`
-	SuspendDay    int        `json:"suspend_day"`
-	CancelDay     int        `json:"cancel_day"`
-	Status        string     `json:"status"`
-	Hold          string     `json:"hold"`
-	SuspendedOn   string     `json:"suspended_on,omitempty"`
-	CancelOn      string     `json:"cancel_on,omitempty"`
-	PaidAt        *time.Time `json:"paid_at,omitempty"`
-	ClosedAt      *time.Time `json:"closed_at,omitempty"`
-	Steps         []stepJSON `json:"steps"`
+	ID            string      `json:"missed_payment_id"`
+	BrandID       string      `json:"brand_id"`
+	InvoiceID     string      `json:"invoice_id"`
+	InvoiceNumber string      `json:"invoice_number"`
+	AccountID     string      `json:"account_id"`
+	CustomerID    string      `json:"customer_id"`
+	Outstanding   int64       `json:"outstanding_minor_units"`
+	CurrencyCode  string      `json:"currency_code"`
+	Plans         []dom.Plan  `json:"plans"`
+	DayZero       string      `json:"day_zero"`
+	WarnDay       int         `json:"warn_day"`
+	RetryDays     []int       `json:"retry_days"`
+	SuspendDay    int         `json:"suspend_day"`
+	CancelDay     int         `json:"cancel_day"`
+	Status        string      `json:"status"`
+	Hold          string      `json:"hold"`
+	Warning       warningJSON `json:"warning"`
+	SuspendOn     string      `json:"suspend_on,omitempty"`
+	SuspendedOn   string      `json:"suspended_on,omitempty"`
+	CancelOn      string      `json:"cancel_on,omitempty"`
+	PaidAt        *time.Time  `json:"paid_at,omitempty"`
+	ClosedAt      *time.Time  `json:"closed_at,omitempty"`
+	Steps         []stepJSON  `json:"steps"`
 }
 
 func caseBody(c *dom.Case) any {
@@ -215,14 +241,23 @@ func caseBody(c *dom.Case) any {
 	}
 	out := caseJSON{ID: c.ID, BrandID: c.BrandID, InvoiceID: c.InvoiceID, InvoiceNumber: c.InvoiceNumber, AccountID: c.AccountID,
 		CustomerID: c.CustomerID, Outstanding: c.Outstanding, CurrencyCode: c.CurrencyCode, Plans: c.Plans, DayZero: date(&c.DayZero),
-		RetryDays: c.RetryDays, SuspendDay: c.SuspendDay, CancelDay: c.CancelDay, Status: c.Status, Hold: c.Hold,
+		Warning: warningJSON{noticeJSON{c.Warning.MessageID, c.Warning.Status, c.Warning.Reason}, date(c.Warning.On), c.Warning.By, c.Warning.How},
+		WarnDay: c.WarnDay, RetryDays: c.RetryDays, SuspendDay: c.SuspendDay, CancelDay: c.CancelDay, Status: c.Status, Hold: c.Hold,
 		SuspendedOn: date(c.SuspendedOn), PaidAt: c.PaidAt, ClosedAt: c.ClosedAt, Steps: []stepJSON{}}
+	if c.Status == dom.Open && c.Warning.On != nil {
+		on := c.SuspendOn(*c.Warning.On)
+		out.SuspendOn = date(&on)
+	}
 	if c.Status == dom.Suspended && c.PaidAt == nil {
 		on := c.CancelOn()
 		out.CancelOn = date(&on)
 	}
 	for _, s := range c.Steps {
-		out.Steps = append(out.Steps, stepJSON{ID: s.ID, Kind: s.Kind, Day: s.Day, DueOn: date(&s.DueOn), Status: s.Status, Note: s.Note,
+		var notice *noticeJSON
+		if s.NoticeStatus != "" {
+			notice = &noticeJSON{s.NoticeMessageID, s.NoticeStatus, s.NoticeReason}
+		}
+		out.Steps = append(out.Steps, stepJSON{Notice: notice, ID: s.ID, Kind: s.Kind, Day: s.Day, DueOn: date(&s.DueOn), Status: s.Status, Note: s.Note,
 			CarrierReference: s.CarrierReference, StartedBy: s.StartedBy, StartedAt: s.StartedAt, DoneBy: s.DoneBy, DoneAt: s.DoneAt, EvidenceID: s.EvidenceID})
 	}
 	return out
@@ -249,6 +284,24 @@ func stepID(r *http.Request) (string, error) {
 		return "", dom.Invalid("the step id must be a UUID")
 	}
 	return id, nil
+}
+
+func (h *MissedPaymentHandler) warning(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		How string `json:"how"`
+	}
+	id := r.PathValue("id")
+	var err error
+	if !uuidPattern.MatchString(id) {
+		err = dom.Invalid("the missed payment id must be a UUID")
+	} else {
+		err = read(w, r, &req)
+	}
+	var c *dom.Case
+	if err == nil {
+		c, err = h.uc.RecordWarning(r.Context(), GetTenantID(r.Context()), id, req.How, actorOf(r))
+	}
+	h.reply(w, r, caseBody(c), err)
 }
 
 func (h *MissedPaymentHandler) start(w http.ResponseWriter, r *http.Request) {

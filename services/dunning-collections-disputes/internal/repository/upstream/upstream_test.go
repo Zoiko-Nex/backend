@@ -2,11 +2,15 @@ package upstream
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
+	dom "zoikonex/dunning-collections-disputes/internal/domain/missedpayment"
 )
 
 // client answers the token request, then whatever the test's handler does.
@@ -56,5 +60,28 @@ func TestHeldNeverGuesses(t *testing.T) {
 		if got, err := c.r.Held(context.Background(), "t", "a", "c"); got != c.want || (err == nil) != c.ok {
 			t.Errorf("%s: %v %v", name, got, err)
 		}
+	}
+}
+
+// The body is what customer-account's TestRequestBodyFromDunning reads.
+func TestNoticeBodyAndAnswer(t *testing.T) {
+	answer, body := `{"message_id":"m","status":"ACCEPTED","reason":"","accepted_at":"2027-01-02T17:00:00Z"}`, ""
+	n := Notices{client(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = r.Header.Get("X-Tenant-ID") + " " + r.URL.Path + " " + string(b)
+		_, _ = w.Write([]byte(answer))
+	})}
+	on := time.Date(2027, 1, 8, 0, 0, 0, 0, time.UTC)
+	c := &dom.Case{TenantID: "tenant", BrandID: "b", Bill: dom.Bill{InvoiceNumber: "INV-1", AccountID: "a", Outstanding: 2200, CurrencyCode: "USD"}}
+	got, err := n.Send(context.Background(), c, dom.Notice{Reference: "r", Kind: dom.WarnMessage, SuspendOn: &on})
+	if err != nil || got.Status != dom.NoticeAccepted || got.AcceptedAt == nil || got.MessageID != "m" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if want := `tenant /v1/message-requests {"account_id":"a","brand_id":"b","facts":{"amount_due_minor_units":2200,"currency_code":"USD","invoice_number":"INV-1","suspend_on":"2027-01-08"},"kind":"PAYMENT_WARNING","reference":"r"}`; strings.TrimSpace(body) != want {
+		t.Errorf("sent %s", body)
+	}
+	answer = `{}`
+	if _, err := n.Send(context.Background(), c, dom.Notice{}); err == nil {
+		t.Error("an empty answer passed as sent")
 	}
 }

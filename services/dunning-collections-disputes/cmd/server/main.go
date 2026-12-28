@@ -164,7 +164,9 @@ func missedDeps(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, ob 
 	bills, fraud, customers := to(cfg.BillingURL), to(cfg.FraudRiskURL), to(cfg.CustomerAccountURL)
 	if bills.Complete() && fraud.Complete() && customers.Complete() {
 		d.Bills = upstream.Bills{Client: serviceclient.New(bills, nil)}
-		d.Reviews = upstream.Reviews{Fraud: serviceclient.New(fraud, nil), Customers: serviceclient.New(customers, nil)}
+		customer := serviceclient.New(customers, nil)
+		d.Reviews = upstream.Reviews{Fraud: serviceclient.New(fraud, nil), Customers: customer}
+		d.Notices = upstream.Notices{Client: customer}
 	}
 	if cfg.EvidenceLedgerGRPCAddr != "" {
 		c, _, err := evidenceclient.Dial(cfg.EvidenceLedgerGRPCAddr)

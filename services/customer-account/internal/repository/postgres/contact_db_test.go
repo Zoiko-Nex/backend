@@ -11,6 +11,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 
 	"zoikonex/customer-account/internal/domain/contact"
+	"zoikonex/customer-account/internal/domain/emailcode"
 	"zoikonex/customer-account/internal/repository/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
@@ -133,7 +134,7 @@ func TestContactDetailsLiveInTheVault(t *testing.T) {
 	if err := u.SendCode(ctx, who, first.ID); !errors.Is(err, contact.ErrTooSoon) {
 		t.Fatalf("second code at once: %v", err)
 	}
-	for range contact.CodeAttempts {
+	for range emailcode.Attempts {
 		if err := u.Verify(ctx, who, first.ID, "nope"); !errors.Is(err, contact.ErrWrongCode) {
 			t.Fatalf("wrong code: %v", err)
 		}

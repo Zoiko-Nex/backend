@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 	dom "zoikonex/dunning-collections-disputes/internal/domain/missedpayment"
@@ -66,4 +67,29 @@ func (r Reviews) Held(ctx context.Context, tenantID, accountID, customerID strin
 		}
 	}
 	return false, nil
+}
+
+// Notices asks customer-account to email the customer.
+type Notices struct{ Client *serviceclient.Client }
+
+func (n Notices) Send(ctx context.Context, c *dom.Case, m dom.Notice) (dom.NoticeAnswer, error) {
+	facts := map[string]any{"invoice_number": c.InvoiceNumber, "amount_due_minor_units": c.Outstanding, "currency_code": c.CurrencyCode}
+	if m.SuspendOn != nil {
+		facts["suspend_on"] = m.SuspendOn.Format(time.DateOnly)
+	}
+	if m.CancelOn != nil {
+		facts["cancel_on"] = m.CancelOn.Format(time.DateOnly)
+	}
+	var a struct {
+		MessageID  string     `json:"message_id"`
+		Status     string     `json:"status"`
+		Reason     string     `json:"reason"`
+		AcceptedAt *time.Time `json:"accepted_at"`
+	}
+	err := n.Client.Do(ctx, http.MethodPost, c.TenantID, "/v1/message-requests", map[string]any{"brand_id": c.BrandID,
+		"account_id": c.AccountID, "kind": m.Kind, "reference": m.Reference, "facts": facts}, &a)
+	if err == nil && (a.MessageID == "" || a.Status == "") {
+		err = errors.New("no answer from /v1/message-requests")
+	}
+	return dom.NoticeAnswer(a), err
 }

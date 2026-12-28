@@ -18,7 +18,8 @@ func kinds(steps []Step) (out string) {
 
 func TestScheduleDays(t *testing.T) {
 	t.Parallel()
-	c := Case{DayZero: day(1), Schedule: DefaultSchedule, Status: Open}
+	warned := day(2)
+	c := Case{DayZero: day(1), Schedule: DefaultSchedule, Status: Open, Warning: Warning{On: &warned}}
 	for today, want := range map[int]string{
 		1: "", 2: "RETRY1 ", 3: "RETRY1 ", 4: "RETRY1 RETRY3 ", 6: "RETRY1 RETRY3 RETRY5 ",
 		7: "RETRY1 RETRY3 RETRY5 ", 8: "RETRY1 RETRY3 RETRY5 SUSPEND0 ", 31: "RETRY1 RETRY3 RETRY5 SUSPEND0 ",
@@ -26,6 +27,35 @@ func TestScheduleDays(t *testing.T) {
 		if got := kinds(c.Due(day(today))); got != want {
 			t.Errorf("1 January bill, %d January: %q, want %q", today, got, want)
 		}
+	}
+}
+
+// The customer has six full days after the warning, however late it was.
+func TestNoSuspensionBeforeTheWarning(t *testing.T) {
+	t.Parallel()
+	c := Case{DayZero: day(1), Schedule: DefaultSchedule, Status: Open, Warning: Warning{Round: 1}}
+	if c.WarnDue(day(1)) || !c.WarnDue(day(2)) {
+		t.Error("the warning is due on 2 January")
+	}
+	if got := kinds(c.Due(day(40))); got != "RETRY1 RETRY3 RETRY5 " {
+		t.Errorf("not warned: %q", got)
+	}
+	if n := c.WarningNotice(day(10)); !n.SuspendOn.Equal(day(16)) {
+		t.Errorf("warned on the 10th, told %s", n.SuspendOn)
+	}
+	late := day(10)
+	c.Warning.On, c.Warning.MessageID = &late, "m"
+	if got := kinds(c.Due(day(15))); got != "RETRY1 RETRY3 RETRY5 " {
+		t.Errorf("five days after the warning: %q", got)
+	}
+	if got := kinds(c.Due(day(16))); got != "RETRY1 RETRY3 RETRY5 SUSPEND0 " {
+		t.Errorf("six days after the warning: %q", got)
+	}
+	before := c.WarningNotice(day(10)).Reference
+	on := day(20)
+	c.CountFrom(&on) // switched on again: the old date is void
+	if c.Warning.On != nil || c.WarnDue(day(20)) || !c.WarnDue(day(21)) || c.WarningNotice(day(21)).Reference == before {
+		t.Errorf("after switching on again: %+v", c.Warning)
 	}
 }
 
@@ -81,7 +111,8 @@ func TestDayZero(t *testing.T) {
 
 func TestScheduleIsChecked(t *testing.T) {
 	t.Parallel()
-	for _, s := range []Schedule{{[]int{3, 1}, 7, 30}, {[]int{0}, 7, 30}, {[]int{7}, 7, 30}, {nil, 7, 7}, {nil, 0, 5}} {
+	for _, s := range []Schedule{{1, []int{3, 1}, 7, 30}, {1, []int{0}, 7, 30}, {1, []int{7}, 7, 30}, {1, nil, 7, 7}, {0, nil, 0, 5},
+		{7, nil, 7, 30}, {-1, nil, 7, 30}} {
 		if err := s.Check(); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%+v was accepted", s)
 		}

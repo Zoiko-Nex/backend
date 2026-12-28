@@ -4,19 +4,17 @@ package contact
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
-	"golang.org/x/crypto/bcrypt"
 
 	dom "zoikonex/customer-account/internal/domain/contact"
+	"zoikonex/customer-account/internal/domain/emailcode"
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
@@ -230,12 +228,7 @@ func (u *Usecase) SendCode(ctx context.Context, who Who, id string) error {
 	if u.mail == nil {
 		return fmt.Errorf("%w: no mail server is set", ErrEmailNotSent)
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(100_000_000))
-	if err != nil {
-		return err
-	}
-	code := fmt.Sprintf("%08d", n)
-	hash, err := bcrypt.GenerateFromPassword([]byte(code), bcrypt.DefaultCost)
+	code, hash, err := emailcode.New()
 	if err != nil {
 		return err
 	}
@@ -255,7 +248,7 @@ func (u *Usecase) SendCode(ctx context.Context, who Who, id string) error {
 			if m.Verified {
 				return dom.ErrVerified
 			}
-			if m.CodeSentAt != nil && u.now().Sub(*m.CodeSentAt) < dom.CodeInterval {
+			if m.CodeSentAt != nil && u.now().Sub(*m.CodeSentAt) < emailcode.Interval {
 				return dom.ErrTooSoon
 			}
 			f, err := u.vault.Read(ctx, h.TenantID, m.Token, piivault.PurposeSecurityAlert)
@@ -263,14 +256,14 @@ func (u *Usecase) SendCode(ctx context.Context, who Who, id string) error {
 				return err
 			}
 			email = f["email"]
-			return u.repo.SaveCode(ctx, h, id, string(hash), u.now().UTC(), who.Actor)
+			return u.repo.SaveCode(ctx, h, id, hash, u.now().UTC(), who.Actor)
 		}
 		return dom.ErrNotFound
 	})
 	if err != nil {
 		return err
 	}
-	text := "Your code to confirm this email address is " + code + ". It works for 15 minutes. If you did not ask for it, ignore this email."
+	text := emailcode.Text(code)
 	if err := u.mail.Send(ctx, email, "Your confirmation code", "<p>"+text+"</p>", text); err != nil {
 		return fmt.Errorf("%w: %v", ErrEmailNotSent, err)
 	}
@@ -290,7 +283,7 @@ func (u *Usecase) Verify(ctx context.Context, who Who, id, code string) error {
 	if err != nil {
 		return err
 	}
-	if hash == "" || bcrypt.CompareHashAndPassword([]byte(hash), []byte(code)) != nil {
+	if !emailcode.Matches(hash, code) {
 		return dom.ErrWrongCode
 	}
 	return u.inTx(ctx, who, func(ctx context.Context, h *dom.Holder) error {

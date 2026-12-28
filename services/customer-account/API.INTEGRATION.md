@@ -47,8 +47,8 @@ these, but they explain the auth/CORS behaviour described below.
 | `JWT_EXPECTED_ISSUER` | No | *(empty)* | If set, incoming JWTs must match this `iss` claim. |
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | If set, incoming JWTs must match this `aud` claim. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | For writes | *(empty)* | Evidence Ledger. Without it line protection, contact changes and erasure are refused. |
-| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert` and `platform:pii:erase`. Any unset: contact details, alert emails and erasure are refused. |
-| `SMTP_HOST`, `SMTP_FROM_ADDRESS` (and `SMTP_*`) | For email codes | *(empty)* | Mail server for verification codes. Unset: no code is sent. |
+| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert`, `platform:pii:read:service_message` and `platform:pii:erase`. Any unset: contact details, alert emails and erasure are refused, and no customer message is sent. |
+| `SMTP_HOST`, `SMTP_FROM_ADDRESS` (and `SMTP_*`) | For email | *(empty)* | Mail server for verification codes and customer messages. Unset: none is sent. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated brokers for the transactional outbox relay. Empty disables publishing. |
 
 ---
@@ -425,3 +425,78 @@ SIM-change record.
 
 - Not built here (rest of #196): customer self-service journeys with step-up checks,
   alerts to the customer on every request, Safe Connections route, fraud metrics.
+
+## Messages to customers
+
+Each brand has its own sender and wording, and every message is logged. The kinds so
+far are about an unpaid bill, and dunning-collections-disputes asks for them:
+
+| Kind | When | Fields the wording must use |
+|---|---|---|
+| `PAYMENT_WARNING` | before a line may be suspended | `brand_name`, `invoice_number`, `amount_due`, `suspend_on` |
+| `LINE_SUSPENDED` | the line was suspended | `brand_name`, `invoice_number`, `amount_due`, `cancel_on` |
+| `LINE_RESTORED` | the line works again | `brand_name`, `invoice_number` |
+| `LINE_CANCELLED` | the line was cancelled | `brand_name`, `invoice_number`, `amount_due` |
+
+Set up once per brand, in this order. The platform ships no wording: until these are
+done, messages are logged as `NOT_SENT` with the reason, and no line is suspended.
+
+1. `POST /v1/message-settings`: the sender name the customer sees and the address where
+   the brand reads replies. The customer must see the brand, so use the brand's name
+   there, not the contracting company's.
+2. `POST /v1/message-settings/send-code`, then `/confirm` with the code from that mailbox.
+3. For each kind: `POST /v1/message-templates`, look at `preview`, `/test` (emails you an
+   example), then `/approve`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /v1/message-kinds` | | `{message_kinds}` with the fields of each. |
+| `GET /v1/message-settings?brand_id=` | | The sender. `verified_at` is empty until confirmed. |
+| `POST /v1/message-settings` | `{brand_id, sender_name, reply_address, send_from_reply_address, locale, second_person_required, reason, version}` | The sender. `version` is the one you read, 0 for the first. A new address must be confirmed again. |
+| `POST /v1/message-settings/send-code`, `/confirm` | `{brand_id}`, `{brand_id, code}` | `429 TOO_SOON`, `422 WRONG_CODE`, `503 EMAIL_NOT_SENT`. |
+| `GET /v1/message-templates?brand_id=&kind=&status=&limit=&offset=` | | `{message_templates, count}`, newest version first. |
+| `POST /v1/message-templates` | `{brand_id, kind, locale, subject, body}` | 201, a `DRAFT` with the next version number. Fields are written `{{invoice_number}}`; a missing or unknown one is `400`. Plain text; an empty line starts a paragraph. |
+| `GET /v1/message-templates/{id}` | | The wording with a `preview` in example facts. |
+| `POST /v1/message-templates/{id}/test` | | Emails the example to you and nobody else. |
+| `POST /v1/message-templates/{id}/approve` | `{reason?}` | In force; the version before it becomes `REPLACED`. `409` if not tested, `403 SECOND_PERSON_REQUIRED`. |
+| `POST /v1/message-templates/{id}/reject`, `/withdraw` | `{reason}` | A withdrawn wording leaves the kind with none: nothing is sent. |
+| `GET /v1/messages?brand_id=&account_id=&kind=&status=&limit=&offset=` | | `{messages, count}`, newest first. |
+| `GET /v1/messages/{id}` | | One message: its `text` as sent and every try. |
+| `POST /v1/messages/{id}/resend` | `{reason}` | Queued again. `409` if it is on its way or may not be sent. |
+| `POST /v1/message-requests` | `{brand_id, account_id, kind, reference, facts}` | **Service only**, scope `platform:message:send`: `{message_id, status, reason, accepted_at}`. Asking again with the same `reference` is safe. |
+
+Permissions: `customer:message:read`, `:resend`, `customer:message-template:write` (also
+the test), `:approve`, and `customer:message-settings:manage`. The settings hold the
+second-person rule, so do not give that permission to people who write or approve
+wording. Every change needs a signed-in person. A super admin names the tenant in
+`X-Tenant-ID` and approves alone.
+
+| Status | Meaning |
+|---|---|
+| `QUEUED`, `SENDING` | Waiting, or being sent now. |
+| `ACCEPTED` | The mail server took it. Show it as "sent", **never as "delivered"**: nothing tells us it arrived. |
+| `NOT_SENT` | Something stands in the way: `SENDER_NOT_READY`, `NO_APPROVED_WORDING`, `NO_VERIFIED_EMAIL`, `CUSTOMER_ERASED`, `UNDER_REVIEW`, `MAIL_SERVER_NOT_SET`. It goes when the service asks again and the cause is gone. |
+| `FAILED` | Refused by the mail server, or five tries over about nine hours failed. A person resends it. |
+| `UNKNOWN` | The connection broke at the end, so it may have been sent. It is not sent again by itself. |
+
+- Alert `CUSTOMER_MESSAGE_NOT_SENT` in the log means a message is `FAILED` or `UNKNOWN`.
+- `UNDER_REVIEW` is all that is ever shown for a Safe Connections case or hold. Do not add
+  an explanation in the console.
+- These are messages about the customer's own service, so a marketing choice does not stop
+  them. There is no marketing kind.
+- The log keeps a masked address only. Erasing a customer clears it.
+- `send_from_reply_address`: false sends from the platform's address under the brand's
+  name, with replies going to the brand. Set it to true only when the mail server may send
+  for the brand's domain; the code email goes the same way, so it shows whether that works.
+- Not built: text messages, a language per customer, and a screen. The SIM-change and
+  port-out alerts are sent and logged by integration-ecosystem, not here.
+
+**Lesson (2026-12-29), a message accepted by the mail server could be reported as failed:**
+the shared mailer returned an error when only the goodbye after sending failed. With
+retries the customer would have received the same message twice. The mailer now counts a
+message as sent once the server accepts it, and tells "refused" from "not known". Quick
+check: `go test ./mailer` in `packages/platform`.
+
+**Lesson (2026-12-29), tests that work a queue must not share a database:** two running at
+once took each other's messages. CI runs them one by one (`-p 1`); locally use one scratch
+database each.

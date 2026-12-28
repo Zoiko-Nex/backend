@@ -47,6 +47,17 @@ func mapEventName(eventType string) string {
 		"ContactVerified":       "customer.contact.verified.v1",
 		"CustomerDetailsErased": "customer.customer.details_erased.v1",
 		"PreferenceUpdated":     "customer.preference.updated.v1",
+
+		"MessageSettingsSaved":     "customer.message_settings.saved.v1",
+		"MessageSenderConfirmed":   "customer.message_settings.confirmed.v1",
+		"MessageTemplateDrafted":   "customer.message_template.drafted.v1",
+		"MessageTemplateApproved":  "customer.message_template.approved.v1",
+		"MessageTemplateRejected":  "customer.message_template.rejected.v1",
+		"MessageTemplateWithdrawn": "customer.message_template.withdrawn.v1",
+		"MessageAccepted":          "customer.message.accepted.v1",
+		"MessageFailed":            "customer.message.failed.v1",
+		"MessageOutcomeUnknown":    "customer.message.outcome_unknown.v1",
+		"MessageResent":            "customer.message.resent.v1",
 	}
 	if name, ok := m[eventType]; ok {
 		return name

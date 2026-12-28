@@ -190,14 +190,24 @@ POST /v1/disputes/{id}/evidence
 ## 8. Missed payments
 
 The service follows every unpaid monthly bill by itself, once an hour. Default
-schedule: try the payment again on days 1, 3 and 5, suspend on day 7, cancel on day
-30. A tenant may set its own days per brand. A change applies to bills missed later.
+schedule: warn the customer on day 1, try the payment again on days 1, 3 and 5, suspend
+on day 7, cancel on day 30. A tenant may set its own days per brand. A change applies to bills missed later.
 
 - **Day 0** is the latest of the day the bill was issued, its due date and the day the
   schedule was switched on, in the brand's time zone. Switching it on never makes an
   old bill due for suspension at once.
 - **Retries are recorded as `NOT_MADE`.** Payments cannot charge a card yet, so no
   charge is attempted and none is claimed.
+- **No warning, no suspension.** The customer is emailed the date the line may be
+  suspended, in the brand's approved wording (customer-account, "Messages to customers").
+  The time between the warning day and the suspend day always counts from the real warning:
+  one sent three days late moves the suspension three days. `warning` on the bill shows
+  how it stands; `ACCEPTED` means the mail server took it, not that it arrived.
+- **When no email can reach the customer** (`warning.reason` such as `NO_VERIFIED_EMAIL`),
+  warn them another way and record it with `POST /v1/missed-payments/{id}/warning`.
+- After a dispute or review the customer is warned again with a new date.
+- The customer is also told when the line is suspended, restored or cancelled, within the
+  hour. A message that cannot go within 48 hours is dropped; `notice` on the step shows it.
 - **Suspend, cancel and restore are done by a person at the carrier.** They appear as
   steps with status `TO_DO`. `start` checks the bill and the holds again, right before
   the person acts; `finish` records the carrier's reference. Billing then suspends,
@@ -213,8 +223,9 @@ schedule: try the payment again on days 1, 3 and 5, suspend on day 7, cancel on 
 | Route | Body | Answer |
 |---|---|---|
 | `GET /v1/missed-payment-settings?brand_id=` | | The brand's schedule. `ready` is false when this server cannot run it. |
-| `POST /v1/missed-payment-settings` | `{brand_id, timezone, enabled, reason, retry_days?, suspend_day?, cancel_day?}` | The saved schedule. Days left out are the default. |
+| `POST /v1/missed-payment-settings` | `{brand_id, timezone, enabled, reason, warn_day?, retry_days?, suspend_day?, cancel_day?}` | The saved schedule. Days left out are the default. |
 | `GET /v1/missed-payments?brand_id=&status=&limit=&offset=` | | `{missed_payments, count}`, oldest first, each with its `steps`. Status `OPEN`, `SUSPENDED`, `CANCELLED` or `CLOSED`. |
+| `POST /v1/missed-payments/{id}/warning` | `{how}` | The bill. `how` says how the customer was warned, such as "phone call". `409 CONFLICT` when no warning is due, `409 ON_HOLD`. |
 | `POST /v1/missed-payment-steps/{id}/start` | | The bill. `409 ON_HOLD`, `409 CONFLICT` (paid, or already started) or `503 CHECK_UNAVAILABLE`: do not act at the carrier. |
 | `POST /v1/missed-payment-steps/{id}/finish` | `{carrier_reference}` | The bill, in its new status. |
 | `POST /v1/missed-payment-steps/{id}/release` | `{reason}` | The step goes back to `TO_DO`: it was not done at the carrier. |
@@ -226,14 +237,17 @@ Set up once per environment, or the schedule stays off and says so at startup:
 
 1. In identity-tenancy, create a service account **in the platform tenant** with a client
    credential whose only scopes are `platform:billing:unpaid`,
-   `platform:fraud:case-check` and `platform:account:hold-check`.
+   `platform:fraud:case-check`, `platform:account:hold-check` and `platform:message:send`.
 2. Set the four variables marked "For the schedule" in section 2.
-3. Switch each brand on with `POST /v1/missed-payment-settings`.
+3. Set up the brand's sender and the four wordings in customer-account.
+4. Switch each brand on with `POST /v1/missed-payment-settings`.
 
 | What you see | Cause and fix |
 |---|---|
 | Startup logs `the missed-payment schedule is OFF` | A setting from step 2 is missing. |
 | Alert `MISSED_PAYMENTS_NOT_WORKED` | Billing or the database did not answer. Nothing was changed; the next pass tries again. |
+| `warning.status` is `NOT_SENT` | `warning.reason` says why: the brand's sender or wording is missing, or the customer has no verified email. |
+| `warning.status` is `NOT_ASKED` | customer-account refuses or does not answer. Compare the service account's scopes with step 1. |
 | Hold `CHECK_FAILED` stays | fraud-risk or customer-account refuses the check. Compare the service account's scopes with step 1. |
 | Billing alert `MISSED_PAYMENT_NOT_APPLIED` | The carrier step was done but billing does not know the plan. Suspend or cancel it by hand in billing. |
 
