@@ -970,9 +970,11 @@ files; it never stores, changes or deletes a file on the server.
    SHA-256, line count, delimiter, header and up to 20 sample rows. A run of 8+
    digits is masked to its last 4 and a 4-7 digit run is hidden. PIN, PUK, key and
    activation code columns, and any `LPA:1$...` code, are hidden whole.
-4. Import SIMs (#192), per `sim_out` file:
+4. Import SIMs (#192), per `sim_out` file. The console screen SIM Inventory does
+   these steps; by API:
    1. `GET /v1/connectors/{id}/sftp/sim-batch?path=sim_out/<file>` (scope
-      `integration:mft:sim-export`, granted by name: the answer holds full ICCIDs).
+      `integration:mft:sim-export`: the answer holds full ICCIDs. Tenant admins have
+      it; anyone else needs it granted).
    2. Check `line_report.report_date` is yesterday's or today's, and `rows` against
       the file's line count less the header.
    3. Send its `batch` to order-management `POST /v1/sim-inventory/batches`, review
