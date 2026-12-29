@@ -11,6 +11,11 @@ type Repository interface {
 	// ActiveLine returns the active protection for a number with its
 	// account's facts, or nil when there is none.
 	ActiveLine(ctx context.Context, tenantID, msisdn string) (*Line, error)
+	// AccountLocked reports whether an open, complete line separation request
+	// locks the account (Separation.AccountLocked, for the account itself).
+	AccountLocked(ctx context.Context, tenantID, accountID string) (bool, error)
+	// AnyAccountLocked reports whether the tenant has any such request open.
+	AnyAccountLocked(ctx context.Context, tenantID string) (bool, error)
 	// CountFailures counts refused port-out credential checks for a number
 	// since a time.
 	CountFailures(ctx context.Context, tenantID, msisdn string, since time.Time) (int, error)
@@ -18,6 +23,8 @@ type Repository interface {
 	ListOpenRequests(ctx context.Context, tenantID string, limit int) ([]RequestRecord, error)
 	GetRequest(ctx context.Context, tenantID, requestID string) (*RequestRecord, error)
 	ResolveRequest(ctx context.Context, r *RequestRecord) error
+	// RecordConfirmation stores r's latest recheck.
+	RecordConfirmation(ctx context.Context, r *RequestRecord) error
 	// SummariseRequests counts requests of one type recorded in [from, to).
 	SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*RequestSummary, error)
 
@@ -36,4 +43,25 @@ type Repository interface {
 	// UpdateProtection writes PIN and both locks when the stored version still
 	// equals p.Version, and bumps it. ErrVersionConflict otherwise.
 	UpdateProtection(ctx context.Context, p *Protection) error
+
+	// AlertEmail returns the verified email of the customer holding an active
+	// protected line, primary first, or "" when there is none (or the customer
+	// was erased).
+	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
+
+	// CreateAlertHold stores an active hold. ErrHoldExists when the line
+	// already has one.
+	CreateAlertHold(ctx context.Context, h *AlertHold) error
+	GetAlertHold(ctx context.Context, tenantID, holdID string) (*AlertHold, error)
+	ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]AlertHold, error)
+	// ReleaseAlertHold records the release when the stored version still
+	// equals h.Version. ErrVersionConflict otherwise.
+	ReleaseAlertHold(ctx context.Context, h *AlertHold) error
+	// AlertWithheld reports whether any protected line with this number has an
+	// active alert hold.
+	AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error)
+
+	// SetEvidenceID stores the Evidence Ledger id of the latest change on a
+	// ProtectionRequest, LineProtection, ProtectionMeasure or LineAlertHold row.
+	SetEvidenceID(ctx context.Context, aggregateType, tenantID, aggregateID, evidenceID string) error
 }

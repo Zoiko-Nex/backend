@@ -89,7 +89,7 @@ func TestIntegrationIdempotencyRecovery(t *testing.T) {
 	}
 
 	// The sweeper raises the stale key as P1, not the active one.
-	logs := sweepFor(t, store)
+	logs := sweepFor(t, store, "idempotency_key="+stale)
 	if !strings.Contains(logs, "idempotency_key="+stale) || !strings.Contains(logs, "severity=P1") ||
 		!strings.Contains(logs, "alert="+idempotency.StaleLockAlert) {
 		t.Errorf("the sweeper did not raise the stale key as P1:\n%s", logs)
@@ -115,23 +115,37 @@ func TestIntegrationIdempotencyRecovery(t *testing.T) {
 	if _, err := broken.ListStaleLocks(ctx, time.Now(), 10); err == nil {
 		t.Fatal("ListStaleLocks on a closed pool returned no error")
 	}
-	if logs := sweepFor(t, broken); !strings.Contains(logs, "stale-lock check failed") || !strings.Contains(logs, "severity=P1") {
+	if logs := sweepFor(t, broken, "stale-lock check failed"); !strings.Contains(logs, "stale-lock check failed") || !strings.Contains(logs, "severity=P1") {
 		t.Errorf("a failed stale-lock query was not raised as P1:\n%s", logs)
 	}
 }
 
-// sweepFor runs a sweeper over the store for a few sweeps and returns its log.
-func sweepFor(t *testing.T, store *IdempotencyStore) string {
+// sweepFor runs a sweeper over the store until it logs want, or for 30 s, and
+// returns its log. Waiting for the line keeps the test independent of how far
+// away the database is (#216).
+func sweepFor(t *testing.T, store *IdempotencyStore, want string) string {
 	t.Helper()
 	var mu sync.Mutex
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(lockedWriter{&mu, &buf}, nil))
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	idempotency.NewSweeper(store, 72*time.Hour, 50*time.Millisecond, logger).Run(ctx)
-	mu.Lock()
-	defer mu.Unlock()
-	return buf.String()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		idempotency.NewSweeper(store, 72*time.Hour, 50*time.Millisecond, logger).Run(ctx)
+	}()
+	logged := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.String()
+	}
+	for ctx.Err() == nil && !strings.Contains(logged(), want) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	return logged()
 }
 
 type lockedWriter struct {

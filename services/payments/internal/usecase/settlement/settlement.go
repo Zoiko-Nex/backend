@@ -117,7 +117,7 @@ func (uc *settlementUsecase) RecordSettlement(ctx context.Context, tenantID stri
 	if err != nil {
 		return nil, err
 	}
-	evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
+	evidenceID, err := evidenceclient.Record(ctx, uc.evidence, &evidenceclient.AppendRequest{
 		TenantID:            s.TenantID,
 		AggregateType:       "Settlement",
 		AggregateID:         s.ID,
@@ -129,7 +129,7 @@ func (uc *settlementUsecase) RecordSettlement(ctx context.Context, tenantID stri
 	if err != nil {
 		return nil, fmt.Errorf("payments: settlement append evidence failed: %w", err)
 	}
-	s.EvidenceID = evResp.EvidenceID
+	s.EvidenceID = evidenceID
 
 	from := pi.Status
 	if err := pi.Settle(s.NetAmountMinor, currency, fx, s.SettledAt); err != nil {

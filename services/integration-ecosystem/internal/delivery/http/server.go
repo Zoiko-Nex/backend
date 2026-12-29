@@ -219,6 +219,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// the pinned host key; files are never stored, changed or deleted.
 	mux.Handle("GET /v1/connectors/{id}/sftp/files", scoped("integration:mft:read", handler.ListSFTPFiles))
 	mux.Handle("GET /v1/connectors/{id}/sftp/preview", scoped("integration:mft:read", handler.PreviewSFTPFile))
+	mux.Handle("GET /v1/connectors/{id}/sftp/sim-batch", scoped("integration:mft:sim-export", handler.SFTPSIMBatch))
+	mux.Handle("GET /v1/connectors/{id}/sftp/lines", scoped("integration:mft:line-export", handler.SFTPLines))
 	// Manual provider-portal changes (MVNO-C business flows section 6): an
 	// approved exception is recorded; automated writes to the line wait until
 	// it is reconciled by re-reading the line from the provider.
@@ -228,6 +230,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Port-out and SIM-change customer alerts (D08, #196).
 	mux.HandleFunc("GET /v1/connectors/{id}/line-alert-settings", handler.GetLineAlertSettings)
 	mux.Handle("PUT /v1/connectors/{id}/line-alert-settings", scoped("integration:connector:write", handler.PutLineAlertSettings))
+	mux.HandleFunc("GET /v1/connectors/{id}/line-alert-email-settings", handler.GetLineAlertEmailSettings)
+	mux.Handle("PUT /v1/connectors/{id}/line-alert-email-settings", scoped("integration:connector:write", handler.PutLineAlertEmailSettings))
 	mux.HandleFunc("GET /v1/line-alerts", handler.ListLineAlerts)
 	mux.HandleFunc("GET /v1/reconciliation/profiles", handler.ListReconciliationProfiles)
 	mux.HandleFunc("GET /v1/reconciliation/runs", handler.ListReconciliationRuns)

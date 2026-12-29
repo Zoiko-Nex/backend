@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
 	domcap "zoikonex/integration-ecosystem/internal/domain/capability"
 	dommap "zoikonex/integration-ecosystem/internal/domain/mapping"
+	capabilityUC "zoikonex/integration-ecosystem/internal/usecase/capability"
 )
 
 // fixtureDir is where captured provider responses live at runtime.
@@ -33,6 +35,10 @@ func (h *HTTPHandler) SetLedgerReadable(readable bool) { h.ledgerReadable = read
 // SetProviderBreakerWired tells the readiness report whether the gateway runs
 // provider calls through the circuit breaker and bulkhead. Set at startup.
 func (h *HTTPHandler) SetProviderBreakerWired(wired bool) { h.providerBreakerWired = wired }
+
+// SetSuccessFinder gives the readiness report the invocation ledger's proof
+// that the provider accepted a call. Set at startup.
+func (h *HTTPHandler) SetSuccessFinder(f capabilityUC.SuccessFinder) { h.successes = f }
 
 // CertificationReadiness godoc
 // GET /v1/connectors/{id}/certification-readiness
@@ -154,6 +160,24 @@ func (h *HTTPHandler) CertificationReadiness(w http.ResponseWriter, r *http.Requ
 		}
 		state.CallbackRefusedSources = len(refusals)
 	}
+	counts, err := h.registeredMappingCounts(r.Context(), connectorID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "CertificationReadiness: mappings read failed", slog.String("error", err.Error()))
+		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not read the registered mappings")
+		return
+	}
+	state.PlanMappings, state.BillingMappings = counts[dommap.KindPlan], counts[dommap.KindBillingCode]
+	if h.successes != nil {
+		last, err := h.successes.LatestSuccess(r.Context(), connectorID, "")
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "CertificationReadiness: invocation ledger read failed", slog.String("error", err.Error()))
+			respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "could not read the invocation ledger")
+			return
+		}
+		if last != nil {
+			state.LastProviderSuccess = last.CreatedAt
+		}
+	}
 	// The registered operations are the other half: a gate report that ignored
 	// how many operations are actually certified would describe the adapter
 	// rather than the connection.
@@ -224,30 +248,12 @@ func (h *HTTPHandler) transatelReadiness(w http.ResponseWriter, r *http.Request,
 		}
 		state.TestSubscribers = len(subs)
 	}
-	if h.mappings != nil {
-		defs, err := h.mappings.ListDefinitions(ctx, connectorID)
-		if err != nil {
-			fail("mappings", err)
-			return
-		}
-		for _, d := range defs {
-			if !d.IsActive || !d.IsRegistered {
-				continue // an unregistered mapping does not resolve (INT-ARC-012)
-			}
-			for kind, count := range map[dommap.Kind]*int{dommap.KindPlan: &state.PlanMappings} {
-				entries, err := h.mappings.ListEntries(ctx, d.MappingID, kind)
-				if err != nil {
-					fail("mapping entries", err)
-					return
-				}
-				for _, e := range entries {
-					if e.IsActive {
-						*count++
-					}
-				}
-			}
-		}
+	counts, err := h.registeredMappingCounts(ctx, connectorID)
+	if err != nil {
+		fail("mappings", err)
+		return
 	}
+	state.PlanMappings = counts[dommap.KindPlan]
 
 	operations, err := h.capabilityUsecase.List(ctx, connectorID)
 	if err != nil {
@@ -270,6 +276,34 @@ func (h *HTTPHandler) transatelReadiness(w http.ResponseWriter, r *http.Request,
 		"note": "no test can be reported PASSED from code. A test is passed by " +
 			"running it against Transatel and recording evidence against the connection.",
 	})
+}
+
+// registeredMappingCounts counts a connector's active entries by kind, in
+// registered and active mappings only: no other mapping resolves (INT-ARC-012).
+func (h *HTTPHandler) registeredMappingCounts(ctx context.Context, connectorID string) (map[dommap.Kind]int, error) {
+	counts := map[dommap.Kind]int{}
+	if h.mappings == nil {
+		return counts, nil
+	}
+	defs, err := h.mappings.ListDefinitions(ctx, connectorID)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range defs {
+		if !d.IsActive || !d.IsRegistered {
+			continue
+		}
+		entries, err := h.mappings.ListEntries(ctx, d.MappingID, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.IsActive {
+				counts[e.Kind]++
+			}
+		}
+	}
+	return counts, nil
 }
 
 // writeDeadlineCoverage counts the registered operations that change Nexus

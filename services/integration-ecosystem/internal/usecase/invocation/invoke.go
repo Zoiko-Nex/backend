@@ -174,6 +174,9 @@ type Options struct {
 	// SIMChanges is asked before any call that changes a line's SIM (D08). Nil
 	// refuses every such call: SIM-change protection fails closed.
 	SIMChanges SIMChangeChecker
+	// Cancellations is asked before any call that cancels a line (47 CFR
+	// 64.6402(k)). Nil refuses every such call.
+	Cancellations CancellationChecker
 	// LineAlerts queues the customer alert sent for every SIM-change request
 	// (D08, #196). Nil refuses every SIM change: an alert must go out first.
 	LineAlerts SIMChangeAlerts
@@ -483,7 +486,8 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 	if err != nil {
 		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}
-	if err := u.checkSIMChange(ctx, conn, interpreter, inspector, op, req); err != nil {
+	checks, err := u.checkLines(ctx, conn, interpreter, inspector, op, req)
+	if err != nil {
 		return u.reject(ctx, conn, req, op.HTTPMethod, started, err)
 	}
 
@@ -581,6 +585,12 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 			send.Body, txnID = prepared, id
 		}
 
+		// A SIM change or cancellation is rechecked right before it is sent: the
+		// lock may have been turned on during login (D08 A4). A write has one attempt.
+		if cerr := checks.confirm(ctx, conn); cerr != nil {
+			return u.reject(ctx, conn, req, op.HTTPMethod, started, cerr)
+		}
+
 		// Every attempt that will reach the provider counts against its limits.
 		if rerr := u.opts.Guardrails.reserve(ctx, conn, op, inspector, callTarget, writes); rerr != nil {
 			var refusal *guardrail.Refusal
@@ -647,6 +657,11 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 				u.logger.WarnContext(ctx, "re-login after 401 failed",
 					slog.String("connector_id", conn.ConnectorID), slog.String("tenant_id", conn.TenantID),
 					slog.String("correlation_id", correlationFrom(ctx)), slog.String("error", terr.Error()))
+			} else if cerr := checks.confirm(ctx, conn); cerr != nil {
+				// The re-login took time too; a lock turned on meanwhile stops
+				// the resend, and the 401 (nothing done) stands.
+				u.logger.WarnContext(ctx, "re-send after re-login refused by the line lock recheck",
+					slog.String("connector_id", conn.ConnectorID), slog.String("error", cerr.Error()))
 			} else if rerr := u.opts.Guardrails.reserve(ctx, conn, op, inspector, callTarget, writes); rerr != nil {
 				// The resend is a provider call like any other; out of budget, the
 				// 401 stands.

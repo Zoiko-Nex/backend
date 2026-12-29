@@ -282,7 +282,7 @@ paths:
         "200": { description: Protection }
         "404": { description: Not found }
     patch:
-      summary: Set a new PIN and/or turn either lock on or off (scope customer:line-protection:manage)
+      summary: Set a new PIN and/or turn either lock on or off (lock on needs customer:line-protection:lock, off needs :unlock, a new PIN needs :manage)
       tags: [LineProtection]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -355,10 +355,354 @@ paths:
                 connector_id: { type: string, format: uuid }
                 msisdn: { type: string }
       responses:
-        "200": { description: "{code: ALLOWED or DENIED, reason, review_status}" }
+        "200": { description: "{code: ALLOWED or DENIED, reason, review_status, request_id}" }
         "400": { description: No usable number, or no X-Tenant-ID }
         "403": { description: Not the platform service identity }
         "500": { description: Could not be recorded; the caller refuses the change }
+
+  /v1/sim-change-checks/{id}/confirm:
+    post:
+      summary: Recheck an allowed SIM-change check right before the carrier call (service only)
+      description: >-
+        Asked by integration-ecosystem immediately before each send of a SIM
+        change it was allowed to make, because the lock may have been turned on
+        since the check. Same identity and scope as the check. Records the
+        recheck on the request and in the Evidence Ledger; only ALLOWED lets
+        the change be sent.
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{code: ALLOWED or DENIED, reason, review_status, request_id}" }
+        "403": { description: Not the platform service identity }
+        "404": { description: No such request for this tenant }
+        "409": { description: The request is not an allowed SIM-change check }
+        "503": { description: Not recorded in the Evidence Ledger; the caller refuses the change }
+
+  /v1/line-cancellation-checks:
+    post:
+      summary: Whether a line may be cancelled at the carrier (service only)
+      description: >-
+        Asked by integration-ecosystem before it cancels a line at a carrier. Only the account lock refuses it.
+        Requires a platform-tenant machine token holding exactly the scope
+        platform:sim-change:check, and X-Tenant-ID naming the tenant.
+      tags: [LineProtection]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                connector_id: { type: string, format: uuid }
+                msisdn: { type: string }
+      responses:
+        "200": { description: "{code: ALLOWED or DENIED, reason, review_status, request_id}" }
+        "400": { description: No usable number, or no X-Tenant-ID }
+        "403": { description: Not the platform service identity }
+        "500": { description: Could not be recorded; the caller refuses the change }
+
+  /v1/line-cancellation-checks/{id}/confirm:
+    post:
+      summary: Recheck an allowed cancellation check right before the carrier call (service only)
+      description: >-
+        Asked by integration-ecosystem immediately before each send of a
+        cancellation it was allowed to make, because the lock may have been turned on
+        since the check. Same identity and scope as the check. Records the
+        recheck on the request and in the Evidence Ledger; only ALLOWED lets
+        the change be sent.
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{code: ALLOWED or DENIED, reason, review_status, request_id}" }
+        "403": { description: Not the platform service identity }
+        "404": { description: No such request for this tenant }
+        "409": { description: The request is not an allowed cancellation check }
+        "503": { description: Not recorded in the Evidence Ledger; the caller refuses the change }
+
+  /v1/line-alert-contact-lookups:
+    post:
+      summary: Verified email of the customer holding a line, for the alert email fallback (service only)
+      description: >-
+        Asked by integration-ecosystem when the SMS alert about a port-out or
+        SIM-change request was not delivered (D08 A3.3). Platform service
+        identity with scope platform:line-alert:contact. Returns the verified
+        email of the customer holding the active protected line, primary
+        first. The number is in the body so it is not written to access logs.
+      tags: [LineProtection]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                msisdn: { type: string }
+      responses:
+        "200": { description: "{email}" }
+        "400": { description: No usable number }
+        "403": { description: Not the platform service identity }
+        "404": { description: "NO_ALERT_CONTACT: no verified email, or the customer was erased" }
+
+  /v1/line-alert-hold-checks:
+    post:
+      summary: Whether the alert sender must stay silent about a line (service only)
+      description: >-
+        Asked by integration-ecosystem before every SIM-change or port-out
+        alert. True when the line has an active Safe Connections hold; nothing
+        is then sent about it. Same identity and scope as the contact lookup.
+      tags: [LineProtection]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [msisdn]
+              properties:
+                msisdn: { type: string }
+      responses:
+        "200": { description: "{withhold: boolean}" }
+        "400": { description: No usable number }
+        "403": { description: Not the platform service identity }
+
+  /v1/line-protections/{id}/alert-holds:
+    post:
+      summary: Withhold ordinary alerts on a line (Safe Connections; scope customer:safe-connections:manage)
+      description: >-
+        Withholds every ordinary SIM-change and port-out alert (SMS and email)
+        on the line, so a line separation is never announced to an alleged
+        abuser (47 CFR Part 64 Subpart II). Recorded in the Evidence Ledger,
+        never published as an event.
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                case_ref: { type: string, maxLength: 64, pattern: "^[A-Za-z0-9_-]*$", description: Opaque case reference, never personal data }
+      responses:
+        "201": { description: The hold }
+        "400": { description: Invalid case_ref }
+        "404": { description: No such line protection }
+        "409": { description: The line already has an active hold }
+        "503": { description: Not recorded in the Evidence Ledger; not placed }
+    get:
+      summary: List a line's alert holds (scope customer:safe-connections:manage)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{data: [hold]}" }
+
+  /v1/line-alert-holds/{id}/release:
+    post:
+      summary: Release an alert hold (scope customer:safe-connections:manage)
+      tags: [LineProtection]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, note]
+              properties:
+                version: { type: integer }
+                note: { type: string }
+      responses:
+        "200": { description: The released hold }
+        "400": { description: No version or note }
+        "404": { description: No such hold }
+        "409": { description: Stale version or already released }
+        "503": { description: Not recorded in the Evidence Ledger; not released }
+
+  /v1/safe-connections-cases:
+    post:
+      summary: Record a line separation request (Safe Connections; scope customer:safe-connections:manage)
+      description: >-
+        47 CFR 64.6401. Holds every named protected line's alerts in the same
+        transaction. No names, contact details or documents are stored; the
+        checklist says whether each element of a complete request was given.
+      tags: [SafeConnections]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lines, checklist]
+              properties:
+                account_id: { type: string, format: uuid }
+                lines:
+                  type: array
+                  items:
+                    type: object
+                    required: [msisdn, role]
+                    properties:
+                      msisdn: { type: string }
+                      role: { type: string, enum: [SURVIVOR, IN_CARE, ABUSER] }
+                      sim_change_requested: { type: boolean, description: The separation needs a SIM change on this line; not for ABUSER }
+                      port_out_requested: { type: boolean, description: The separation needs a port-out of this line; not for ABUSER }
+                      cancellation_requested: { type: boolean, description: The separation needs this line cancelled; not for ABUSER }
+                checklist: { type: object }
+                auth_status: { type: string, enum: [PENDING, VERIFIED, FAILED] }
+                auth_method: { type: string, enum: [ACCOUNT_HOLDER_STANDARD, LINE_USER_CHECK] }
+                received_at: { type: string, format: date-time }
+      responses:
+        "201": { description: The case }
+        "400": { description: Invalid lines or fields }
+        "503": { description: Not recorded in the Evidence Ledger; not opened }
+    get:
+      summary: Open cases, nearest deadline first, or closed cases not yet disposed of (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [OPEN, CLOSED], default: OPEN } }
+        - { name: page_size, in: query, schema: { type: integer, maximum: 200 } }
+      responses:
+        "200": { description: "{data: [case]}" }
+
+  /v1/safe-connections-cases/{id}:
+    get:
+      summary: One case (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The case }
+        "404": { description: No such case }
+    patch:
+      summary: Update the checklist or authentication of an open case (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer }
+                checklist: { type: object }
+                auth_status: { type: string, enum: [PENDING, VERIFIED, FAILED] }
+                auth_method: { type: string, enum: [ACCOUNT_HOLDER_STANDARD, LINE_USER_CHECK] }
+                line_changes:
+                  type: array
+                  description: Changes named SURVIVOR or IN_CARE lines need as part of the separation; they pass every lock once the survivor is VERIFIED
+                  items:
+                    type: object
+                    required: [msisdn, sim_change_requested, port_out_requested]
+                    properties:
+                      msisdn: { type: string }
+                      sim_change_requested: { type: boolean }
+                      port_out_requested: { type: boolean }
+                      cancellation_requested: { type: boolean }
+      responses:
+        "200": { description: The case }
+        "400": { description: Invalid fields, or a change for a line that cannot have one }
+        "409": { description: Stale version, closed or disposed }
+
+  /v1/safe-connections-cases/{id}/notices:
+    post:
+      summary: Record a notice given to the survivor (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, kind]
+              properties:
+                version: { type: integer }
+                kind: { type: string, enum: [SUBMISSION, OUTCOME, FORMAL_NOTICE_DATE] }
+                sent_at: { type: string, format: date-time }
+      responses:
+        "200": { description: The case }
+        "409": { description: Stale version, already recorded, or an outcome notice on an open case }
+
+  /v1/safe-connections-cases/{id}/close:
+    post:
+      summary: Close a case (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, outcome]
+              properties:
+                version: { type: integer }
+                outcome: { type: string, enum: [SEPARATED, NOT_FEASIBLE, REJECTED, WITHDRAWN] }
+                reason: { type: string, enum: [TECHNICAL, OPERATIONAL, INCOMPLETE, SUSPECTED_FRAUD, AUTHENTICATION_FAILED] }
+                alternatives_offered: { type: boolean }
+      responses:
+        "200": { description: The closed case }
+        "409": { description: Not allowed for this case (see the rules), stale or closed }
+
+  /v1/safe-connections-cases/{id}/retention:
+    post:
+      summary: Keep the record beyond 90 days for a law enforcement request (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, request_ref, retain_until]
+              properties:
+                version: { type: integer }
+                request_ref: { type: string, maxLength: 64, description: Opaque reference, never personal data }
+                retain_until: { type: string, format: date-time, description: After dispose_after }
+      responses:
+        "200": { description: The case }
+        "400": { description: Invalid reference or date }
+        "409": { description: "Stale version, or already disposed of" }
+
+  /v1/safe-connections-cases/{id}/retention/end:
+    post:
+      summary: Return the record to the 90-day disposal (scope customer:safe-connections:manage)
+      tags: [SafeConnections]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: { type: integer }
+      responses:
+        "200": { description: The case }
+        "400": { description: Invalid reference or date }
+        "409": { description: "Not being kept, stale version, or already disposed of" }
 
   /v1/protection-requests:
     get:

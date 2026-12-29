@@ -63,7 +63,7 @@ type Config struct {
 
 	// SMTP / outbound mail. When SMTPHost is empty the service falls back to a
 	// log-only mailer (invite links are written to logs, nothing is sent) so
-	// local dev works without credentials. See internal/mailer.
+	// local dev works without credentials. See packages/platform/mailer.
 	SMTPHost        string
 	SMTPPort        string
 	SMTPUsername    string

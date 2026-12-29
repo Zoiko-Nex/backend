@@ -33,12 +33,12 @@ var (
 // ─── Settlement Type Constants ──────────────────────────────────────────────
 
 const (
-	SettlementTypeWholesaleCost     = "WHOLESALE_COST"
-	SettlementTypeRevenueShare      = "REVENUE_SHARE"
-	SettlementTypeCommission        = "COMMISSION"
-	SettlementTypeCarrierCost       = "CARRIER_COST"
-	SettlementTypeILDCost           = "ILD_COST"
-	SettlementTypeDeviceProtection  = "DEVICE_PROTECTION"
+	SettlementTypeWholesaleCost    = "WHOLESALE_COST"
+	SettlementTypeRevenueShare     = "REVENUE_SHARE"
+	SettlementTypeCommission       = "COMMISSION"
+	SettlementTypeCarrierCost      = "CARRIER_COST"
+	SettlementTypeILDCost          = "ILD_COST"
+	SettlementTypeDeviceProtection = "DEVICE_PROTECTION"
 )
 
 // ValidSettlementTypes is the set of allowed settlement type values.
@@ -70,6 +70,7 @@ type CostLineEvent struct {
 	CostAmountMinorUnits int64     `json:"cost_amount_minor_units"`
 	CurrencyCode         string    `json:"currency_code"`
 	Timestamp            time.Time `json:"timestamp"`
+	EvidenceID           string    `json:"evidence_id,omitempty"`
 }
 
 // ─── PartnerCostLine Struct ─────────────────────────────────────────────────
@@ -77,12 +78,12 @@ type CostLineEvent struct {
 // PartnerCostLine represents a single partner cost charge recorded at rating time.
 // Class A: append-only; corrections only by reversal.
 type PartnerCostLine struct {
-	ID                  string    `json:"id"`
-	TenantID            string    `json:"tenant_id"`
-	BrandID             string    `json:"brand_id"`
-	CountryCode         string    `json:"country_code"`
-	JurisdictionCode    string    `json:"jurisdiction_code"`
-	DataResidencyRegion string    `json:"data_residency_region"`
+	ID                  string `json:"id"`
+	TenantID            string `json:"tenant_id"`
+	BrandID             string `json:"brand_id"`
+	CountryCode         string `json:"country_code"`
+	JurisdictionCode    string `json:"jurisdiction_code"`
+	DataResidencyRegion string `json:"data_residency_region"`
 
 	PartnerID   string `json:"partner_id"`
 	PartnerName string `json:"partner_name"`

@@ -83,6 +83,10 @@ type CatalogEntry struct {
 	// Such a call is sent only after the line's SIM-change lock is checked
 	// (D08, backend #196).
 	ChangesSIM bool
+	// CancelsLine marks an operation that cancels one or more existing lines.
+	// Such a call is sent only after each line's account lock is checked (47
+	// CFR 64.6402(k)).
+	CancelsLine bool
 	// PathUnverified marks a path taken from the source document that has not
 	// been confirmed against the live spec. See subscriberSIMBatchStatus.
 	PathUnverified bool
@@ -245,6 +249,7 @@ var catalog = []CatalogEntry{
 	{
 		Name: "nexus_subscriber_deactivate", Method: "PUT", Path: "/subscriber/deactivate",
 		Effect:      EffectIrreversible,
+		CancelsLine: true,
 		Description: "Deactivate a subscriber. Reactivation is a different operation on a new plan, not an undo.",
 	},
 	{
@@ -380,6 +385,7 @@ var catalog = []CatalogEntry{
 	{
 		Name: "nexus_subscriber_deactivate_batch", Method: "POST", Path: "/subscriber/deactivate/batch",
 		Effect:      EffectBatchSubmit,
+		CancelsLine: true,
 		Description: "Batch deactivate (requestModel). Added in the 2026-12-12 swagger. Irreversible for every line in it.",
 	},
 	{

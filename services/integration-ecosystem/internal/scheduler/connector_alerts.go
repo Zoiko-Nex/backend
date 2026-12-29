@@ -76,30 +76,34 @@ type OnceIncidentRaiser interface {
 	RaiseIncidentOnce(ctx context.Context, tenantID, partnerName, severity, title, description string) (bool, error)
 }
 
-// ConnectorAlertsFor turns a connector's signals into alerts. Titles carry the
-// connector id and no counts, so they stay stable while the condition persists.
-func ConnectorAlertsFor(s ConnectorSignals, from, to time.Time) []ConnectorAlert {
-	name := s.ConnectorName
+// ConnectorTitle is an incident title that names the connector. It stays the
+// same while the condition lasts, which is what keeps it one incident.
+func ConnectorTitle(title, name, connectorID string) string {
 	if name == "" {
-		name = s.ConnectorID
+		name = connectorID
 	}
 	// incidents.title is VARCHAR(255); the longest fixed part plus an id leaves
 	// room for 120 characters of name.
 	if r := []rune(name); len(r) > 120 {
 		name = string(r[:120])
 	}
+	return title + " — " + name + " (" + connectorID + ")"
+}
+
+// ConnectorAlertsFor turns a connector's signals into alerts. Titles carry the
+// connector id and no counts, so they stay stable while the condition persists.
+func ConnectorAlertsFor(s ConnectorSignals, from, to time.Time) []ConnectorAlert {
 	partner := s.ProviderName
 	if partner == "" {
 		partner = "unknown"
 	}
 	window := fmt.Sprintf("between %s and %s", from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
-	suffix := " — " + name + " (" + s.ConnectorID + ")"
 
 	var out []ConnectorAlert
 	add := func(severity, title, description string) {
 		out = append(out, ConnectorAlert{
 			TenantID: s.TenantID, Partner: partner, Severity: severity,
-			Title: title + suffix, Description: description,
+			Title: ConnectorTitle(title, s.ConnectorName, s.ConnectorID), Description: description,
 		})
 	}
 	if s.AuthFailures > 0 {

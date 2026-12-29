@@ -60,6 +60,7 @@ import (
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
+	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
 	"zoikonex/integration-ecosystem/internal/scheduler"
@@ -212,18 +213,21 @@ func main() {
 	}
 
 	// Line protection (D08, backend #196): customer-account decides port-out
-	// validations and SIM-change checks. Without its settings every port-out
+	// validations, SIM-change and line cancellation checks. Without its settings every port-out
 	// validation is answered with the endpoint's fallback code (never 7A) and
-	// every SIM change is refused.
+	// every SIM change and Nexus line cancellation is refused.
 	var portOutValidator domcallback.PortOutValidator
 	var simChanges invocationUC.SIMChangeChecker
+	var cancellations invocationUC.CancellationChecker
+	var alertContacts linealertUC.ContactFinder
+	var alertHolds linealertUC.HoldChecker
 	lineProtectionCfg := customeraccount.Config{BaseURL: cfg.CustomerAccountURL, TokenURL: cfg.IdentityTokenURL,
 		ClientID: cfg.LineProtectionClientID, ClientSecret: cfg.LineProtectionClientSecret}
 	if lineProtectionCfg.Complete() {
 		client := customeraccount.New(lineProtectionCfg, nil)
-		portOutValidator, simChanges = client, client
+		portOutValidator, simChanges, cancellations, alertContacts, alertHolds = client, client, client, client, client
 	} else {
-		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change is refused")
+		logger.Warn("line protection DISABLED: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, LINE_PROTECTION_CLIENT_ID and LINE_PROTECTION_CLIENT_SECRET; until then every port-out is held and every SIM change and US line cancellation is refused")
 	}
 	// Port-out and SIM-change customer alerts (D08, #196): queued with the
 	// request, sent once through the carrier's admin SMS by lineAlertSender.
@@ -291,11 +295,12 @@ func main() {
 				OAuth2Tokens: oauth2cc.GatewayTokens{Provider: oauth2Tokens},
 				VaultMount:   cfg.VaultMount,
 				// A fast provider can call back before the ledger row exists.
-				Completions: callbackUsecase,
-				Keys:        pgstore.NewInvocationKeyStore(pool),
-				Breakers:    providerBreakers,
-				SIMChanges:  simChanges,
-				LineAlerts:  lineAlertQueue,
+				Completions:   callbackUsecase,
+				Keys:          pgstore.NewInvocationKeyStore(pool),
+				Breakers:      providerBreakers,
+				SIMChanges:    simChanges,
+				Cancellations: cancellations,
+				LineAlerts:    lineAlertQueue,
 				Guardrails: &invocationUC.Guardrails{
 					TestSubscribers:     guardrails.TestSubscribers(),
 					RatePolicies:        guardrails.RatePolicies(),
@@ -487,14 +492,17 @@ func main() {
 	)
 	httpHandler.SetLedgerReadable(cfg.LedgerReadable())
 	httpHandler.SetProviderBreakerWired(providerBreakers != nil)
+	httpHandler.SetSuccessFinder(pgstore.NewInvocationSuccessFinder(pool))
 	// Manual provider-portal changes, reconciled through the canonical gateway.
 	if providerGateway != nil {
 		httpHandler.SetManualChanges(manualchangeUC.New(pgstore.NewManualChangeRepository(pool), connectorRepo,
 			subscriberHasher, providerGateway, outboxRepo, txManager))
 	}
 	// Provider SFTP file servers (#191): read with the connector's own login.
+	var sftpFiles *sftpfilesUC.Usecase
 	if credResolver != nil {
-		httpHandler.SetSFTPFiles(sftpfilesUC.New(connectorRepo, credResolver, cfg.VaultMount, sftpfilesUC.LiveServer()))
+		sftpFiles = sftpfilesUC.New(connectorRepo, credResolver, cfg.VaultMount, sftpfilesUC.LiveServer())
+		httpHandler.SetSFTPFiles(sftpFiles)
 	}
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
@@ -518,6 +526,12 @@ func main() {
 			}
 			return fmt.Errorf("failed to connect to any kafka broker")
 		})
+	}
+
+	// Soft: the registry and callbacks work without it, connector calls do not.
+	storeMonitor := credstore.NewStoreMonitor(cfg.VaultAddr, nil, logger)
+	if storeMonitor != nil {
+		healthHandler.AddCheck("credential_store", healthcheck.Soft, storeMonitor.Check)
 	}
 
 	httpServer := httpDelivery.NewHTTPServer(cfg, logger, httpHandler, jwtVerifier, idemStore, healthHandler)
@@ -564,12 +578,34 @@ func main() {
 	alertRunner := scheduler.NewConnectorAlertRunner(5*time.Minute, extRepo, extRepo, logger)
 	go alertRunner.Start(reconciliationCtx)
 
+	// ─── File alarms (#192, RUNBOOK §8.9) ─────────────────────────────────────
+	// Opens an incident when MVNO-C's files are missing, late, repeated or
+	// unusable, or the file server cannot be read.
+	if sftpFiles != nil {
+		go sftpfilesUC.NewWatcher(sftpFiles, extRepo, logger).Start(reconciliationCtx, time.Hour)
+	}
+
 	// ─── Line alerts (D08, #196) ─────────────────────────────────────────────
 	// Sends queued port-out and SIM-change alerts through the carrier, once
 	// each. Without the gateway they stay queued and the 60 s incident fires.
 	httpHandler.SetLineAlerts(linealertUC.NewSettings(lineAlertRepo))
 	if invocationUsecase != nil {
 		lineAlertSender := linealertUC.NewSender(lineAlertRepo, invocationUsecase, extRepo, logger)
+		// Safe Connections: every alert first asks customer-account whether the
+		// line has a hold (same service client, scope platform:line-alert:contact).
+		if alertHolds != nil {
+			lineAlertSender.WithHoldCheck(alertHolds)
+		} else {
+			logger.Warn("line alerts are sent WITHOUT the Safe Connections hold check: customer-account is not configured")
+		}
+		// Email fallback (D08 A3.3) for an SMS alert that was not delivered.
+		// Needs SMTP_HOST and SMTP_FROM_ADDRESS, the customer-account lookup
+		// (scope platform:line-alert:contact) and the brand's email text.
+		if mailCfg, ok := mailer.ConfigFromEnv(); ok && alertContacts != nil {
+			lineAlertSender.WithEmailFallback(alertContacts, mailer.New(mailCfg, logger))
+		} else {
+			logger.Warn("line alert email fallback OFF: set SMTP_HOST and SMTP_FROM_ADDRESS and the customer-account settings; an undelivered SMS alert then opens an incident only")
+		}
 		go lineAlertSender.Start(reconciliationCtx, 5*time.Second)
 	} else {
 		logger.Warn("line alerts are queued but NOT sent: the provider gateway is off")
@@ -616,6 +652,11 @@ func main() {
 	if renewer := credstore.NewTokenRenewer(cfg.VaultAddr, cfg.VaultToken, nil, logger); renewer != nil {
 		go renewer.Run(dispatcherCtx)
 		logger.Info("vault token renewal started")
+	}
+
+	// ─── Credential store monitoring (#220) ───────────────────────────────────
+	if storeMonitor != nil {
+		go storeMonitor.Run(dispatcherCtx, 5*time.Minute)
 	}
 
 	// ─── Net Listener ─────────────────────────────────────────────────────────

@@ -23,7 +23,6 @@ import (
 	grpcDelivery "zoikonex/order-management-provisioning/internal/delivery/grpc"
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/order-management-provisioning/internal/delivery/http"
-	"zoikonex/order-management-provisioning/internal/evidence"
 	"zoikonex/order-management-provisioning/internal/integration/ieclient"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	activationUC "zoikonex/order-management-provisioning/internal/usecase/activation"
@@ -103,7 +102,7 @@ func main() {
 	var evClient evidenceclient.Client
 	switch {
 	case cfg.EvidenceLedgerGRPCAddr != "":
-		c, conn, err := evidence.Dial(cfg.EvidenceLedgerGRPCAddr)
+		c, conn, err := evidenceclient.Dial(cfg.EvidenceLedgerGRPCAddr)
 		if err != nil {
 			logger.Error("failed to set up evidence ledger client", slog.String("error", err.Error()))
 			os.Exit(1)

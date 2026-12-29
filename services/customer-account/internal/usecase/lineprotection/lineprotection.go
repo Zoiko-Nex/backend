@@ -6,9 +6,12 @@ package lineprotection
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"golang.org/x/crypto/bcrypt"
 
 	"zoikonex/customer-account/internal/domain/account"
@@ -16,6 +19,14 @@ import (
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
+
+// ProducerService names customer-account in the Evidence Ledger.
+const ProducerService = "customer-account"
+
+// ErrEvidenceUnavailable: the Evidence Ledger is not configured or did not
+// record the change. Nothing is written without its evidence (D08 A6), so the
+// caller holds the port-out or refuses the SIM change, as for any failure.
+var ErrEvidenceUnavailable = errors.New("the evidence ledger could not record this change")
 
 // AccountReader reads the account a protection belongs to.
 type AccountReader interface {
@@ -25,7 +36,17 @@ type AccountReader interface {
 // Usecase is the line-protection API of customer-account.
 type Usecase interface {
 	ValidatePortOut(ctx context.Context, req dom.PortOutRequest) (dom.Decision, error)
-	CheckSIMChange(ctx context.Context, in SIMChangeCheck) (dom.Decision, error)
+	CheckSIMChange(ctx context.Context, in LineCheck) (dom.Decision, error)
+	// ConfirmSIMChange rechecks an allowed SIM-change request right before the
+	// carrier call. Only ALLOWED lets the change be sent.
+	ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (dom.Decision, error)
+	// CheckCancellation and ConfirmCancellation are the same two steps for a
+	// line cancellation, which only the account lock refuses (64.6402(k)).
+	CheckCancellation(ctx context.Context, in LineCheck) (dom.Decision, error)
+	ConfirmCancellation(ctx context.Context, tenantID, requestID string) (dom.Decision, error)
+	// AlertEmail is the verified email to alert when the SMS alert for a
+	// request on this line could not be delivered (D08 A3.3).
+	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
 	ListOpenRequests(ctx context.Context, tenantID string, limit int) ([]dom.RequestRecord, error)
 	ResolveRequest(ctx context.Context, tenantID, requestID, note, resolvedBy string) (*dom.RequestRecord, error)
 
@@ -39,6 +60,17 @@ type Usecase interface {
 	RecordMeasure(ctx context.Context, m *dom.Measure) error
 	ListMeasures(ctx context.Context, tenantID string, from, to time.Time) ([]dom.Measure, error)
 	RetireMeasure(ctx context.Context, in RetireMeasureInput) (*dom.Measure, error)
+
+	// Safe Connections alert holds. Placing and releasing one is recorded in
+	// the Evidence Ledger but never published as an event.
+	PlaceAlertHold(ctx context.Context, in PlaceAlertHoldInput) (*dom.AlertHold, error)
+	ReleaseAlertHold(ctx context.Context, in ReleaseAlertHoldInput) (*dom.AlertHold, error)
+	ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]dom.AlertHold, error)
+	// AlertWithheld tells the alert sender whether to stay silent about a line.
+	AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error)
+	// ProtectionFor returns the id of the active protection for a number, or
+	// "" when the number is not a protected line.
+	ProtectionFor(ctx context.Context, tenantID, msisdn string) (string, error)
 }
 
 // RetireMeasureInput ends a measure. Version is the version the caller read.
@@ -51,8 +83,8 @@ type RetireMeasureInput struct {
 	Actor     string
 }
 
-// SIMChangeCheck asks whether a SIM change may be sent for a line.
-type SIMChangeCheck struct {
+// LineCheck asks whether a change may be sent to the carrier for a line.
+type LineCheck struct {
 	TenantID    string
 	ConnectorID string
 	MSISDN      string
@@ -93,15 +125,17 @@ type usecase struct {
 	accounts AccountReader
 	outbox   outbox.OutboxRepository
 	tx       postgres.TxManager
+	evidence evidenceclient.Client // nil: every write is refused
 	now      func() time.Time
 	hash     func(pin string) (string, error)
 	match    dom.PINMatcher
 }
 
-// New builds the usecase with bcrypt for PINs.
-func New(repo dom.Repository, accounts AccountReader, ob outbox.OutboxRepository, tx postgres.TxManager) Usecase {
+// New builds the usecase with bcrypt for PINs. ev may be nil (ledger not
+// configured): reads still work, every write is refused.
+func New(repo dom.Repository, accounts AccountReader, ob outbox.OutboxRepository, tx postgres.TxManager, ev evidenceclient.Client) Usecase {
 	return &usecase{
-		repo: repo, accounts: accounts, outbox: ob, tx: tx,
+		repo: repo, accounts: accounts, outbox: ob, tx: tx, evidence: ev,
 		now: time.Now,
 		hash: func(pin string) (string, error) {
 			b, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.DefaultCost)
@@ -133,15 +167,65 @@ func (u *usecase) ValidatePortOut(ctx context.Context, req dom.PortOutRequest) (
 		})
 }
 
+func (u *usecase) AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error) {
+	n, err := dom.NormalizeMSISDN(msisdn)
+	if err != nil {
+		return "", err
+	}
+	email, err := u.repo.AlertEmail(ctx, tenantID, n)
+	if err != nil {
+		return "", err
+	}
+	if email == "" {
+		return "", dom.ErrNoAlertContact
+	}
+	return email, nil
+}
+
 // CheckSIMChange decides and records whether a SIM change may be sent. A
 // failure to record is an error, so the caller refuses the change.
-func (u *usecase) CheckSIMChange(ctx context.Context, in SIMChangeCheck) (dom.Decision, error) {
+func (u *usecase) CheckSIMChange(ctx context.Context, in LineCheck) (dom.Decision, error) {
+	return u.check(ctx, dom.TypeSIMChange, in, simChangeRule)
+}
+
+func (u *usecase) ConfirmSIMChange(ctx context.Context, tenantID, requestID string) (dom.Decision, error) {
+	return u.confirm(ctx, dom.TypeSIMChange, tenantID, requestID, simChangeRule)
+}
+
+func (u *usecase) CheckCancellation(ctx context.Context, in LineCheck) (dom.Decision, error) {
+	return u.check(ctx, dom.TypeCancellation, in, u.cancellationRule(in.TenantID))
+}
+
+func (u *usecase) ConfirmCancellation(ctx context.Context, tenantID, requestID string) (dom.Decision, error) {
+	return u.confirm(ctx, dom.TypeCancellation, tenantID, requestID, u.cancellationRule(tenantID))
+}
+
+// rule decides a request against the line as it is now (nil: not protected).
+type rule func(ctx context.Context, line *dom.Line) (dom.Decision, error)
+
+func simChangeRule(_ context.Context, line *dom.Line) (dom.Decision, error) {
+	return dom.DecideSIMChange(line), nil
+}
+
+func (u *usecase) cancellationRule(tenantID string) rule {
+	return func(ctx context.Context, line *dom.Line) (dom.Decision, error) {
+		anyLocked := false
+		if line == nil {
+			var err error
+			if anyLocked, err = u.repo.AnyAccountLocked(ctx, tenantID); err != nil {
+				return dom.Decision{}, err
+			}
+		}
+		return dom.DecideCancellation(line, anyLocked), nil
+	}
+}
+
+func (u *usecase) check(ctx context.Context, requestType string, in LineCheck, r rule) (dom.Decision, error) {
 	msisdn, known, err := requestNumber(in.MSISDN)
 	if err != nil {
 		return dom.Decision{}, err
 	}
-	return u.decide(ctx, dom.TypeSIMChange, in.TenantID, in.ConnectorID, msisdn, known,
-		func(_ context.Context, line *dom.Line) (dom.Decision, error) { return dom.DecideSIMChange(line), nil })
+	return u.decide(ctx, requestType, in.TenantID, in.ConnectorID, msisdn, known, r)
 }
 
 // requestNumber normalises the number of an incoming request. A number that is
@@ -159,8 +243,7 @@ func requestNumber(raw string) (msisdn string, known bool, err error) {
 
 // decide reads the line, decides, records the request and publishes its event,
 // all in one transaction.
-func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID, msisdn string, known bool,
-	rule func(context.Context, *dom.Line) (dom.Decision, error)) (dom.Decision, error) {
+func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID, msisdn string, known bool, r rule) (dom.Decision, error) {
 	var decision dom.Decision
 	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		var line *dom.Line
@@ -170,7 +253,7 @@ func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID
 				return err
 			}
 		}
-		d, err := rule(ctx, line)
+		d, err := r(ctx, line)
 		if err != nil {
 			return err
 		}
@@ -186,12 +269,52 @@ func (u *usecase) decide(ctx context.Context, requestType, tenantID, connectorID
 		if err := u.repo.RecordRequest(ctx, rec); err != nil {
 			return err
 		}
+		decision.RequestID = rec.RequestID
 		eventType := "customer.protection_request.answered.v1"
 		if d.Review == dom.ReviewOpen {
 			// The agent alert: a held request waits for a person.
 			eventType = "customer.protection_request.held.v1"
 		}
 		return u.publish(ctx, "ProtectionRequest", rec.RequestID, eventType, requestEvent(rec))
+	})
+	if err != nil {
+		return dom.Decision{}, err
+	}
+	return decision, nil
+}
+
+// confirm rechecks an allowed request of one type. It runs in one transaction with the request row locked, so
+// two rechecks of one request are recorded one after the other.
+func (u *usecase) confirm(ctx context.Context, requestType, tenantID, requestID string, r rule) (dom.Decision, error) {
+	var decision dom.Decision
+	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		v, err := u.repo.GetRequest(ctx, tenantID, requestID)
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return dom.ErrNotFound
+		}
+		if v.RequestType != requestType || v.AnsweredCode != dom.AnswerAllowed {
+			return dom.ErrNotConfirmable
+		}
+		line, err := u.repo.ActiveLine(ctx, tenantID, v.MSISDN)
+		if err != nil {
+			return err
+		}
+		current, err := r(ctx, line)
+		if err != nil {
+			return err
+		}
+		decision = dom.Confirm(v, line, current)
+		now := u.now().UTC()
+		v.ConfirmedAt, v.ConfirmCode, v.ConfirmReason = &now, decision.Code, decision.Reason
+		if err := u.repo.RecordConfirmation(ctx, v); err != nil {
+			return err
+		}
+		ev := requestEvent(v)
+		ev["confirm_code"], ev["confirm_reason"], ev["confirmed_at"] = v.ConfirmCode, v.ConfirmReason, now
+		return u.publish(ctx, "ProtectionRequest", v.RequestID, "customer.protection_request.confirmed.v1", ev)
 	})
 	if err != nil {
 		return dom.Decision{}, err
@@ -361,7 +484,18 @@ func (u *usecase) setPIN(p *dom.Protection, pin string) error {
 	return nil
 }
 
+// publish records the change in the Evidence Ledger, stores the evidence id
+// on the row, then writes the event to the outbox with that id. It runs inside
+// the caller's transaction: if the ledger refuses, nothing is committed. If the
+// commit fails after the ledger recorded, the ledger keeps evidence of an
+// attempt, which is not a change of state.
 func (u *usecase) publish(ctx context.Context, aggregateType, aggregateID, eventType string, payload map[string]any) error {
+	payload["event_type"] = eventType
+	evidenceID, err := u.recordEvidence(ctx, aggregateType, aggregateID, payload)
+	if err != nil {
+		return err
+	}
+	payload["evidence_id"] = evidenceID
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -370,6 +504,25 @@ func (u *usecase) publish(ctx context.Context, aggregateType, aggregateID, event
 		AggregateType: aggregateType, AggregateID: aggregateID,
 		EventType: eventType, PayloadJSON: string(body), Status: "PENDING",
 	})
+}
+
+// recordEvidence appends the change to the Evidence Ledger and stamps the
+// returned id on the row. Without a real id the change is refused.
+func (u *usecase) recordEvidence(ctx context.Context, aggregateType, aggregateID string, payload map[string]any) (string, error) {
+	tenantID, _ := payload["tenant_id"].(string)
+	brandID, _ := payload["brand_id"].(string)
+	evidenceID, err := evidenceclient.Record(ctx, u.evidence, &evidenceclient.AppendRequest{
+		AggregateType: aggregateType, AggregateID: aggregateID, ProducerService: ProducerService,
+		OccurredAt: u.now().UTC(), Payload: payload,
+		CorrelationID: postgres.GetCorrelationID(ctx), TenantID: tenantID, BrandID: brandID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrEvidenceUnavailable, err)
+	}
+	if err := u.repo.SetEvidenceID(ctx, aggregateType, tenantID, aggregateID, evidenceID); err != nil {
+		return "", err
+	}
+	return evidenceID, nil
 }
 
 // Events carry the masked number only, and never a PIN, PIN hash or the
@@ -465,4 +618,107 @@ func digitsOnly(s string, max int) string {
 		}
 	}
 	return b.String()
+}
+
+// PlaceAlertHoldInput withholds ordinary alerts on one protected line.
+type PlaceAlertHoldInput struct {
+	TenantID     string
+	ProtectionID string
+	CaseRef      string
+	Actor        string
+}
+
+// ReleaseAlertHoldInput ends a hold. Version is the version the caller read.
+type ReleaseAlertHoldInput struct {
+	TenantID string
+	HoldID   string
+	Version  int
+	Note     string
+	Actor    string
+}
+
+func (u *usecase) PlaceAlertHold(ctx context.Context, in PlaceAlertHoldInput) (*dom.AlertHold, error) {
+	in.CaseRef = strings.TrimSpace(in.CaseRef)
+	if !dom.ValidCaseRef(in.CaseRef) {
+		return nil, dom.ErrInvalidCaseRef
+	}
+	var out *dom.AlertHold
+	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		p, err := u.repo.GetProtection(ctx, in.TenantID, in.ProtectionID)
+		if err != nil {
+			return err
+		}
+		if p == nil {
+			return dom.ErrNotFound
+		}
+		h := &dom.AlertHold{TenantID: in.TenantID, BrandID: p.BrandID, ProtectionID: p.ProtectionID,
+			ReasonCode: dom.HoldReasonSafeConnections, CaseRef: in.CaseRef, PlacedAt: u.now().UTC(), PlacedBy: in.Actor}
+		if err := u.repo.CreateAlertHold(ctx, h); err != nil {
+			return err
+		}
+		out = h
+		_, err = u.recordEvidence(ctx, "LineAlertHold", h.HoldID, holdEvidence(h, "PLACED"))
+		return err
+	})
+	return out, err
+}
+
+func (u *usecase) ReleaseAlertHold(ctx context.Context, in ReleaseAlertHoldInput) (*dom.AlertHold, error) {
+	var out *dom.AlertHold
+	err := u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		h, err := u.repo.GetAlertHold(ctx, in.TenantID, in.HoldID)
+		if err != nil {
+			return err
+		}
+		if h == nil {
+			return dom.ErrNotFound
+		}
+		if h.Version != in.Version {
+			return dom.ErrVersionConflict
+		}
+		if err := h.Release(u.now().UTC(), in.Note, in.Actor); err != nil {
+			return err
+		}
+		if err := u.repo.ReleaseAlertHold(ctx, h); err != nil {
+			return err
+		}
+		out = h
+		_, err = u.recordEvidence(ctx, "LineAlertHold", h.HoldID, holdEvidence(h, "RELEASED"))
+		return err
+	})
+	return out, err
+}
+
+func (u *usecase) ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]dom.AlertHold, error) {
+	return u.repo.ListAlertHolds(ctx, tenantID, protectionID)
+}
+
+func (u *usecase) AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error) {
+	n, err := dom.NormalizeMSISDN(msisdn)
+	if err != nil {
+		return false, err
+	}
+	return u.repo.AlertWithheld(ctx, tenantID, n)
+}
+
+// holdEvidence names the hold, the line's protection and who acted. It carries
+// no number, no case detail and no release note.
+func holdEvidence(h *dom.AlertHold, action string) map[string]any {
+	return map[string]any{
+		"hold_id": h.HoldID, "tenant_id": h.TenantID, "brand_id": h.BrandID, "protection_id": h.ProtectionID,
+		"reason_code": h.ReasonCode, "case_ref": h.CaseRef, "action": action, "status": h.Status,
+		"placed_at": h.PlacedAt, "placed_by": h.PlacedBy, "released_at": h.ReleasedAt, "released_by": h.ReleasedBy,
+	}
+}
+
+func (u *usecase) ProtectionFor(ctx context.Context, tenantID, msisdn string) (string, error) {
+	n, err := dom.NormalizeMSISDN(msisdn)
+	if err != nil {
+		return "", err
+	}
+	line, err := u.repo.ActiveLine(ctx, tenantID, n)
+	if err != nil || line == nil {
+		return "", err
+	}
+	return line.Protection.ProtectionID, nil
 }

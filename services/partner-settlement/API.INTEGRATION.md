@@ -45,6 +45,7 @@ copyable template.
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty = skip check)* | Optional JWT `aud` claim validation |
 | `ALLOW_DEV_JWT` | No | `false` | Local-dev-only opt-in to self-mint/self-trust a JWT signing key when `IDENTITY_JWKS_URL` is unset |
 | `EVIDENCE_LEDGER_URL` | No | `http://evidence-ledger:8080` | Evidence Ledger (Domain 13) base URL |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | Yes, for any write | empty | Evidence Ledger gRPC address (`evidence-ledger:50056`). Every settlement action is recorded there before it is done. Unset, the service still starts but every write is refused with 503 `EVIDENCE_UNAVAILABLE` |
 | `JURISDICTION_POLICY_URL` | No | `http://jurisdiction-policy:8090` | Jurisdiction & Tax Engine (Domain 10) base URL |
 | `IDEMPOTENCY_STORE_TYPE` | No | `postgres` | Backing store for idempotency-key fingerprint/response cache |
 
@@ -78,6 +79,7 @@ Tenant is bound to the token. **No `X-Tenant-Id` header.**
 | 404 | Resource doesn't exist |
 | 409 / 422 | Illegal lifecycle transition / already-performed action |
 | 500 `INTERNAL_ERROR` | Transient (`retryable:true`) |
+| 503 `EVIDENCE_UNAVAILABLE` | The Evidence Ledger could not record the action, so it was not done (`retryable:true`). Retrying the same action is safe |
 
 ## 5. Money & corrections
 
@@ -114,10 +116,10 @@ seeded example bodies see [`seed/SEED.md`](seed/SEED.md) §4.
 | `GET /v1/settlement-runs` | Yes | query `partner_id?,status?,cursor?,page_size?` | 200 `{data:[…], next_cursor}` |
 | `GET /v1/settlement-runs/dashboard` | Yes | – | 200 `{status_counts}` |
 | `GET /v1/settlement-runs/{id}` | Yes | – | 200 settlement run |
-| `POST /v1/settlement-runs/{id}/close` | Yes | no body: totals are summed from the run's cost lines (partner, currency, `recorded_at` within the period; reversals cancel). Net = total cost minus total revenue. A body with fields is refused (400). A run across two currencies is refused (422 `FX_SOURCE_MISSING`) until an FX rate source exists | 200 `{status:"CLOSED"}` |
+| `POST /v1/settlement-runs/{id}/close` | Yes | no body: totals are summed from the run's cost lines (partner, currency, `recorded_at` within the period; reversals cancel). No net settlement is set: it stays `null` until Finance approves the settlement terms (ZN-PC-004 C04-07B). The run shows `gross_margin_minor_units` (revenue minus cost), which is not the partner payable. A body with fields is refused (400). A run across two currencies is refused (422 `FX_SOURCE_MISSING`) until an FX rate source exists | 200 `{status:"CLOSED"}` |
 | `POST /v1/settlement-runs/{id}/generate-statement` | Yes | `{statement_ref}` | 200 `{status:"STATEMENT_GENERATED"}` |
 | `POST /v1/settlement-runs/{id}/approve` | Yes | — (approver is the caller; must be a person) | 200 `{status:"APPROVED"}` |
-| `POST /v1/settlement-runs/{id}/initiate-payment` | Yes | — | 200 `{status:"PAYMENT_INITIATED"}` |
+| `POST /v1/settlement-runs/{id}/initiate-payment` | Yes | — | 200 `{status:"PAYMENT_INITIATED"}`. Refused with 422 `SETTLEMENT_TERMS_NOT_APPROVED` while `net_settlement_minor_units` is `null` |
 | `POST /v1/settlement-runs/{id}/settle` | Yes | — | 200 `{status:"SETTLED"}` |
 | `POST /v1/settlement-runs/{id}/dispute` | Yes | `{reason}` | 200 `{status:"DISPUTED"}` |
 | `POST /v1/settlement-runs/{id}/adjustment-pending` | Yes | — | 200 `{status:"ADJUSTMENT_PENDING"}` |
@@ -146,6 +148,13 @@ settlement-dispute (including 4 lifecycle actions: `investigate`, `resolve`,
    a second reverse.
 5. **Lifecycle actions are order-sensitive** — a SETTLED run rejects further
    transitions (409/422).
+6. **Every action is evidenced** — creating, closing, generating a statement,
+   approving, paying, settling, disputing or marking a run for adjustment, and
+   recording or reversing a cost line, and opening, investigating, escalating,
+   resolving or rejecting a dispute, each write one Evidence Ledger record.
+   Its id is on the row (`evidence_id`, the latest action's) and on the event.
+   Find them with `GET /v1/evidence?aggregate_type=SettlementRun&aggregate_id=<run id>`
+   (or `PartnerCostLine`, `SettlementDispute`) on evidence-ledger.
 
 ## 9. Smoke-test
 

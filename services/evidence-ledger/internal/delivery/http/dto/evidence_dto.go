@@ -28,5 +28,6 @@ type VerificationResponse struct {
 	EvidenceID    string    `json:"evidence_id"`
 	ChainSequence int64     `json:"chain_sequence"`
 	Verified      bool      `json:"verified"`
+	Result        string    `json:"result"`
 	VerifiedAt    time.Time `json:"verified_at"`
 }

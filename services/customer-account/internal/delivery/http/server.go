@@ -42,9 +42,19 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return standard(auth(scope(RequireTenantID(h))))
 	}
 
+	// authedTenant authenticates and needs a tenant; the handler checks the
+	// permission itself because it depends on the body (lock or unlock).
+	authedTenant := func(h http.Handler) http.Handler {
+		return standard(AuthMiddleware(verifier)(RequireTenantID(h)))
+	}
+
 	// authedScope is authed with a narrower scope (tenant admins pass too).
 	authedScope := func(scope string, h http.Handler) http.Handler {
 		return standard(AuthMiddleware(verifier)(RequireScope(scope)(RequireTenantID(h))))
+	}
+	// Safe Connections: granted by name only (no admin bypass, no wildcard).
+	restricted := func(h http.Handler) http.Handler {
+		return standard(AuthMiddleware(verifier)(RequireExplicitScope(ScopeSafeConnections)(RequireTenantID(h))))
 	}
 
 	// ─── Documentation ────────────────────────────────────────────────────────
@@ -87,16 +97,34 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	}
 	mux.Handle("POST /v1/port-out-validations", service(ScopePortOutValidate, handler.ValidatePortOut))
 	mux.Handle("POST /v1/sim-change-checks", service(ScopeSIMChangeCheck, handler.CheckSIMChange))
+	mux.Handle("POST /v1/sim-change-checks/{id}/confirm", service(ScopeSIMChangeCheck, handler.ConfirmSIMChange))
+	mux.Handle("POST /v1/line-cancellation-checks", service(ScopeSIMChangeCheck, handler.CheckCancellation))
+	mux.Handle("POST /v1/line-cancellation-checks/{id}/confirm", service(ScopeSIMChangeCheck, handler.ConfirmCancellation))
+	mux.Handle("POST /v1/line-alert-contact-lookups", service(ScopeLineAlertContact, handler.LookupAlertContact))
+	mux.Handle("POST /v1/line-alert-hold-checks", service(ScopeLineAlertContact, handler.CheckAlertHold))
+	// Safe Connections alert holds: restricted scope, separate from line protection.
+	mux.Handle("POST /v1/line-protections/{id}/alert-holds", restricted(http.HandlerFunc(handler.PlaceAlertHold)))
+	mux.Handle("GET /v1/line-protections/{id}/alert-holds", restricted(http.HandlerFunc(handler.ListAlertHolds)))
+	mux.Handle("POST /v1/line-alert-holds/{id}/release", restricted(http.HandlerFunc(handler.ReleaseAlertHold)))
+	mux.Handle("POST /v1/safe-connections-cases", restricted(http.HandlerFunc(handler.OpenSafeConnectionsCase)))
+	mux.Handle("GET /v1/safe-connections-cases", restricted(http.HandlerFunc(handler.ListSafeConnectionsCases)))
+	mux.Handle("GET /v1/safe-connections-cases/{id}", restricted(http.HandlerFunc(handler.GetSafeConnectionsCase)))
+	mux.Handle("PATCH /v1/safe-connections-cases/{id}", restricted(http.HandlerFunc(handler.UpdateSafeConnectionsCase)))
+	mux.Handle("POST /v1/safe-connections-cases/{id}/notices", restricted(http.HandlerFunc(handler.RecordSafeConnectionsNotice)))
+	mux.Handle("POST /v1/safe-connections-cases/{id}/close", restricted(http.HandlerFunc(handler.CloseSafeConnectionsCase)))
+	mux.Handle("POST /v1/safe-connections-cases/{id}/retention", restricted(http.HandlerFunc(handler.RetainSafeConnectionsCase)))
+	mux.Handle("POST /v1/safe-connections-cases/{id}/retention/end", restricted(http.HandlerFunc(handler.EndSafeConnectionsRetention)))
 	mux.Handle("GET /v1/protection-requests/summary", authedScope("customer:line-protection:read", http.HandlerFunc(handler.SummariseProtectionRequests)))
 	mux.Handle("POST /v1/protection-measures", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.RecordProtectionMeasure)))
 	mux.Handle("GET /v1/protection-measures", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListProtectionMeasures)))
 	mux.Handle("POST /v1/protection-measures/{id}/retire", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.RetireProtectionMeasure)))
 	mux.Handle("GET /v1/protection-requests", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListOpenProtectionRequests)))
 	mux.Handle("POST /v1/protection-requests/{id}/resolve", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.ResolveProtectionRequest)))
-	mux.Handle("POST /v1/accounts/{id}/line-protections", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.CreateLineProtection)))
+	mux.Handle("POST /v1/accounts/{id}/line-protections", authedScope(ScopeLineManage, http.HandlerFunc(handler.CreateLineProtection)))
 	mux.Handle("GET /v1/accounts/{id}/line-protections", authedScope("customer:line-protection:read", http.HandlerFunc(handler.ListLineProtections)))
 	mux.Handle("GET /v1/line-protections/{id}", authedScope("customer:line-protection:read", http.HandlerFunc(handler.GetLineProtection)))
-	mux.Handle("PATCH /v1/line-protections/{id}", authedScope("customer:line-protection:manage", http.HandlerFunc(handler.ChangeLineProtection)))
+	// Lock on needs :lock, lock off :unlock, a new PIN :manage (D08 A2.4).
+	mux.Handle("PATCH /v1/line-protections/{id}", authedTenant(http.HandlerFunc(handler.ChangeLineProtection)))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,

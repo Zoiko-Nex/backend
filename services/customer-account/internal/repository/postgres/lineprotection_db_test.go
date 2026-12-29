@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +62,7 @@ func seedAccount(t *testing.T, pool *pgxpool.Pool, tenant, brand, accountNumber,
 		c := context.Background()
 		_, _ = pool.Exec(c, `DELETE FROM customer.protection_requests WHERE tenant_id = $1`, tenant)
 		_, _ = pool.Exec(c, `DELETE FROM customer.protection_measures WHERE tenant_id = $1`, tenant)
+		_, _ = pool.Exec(c, `DELETE FROM customer.line_alert_holds WHERE tenant_id = $1`, tenant)
 		_, _ = pool.Exec(c, `DELETE FROM customer.line_protections WHERE tenant_id = $1`, tenant)
 		_, _ = pool.Exec(c, `DELETE FROM customer.accounts WHERE account_id = $1`, acct)
 		_, _ = pool.Exec(c, `DELETE FROM customer.customers WHERE customer_id = $1`, customer)
@@ -218,5 +220,197 @@ func TestProtectionRequestSummaryAndMeasures(t *testing.T) {
 	}
 	if o, _ := repo.ListMeasures(ctx, other, time.Time{}, time.Time{}); len(o) != 0 {
 		t.Fatal("another tenant sees the measures")
+	}
+}
+
+// D08 A3.3: the fallback email is the verified one, primary first; an
+// unverified email, another tenant's line and an erased customer give none.
+func TestLineAlertEmail(t *testing.T) {
+	pool := testPool(t)
+	repo := NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant, brand := uuid.NewString(), uuid.NewString()
+	acct := seedAccount(t, pool, tenant, brand, "ZM-DBTEST-3", "10001")
+	now := time.Now().UTC()
+	if err := repo.CreateProtection(ctx, &lineprotection.Protection{TenantID: tenant, BrandID: brand, AccountID: acct,
+		MSISDN: "6465550111", PINHash: "hash", PINSetAt: &now, CreatedBy: "agent"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var party string
+	if err := pool.QueryRow(ctx, `SELECT c.party_id FROM customer.accounts a JOIN customer.customers c ON c.customer_id = a.customer_id
+		WHERE a.account_id = $1`, acct).Scan(&party); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.AlertEmail(ctx, tenant, "6465550111"); err != nil || got != "" {
+		t.Fatalf("no contacts: %q, %v", got, err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO customer.contact_methods (party_id, contact_type, contact_value, is_primary, is_verified, verification_timestamp)
+		VALUES ($1,'EMAIL','unverified@example.com',TRUE,FALSE,NULL),
+		       ($1,'EMAIL','second@example.com',FALSE,TRUE,now()),
+		       ($1,'EMAIL','primary@example.com',TRUE,TRUE,now() - interval '1 day')`, party); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM customer.contact_methods WHERE party_id = $1`, party)
+	})
+	if got, _ := repo.AlertEmail(ctx, tenant, "6465550111"); got != "primary@example.com" {
+		t.Fatalf("got %q, want the verified primary email", got)
+	}
+	if got, _ := repo.AlertEmail(ctx, uuid.NewString(), "6465550111"); got != "" {
+		t.Fatalf("another tenant got %q", got)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE customer.customers SET erased_at = now() WHERE party_id = $1`, party); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := repo.AlertEmail(ctx, tenant, "6465550111"); got != "" {
+		t.Fatalf("erased customer got %q", got)
+	}
+}
+
+// The SIM-change recheck and the Evidence Ledger stamp (migrations 000006 and
+// 000007): only an allowed SIM-change check is confirmed, and every evidence
+// target's statement matches the schema.
+func TestSIMChangeConfirmationAndEvidenceID(t *testing.T) {
+	pool := testPool(t)
+	repo := NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant := uuid.NewString()
+	record := func(code, reason string) *lineprotection.RequestRecord {
+		r := &lineprotection.RequestRecord{RequestType: lineprotection.TypeSIMChange, TenantID: tenant, MSISDN: "6465550100",
+			AnsweredCode: code, Reason: reason, ReviewStatus: lineprotection.ReviewNone}
+		if err := repo.RecordRequest(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	allowed := record("ALLOWED", lineprotection.ReasonApproved)
+	denied := record("DENIED", lineprotection.ReasonSIMLocked)
+
+	evidenceID := uuid.NewString()
+	if err := repo.SetEvidenceID(ctx, "ProtectionRequest", tenant, allowed.RequestID, evidenceID); err != nil {
+		t.Fatalf("stamp: %v", err)
+	}
+	if err := repo.SetEvidenceID(ctx, "ProtectionRequest", uuid.NewString(), allowed.RequestID, evidenceID); err == nil {
+		t.Fatal("another tenant stamped the request")
+	}
+	for aggregate := range evidenceTargets {
+		if err := repo.SetEvidenceID(ctx, aggregate, tenant, uuid.NewString(), evidenceID); err == nil || !strings.HasSuffix(err.Error(), "not found") {
+			t.Errorf("%s: %v, want not found", aggregate, err)
+		}
+	}
+
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	allowed.ConfirmedAt, allowed.ConfirmCode, allowed.ConfirmReason = &at, "ALLOWED", lineprotection.ReasonApproved
+	if err := repo.RecordConfirmation(ctx, allowed); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	denied.ConfirmedAt, denied.ConfirmCode, denied.ConfirmReason = &at, "ALLOWED", lineprotection.ReasonApproved
+	if err := repo.RecordConfirmation(ctx, denied); !errors.Is(err, lineprotection.ErrNotConfirmable) {
+		t.Fatalf("a denied check was confirmed: %v", err)
+	}
+	var gotEvidence, gotCode string
+	var gotAt time.Time
+	if err := pool.QueryRow(ctx, `SELECT evidence_id::text, confirm_code, confirmed_at FROM customer.protection_requests
+		WHERE request_id = $1::uuid`, allowed.RequestID).Scan(&gotEvidence, &gotCode, &gotAt); err != nil {
+		t.Fatal(err)
+	}
+	if gotEvidence != evidenceID || gotCode != "ALLOWED" || !gotAt.Equal(at) {
+		t.Fatalf("stored %s %s %v", gotEvidence, gotCode, gotAt)
+	}
+}
+
+// Safe Connections alert holds (migration 000008): one active hold per line,
+// the check sees it whatever the line's status, the email lookup skips a held
+// line, and a released hold stops withholding.
+func TestLineAlertHolds(t *testing.T) {
+	pool := testPool(t)
+	repo := NewLineProtectionRepository(pool)
+	ctx := context.Background()
+	tenant, brand := uuid.NewString(), uuid.NewString()
+	acct := seedAccount(t, pool, tenant, brand, "ZM-DBTEST-5", "10001")
+	p := &lineprotection.Protection{TenantID: tenant, BrandID: brand, AccountID: acct, MSISDN: "6465550122", CreatedBy: "agent"}
+	if err := repo.CreateProtection(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	var party string
+	if err := pool.QueryRow(ctx, `SELECT c.party_id FROM customer.accounts a JOIN customer.customers c ON c.customer_id = a.customer_id
+		WHERE a.account_id = $1`, acct).Scan(&party); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO customer.contact_methods (party_id, contact_type, contact_value, is_primary, is_verified, verification_timestamp)
+		VALUES ($1,'EMAIL','owner@example.com',TRUE,TRUE,now())`, party); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM customer.contact_methods WHERE party_id = $1`, party)
+	})
+
+	if held, err := repo.AlertWithheld(ctx, tenant, "6465550122"); err != nil || held {
+		t.Fatalf("no hold yet: %v %v", held, err)
+	}
+	now := time.Now().UTC()
+	h := &lineprotection.AlertHold{TenantID: tenant, BrandID: brand, ProtectionID: p.ProtectionID,
+		ReasonCode: lineprotection.HoldReasonSafeConnections, CaseRef: "SC-1", PlacedAt: now, PlacedBy: "handler"}
+	if err := repo.CreateAlertHold(ctx, h); err != nil || h.HoldID == "" || h.Status != lineprotection.HoldActive {
+		t.Fatalf("create: %+v %v", h, err)
+	}
+	second := *h
+	if err := repo.CreateAlertHold(ctx, &second); !errors.Is(err, lineprotection.ErrHoldExists) {
+		t.Fatalf("second active hold: %v", err)
+	}
+	if held, _ := repo.AlertWithheld(ctx, tenant, "6465550122"); !held {
+		t.Fatal("the hold is not seen")
+	}
+	if held, _ := repo.AlertWithheld(ctx, uuid.NewString(), "6465550122"); held {
+		t.Fatal("another tenant sees the hold")
+	}
+	if got, _ := repo.AlertEmail(ctx, tenant, "6465550122"); got != "" {
+		t.Fatalf("a held line's email was returned: %q", got)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE customer.line_protections SET status = 'RETIRED' WHERE protection_id = $1`, p.ProtectionID); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := repo.AlertWithheld(ctx, tenant, "6465550122"); !held {
+		t.Fatal("the hold stopped when the line's protection was retired")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE customer.line_protections SET status = 'ACTIVE' WHERE protection_id = $1`, p.ProtectionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetEvidenceID(ctx, "LineAlertHold", tenant, h.HoldID, uuid.NewString()); err != nil {
+		t.Fatalf("stamp: %v", err)
+	}
+
+	got, err := repo.GetAlertHold(ctx, tenant, h.HoldID)
+	if err != nil || got == nil || got.CaseRef != "SC-1" || got.Version != 1 {
+		t.Fatalf("get %+v %v", got, err)
+	}
+	if other, _ := repo.GetAlertHold(ctx, uuid.NewString(), h.HoldID); other != nil {
+		t.Fatal("another tenant reads the hold")
+	}
+	stale := *got
+	if err := got.Release(time.Now().UTC(), "separation complete", "handler"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReleaseAlertHold(ctx, got); err != nil || got.Version != 2 {
+		t.Fatalf("release: %v v%d", err, got.Version)
+	}
+	_ = stale.Release(time.Now().UTC(), "again", "handler")
+	if err := repo.ReleaseAlertHold(ctx, &stale); !errors.Is(err, lineprotection.ErrVersionConflict) {
+		t.Fatalf("released twice: %v", err)
+	}
+	if held, _ := repo.AlertWithheld(ctx, tenant, "6465550122"); held {
+		t.Fatal("a released hold still withholds")
+	}
+	if got, _ := repo.AlertEmail(ctx, tenant, "6465550122"); got != "owner@example.com" {
+		t.Fatalf("after release the email is %q", got)
+	}
+	list, err := repo.ListAlertHolds(ctx, tenant, p.ProtectionID)
+	if err != nil || len(list) != 1 || list[0].Status != lineprotection.HoldReleased || list[0].ReleaseNote != "separation complete" {
+		t.Fatalf("list %+v %v", list, err)
+	}
+	again := &lineprotection.AlertHold{TenantID: tenant, ProtectionID: p.ProtectionID,
+		ReasonCode: lineprotection.HoldReasonSafeConnections, PlacedAt: time.Now().UTC(), PlacedBy: "handler"}
+	if err := repo.CreateAlertHold(ctx, again); err != nil {
+		t.Fatalf("a new hold after release: %v", err)
 	}
 }

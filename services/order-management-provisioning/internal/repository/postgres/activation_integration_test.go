@@ -656,10 +656,8 @@ func TestIntegrationConcurrentCrossTenantImportHasOneHolder(t *testing.T) {
 	ctx := context.Background()
 	zm, dx := e.newBrand(t, "ZoikoMobileUSA"), e.newBrand(t, "DriverXMobile")
 	for round := 0; round < 5; round++ {
-		iccid := digitsOnly("8901" + strings.ReplaceAll(uuid(), "-", ""))[:19]
-		for len(iccid) < 19 {
-			iccid += "3"
-		}
+		// A UUID can hold fewer than 15 decimal digits: pad before cutting.
+		iccid := (digitsOnly("8901"+strings.ReplaceAll(uuid(), "-", "")) + strings.Repeat("3", 19))[:19]
 		var wg sync.WaitGroup
 		for _, b := range []itBrand{zm, dx} {
 			wg.Add(1)

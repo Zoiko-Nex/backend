@@ -47,3 +47,34 @@ func TestUnitMessageShowsOnlyTheLastFourDigits(t *testing.T) {
 		t.Fatal("a short number has no last four")
 	}
 }
+
+func TestEmailSettingsValidate(t *testing.T) {
+	ok := func() EmailSettings {
+		return EmailSettings{PortOutSubject: "Port-out request", PortOutBody: "Your number ending {last4}.",
+			SIMChangeSubject: "SIM change request", SIMChangeBody: "Your number ending {last4}."}
+	}
+	good := ok()
+	if err := good.Validate(); err != nil {
+		t.Fatalf("valid settings refused: %v", err)
+	}
+	for name, change := range map[string]func(*EmailSettings){
+		"empty subject":        func(s *EmailSettings) { s.PortOutSubject = " " },
+		"subject on two lines": func(s *EmailSettings) { s.SIMChangeSubject = "a\nb" },
+		"body without last4":   func(s *EmailSettings) { s.PortOutBody = "Your number." },
+		"other placeholder":    func(s *EmailSettings) { s.SIMChangeBody = "{name}, number {last4}" },
+		"body too long":        func(s *EmailSettings) { s.PortOutBody = strings.Repeat("x", MaxEmailBodyRunes) + "{last4}" },
+	} {
+		s := ok()
+		change(&s)
+		if err := s.Validate(); !errors.Is(err, ErrInvalidSettings) {
+			t.Errorf("%s: err = %v, want ErrInvalidSettings", name, err)
+		}
+	}
+	subject, body, err := good.Email(TypeSIMChange, "0100")
+	if err != nil || subject != "SIM change request" || body != "Your number ending 0100." {
+		t.Fatalf("Email = %q %q %v", subject, body, err)
+	}
+	if MaskEmail("owner@example.com") != "o***@example.com" || MaskEmail("bad") != "***" {
+		t.Fatal("MaskEmail")
+	}
+}

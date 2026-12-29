@@ -3,16 +3,38 @@ package costline
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	domain "zoikonex/partner-settlement/internal/domain/costline"
+	"zoikonex/partner-settlement/internal/usecase/evidence"
+	"zoikonex/partner-settlement/internal/usecase/evidence/evidencetest"
 )
+
+// requireEvidence checks the action reached the ledger, its id was stamped on
+// the cost line, and the last event carries it.
+func requireEvidence(t *testing.T, l *evidencetest.Ledger, outboxRepo *fakeOutboxRepo, lineID, evidenceType string) {
+	t.Helper()
+	types := l.EventTypes()
+	if len(types) != 1 || types[0] != evidenceType {
+		t.Fatalf("ledger got %v, want [%s]", types, evidenceType)
+	}
+	id := l.Stamped[evidence.AggregatePartnerCostLine+"/"+lineID]
+	if id == "" {
+		t.Fatal("evidence id not stamped on the cost line")
+	}
+	last := outboxRepo.messages[len(outboxRepo.messages)-1]
+	if !strings.Contains(last.PayloadJSON, `"evidence_id":"`+id+`"`) {
+		t.Fatalf("event does not carry evidence_id %s: %s", id, last.PayloadJSON)
+	}
+}
 
 func TestCostLineUsecase_RecordCostLine(t *testing.T) {
 	t.Run("records a cost line and writes event + evidence outbox entries", func(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
 
 		cl, err := uc.RecordCostLine(context.Background(), "tn_1", "brand_1", "partner_1", "Partner One", "charge_1",
 			domain.SettlementTypeWholesaleCost, 10000, nil, nil, "USD", "rp_1", "2026-06", "", "", nil, "pv_1", "user_1")
@@ -31,21 +53,17 @@ func TestCostLineUsecase_RecordCostLine(t *testing.T) {
 			t.Errorf("expected 1 create call, got %d", repo.createCalls)
 		}
 
-		if len(outboxRepo.messages) != 2 {
-			t.Fatalf("expected 2 outbox messages (event + evidence), got %d", len(outboxRepo.messages))
+		if len(outboxRepo.messages) != 1 || outboxRepo.messages[0].EventType != "settlement.partner_cost.recorded.v1" {
+			t.Fatalf("want one settlement.partner_cost.recorded.v1 event, got %+v", outboxRepo.messages)
 		}
-		if outboxRepo.messages[0].EventType != "settlement.partner_cost.recorded.v1" {
-			t.Errorf("unexpected event type %s", outboxRepo.messages[0].EventType)
-		}
-		if outboxRepo.messages[1].EventType != "evidence.partner_cost.recorded.v1" {
-			t.Errorf("unexpected evidence event type %s", outboxRepo.messages[1].EventType)
-		}
+		requireEvidence(t, ledger, outboxRepo, cl.ID, "evidence.partner_cost.recorded.v1")
 	})
 
 	t.Run("invalid settlement type is rejected before persistence", func(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
 
 		_, err := uc.RecordCostLine(context.Background(), "tn_1", "brand_1", "partner_1", "Partner One", "charge_1",
 			"NOT_A_TYPE", 10000, nil, nil, "USD", "rp_1", "2026-06", "", "", nil, "pv_1", "user_1")
@@ -63,7 +81,8 @@ func TestCostLineUsecase_RecordCostLine(t *testing.T) {
 	t.Run("negative cost amount is rejected before persistence", func(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
 
 		_, err := uc.RecordCostLine(context.Background(), "tn_1", "brand_1", "partner_1", "Partner One", "charge_1",
 			domain.SettlementTypeWholesaleCost, -500, nil, nil, "USD", "rp_1", "2026-06", "", "", nil, "pv_1", "user_1")
@@ -82,7 +101,8 @@ func TestCostLineUsecase_RecordCostLine(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		repo.createErr = errors.New("db unavailable")
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
 
 		_, err := uc.RecordCostLine(context.Background(), "tn_1", "brand_1", "partner_1", "Partner One", "charge_1",
 			domain.SettlementTypeWholesaleCost, 10000, nil, nil, "USD", "rp_1", "2026-06", "", "", nil, "pv_1", "user_1")
@@ -109,7 +129,8 @@ func TestCostLineUsecase_ReverseCostLine(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		seedActiveLine(repo)
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
 
 		reversal, err := uc.ReverseCostLine(context.Background(), "tn_1", "cl_1", "duplicate charge", "user_2")
 		if err != nil {
@@ -131,12 +152,14 @@ func TestCostLineUsecase_ReverseCostLine(t *testing.T) {
 		if len(outboxRepo.messages) != 1 || outboxRepo.messages[0].EventType != "settlement.partner_cost.reversed.v1" {
 			t.Errorf("expected settlement.partner_cost.reversed.v1 outbox event, got %+v", outboxRepo.messages)
 		}
+		requireEvidence(t, ledger, outboxRepo, reversal.ID, "evidence.partner_cost.reversed.v1")
 	})
 
 	t.Run("errors when cost line does not exist", func(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
 
 		_, err := uc.ReverseCostLine(context.Background(), "tn_1", "does_not_exist", "reason", "user_2")
 		if !errors.Is(err, domain.ErrCostLineNotFound) {
@@ -151,7 +174,8 @@ func TestCostLineUsecase_ReverseCostLine(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		seedActiveLine(repo)
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
 
 		if _, err := uc.ReverseCostLine(context.Background(), "tn_1", "cl_1", "first reversal", "user_2"); err != nil {
 			t.Fatalf("setup: unexpected error: %v", err)
@@ -175,7 +199,8 @@ func TestCostLineUsecase_ReverseCostLine(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		repo.getErr = errors.New("db unavailable")
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{})
+		ledger := evidencetest.New()
+		uc := NewCostLineUsecase(repo, outboxRepo, &fakeTxManager{}, ledger.Recorder())
 
 		_, err := uc.ReverseCostLine(context.Background(), "tn_1", "cl_1", "reason", "user_2")
 		if err == nil {
@@ -191,7 +216,7 @@ func TestCostLineUsecase_GetCostLine(t *testing.T) {
 	t.Run("returns persisted cost line", func(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		repo.lines["cl_1"] = &domain.PartnerCostLine{ID: "cl_1", TenantID: "tn_1", Status: domain.StatusActive}
-		uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		got, err := uc.GetCostLine(context.Background(), "tn_1", "cl_1")
 		if err != nil {
@@ -204,7 +229,7 @@ func TestCostLineUsecase_GetCostLine(t *testing.T) {
 
 	t.Run("errors when cost line does not exist", func(t *testing.T) {
 		repo := newFakeCostLineRepo()
-		uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		_, err := uc.GetCostLine(context.Background(), "tn_1", "does_not_exist")
 		if !errors.Is(err, domain.ErrCostLineNotFound) {
@@ -217,7 +242,7 @@ func TestCostLineUsecase_ListCostLines(t *testing.T) {
 	repo := newFakeCostLineRepo()
 	repo.lines["cl_1"] = &domain.PartnerCostLine{ID: "cl_1", TenantID: "tn_1"}
 	repo.lines["cl_2"] = &domain.PartnerCostLine{ID: "cl_2", TenantID: "tn_2"}
-	uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 	got, _, err := uc.ListCostLines(context.Background(), "tn_1", "", "", "", 10, "")
 	if err != nil {
@@ -233,7 +258,7 @@ func TestCostLineUsecase_SumByPartner(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		repo.lines["cl_1"] = &domain.PartnerCostLine{ID: "cl_1", TenantID: "tn_1", PartnerID: "partner_1", CurrencyCode: "USD", CostAmountMinorUnits: 5000}
 		repo.lines["cl_2"] = &domain.PartnerCostLine{ID: "cl_2", TenantID: "tn_1", PartnerID: "partner_1", CurrencyCode: "USD", CostAmountMinorUnits: 3000}
-		uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		total, err := uc.SumByPartner(context.Background(), "tn_1", "partner_1", "USD")
 		if err != nil {
@@ -247,7 +272,7 @@ func TestCostLineUsecase_SumByPartner(t *testing.T) {
 	t.Run("repository failure propagates", func(t *testing.T) {
 		repo := newFakeCostLineRepo()
 		repo.sumErr = errors.New("db unavailable")
-		uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 		_, err := uc.SumByPartner(context.Background(), "tn_1", "partner_1", "USD")
 		if err == nil {
@@ -260,7 +285,7 @@ func TestCostLineUsecase_SumBySettlementType(t *testing.T) {
 	repo := newFakeCostLineRepo()
 	repo.lines["cl_1"] = &domain.PartnerCostLine{ID: "cl_1", TenantID: "tn_1", CurrencyCode: "USD", SettlementType: domain.SettlementTypeCommission, CostAmountMinorUnits: 1000}
 	repo.lines["cl_2"] = &domain.PartnerCostLine{ID: "cl_2", TenantID: "tn_1", CurrencyCode: "USD", SettlementType: domain.SettlementTypeCommission, CostAmountMinorUnits: 500}
-	uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := NewCostLineUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, evidencetest.New().Recorder())
 
 	sums, err := uc.SumBySettlementType(context.Background(), "tn_1", "USD")
 	if err != nil {

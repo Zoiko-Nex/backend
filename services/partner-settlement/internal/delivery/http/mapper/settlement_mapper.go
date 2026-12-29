@@ -47,6 +47,7 @@ func MapToSettlementRunResponse(s *settlementrun.SettlementRun) *dto.SettlementR
 		PeriodEnd:               s.PeriodEnd,
 		TotalCostMinorUnits:     s.TotalCostMinorUnits,
 		TotalRevenueMinorUnits:  s.TotalRevenueMinorUnits,
+		GrossMarginMinorUnits:   s.GrossMarginMinorUnits(),
 		NetSettlementMinorUnits: s.NetSettlementMinorUnits,
 		CurrencyCode:            s.CurrencyCode,
 		SettlementCurrency:      s.SettlementCurrency,

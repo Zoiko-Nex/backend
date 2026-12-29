@@ -594,6 +594,32 @@ func (a *approver) ValidatePortOut(_ context.Context, req domcb.PortOutRequest) 
 	return domcb.PortOutApproved, nil
 }
 
+// stuckValidator ignores its context, like a caller waiting on a lock.
+type stuckValidator struct{ release chan struct{} }
+
+func (s stuckValidator) ValidatePortOut(context.Context, domcb.PortOutRequest) (string, error) {
+	<-s.release
+	return domcb.PortOutApproved, nil
+}
+
+func TestUnitASlowPortOutDecisionIsAnsweredInTimeWithTheFallback(t *testing.T) {
+	v := stuckValidator{release: make(chan struct{})}
+	defer close(v.release)
+	h := newUnit(t, v)
+	e := h.addEndpoint(unitToken)
+	start := time.Now()
+	r := h.send(e, unitPortOut)
+	if took := time.Since(start); took >= 3*time.Second {
+		t.Fatalf("answered after %s: MVNO-C waits 3 to 5 seconds", took)
+	}
+	if r.Status != http.StatusOK || !strings.Contains(string(r.Body), domcb.DefaultPortOutUnavailableCode) {
+		t.Fatalf("status %d, body %s: want the fallback %s", r.Status, r.Body, domcb.DefaultPortOutUnavailableCode)
+	}
+	if n := len(h.store.state.received); n != 1 {
+		t.Fatalf("%d validations stored, want 1", n)
+	}
+}
+
 func TestUnitAnApprovalThatCannotBeRecordedIsNotGiven(t *testing.T) {
 	h := newUnit(t, &approver{})
 	e := h.addEndpoint(unitToken)

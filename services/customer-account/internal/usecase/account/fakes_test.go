@@ -97,3 +97,15 @@ type fakeTxManager struct{}
 func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	return fn(ctx)
 }
+
+// fakeLocks answers whether the account is locked.
+type fakeLocks bool
+
+func (f fakeLocks) AccountLocked(context.Context, string, string) (bool, error) { return bool(f), nil }
+
+// brokenLocks cannot answer.
+type brokenLocks struct{}
+
+func (brokenLocks) AccountLocked(context.Context, string, string) (bool, error) {
+	return false, errors.New("db unavailable")
+}

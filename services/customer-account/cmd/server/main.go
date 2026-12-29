@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
+	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -26,6 +27,7 @@ import (
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
@@ -103,8 +105,24 @@ func main() {
 		logger.Warn("KYC_URL not set: customer activation will be refused until it is configured")
 	}
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
-	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo)
-	lineProtectionUsecase := lpUC.New(pgstore.NewLineProtectionRepository(pool), accountRepo, outboxRepo, txManager)
+	lineProtectionRepo := pgstore.NewLineProtectionRepository(pool)
+	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo, lineProtectionRepo)
+	// Line protection writes go to the Evidence Ledger (D08 A6). Not fatal when
+	// unset, because the VM keeps its own compose copy (backend #116); every
+	// port-out is then held and every SIM change and lock change refused.
+	var lineEvidence evidenceclient.Client
+	if addr := strings.TrimSpace(cfg.EvidenceLedgerGRPCAddr); addr != "" {
+		c, conn, err := evidenceclient.Dial(addr)
+		if err != nil {
+			logger.Error("failed to set up evidence ledger client", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		defer conn.Close()
+		lineEvidence = c
+	} else {
+		logger.Error("EVIDENCE_LEDGER_GRPC_ADDR not set: line protection writes are REFUSED (every port-out held, every SIM change refused); set it to evidence-ledger:50056")
+	}
+	lineProtectionUsecase := lpUC.New(lineProtectionRepo, accountRepo, outboxRepo, txManager, lineEvidence)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -114,6 +132,11 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, partyUsecase, customerUsecase, accountUsecase, lineProtectionUsecase)
+	// Safe Connections cases (47 CFR Part 64 Subpart II). Writes need the
+	// Evidence Ledger like line protection; submitted detail is disposed of
+	// 90 days after receipt by the hourly sweep below.
+	safeConnections := scUC.New(pgstore.NewSafeConnectionsRepository(pool), lineProtectionUsecase, txManager, lineEvidence)
+	httpHandler.SetSafeConnections(safeConnections)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("customer-account").
@@ -164,6 +187,37 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+	// 64.6401(d): submitted detail is disposed of within 90 days of receipt.
+	go func() {
+		t := time.NewTicker(time.Hour)
+		defer t.Stop()
+		for {
+			n, err := safeConnections.DisposeDue(outboxCtx)
+			if err != nil {
+				logger.Error("safe connections disposal: some cases not disposed or not recorded", slog.Int("disposed", n), slog.String("error", err.Error()))
+			}
+			if n > 0 {
+				logger.Info("safe connections case detail disposed", slog.Int("cases", n))
+			}
+			// 64.6402(a), (e): raised every hour until the case is closed.
+			// Names the case only, never a number.
+			atRisk, err := safeConnections.AtRisk(outboxCtx)
+			if err != nil && outboxCtx.Err() == nil {
+				logger.Error("safe connections deadline check failed; cases at risk may be unreported",
+					slog.String("severity", "P1"), slog.String("alert", scUC.DeadlineAlert), slog.String("error", err.Error()))
+			}
+			for _, c := range atRisk {
+				logger.Error("safe connections case close to or past its legal deadline",
+					slog.String("severity", "P1"), slog.String("alert", scUC.DeadlineAlert), slog.String("tenant_id", c.TenantID),
+					slog.String("case_id", c.CaseID), slog.Time("due_at", c.DueAt), slog.Bool("overdue", c.Overdue))
+			}
+			select {
+			case <-outboxCtx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
 
 	// ─── Net Listener ────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)

@@ -31,7 +31,7 @@ func TestAccountUsecase_CreateAccount(t *testing.T) {
 	t.Run("creates account and writes outbox event", func(t *testing.T) {
 		repo := newFakeAccountRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		created, err := uc.CreateAccount(context.Background(), validCreateInput())
 		if err != nil {
@@ -56,7 +56,7 @@ func TestAccountUsecase_CreateAccount(t *testing.T) {
 	t.Run("invalid account type is rejected before persistence", func(t *testing.T) {
 		repo := newFakeAccountRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		in := validCreateInput()
 		in.AccountType = "NOT_A_TYPE"
@@ -77,7 +77,7 @@ func TestAccountUsecase_CreateAccount(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.createErr = errors.New("db unavailable")
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		_, err := uc.CreateAccount(context.Background(), validCreateInput())
 		if err == nil {
@@ -94,7 +94,7 @@ func TestAccountUsecase_ActivateAccount(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusCreated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.ActivateAccount(context.Background(), "tn_1", "acc_1", "cau_1", "user_1")
 		if err != nil {
@@ -112,7 +112,7 @@ func TestAccountUsecase_ActivateAccount(t *testing.T) {
 	t.Run("errors when account does not exist", func(t *testing.T) {
 		repo := newFakeAccountRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.ActivateAccount(context.Background(), "tn_1", "does_not_exist", "cau_1", "user_1")
 		if err == nil {
@@ -124,7 +124,7 @@ func TestAccountUsecase_ActivateAccount(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusClosed, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.ActivateAccount(context.Background(), "tn_1", "acc_1", "cau_1", "user_1")
 		if !errors.Is(err, account.ErrInvalidAccountTransition) {
@@ -144,7 +144,7 @@ func TestAccountUsecase_SuspendAccount(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusActive, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.SuspendAccount(context.Background(), "tn_1", "acc_1", "fraud suspected", "cau_1", "user_1")
 		if err != nil {
@@ -163,7 +163,7 @@ func TestAccountUsecase_SuspendAccount(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusCreated, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.SuspendAccount(context.Background(), "tn_1", "acc_1", "fraud suspected", "cau_1", "user_1")
 		if !errors.Is(err, account.ErrInvalidAccountTransition) {
@@ -180,7 +180,7 @@ func TestAccountUsecase_SuspendAccount(t *testing.T) {
 	t.Run("errors when account does not exist", func(t *testing.T) {
 		repo := newFakeAccountRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.SuspendAccount(context.Background(), "tn_1", "does_not_exist", "reason", "cau_1", "user_1")
 		if err == nil {
@@ -194,7 +194,7 @@ func TestAccountUsecase_CloseAccount(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusActive, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.CloseAccount(context.Background(), "tn_1", "acc_1", "customer request", "ev_1", "cau_1", "user_1")
 		if err != nil {
@@ -213,7 +213,7 @@ func TestAccountUsecase_CloseAccount(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusClosed, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.CloseAccount(context.Background(), "tn_1", "acc_1", "customer request", "ev_1", "cau_1", "user_1")
 		if !errors.Is(err, account.ErrInvalidAccountTransition) {
@@ -230,7 +230,7 @@ func TestAccountUsecase_CloseAccount(t *testing.T) {
 	t.Run("errors when account does not exist", func(t *testing.T) {
 		repo := newFakeAccountRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.CloseAccount(context.Background(), "tn_1", "does_not_exist", "reason", "ev_1", "cau_1", "user_1")
 		if err == nil {
@@ -244,7 +244,7 @@ func TestAccountUsecase_SetCreditLimit(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusActive, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.SetCreditLimit(context.Background(), "tn_1", "acc_1", 500000, "USD", "cau_1", "user_1")
 		if err != nil {
@@ -266,7 +266,7 @@ func TestAccountUsecase_SetCreditLimit(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusActive, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.SetCreditLimit(context.Background(), "tn_1", "acc_1", 500000, "", "cau_1", "user_1")
 		if !errors.Is(err, account.ErrMissingCurrencyCode) {
@@ -283,7 +283,7 @@ func TestAccountUsecase_SetCreditLimit(t *testing.T) {
 	t.Run("errors when account does not exist", func(t *testing.T) {
 		repo := newFakeAccountRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, outboxRepo, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		err := uc.SetCreditLimit(context.Background(), "tn_1", "does_not_exist", 500000, "USD", "cau_1", "user_1")
 		if err == nil {
@@ -296,7 +296,7 @@ func TestAccountUsecase_GetAccount(t *testing.T) {
 	t.Run("returns persisted account", func(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusActive}
-		uc := NewAccountUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		got, err := uc.GetAccount(context.Background(), "tn_1", "acc_1")
 		if err != nil {
@@ -309,7 +309,7 @@ func TestAccountUsecase_GetAccount(t *testing.T) {
 
 	t.Run("errors when account does not exist", func(t *testing.T) {
 		repo := newFakeAccountRepo()
-		uc := NewAccountUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		_, err := uc.GetAccount(context.Background(), "tn_1", "does_not_exist")
 		if err == nil {
@@ -323,7 +323,7 @@ func TestAccountUsecase_ListByCustomer(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", CustomerID: "cust_1"}
 		repo.accounts["acc_2"] = &account.Account{AccountID: "acc_2", TenantID: "tn_1", CustomerID: "cust_2"}
-		uc := NewAccountUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		got, err := uc.ListByCustomer(context.Background(), "tn_1", "cust_1")
 		if err != nil {
@@ -337,11 +337,34 @@ func TestAccountUsecase_ListByCustomer(t *testing.T) {
 	t.Run("repository failure propagates", func(t *testing.T) {
 		repo := newFakeAccountRepo()
 		repo.listErr = errors.New("db unavailable")
-		uc := NewAccountUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, nil, nil)
+		uc := NewAccountUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{}, nil, nil, fakeLocks(false))
 
 		_, err := uc.ListByCustomer(context.Background(), "tn_1", "cust_1")
 		if err == nil {
 			t.Fatalf("expected error from repository failure")
 		}
 	})
+}
+
+// 47 CFR 64.6402(k): closing an account cancels its lines, so a locked account
+// stays open, and so does one whose lock cannot be read.
+func TestUnitALockedAccountIsNotClosed(t *testing.T) {
+	for name, c := range map[string]struct {
+		locks AccountLocks
+		want  error
+	}{"locked": {fakeLocks(true), ErrAccountLocked}, "lock unreadable": {brokenLocks{}, nil}} {
+		repo, ob := newFakeAccountRepo(), &fakeOutboxRepo{}
+		repo.accounts["acc_1"] = &account.Account{AccountID: "acc_1", TenantID: "tn_1", AccountStatus: account.StatusActive}
+		uc := NewAccountUsecase(repo, ob, &fakeTxManager{}, nil, nil, c.locks)
+		err := uc.CloseAccount(context.Background(), "tn_1", "acc_1", "customer request", "", "cau_1", "user_1")
+		if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if repo.updateCalls != 0 || len(ob.messages) != 0 || repo.accounts["acc_1"].AccountStatus != account.StatusActive {
+			t.Errorf("%s: the account was changed", name)
+		}
+		if err := uc.SuspendAccount(context.Background(), "tn_1", "acc_1", "non-payment", "cau_1", "user_1"); err != nil {
+			t.Errorf("%s: the lock covers cancellation only: %v", name, err)
+		}
+	}
 }

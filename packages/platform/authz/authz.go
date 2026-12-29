@@ -70,6 +70,23 @@ func Allows(roles []string, action string) bool {
 	return false
 }
 
+// AllowsExplicit reports whether the roles claim names action itself. No admin
+// role passes and no wildcard ("*", "customer:*") matches. It is for actions
+// that only a person chosen for them may take, such as handling Safe
+// Connections cases: being an administrator is not being that person.
+func AllowsExplicit(roles []string, action string) bool {
+	action = strings.ToLower(strings.TrimSpace(action))
+	if action == "" {
+		return false
+	}
+	for _, r := range roles {
+		if strings.ToLower(strings.TrimSpace(r)) == action {
+			return true
+		}
+	}
+	return false
+}
+
 // MethodAction names the action an HTTP route of a domain needs from its
 // method: GET and HEAD read ("<domain>:read"); every other method writes
 // ("<domain>:write"). A "<domain>:*" grant passes both.

@@ -447,6 +447,7 @@ curl -s -X POST "$BASE/v1/connectors/$CID/invoke" \
 | Breaker state | `webhook_delivery_attempts.breaker_state` | sustained `OPEN` per endpoint |
 | `SECURITY` outcomes | `outcome_class='SECURITY'` | **any** — an egress refusal or TLS failure needs a human |
 | Invocation failures | `connector_invocations` by `outcome` | `RATE_LIMITED` means our own limiter is throttling; `TIMEOUT` means the provider |
+| Credential store | `credential_store` in `GET /health`; log lines with `alert=CREDENTIAL_STORE_UNAVAILABLE` (P1, every 5 minutes while it lasts) | **any** — see §7.5 |
 | Credential expiry | `connector_credentials.expires_at` where `status='ACTIVE'` | within 14 days |
 | Uncertified invocation attempts | `403 NOT_CERTIFIED` in logs | someone is trying to use an ungated operation |
 
@@ -509,6 +510,33 @@ requires as evidence.
 
 ---
 
+### 7.5 Credential store (Vault) sealed or unreachable
+
+**Symptom:** every connector call fails at once while Postgres and Kafka are up.
+Invocations answer `502` with "credential resolution failed ... returned status
+503", the SFTP routes answer `503 CREDENTIAL_STORE_UNAVAILABLE`, and `GET /health`
+says `degraded` with `credential_store` down.
+
+**Cause:** Vault starts sealed after every restart (its container, Docker or the
+VM) and serves nothing until someone unseals it. The stored logins are not lost:
+do not submit them again.
+
+**Quick check:** `vault status` in the Vault container; `Sealed: true` confirms it.
+
+**Fix:** the holder of the unseal key runs `vault operator unseal` in the Vault
+container, once per key share required. Never send the key over chat. No service
+restart is needed: the next call reads the login.
+
+**Lesson (2026-12-27):** connector logins could not be read (Vault answered 503)
+on the day the database on the same VM had restarted. Health still said `healthy`
+and the SFTP routes said "no SFTP login is stored", which pointed at the wrong
+problem. Both are corrected (#220).
+
+⛔ **Still open:** nothing forwards these log alerts to a person yet (as §8.6),
+and Vault has no auto-unseal, so every restart needs a manual unseal (DevOps).
+
+---
+
 ## 8. Nexus / MVNOC (ZN-INT-IDD-001)
 
 The MVNE behind subscriber activation, number portability, eSIM and usage. When
@@ -523,8 +551,17 @@ the service rather than a person:
 GET /v1/connectors/{id}/certification-readiness
 ```
 
-It is computed from the state of the code, not maintained by hand, and it cannot
-report a gate as passed — the strongest thing it says is `READY_TO_ASSESS`.
+It is computed from the state of the code and the connector's records, not
+maintained by hand, and it cannot report a gate as passed — the strongest thing
+it says is `READY_TO_ASSESS`.
+
+Lesson (28 Dec 2026): two blockers were fixed text and stayed after they were
+untrue ("no plan codes registered", "egress address not confirmed") while live
+lines had already been activated. Plan and billing codes are now counted from the
+registered mappings, and the address is proven by the newest successful call in
+the invocation ledger. Never add a blocker as fixed text when a record can answer
+it. Quick check: `GET /v1/connectors/{id}/mappings` and
+`GET /v1/invocations?connector_id={id}` must agree with G4 and G2.
 
 ### 8.1 Before anything else: the credentials are compromised
 
@@ -752,21 +789,66 @@ lock, SIM-change lock) and answers two questions from this service:
   body), `503 SIM_CHANGE_CHECK_UNAVAILABLE` (customer-account not configured or not
   answering). This applies in UAT too: register a test line's protection before a
   SIM-change test.
+- **Line cancellation check (47 CFR 64.6402(k)).** Before
+  `nexus_subscriber_deactivate` or `nexus_subscriber_deactivate_batch` (matched by
+  name and by path) is sent, we ask `POST /v1/line-cancellation-checks` for every
+  `msisdn` in the body, one question per line, and recheck each one right before the
+  send, as below. One refused line refuses the whole batch: take that line out and
+  send the rest. Errors: `403 LINE_CANCELLATION_LOCKED`,
+  `400 LINE_CANCELLATION_UNVERIFIABLE`, `503 LINE_CANCELLATION_CHECK_UNAVAILABLE`.
+  `ACCOUNT_LOCKED` in the message means the whole account is locked for now: do not
+  tell the caller why, refer them to the handler. `LINE_NOT_REGISTERED` means
+  register the line's protection, then send it again. Unlike a SIM change, a line
+  that is not registered can normally be cancelled; it is refused only while some
+  account of the tenant is locked. No customer alert is sent. Transatel (UK) lines
+  are outside this US rule and are not checked.
+- **Recheck right before the send (D08 A4).** The check is made before the
+  credential and the carrier login; a lock turned on during that time would
+  otherwise not stop the change. So the check's `request_id` is confirmed with
+  `POST /v1/sim-change-checks/{id}/confirm` immediately before the call, and
+  again before a resend after a 401 re-login. A refusal there is
+  `403 SIM_CHANGE_LOCKED` with `rechecked before sending` in the message;
+  nothing reached the carrier. If the resend after a re-login is refused, the
+  carrier's 401 stands (it did nothing). A SIM change that times out is sent
+  once, never retried, and left `OUTCOME_UNKNOWN`: look the line up
+  (`POST /subscriber/information`) before doing anything else.
+  **Lesson (2026-12-24):** a check made before slow work is not a check at the
+  commit. Quick check: on evidence-ledger,
+  `GET /v1/evidence?aggregate_type=ProtectionRequest&aggregate_id=<request id>`
+  shows the check and its recheck.
 
 The full answer tables are in customer-account's API.INTEGRATION.md.
 
+**Time limit (2026-12-28).** MVNO-C expects the port-out answer in 3 to 5 seconds
+(Intake Forms of both brands). customer-account gets 2 seconds; after that the
+answer is the fallback code, never `7A`, and the log says `no decision within 2s`.
+
+**Lesson (2026-12-28), a limit per call is not a limit on the answer:** each HTTP
+call had a 5 second limit, but one answer can take several (token, question, again
+after a rejected token) and can wait for another caller's token renewal. A slow
+identity-tenancy would have made the answer too late for MVNO-C. The limit is now
+on the whole decision. Quick check:
+`TestUnitASlowPortOutDecisionIsAnsweredInTimeWithTheFallback`.
+
 **Setup per environment** (all four, or line protection stays off: every port-out
-is held and every SIM change refused):
+is held and every SIM change and Nexus cancellation refused):
 
 1. In identity-tenancy, create a service account **in the platform tenant** with a
-   client credential whose allowed scopes are exactly `platform:port-out:validate`
-   and `platform:sim-change:check`. customer-account refuses any other identity,
+   client credential whose allowed scopes are exactly `platform:port-out:validate`,
+   `platform:sim-change:check` (also covers cancellation checks) and
+   `platform:line-alert:contact` (the last one
+   reads the customer's verified email for the alert email fallback, below).
+   customer-account refuses any other identity,
    including a person who is platform admin.
 2. Set on integration-ecosystem: `CUSTOMER_ACCOUNT_URL`, `IDENTITY_TOKEN_URL`
    (identity's `POST /oauth/v1/token`), `LINE_PROTECTION_CLIENT_ID`,
    `LINE_PROTECTION_CLIENT_SECRET` (secret from the secret store, never committed).
-3. Apply customer-account migration 000006.
-4. Check: startup must not log `line protection DISABLED`.
+3. Apply customer-account migrations through 000012.
+4. Set `EVIDENCE_LEDGER_GRPC_ADDR` on customer-account (`evidence-ledger:50056`).
+   Without it every answer is refused for lack of evidence, so every port-out is
+   held and every SIM change and cancellation refused; customer-account logs
+   `EVIDENCE_LEDGER_GRPC_ADDR not set: line protection writes are REFUSED`.
+5. Check: startup must not log `line protection DISABLED`.
 
 **Diagnosing:** a port-out answered `6H` with a log line `port-out validator
 failed; answered with fallback` means customer-account could not be asked (down,
@@ -826,9 +908,63 @@ active, UAT confinement); `carrier refused: ... GENS-...` is the Nexus result co
 (an invalid service grade is a wrong `service_grade`). Startup logs `line alerts
 are queued but NOT sent` when the provider gateway is off.
 
-**Not covered yet:** an alert to the customer's other verified contacts (email,
-a second number), and DriverX data-only lines, which may not receive SMS at all
-(asked of MVNO-C). Other US carriers (GoLite on BlueConnects) need their own SMS
+**Event traces (D08, Closure 04 C04-01).** The port-out answer, the SIM-change
+gateway and the alert sender each have a `TestD08Trace...` test that runs the
+real code with simulated edges and fails if the order is wrong (alert before
+the carrier can act; no release without an alert; no resend). To write the
+traces as Markdown for the evidence pack:
+`D08_TRACE_DIR=<dir> go test -count=1 ./internal/usecase/callback/ ./internal/usecase/invocation/ ./internal/usecase/linealert/ -run D08`.
+They are simulation, not live evidence.
+
+**Email fallback (D08 A3.3).** When the SMS alert is FAILED or UNKNOWN, the
+sender emails the customer once, before the alert is finished. The address is the
+customer's verified email in customer-account (primary first; erased customers
+have none), and the text is the brand's
+(`PUT /v1/connectors/{id}/line-alert-email-settings`: a subject and a body per
+request type, each body with `{last4}`). The email is sent even when the SMS
+outcome is unknown: another channel is not a duplicate SMS. It is never resent:
+`fallback_status` is claimed SENDING before the send. The incident still opens
+and says whether the email went. `fallback_status` on `GET /v1/line-alerts` is
+SENT, FAILED or NOT_AVAILABLE (with the reason: no text, no mail server, no
+verified email). Switch-on: `SMTP_HOST` and `SMTP_FROM_ADDRESS` (an address the
+brand approved; never defaulted), the scope `platform:line-alert:contact` on the
+service client, customer-account with `POST /v1/line-alert-contact-lookups`, and
+the brand's text. An alert whose sender stopped mid-call (abandoned) gets no
+email, because its number is already cleared; its incident asks for a person.
+Lesson: the SMS settings cannot be saved until MVNO-C supplies `service_grade`,
+so the email text has its own settings; keep it that way, or the fallback would be
+blocked exactly when the SMS is.
+Quick check: `GET /v1/line-alerts?limit=20`; a row with status FAILED or UNKNOWN
+has a `fallback_status`.
+
+**Safe Connections alert holds (directive ZN-PC-004-F, 2026-12-24).** Before
+every alert the sender asks customer-account `POST /v1/line-alert-hold-checks`
+whether the line has an active hold. A held line gets nothing: no SMS, no email,
+no incident; the alert is finished WITHHELD and its number cleared, so a line
+separation is never announced to an alleged abuser. If the check itself fails,
+nothing is sent either: the alert is FAILED and its incident asks a person, and
+every alert incident now says to ask a Safe Connections handler before contacting
+anyone about the line. Holds are placed and released in customer-account
+(`/v1/line-protections/{id}/alert-holds`, scope `customer:safe-connections:manage`,
+granted only to trained handlers). They are recorded in the Evidence Ledger and
+never published as events. The check is asked at send time, not queue time, so a
+hold placed after a request was queued still stops its alert. Switch-on: the same
+service client and scope as the email fallback (`platform:line-alert:contact`);
+without customer-account configured the sender logs a warning at start and sends
+without the check.
+Lesson: `line_alerts` has two checks that list statuses (`chk_line_alert_status`
+and `chk_line_alert_identifiers`, which ties a cleared number to a finished
+status). A new status must be added to both; unit tests cannot see this, the DB
+test found it (migration 000040).
+Quick check: `GET /v1/line-alerts?limit=20` shows WITHHELD rows only for held
+lines, with no SMS invocation.
+
+Not yet covered for Safe Connections: the confidential intake route and case
+record, and the statutory exceptions to SIM and port authentication and locks
+for a legitimate separation request.
+
+**Not covered yet:** a second phone number as fallback, and DriverX data-only
+lines, which may not receive SMS at all (asked of MVNO-C). Other US carriers (GoLite on BlueConnects) need their own SMS
 route (Twilio, per the founder's 2026-12-20 decision).
 Quick check: `GET /v1/line-alerts?limit=20`, every row SENT.
 
@@ -851,8 +987,71 @@ files; it never stores, changes or deletes a file on the server.
    for the tenant and connector, and gets no display hint.
 3. List: `GET /v1/connectors/{id}/sftp/files?path=` (scope `integration:mft:read`).
    Preview: `GET /v1/connectors/{id}/sftp/preview?path=&rows=` gives size,
-   SHA-256, line count, delimiter, header and up to 20 sample rows with every run
-   of 8+ digits masked to its last 4 and every 4-7 digit run hidden.
+   SHA-256, line count, delimiter, header and up to 20 sample rows. A run of 8+
+   digits is masked to its last 4 and a 4-7 digit run is hidden. PIN, PUK, key and
+   activation code columns, and any `LPA:1$...` code, are hidden whole.
+4. Import SIMs (#192), per `sim_out` file. The console screen SIM Inventory does
+   these steps; by API:
+   1. `GET /v1/connectors/{id}/sftp/sim-batch?path=sim_out/<file>` (scope
+      `integration:mft:sim-export`: the answer holds full ICCIDs. Tenant admins have
+      it; anyone else needs it granted).
+   2. Check `line_report.report_date` is at most two days old, and `rows` against
+      the file's line count less the header.
+   3. Send its `batch` to order-management `POST /v1/sim-inventory/batches`, review
+      the quarantined rows, then approve or reject. Nothing enters stock before.
+5. List the account's existing lines (#193): `GET /v1/connectors/{id}/sftp/lines`
+   (scope `integration:mft:line-export`: the answer holds full numbers and ICCIDs).
+   It reads the newest `subscriber_report`. Check `line_report.report_date` is
+   at most two days old. The report has no customer name. Keep the answer out of
+   issues and chat.
+
+**File alarms (2026-12-28).** Every hour the service checks each brand's files,
+read-only, and opens an incident (`GET /v1/incidents?status=OPEN`, work it as in 8.6):
+
+| Incident | Severity | When |
+|---|---|---|
+| File server presents another host key | P1 | At once |
+| No daily line report on the file server | P2 | The folder has none |
+| Daily line report is late | P2 | The newest is more than two days old |
+| Daily line report has a future date | P2 | Named for a day after tomorrow (UTC) |
+| Daily line report cannot be used | P2 | Cut short, missing columns, or another account's line |
+| Daily line report repeated for a date | P2 | Same content as the report before it |
+| Files cannot be read from the file server | P2 | Two checks in a row failed |
+| Daily line report missing for a date | P3 | A day in the last seven has none, although days around it do |
+| SIM order file delivered twice | P3 | Two orders with the same content (`.csv` and `.txt` of one order is normal) |
+
+A missing day, a repeated report and a repeated order are reported once: the file
+stays on MVNO-C's server, so resolving the incident does not open it again. A
+connector without a login is not checked, and neither is any while Vault cannot be
+read (7.5); both are logged. Not checked: a sudden drop in the number of lines.
+
+**Lesson (2026-12-28), how old a normal report is:** the check said "yesterday's or
+today's", but at 06:43 UTC on 28 December the newest report was for the 26th, so
+that rule would refuse a normal day. Two days is what was seen, not a promise by
+MVNO-C. If "is late" opens on ordinary days, ask MVNO-C for the delivery time and
+change `lateAfterDays`.
+
+**What the files are (seen 2026-12-28):**
+
+| Folder | Content |
+|---|---|
+| `sim_out` | One file per SIM order MVNO-C fulfilled (`.csv`, and the same as `.txt`). No status column: it says what the brand received, not what is still free |
+| `subscriber_report` | `DSR_<account>_<date>.csv`, daily: each line's number, ICCID, state, billing code and bundle. Account 47 is ZM USA, 70 is DriverX |
+| `report` | Monthly service invoices (`.xlsx`) |
+| `cdr`, `pr_cdr`, `pr_subscriber_report` | Not read yet. The `pr_` folders exist on DriverX only; opening a `pr_subscriber_report` file was refused ("permission denied"), asked MVNO-C |
+
+A `sim_out` file with an activation code column holds eSIMs; one without holds
+physical SIMs. Only the four column layouts seen are accepted; another answers
+`422 FILE_NOT_USABLE` until its mapping is checked and added to `simLayouts`.
+A SIM on the newest line report is quarantined as `ON_CARRIER_LINE`. A SIM whose
+line ended before that report is not caught here: the carrier verification that
+every imported SIM needs before it can be reserved decides that.
+
+**Lesson (2026-12-28), activation codes in the preview:** the preview masked only
+digit runs, so eSIM activation codes, which mix letters and digits, were shown.
+Anyone holding an unused code can install that eSIM. Now hidden by column name and
+by pattern, also when a file has no header line. Quick check:
+`TestPreviewShowsNoActivationCodePINOrPUK`.
 
 **Host key pin.** The catalogue pins the server's ED25519 key
 `SHA256:sxBeVw23hVpFIFhnClGlwR/cDDuBtzeZHec9n5oMHP8` (first contact 2026-12-19).
@@ -878,7 +1077,7 @@ separate whitelist entry. A non-allowed address is not refused at connection: it
 reaches the server and fails at the password step, so "the server is reachable"
 proves nothing about the allowlist. Fix: ask MVNO-C to whitelist the backend IP
 for SFTP explicitly, for each account (their IT takes up to 5 days; requested
-2026-12-21). When a backend IP changes, request API and SFTP separately.
+2026-12-21, working for both accounts since 2026-12-28). When a backend IP changes, request API and SFTP separately.
 Quick check: `GET /v1/connectors/{id}/sftp/files` from the deployed backend; a
 `502 SFTP_FAILED` with "unable to authenticate" means the login or the IP
 allowlist, never ZoikoNex's pin (that is `HOST_KEY_MISMATCH`). Before

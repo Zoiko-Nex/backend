@@ -740,9 +740,13 @@ operation yet — prefer the canonical routes above where one exists.
 | `POST /v1/manual-changes/{id}/reconcile` | `integration:manual-change:write` | `{msisdn?, iccid?}` (the same line) | `200` change RECONCILED with `carrier_state`, `carrier_plan_reference`, `reconcile_invocation_id` / `409` line mismatch, already reconciled, or `PROVIDER_STATE_UNKNOWN` |
 | `GET /v1/connectors/{id}/line-alert-settings` | tenant | | `200` settings / `404 LINE_ALERT_SETTINGS_NOT_FOUND` (alerts cannot be sent; readiness G3 is blocked) |
 | `PUT /v1/connectors/{id}/line-alert-settings` | `integration:connector:write` | `{service_grade, language, port_out_message, sim_change_message, version}`. Each message must contain `{last4}` and no other placeholder, at most 320 characters. `version` 0 creates, else the current version | `200` settings / `400 INVALID_INPUT` / `409 VERSION_CONFLICT` |
-| `GET /v1/line-alerts` | tenant | `?connector_id&limit` (max 200) | `200 {data[alert]}`: `request_type` PORT_OUT or SIM_CHANGE, `decision`, `msisdn_last4`, `status` PENDING, SENDING, SENT, FAILED or UNKNOWN, `invocation_id`, `detail`, `sent_at`. Never the full number |
+| `GET /v1/connectors/{id}/line-alert-email-settings` | tenant | | `200` email fallback text / `404 LINE_ALERT_EMAIL_SETTINGS_NOT_FOUND` (an undelivered SMS alert is not followed by an email) |
+| `PUT /v1/connectors/{id}/line-alert-email-settings` | `integration:connector:write` | `{port_out_subject, port_out_body, sim_change_subject, sim_change_body, version}`. Subjects one line, at most 200 characters; bodies at most 2000 and must contain `{last4}`; no other placeholder. Can be set before the SMS settings. `version` 0 creates, else the current version | `200` settings / `400 INVALID_INPUT` / `409 VERSION_CONFLICT` |
+| `GET /v1/line-alerts` | tenant | `?connector_id&limit` (max 200) | `200 {data[alert]}`: `request_type` PORT_OUT or SIM_CHANGE, `decision`, `msisdn_last4`, `status` PENDING, SENDING, SENT, FAILED, UNKNOWN or WITHHELD (the line has a Safe Connections hold: nothing was sent), `invocation_id`, `detail`, `sent_at`, and the email fallback for an undelivered SMS: `fallback_status` SENT, FAILED or NOT_AVAILABLE, `fallback_detail` (address masked), `fallback_at`. Never the full number |
 | `GET /v1/connectors/{id}/sftp/files` | `integration:mft:read` | `?path` | `200 {path, entries[{name, size_bytes, modified_at, is_dir}]}` on an `MFT_SFTP` connector. Read-only; pinned host key (RUNBOOK 8.9) |
-| `GET /v1/connectors/{id}/sftp/preview` | `integration:mft:read` | `?path&rows` (max 20) | `200 {path, size_bytes, modified_at, sha256, gzipped, text, lines, delimiter, header, sample_rows, complete}`; identifiers masked. `502 HOST_KEY_MISMATCH` / `SFTP_FAILED`, `422 NOT_CONFIGURED` (no login, no pin) |
+| `GET /v1/connectors/{id}/sftp/preview` | `integration:mft:read` | `?path&rows` (max 20) | `200 {path, size_bytes, modified_at, sha256, gzipped, text, lines, delimiter, header, sample_rows, complete}`; identifiers, PINs, PUKs and eSIM activation codes masked. `502 HOST_KEY_MISMATCH` / `SFTP_FAILED`, `422 NOT_CONFIGURED` (no login, no pin), `503 CREDENTIAL_STORE_UNAVAILABLE` (Vault cannot be read; the stored login is unaffected, RUNBOOK 7.5) |
+| `GET /v1/connectors/{id}/sftp/sim-batch` | `integration:mft:sim-export` | `?path` (a file in `sim_out/`) | `200 {batch, line_report{path, report_date, sha256, lines}, rows, on_carrier_line}`; `batch` is the body for order-management `POST /v1/sim-inventory/batches`. Holds full ICCIDs, never a PIN, PUK or activation code. `400 INVALID_INPUT` / `422 FILE_NOT_USABLE` (unknown columns, no usable line report) (RUNBOOK 8.9) |
+| `GET /v1/connectors/{id}/sftp/lines` | `integration:mft:line-export` | | `200 {source_account, line_report{path, report_date, sha256, lines}, lines[{msisdn, iccid, state, billing_code, bundle_id, activation_date, expiration_date}]}`: every line on MVNO-C's newest daily report, in its own values. Holds full numbers and ICCIDs, never an IMSI. `422 FILE_NOT_USABLE` (no usable report) (RUNBOOK 8.9) |
 | `GET /v1/sim-change-outcomes` | tenant | `?from&to` (RFC 3339) | `200 {attempts, succeeded, refused_by_protection, failed, pending, by_outcome, invocation_ids}`: carrier outcomes of SIM changes created in the period, final outcome from the provider callback where it completed the call. FCC SIM-change record (#196) |
 
 ```bash
@@ -1420,6 +1424,14 @@ Receiving:
   sent: `403 SIM_CHANGE_LOCKED` (lock on, or line not registered),
   `400 SIM_CHANGE_UNVERIFIABLE` (no `msisdn`), `503 SIM_CHANGE_CHECK_UNAVAILABLE`
   (customer-account not configured or not answering). RUNBOOK §8.8.
+- **A Nexus line cancellation is sent only after each line's account lock is
+  checked** (47 CFR 64.6402(k)). `nexus_subscriber_deactivate` and
+  `nexus_subscriber_deactivate_batch` ask customer-account about every `msisdn`
+  in the body; one locked line refuses the whole batch. Refusals, with nothing
+  sent: `403 LINE_CANCELLATION_LOCKED`, `400 LINE_CANCELLATION_UNVERIFIABLE` (a
+  line without its `msisdn`, or an unreadable body),
+  `503 LINE_CANCELLATION_CHECK_UNAVAILABLE` (customer-account not configured or
+  not answering). RUNBOOK §8.8.
 
 ### Connector lifecycle — §11
 

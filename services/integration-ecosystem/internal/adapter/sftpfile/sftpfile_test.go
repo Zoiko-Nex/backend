@@ -40,7 +40,7 @@ func TestDescribeReadsTheFormatAndMasksIdentifiers(t *testing.T) {
 		t.Fatalf("header %v rows %v", p.Header, p.SampleRows)
 	}
 	row := p.SampleRows[0]
-	if row[0] != "****************6664" || row[1] != "******5555" || row[2] != "ESIM" || row[4] != "****" {
+	if row[0] != "****************6664" || row[1] != "******5555" || row[2] != "ESIM" || row[4] != "***" {
 		t.Fatalf("masking %v", row)
 	}
 }
@@ -206,5 +206,73 @@ func TestListAndPreviewOverRealSFTPWithThePinnedKey(t *testing.T) {
 	wrongPw.Password = "nope"
 	if _, err := List(ctx, wrongPw, ""); err == nil || strings.Contains(err.Error(), "nope") {
 		t.Fatalf("wrong password: %v", err)
+	}
+}
+
+// An eSIM activation code lets anyone install the profile: no part of it, nor
+// a PIN or PUK, may appear in a preview, with or without a header line.
+func TestPreviewShowsNoActivationCodePINOrPUK(t *testing.T) {
+	const code = "LPA:1$smdp.example.test$AB9CD-3X1NO-N3HOT-7V1EL"
+	const bare = "7B2CB8FA88A576F9E2B1BB15E7CEB4D9"
+	row := "8999000000000000011,310990000000001,0,12345678,7,87654321," + code + "," + bare + "\n"
+	for name, file := range map[string]string{
+		"with a header":    "SIM,IMSI,PIN1,PUK1,PIN2,PUK2,QRActivationCode,Extra\n" + row,
+		"without a header": row + row,
+	} {
+		var p Preview
+		if err := describe(strings.NewReader(file), false, 5, MaxReadBytes, &p); err != nil {
+			t.Fatal(err)
+		}
+		shown := strings.Join(p.Header, ",")
+		for _, r := range p.SampleRows {
+			shown += "\n" + strings.Join(r, ",")
+		}
+		for _, leak := range []string{"smdp", "AB9CD", "3X1NO", "7V1EL", "7B2C", "EB4D9", "899900", "310990"} {
+			if strings.Contains(shown, leak) {
+				t.Errorf("%s: %q is shown in %s", name, leak, shown)
+			}
+		}
+		if name == "with a header" {
+			if p.Header[6] != "QRActivationCode" || p.Header[3] != "PUK1" {
+				t.Errorf("column names must stay readable: %v", p.Header)
+			}
+			r := p.SampleRows[0]
+			if r[2] != "***" || r[3] != "***" || r[4] != "***" || !strings.HasSuffix(r[0], "0011") {
+				t.Errorf("row %v", r)
+			}
+		}
+	}
+	for _, plain := range []string{"DriverX-Mobile", "ACTIVE", "NO_CDR", "MVNO Connect", "USAGE_DATE", "SUBSCRIBER_STATE"} {
+		if Mask(plain) != plain {
+			t.Errorf("%q must stay readable, got %q", plain, Mask(plain))
+		}
+	}
+	for _, c := range []string{"PIN1", "PUK2", "ActivationCode", "QRActivationCode", "activation_code", "Ki", "OPc", "ADM1"} {
+		if !secretColumn.MatchString(c) {
+			t.Errorf("column %q must be hidden", c)
+		}
+	}
+	for _, c := range []string{"ICCID", "SIM", "MSISDN", "SHIPPING", "ACTIVATION_DATE", "ActivateByDate", "SKU"} {
+		if secretColumn.MatchString(c) {
+			t.Errorf("column %q must not be hidden", c)
+		}
+	}
+}
+
+func TestReadFileRefusesALargerFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sims.csv"), []byte(csv), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	host, port, fp := startServer(t, dir, "zoiko", "s3cret")
+	ep := Endpoint{Host: host, Port: port, User: "zoiko", Password: "s3cret", HostKeySHA256: fp,
+		HostKeyAlgorithm: ssh.KeyAlgoED25519, Timeout: 10 * time.Second}
+	f, err := ReadFile(context.Background(), ep, "sims.csv", int64(len(csv)))
+	sum := sha256.Sum256([]byte(csv))
+	if err != nil || string(f.Data) != csv || f.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("%+v %v", f, err)
+	}
+	if _, err := ReadFile(context.Background(), ep, "sims.csv", int64(len(csv))-1); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a cut-short file must be refused: %v", err)
 	}
 }

@@ -281,3 +281,47 @@ func TestUnitSIMChangeLineIsTheCurrentSIM(t *testing.T) {
 		}
 	}
 }
+
+func TestUnitCancelsLineByNameAndByPath(t *testing.T) {
+	i := &Interpreter{}
+	for _, c := range []struct {
+		name, path string
+		want       bool
+	}{
+		{"nexus_subscriber_deactivate", "/subscriber/deactivate", true},
+		{"nexus_subscriber_deactivate_batch", "/subscriber/deactivate/batch", true},
+		{"renamed", "/v1/subscriber/deactivate/", true},
+		{"renamed_batch", "/subscriber/deactivate/batch", true},
+		{"nexus_subscriber_deactivate_batch_status", "/subscriber/deactivate/batch/id/{id}", false},
+		{"nexus_subscriber_reactivate", "/subscriber/reactivate", false},
+		{"nexus_subscriber_suspend", "/subscriber/suspend", false},
+	} {
+		if got := i.CancelsLine(&capability.Operation{OperationName: c.name, PathTemplate: c.path}); got != c.want {
+			t.Errorf("%s %s: got %v", c.name, c.path, got)
+		}
+	}
+	if i.CancelsLine(nil) {
+		t.Error("nil operation")
+	}
+}
+
+func TestUnitCancelledLinesNamesEveryLineOrNone(t *testing.T) {
+	i := &Interpreter{}
+	for body, want := range map[string]string{
+		`{"msisdn":"6465550100","iccid":"8901"}`: "6465550100",
+		`{"requestModel":[{"msisdn":"6465550100","iccid":"8901"},{"msisdn":" 6465550101 ","iccid":"8902"}]}`: "6465550100,6465550101",
+		`{"requestModel":[{"msisdn":"6465550100"}],"msisdn":"6465550101"}`:                                   "6465550100,6465550101",
+		`{"requestModel":[{"msisdn":"6465550100","iccid":"8901"},{"iccid":"8902"}]}`:                         "",
+		`{"requestModel":[{"msisdn":"6465550100"}],"iccid":"8902"}`:                                          "",
+		`{"iccid":"8901"}`:                              "",
+		`{"requestModel":[]}`:                           "",
+		`{"msisdn":"6465550100","MSISDN":"6465550101"}`: "",
+		`{`: "",
+		``:  "",
+	} {
+		got, ok := i.CancelledLines([]byte(body))
+		if ok != (want != "") || (ok && strings.Join(got, ",") != want) {
+			t.Errorf("%s: %v %v", body, got, ok)
+		}
+	}
+}

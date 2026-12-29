@@ -103,7 +103,7 @@ func (uc *webhookUsecase) Process(ctx context.Context, tenantID string, in Input
 			// evidenced for real (ZN-ADR-012), exactly like the synchronous
 			// capture path — never a fabricated ev_sim_ id. Append runs before
 			// the DB transaction because it is an out-of-process call.
-			evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
+			evidenceID, err := evidenceclient.Record(ctx, uc.evidence, &evidenceclient.AppendRequest{
 				TenantID:            pi.TenantID,
 				BrandID:             pi.BrandID,
 				AggregateType:       "PaymentIntent",
@@ -117,7 +117,7 @@ func (uc *webhookUsecase) Process(ctx context.Context, tenantID string, in Input
 			if err != nil {
 				return nil, fmt.Errorf("payments: webhook capture append evidence failed: %w", err)
 			}
-			pi.EvidenceID = evResp.EvidenceID
+			pi.EvidenceID = evidenceID
 			applied = "captured"
 			integrationEvent = paymentDomain.EventCaptureSucceeded
 		}

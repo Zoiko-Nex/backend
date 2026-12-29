@@ -32,6 +32,7 @@ const (
 	ReasonInvalidSIMType = "INVALID_SIM_TYPE"
 	ReasonOtherTenant    = "HELD_BY_ANOTHER_TENANT"
 	ReasonOtherBrand     = "HELD_BY_ANOTHER_BRAND"
+	ReasonOnCarrierLine  = "ON_CARRIER_LINE"
 	ReasonDuplicateICCID = "DUPLICATE_IN_FILE"
 )
 
@@ -63,6 +64,9 @@ type SourceRow struct {
 	EID            string `json:"eid,omitempty"`
 	SIMType        string `json:"sim_type"`
 	ProviderStatus string `json:"provider_status,omitempty"`
+	// OnCarrierLine: the carrier's own line report lists this SIM on a line, so
+	// it is not free stock. ProviderStatus is then the line's state.
+	OnCarrierLine bool `json:"on_carrier_line,omitempty"`
 }
 
 // Row is one staged row and its outcome.
@@ -142,6 +146,9 @@ func Classify(src []SourceRow, otherTenant, otherBrand map[string]bool) []Row {
 		case otherBrand[iccid]:
 			seen[iccid] = true
 			r.ICCID, r.Outcome, r.Reason = iccid, OutcomeQuarantined, ReasonOtherBrand
+		case s.OnCarrierLine:
+			seen[iccid] = true
+			r.ICCID, r.Outcome, r.Reason = iccid, OutcomeQuarantined, ReasonOnCarrierLine
 		default:
 			seen[iccid] = true
 			r.ICCID, r.Outcome = iccid, OutcomeAccepted

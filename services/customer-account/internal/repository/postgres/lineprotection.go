@@ -53,6 +53,39 @@ func scanProtection(row pgx.Row) (*lineprotection.Protection, error) {
 	return &p, nil
 }
 
+// openSeparation is safeconnections.Case.LocksAccount in SQL, for alias k.
+const openSeparation = `k.status = 'COMPLETE' AND k.disposed_at IS NULL AND k.deleted_at IS NULL`
+
+// accountLocked is true when an open separation request names the account, or
+// a protected line on it. tenant and account are SQL expressions.
+func accountLocked(tenant, account string) string {
+	return `EXISTS (SELECT 1 FROM customer.safe_connections_cases k
+		         WHERE k.tenant_id = ` + tenant + ` AND ` + openSeparation + `
+		           AND (k.account_id = ` + account + ` OR EXISTS (
+		                SELECT 1 FROM customer.safe_connections_case_lines kl
+		                  JOIN customer.line_protections lp ON lp.tenant_id = kl.tenant_id AND lp.msisdn = kl.msisdn
+		                       AND lp.status = 'ACTIVE' AND lp.deleted_at IS NULL
+		                 WHERE kl.case_id = k.case_id AND kl.tenant_id = k.tenant_id AND kl.deleted_at IS NULL
+		                   AND lp.account_id = ` + account + `)))`
+}
+
+func (r *lineProtectionRepository) AccountLocked(ctx context.Context, tenantID, accountID string) (bool, error) {
+	return r.exists(ctx, "account lock", `SELECT `+accountLocked("$1::uuid", "$2::uuid"), tenantID, accountID)
+}
+
+func (r *lineProtectionRepository) AnyAccountLocked(ctx context.Context, tenantID string) (bool, error) {
+	return r.exists(ctx, "open account locks",
+		`SELECT EXISTS (SELECT 1 FROM customer.safe_connections_cases k WHERE k.tenant_id = $1::uuid AND `+openSeparation+`)`, tenantID)
+}
+
+func (r *lineProtectionRepository) exists(ctx context.Context, what, query string, args ...any) (bool, error) {
+	var found bool
+	if err := GetQueryer(ctx, r.pool).QueryRow(ctx, query, args...).Scan(&found); err != nil {
+		return false, fmt.Errorf("%s: %w", what, err)
+	}
+	return found, nil
+}
+
 // ActiveLine reads the protection with its account's number and status and
 // the account holder's postal code: the primary BILLING address first, then
 // any primary address.
@@ -64,14 +97,25 @@ func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msi
 		            FROM customer.addresses ad
 		           WHERE ad.party_id = c.party_id AND ad.deleted_at IS NULL AND ad.is_primary
 		           ORDER BY (ad.address_type = 'BILLING') DESC, ad.updated_at DESC
-		           LIMIT 1), '')
+		           LIMIT 1), ''),
+		` + accountLocked("p.tenant_id", "p.account_id") + `,
+		COALESCE(sep.sim_change, FALSE), COALESCE(sep.port_out, FALSE), COALESCE(sep.cancellation, FALSE)
 		FROM customer.line_protections p
 		JOIN customer.accounts  a ON a.account_id = p.account_id AND a.tenant_id = p.tenant_id
 		JOIN customer.customers c ON c.customer_id = a.customer_id AND c.tenant_id = a.tenant_id
+		LEFT JOIN LATERAL (
+		    SELECT bool_or(kl.sim_change_requested) AS sim_change, bool_or(kl.port_out_requested) AS port_out,
+		           bool_or(kl.cancellation_requested) AS cancellation
+		      FROM customer.safe_connections_case_lines kl
+		      JOIN customer.safe_connections_cases k ON k.case_id = kl.case_id AND k.tenant_id = kl.tenant_id
+		     WHERE kl.tenant_id = p.tenant_id AND kl.msisdn = p.msisdn AND kl.deleted_at IS NULL
+		       AND k.auth_status = 'VERIFIED' AND ` + openSeparation + `) sep ON TRUE
 		WHERE p.tenant_id = $1::uuid AND p.msisdn = $2
 		  AND p.status = 'ACTIVE' AND p.deleted_at IS NULL`
 	var l lineprotection.Line
-	dest := append(protectionDest(&l.Protection), &l.AccountNumber, &l.AccountStatus, &l.PostalCode)
+	dest := append(protectionDest(&l.Protection), &l.AccountNumber, &l.AccountStatus, &l.PostalCode,
+		&l.Separation.AccountLocked, &l.Separation.SIMChangeRequested, &l.Separation.PortOutRequested,
+		&l.Separation.CancellationRequested)
 	err := db.QueryRow(ctx, query, tenantID, msisdn).Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -80,6 +124,29 @@ func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msi
 		return nil, fmt.Errorf("line protection: %w", err)
 	}
 	return &l, nil
+}
+
+func (r *lineProtectionRepository) AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error) {
+	var email string
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT cm.contact_value
+		FROM customer.line_protections p
+		JOIN customer.accounts  a ON a.account_id = p.account_id AND a.tenant_id = p.tenant_id
+		JOIN customer.customers c ON c.customer_id = a.customer_id AND c.tenant_id = a.tenant_id
+		JOIN customer.contact_methods cm ON cm.party_id = c.party_id
+		WHERE p.tenant_id = $1::uuid AND p.msisdn = $2
+		  AND p.status = 'ACTIVE' AND p.deleted_at IS NULL AND c.erased_at IS NULL
+		  AND cm.contact_type = 'EMAIL' AND cm.is_verified
+		  AND NOT EXISTS (SELECT 1 FROM customer.line_alert_holds h
+		      WHERE h.protection_id = p.protection_id AND h.status = 'ACTIVE' AND h.deleted_at IS NULL)
+		ORDER BY cm.is_primary DESC, cm.verification_timestamp DESC NULLS LAST
+		LIMIT 1`, tenantID, msisdn).Scan(&email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("line alert email: %w", err)
+	}
+	return email, nil
 }
 
 func (r *lineProtectionRepository) CountFailures(ctx context.Context, tenantID, msisdn string, since time.Time) (int, error) {
@@ -114,13 +181,15 @@ func (r *lineProtectionRepository) RecordRequest(ctx context.Context, rec *linep
 const requestColumns = `
 	request_id, request_type, tenant_id, COALESCE(brand_id::text,''), COALESCE(protection_id::text,''), msisdn,
 	COALESCE(connector_id::text,''), answered_code, reason, review_status, resolved_at,
-	COALESCE(resolved_by,''), COALESCE(resolution_note,''), created_at, COALESCE(correlation_id,'')`
+	COALESCE(resolved_by,''), COALESCE(resolution_note,''), created_at, COALESCE(correlation_id,''),
+	confirmed_at, COALESCE(confirm_code,''), COALESCE(confirm_reason,'')`
 
 func scanRequest(row pgx.Row) (*lineprotection.RequestRecord, error) {
 	var v lineprotection.RequestRecord
 	err := row.Scan(&v.RequestID, &v.RequestType, &v.TenantID, &v.BrandID, &v.ProtectionID, &v.MSISDN,
 		&v.ConnectorID, &v.AnsweredCode, &v.Reason, &v.ReviewStatus, &v.ResolvedAt,
-		&v.ResolvedBy, &v.ResolutionNote, &v.CreatedAt, &v.CorrelationID)
+		&v.ResolvedBy, &v.ResolutionNote, &v.CreatedAt, &v.CorrelationID,
+		&v.ConfirmedAt, &v.ConfirmCode, &v.ConfirmReason)
 	if err != nil {
 		return nil, err
 	}
@@ -149,11 +218,14 @@ func (r *lineProtectionRepository) ListOpenRequests(ctx context.Context, tenantI
 	return out, rows.Err()
 }
 
+// GetRequest locks the row for the rest of the transaction (resolve and
+// confirm change it); outside a transaction the lock ends with the statement.
 func (r *lineProtectionRepository) GetRequest(ctx context.Context, tenantID, requestID string) (*lineprotection.RequestRecord, error) {
 	db := GetQueryer(ctx, r.pool)
 	v, err := scanRequest(db.QueryRow(ctx, `SELECT `+requestColumns+`
 		FROM customer.protection_requests
-		WHERE request_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL`, requestID, tenantID))
+		WHERE request_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL
+		FOR UPDATE`, requestID, tenantID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -374,6 +446,147 @@ func (r *lineProtectionRepository) RetireMeasure(ctx context.Context, m *linepro
 	}
 	if err != nil {
 		return fmt.Errorf("protection measure retire: %w", err)
+	}
+	return nil
+}
+
+const alertHoldColumns = `hold_id::text, COALESCE(brand_id::text,''), protection_id::text, reason_code,
+	COALESCE(case_ref,''), placed_at, placed_by, released_at, COALESCE(released_by,''), COALESCE(release_note,''),
+	status, version`
+
+func scanAlertHold(row pgx.Row) (*lineprotection.AlertHold, error) {
+	var h lineprotection.AlertHold
+	err := row.Scan(&h.HoldID, &h.BrandID, &h.ProtectionID, &h.ReasonCode, &h.CaseRef, &h.PlacedAt, &h.PlacedBy,
+		&h.ReleasedAt, &h.ReleasedBy, &h.ReleaseNote, &h.Status, &h.Version)
+	return &h, err
+}
+
+func (r *lineProtectionRepository) CreateAlertHold(ctx context.Context, h *lineprotection.AlertHold) error {
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `INSERT INTO customer.line_alert_holds
+		(tenant_id, brand_id, protection_id, reason_code, case_ref, placed_at, placed_by, created_by, updated_by,
+		 correlation_id, source_system)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $7, $7, $8, 'customer-account')
+		RETURNING hold_id::text, status, version`,
+		h.TenantID, nullStr(h.BrandID), h.ProtectionID, h.ReasonCode, nullStr(h.CaseRef), h.PlacedAt, h.PlacedBy,
+		nullStr(GetCorrelationID(ctx)),
+	).Scan(&h.HoldID, &h.Status, &h.Version)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return lineprotection.ErrHoldExists
+	}
+	if err != nil {
+		return fmt.Errorf("line alert hold create: %w", err)
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) GetAlertHold(ctx context.Context, tenantID, holdID string) (*lineprotection.AlertHold, error) {
+	h, err := scanAlertHold(GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT `+alertHoldColumns+`
+		FROM customer.line_alert_holds
+		WHERE hold_id = $1::uuid AND tenant_id = $2::uuid AND deleted_at IS NULL`, holdID, tenantID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("line alert hold get: %w", err)
+	}
+	h.TenantID = tenantID
+	return h, nil
+}
+
+func (r *lineProtectionRepository) ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]lineprotection.AlertHold, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT `+alertHoldColumns+`
+		FROM customer.line_alert_holds
+		WHERE tenant_id = $1::uuid AND protection_id = $2::uuid AND deleted_at IS NULL
+		ORDER BY placed_at DESC`, tenantID, protectionID)
+	if err != nil {
+		return nil, fmt.Errorf("line alert holds list: %w", err)
+	}
+	defer rows.Close()
+	out := []lineprotection.AlertHold{}
+	for rows.Next() {
+		h, err := scanAlertHold(rows)
+		if err != nil {
+			return nil, fmt.Errorf("line alert holds scan: %w", err)
+		}
+		h.TenantID = tenantID
+		out = append(out, *h)
+	}
+	return out, rows.Err()
+}
+
+func (r *lineProtectionRepository) ReleaseAlertHold(ctx context.Context, h *lineprotection.AlertHold) error {
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `UPDATE customer.line_alert_holds
+		SET released_at = $4, released_by = $5, release_note = $6, status = 'RELEASED', updated_by = $5,
+		    updated_at = NOW(), version = version + 1
+		WHERE hold_id = $1::uuid AND tenant_id = $2::uuid AND version = $3 AND status = 'ACTIVE'
+		  AND deleted_at IS NULL
+		RETURNING version`,
+		h.HoldID, h.TenantID, h.Version, h.ReleasedAt, h.ReleasedBy, h.ReleaseNote,
+	).Scan(&h.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lineprotection.ErrVersionConflict
+	}
+	if err != nil {
+		return fmt.Errorf("line alert hold release: %w", err)
+	}
+	return nil
+}
+
+// AlertWithheld looks at every protection row for the number, whatever its
+// status: a hold must keep working while a line is being separated or moved.
+func (r *lineProtectionRepository) AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error) {
+	var held bool
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM customer.line_alert_holds h
+		JOIN customer.line_protections p ON p.protection_id = h.protection_id AND p.tenant_id = h.tenant_id
+		WHERE h.tenant_id = $1::uuid AND p.msisdn = $2 AND h.status = 'ACTIVE' AND h.deleted_at IS NULL)`,
+		tenantID, msisdn).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("line alert hold check: %w", err)
+	}
+	return held, nil
+}
+
+// evidenceTargets maps an aggregate type to its table and id column. Only
+// these are written; any other type is refused.
+var evidenceTargets = map[string][2]string{
+	"LineAlertHold":     {"customer.line_alert_holds", "hold_id"},
+	"ProtectionRequest": {"customer.protection_requests", "request_id"},
+	"LineProtection":    {"customer.line_protections", "protection_id"},
+	"ProtectionMeasure": {"customer.protection_measures", "measure_id"},
+}
+
+func (r *lineProtectionRepository) SetEvidenceID(ctx context.Context, aggregateType, tenantID, aggregateID, evidenceID string) error {
+	t, ok := evidenceTargets[aggregateType]
+	if !ok {
+		return fmt.Errorf("evidence id: unknown aggregate type %q", aggregateType)
+	}
+	db := GetQueryer(ctx, r.pool)
+	tag, err := db.Exec(ctx, `UPDATE `+t[0]+` SET evidence_id = $3 WHERE `+t[1]+` = $1::uuid AND tenant_id = $2::uuid`,
+		aggregateID, tenantID, evidenceID)
+	if err != nil {
+		return fmt.Errorf("evidence id: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("evidence id: %s %s not found", aggregateType, aggregateID)
+	}
+	return nil
+}
+
+func (r *lineProtectionRepository) RecordConfirmation(ctx context.Context, v *lineprotection.RequestRecord) error {
+	db := GetQueryer(ctx, r.pool)
+	tag, err := db.Exec(ctx, `UPDATE customer.protection_requests
+		SET confirmed_at = $3, confirm_code = $4, confirm_reason = $5,
+		    updated_at = NOW(), updated_by = 'line-protection', version = version + 1
+		WHERE request_id = $1::uuid AND tenant_id = $2::uuid AND request_type = 'SIM_CHANGE'
+		  AND answered_code = 'ALLOWED' AND deleted_at IS NULL`,
+		v.RequestID, v.TenantID, v.ConfirmedAt, v.ConfirmCode, v.ConfirmReason)
+	if err != nil {
+		return fmt.Errorf("SIM-change confirmation: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return lineprotection.ErrNotConfirmable
 	}
 	return nil
 }

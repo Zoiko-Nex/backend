@@ -427,18 +427,29 @@ func (i *Interpreter) UATUnverifiable(op *capability.Operation) bool {
 // catalogue name or, under any operation name, by path: renaming a registered
 // operation must not skip the SIM-change lock.
 func (i *Interpreter) ChangesSIM(op *capability.Operation) bool {
+	return matchesCatalog(op, func(e *CatalogEntry) bool { return e.ChangesSIM })
+}
+
+// CancelsLine reports, the same way, whether an operation cancels lines.
+func (i *Interpreter) CancelsLine(op *capability.Operation) bool {
+	return matchesCatalog(op, func(e *CatalogEntry) bool { return e.CancelsLine })
+}
+
+// matchesCatalog reports whether op is, by name or by path, a catalogue entry
+// that is marked.
+func matchesCatalog(op *capability.Operation, marked func(*CatalogEntry) bool) bool {
 	if op == nil {
 		return false
 	}
-	if entry, ok := Lookup(op.OperationName); ok && entry.ChangesSIM {
+	if entry, ok := Lookup(op.OperationName); ok && marked(&entry) {
 		return true
 	}
 	path := strings.ToLower(strings.TrimRight(strings.TrimSpace(op.PathTemplate), "/"))
 	if path == "" {
 		return false
 	}
-	for _, entry := range catalog {
-		if entry.ChangesSIM && (path == strings.ToLower(entry.Path) || strings.HasSuffix(path, strings.ToLower(entry.Path))) {
+	for i := range catalog {
+		if marked(&catalog[i]) && strings.HasSuffix(path, strings.ToLower(catalog[i].Path)) {
 			return true
 		}
 	}
@@ -583,4 +594,34 @@ func (i *Interpreter) SIMChangeLine(body []byte) (msisdn, iccid string, ok bool)
 	}
 	msisdn, iccid = strings.TrimSpace(req.MSISDN), strings.TrimSpace(req.ICCID)
 	return msisdn, iccid, msisdn != "" && iccid != ""
+}
+
+// CancelledLines reads the number of every line a deactivation names: the one
+// line of a single request, and every requestModel item of a batch. Nexus
+// requires the msisdn of each, so ok is false when one is missing, as it is when
+// the body cannot be read or names no line.
+func (i *Interpreter) CancelledLines(body []byte) (msisdns []string, ok bool) {
+	type line struct {
+		MSISDN string `json:"msisdn"`
+		ICCID  string `json:"iccid"`
+	}
+	var req struct {
+		line
+		RequestModel []line `json:"requestModel"`
+	}
+	if rejectDuplicateKeys(bytes.TrimSpace(body)) != nil || json.Unmarshal(body, &req) != nil {
+		return nil, false
+	}
+	lines := req.RequestModel
+	if req.line != (line{}) || len(lines) == 0 {
+		lines = append(lines, req.line)
+	}
+	for _, l := range lines {
+		msisdn := strings.TrimSpace(l.MSISDN)
+		if msisdn == "" {
+			return nil, false
+		}
+		msisdns = append(msisdns, msisdn)
+	}
+	return msisdns, true
 }

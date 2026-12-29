@@ -14,6 +14,7 @@ import (
 	"zoikonex/partner-settlement/internal/delivery/http/mapper"
 	costlineUC "zoikonex/partner-settlement/internal/usecase/costline"
 	disputeUC "zoikonex/partner-settlement/internal/usecase/dispute"
+	"zoikonex/partner-settlement/internal/usecase/evidence"
 	settlementrunUC "zoikonex/partner-settlement/internal/usecase/settlementrun"
 )
 
@@ -554,6 +555,11 @@ func writeError(w http.ResponseWriter, status int, code, message string, retryab
 }
 
 func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
+	if errors.Is(err, evidence.ErrUnavailable) {
+		// The action was not done: its evidence could not be recorded.
+		writeError(w, http.StatusServiceUnavailable, "EVIDENCE_UNAVAILABLE", "the evidence ledger could not record this action, so it was not done; try again", true)
+		return
+	}
 	msg := err.Error()
 	switch msg {
 	case "partner cost line not found", "settlement run not found", "settlement dispute not found":
@@ -566,6 +572,8 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", msg, false)
 	case "settlement run spans more than one currency and there is no FX rate source":
 		writeError(w, http.StatusUnprocessableEntity, "FX_SOURCE_MISSING", msg, false)
+	case "net settlement is not set: settlement terms are not approved by Finance":
+		writeError(w, http.StatusUnprocessableEntity, "SETTLEMENT_TERMS_NOT_APPROVED", msg, false)
 	case "invalid settlement run state transition", "invalid dispute state transition":
 		writeError(w, http.StatusConflict, "STATE_CONFLICT", msg, false)
 	case "cannot reverse a reversal", "cost line has already been reversed":

@@ -3,13 +3,13 @@ package costline
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	domain "zoikonex/partner-settlement/internal/domain/costline"
 	srun "zoikonex/partner-settlement/internal/domain/settlementrun"
 	pgstore "zoikonex/partner-settlement/internal/repository/postgres"
+	"zoikonex/partner-settlement/internal/usecase/evidence"
 )
 
 type CostLineUsecase interface {
@@ -25,17 +25,20 @@ type costLineUsecase struct {
 	costLineRepo domain.PartnerCostLineRepository
 	outboxRepo   srun.OutboxRepository
 	txManager    pgstore.TxManager
+	evidence     *evidence.Recorder
 }
 
 func NewCostLineUsecase(
 	costLineRepo domain.PartnerCostLineRepository,
 	outboxRepo srun.OutboxRepository,
 	txManager pgstore.TxManager,
+	ev *evidence.Recorder,
 ) CostLineUsecase {
 	return &costLineUsecase{
 		costLineRepo: costLineRepo,
 		outboxRepo:   outboxRepo,
 		txManager:    txManager,
+		evidence:     ev,
 	}
 }
 
@@ -53,6 +56,23 @@ func (uc *costLineUsecase) RecordCostLine(ctx context.Context, tenantID, brandID
 			return err
 		}
 
+		// Evidence (ZN-ADR-012): recorded before the event, which carries its id.
+		evidenceID, err := uc.evidence.Record(txCtx, cl.TenantID, cl.BrandID, evidence.AggregatePartnerCostLine, cl.ID,
+			"evidence.partner_cost.recorded.v1", map[string]any{
+				"cost_line_id":   cl.ID,
+				"tenant_id":      cl.TenantID,
+				"partner_id":     cl.PartnerID,
+				"amount":         cl.CostAmountMinorUnits,
+				"currency":       cl.CurrencyCode,
+				"fx_rate_id":     cl.FxRateID,
+				"fx_rate_source": cl.FxRateSource,
+				"timestamp":      cl.RecordedAt,
+			})
+		if err != nil {
+			return err
+		}
+		cl.EvidenceID, event.EvidenceID = evidenceID, evidenceID
+
 		eventName := "settlement.partner_cost.recorded.v1"
 		envelopeJSON, err := pgstore.WrapEvent(eventName, tenantID, "", event)
 		if err != nil {
@@ -65,29 +85,7 @@ func (uc *costLineUsecase) RecordCostLine(ctx context.Context, tenantID, brandID
 			EventType:     eventName,
 			PayloadJSON:   envelopeJSON,
 		}
-		if err := uc.outboxRepo.Create(txCtx, outbox); err != nil {
-			return err
-		}
-
-		// Evidence outbox event per ADR-006
-		evidencePayload, _ := json.Marshal(map[string]any{
-			"evidence_type":  "PartnerCostRecorded",
-			"cost_line_id":   cl.ID,
-			"tenant_id":      cl.TenantID,
-			"partner_id":     cl.PartnerID,
-			"amount":         cl.CostAmountMinorUnits,
-			"currency":       cl.CurrencyCode,
-			"fx_rate_id":     cl.FxRateID,
-			"fx_rate_source": cl.FxRateSource,
-			"timestamp":      cl.RecordedAt,
-		})
-		evidenceOutbox := &srun.Outbox{
-			AggregateType: "evidence",
-			AggregateID:   cl.ID,
-			EventType:     "evidence.partner_cost.recorded.v1",
-			PayloadJSON:   string(evidencePayload),
-		}
-		return uc.outboxRepo.Create(txCtx, evidenceOutbox)
+		return uc.outboxRepo.Create(txCtx, outbox)
 	})
 
 	if err != nil {
@@ -121,6 +119,23 @@ func (uc *costLineUsecase) ReverseCostLine(ctx context.Context, tenantID, costLi
 		if err := uc.costLineRepo.Create(txCtx, reversal); err != nil {
 			return err
 		}
+
+		// Evidence (ZN-ADR-012): a reversal is a financial correction.
+		evidenceID, err := uc.evidence.Record(txCtx, reversal.TenantID, reversal.BrandID, evidence.AggregatePartnerCostLine, reversal.ID,
+			"evidence.partner_cost.reversed.v1", map[string]any{
+				"cost_line_id":          reversal.ID,
+				"reversed_cost_line_id": cl.ID,
+				"tenant_id":             reversal.TenantID,
+				"partner_id":            reversal.PartnerID,
+				"amount":                reversal.CostAmountMinorUnits,
+				"currency":              reversal.CurrencyCode,
+				"reason":                reason,
+				"reversed_by":           updatedBy,
+			})
+		if err != nil {
+			return err
+		}
+		reversal.EvidenceID, event.EvidenceID = evidenceID, evidenceID
 
 		eventName := "settlement.partner_cost.reversed.v1"
 		envelopeJSON, err := pgstore.WrapEvent(eventName, tenantID, "", event)

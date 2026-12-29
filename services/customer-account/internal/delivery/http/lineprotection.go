@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoiko/zoikonex/packages/platform/authz"
+
 	dom "zoikonex/customer-account/internal/domain/lineprotection"
 	"zoikonex/customer-account/internal/repository/postgres"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
@@ -17,10 +19,27 @@ import (
 
 // Service scopes, granted to integration-ecosystem's platform service account.
 // ScopePortOutValidate asks for a port-out decision (relaying the MVNO-C host's
-// validation); ScopeSIMChangeCheck asks whether a SIM change may be sent.
+// validation); ScopeSIMChangeCheck asks whether a SIM change or a
+// line cancellation may be sent.
 const (
 	ScopePortOutValidate = "platform:port-out:validate"
 	ScopeSIMChangeCheck  = "platform:sim-change:check"
+	// ScopeLineAlertContact reads the email to alert when a line's SMS alert
+	// could not be delivered.
+	ScopeLineAlertContact = "platform:line-alert:contact"
+
+	// Agent permissions, kept separate (D08 A2.4): registering a line, a new
+	// PIN and resolving held requests need manage; turning a lock on needs
+	// lock; turning one off needs unlock. Read is customer:line-protection:read.
+	ScopeLineManage = "customer:line-protection:manage"
+	ScopeLineLock   = "customer:line-protection:lock"
+	ScopeLineUnlock = "customer:line-protection:unlock"
+
+	// ScopeSafeConnections opens Safe Connections cases and alert holds. It
+	// must be granted by name (RequireExplicitScope): tenant and platform
+	// admins and wildcard roles do not have it. Grant it only to trained,
+	// restricted handlers; customer:line-protection:read does not show holds.
+	ScopeSafeConnections = "customer:safe-connections:manage"
 )
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -85,7 +104,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func decisionResponse(d dom.Decision) map[string]any {
-	return map[string]any{"code": d.Code, "reason": d.Reason, "review_status": d.Review}
+	return map[string]any{"code": d.Code, "reason": d.Reason, "review_status": d.Review, "request_id": d.RequestID}
 }
 
 // ValidatePortOut answers POST /v1/port-out-validations (service only). The
@@ -113,8 +132,18 @@ func (h *HTTPHandler) ValidatePortOut(w http.ResponseWriter, r *http.Request) {
 }
 
 // CheckSIMChange answers POST /v1/sim-change-checks (service only): ALLOWED or
-// DENIED for sending a SIM change to the carrier.
+// DENIED, and why.
 func (h *HTTPHandler) CheckSIMChange(w http.ResponseWriter, r *http.Request) {
+	h.checkLine(w, r, h.lineProtectionUC.CheckSIMChange)
+}
+
+// CheckCancellation answers POST /v1/line-cancellation-checks (service only),
+// the same question for a line cancellation.
+func (h *HTTPHandler) CheckCancellation(w http.ResponseWriter, r *http.Request) {
+	h.checkLine(w, r, h.lineProtectionUC.CheckCancellation)
+}
+
+func (h *HTTPHandler) checkLine(w http.ResponseWriter, r *http.Request, check func(context.Context, lpUC.LineCheck) (dom.Decision, error)) {
 	var req struct {
 		ConnectorID string `json:"connector_id"`
 		MSISDN      string `json:"msisdn"`
@@ -127,9 +156,55 @@ func (h *HTTPHandler) CheckSIMChange(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "connector_id must be a UUID.")
 		return
 	}
-	d, err := h.lineProtectionUC.CheckSIMChange(r.Context(), lpUC.SIMChangeCheck{
+	d, err := check(r.Context(), lpUC.LineCheck{
 		TenantID: GetTenantID(r.Context()), ConnectorID: req.ConnectorID, MSISDN: req.MSISDN,
 	})
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, decisionResponse(d))
+}
+
+// LookupAlertContact answers POST /v1/line-alert-contact-lookups (service
+// only): the verified email of the customer holding a line, used when the SMS
+// alert about a port-out or SIM-change request could not be delivered. The
+// number is in the body, not the URL, so it is not written to access logs.
+func (h *HTTPHandler) LookupAlertContact(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MSISDN string `json:"msisdn"`
+	}
+	if !decodeBody(w, r, &req) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with the line's msisdn.")
+		return
+	}
+	email, err := h.lineProtectionUC.AlertEmail(r.Context(), GetTenantID(r.Context()), req.MSISDN)
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]string{"email": email})
+}
+
+// ConfirmSIMChange answers POST /v1/sim-change-checks/{id}/confirm (service
+// only): the recheck right before the carrier call. Only ALLOWED lets it go.
+func (h *HTTPHandler) ConfirmSIMChange(w http.ResponseWriter, r *http.Request) {
+	h.confirmLine(w, r, h.lineProtectionUC.ConfirmSIMChange)
+}
+
+// ConfirmCancellation answers POST /v1/line-cancellation-checks/{id}/confirm
+// (service only), the same recheck for a line cancellation.
+func (h *HTTPHandler) ConfirmCancellation(w http.ResponseWriter, r *http.Request) {
+	h.confirmLine(w, r, h.lineProtectionUC.ConfirmCancellation)
+}
+
+func (h *HTTPHandler) confirmLine(w http.ResponseWriter, r *http.Request, confirm func(ctx context.Context, tenantID, requestID string) (dom.Decision, error)) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The request id must be a UUID.")
+		return
+	}
+	d, err := confirm(r.Context(), GetTenantID(r.Context()), id)
 	if err != nil {
 		h.lineProtectionError(w, err)
 		return
@@ -179,6 +254,35 @@ type lockBody struct {
 	Reason string `json:"reason"`
 }
 
+// lockScopes lists the permissions a lock request needs: lock to turn one on,
+// unlock to turn one off.
+func lockScopes(locks ...*lockBody) []string {
+	var need []string
+	for _, b := range locks {
+		if b == nil {
+			continue
+		}
+		if b.Locked {
+			need = append(need, ScopeLineLock)
+		} else {
+			need = append(need, ScopeLineUnlock)
+		}
+	}
+	return need
+}
+
+// permitted answers 403 and returns false unless the caller holds every scope.
+func (h *HTTPHandler) permitted(w http.ResponseWriter, r *http.Request, scopes []string) bool {
+	claims := GetClaims(r.Context())
+	for _, s := range scopes {
+		if claims == nil || !authz.Allows(claims.Roles, s) {
+			h.respondError(w, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing required permission: "+s)
+			return false
+		}
+	}
+	return true
+}
+
 func (b *lockBody) change() *lpUC.LockChange {
 	if b == nil {
 		return nil
@@ -196,6 +300,17 @@ func (h *HTTPHandler) CreateLineProtection(w http.ResponseWriter, r *http.Reques
 	}
 	if !decodeBody(w, r, &req) {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON.")
+		return
+	}
+	// A lock turned on at registration needs the lock permission; an off lock
+	// at registration changes nothing.
+	var onLocks []*lockBody
+	for _, b := range []*lockBody{req.PortOutLock, req.SIMChangeLock} {
+		if b != nil && b.Locked {
+			onLocks = append(onLocks, b)
+		}
+	}
+	if !h.permitted(w, r, lockScopes(onLocks...)) {
 		return
 	}
 	p, err := h.lineProtectionUC.CreateProtection(r.Context(), lpUC.CreateProtectionInput{
@@ -243,6 +358,13 @@ func (h *HTTPHandler) ChangeLineProtection(w http.ResponseWriter, r *http.Reques
 	}
 	if !decodeBody(w, r, &req) || req.Version <= 0 {
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with the version you read.")
+		return
+	}
+	need := lockScopes(req.PortOutLock, req.SIMChangeLock)
+	if req.PIN != nil || len(need) == 0 {
+		need = append(need, ScopeLineManage)
+	}
+	if !h.permitted(w, r, need) {
 		return
 	}
 	p, err := h.lineProtectionUC.ChangeProtection(r.Context(), lpUC.ChangeProtectionInput{
@@ -352,11 +474,21 @@ func (h *HTTPHandler) lineProtectionError(w http.ResponseWriter, err error) {
 		errors.Is(err, dom.ErrInvalidPeriod), errors.Is(err, dom.ErrInvalidType),
 		errors.Is(err, dom.ErrInvalidMeasure), errors.Is(err, dom.ErrRetiredBefore):
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, dom.ErrInvalidCaseRef):
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, dom.ErrHoldExists), errors.Is(err, dom.ErrHoldReleased):
+		h.respondError(w, http.StatusConflict, "CONFLICT", err.Error())
+	case errors.Is(err, dom.ErrNoAlertContact):
+		h.respondError(w, http.StatusNotFound, "NO_ALERT_CONTACT", err.Error())
 	case errors.Is(err, dom.ErrNotFound), errors.Is(err, dom.ErrAccountNotFound):
 		h.respondError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, dom.ErrLineTaken), errors.Is(err, dom.ErrNotOpen), errors.Is(err, dom.ErrVersionConflict),
+		errors.Is(err, dom.ErrNotConfirmable),
 		errors.Is(err, dom.ErrAlreadyRetired):
 		h.respondError(w, http.StatusConflict, "CONFLICT", err.Error())
+	case errors.Is(err, lpUC.ErrEvidenceUnavailable):
+		h.logger.Error("line protection change not recorded in the evidence ledger", "error", err.Error())
+		h.respondError(w, http.StatusServiceUnavailable, "EVIDENCE_UNAVAILABLE", "The change could not be recorded in the evidence ledger, so it was not made.")
 	default:
 		h.logger.Error("line protection request failed", "error", err.Error())
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "The request could not be completed.")
@@ -391,6 +523,81 @@ func requestResponse(v *dom.RequestRecord) map[string]any {
 		"brand_id": v.BrandID, "msisdn": v.MSISDN, "connector_id": v.ConnectorID,
 		"answered_code": v.AnsweredCode, "reason": v.Reason, "review_status": v.ReviewStatus,
 		"resolved_at": timeOrNil(v.ResolvedAt), "resolved_by": v.ResolvedBy, "resolution_note": v.ResolutionNote,
-		"created_at": v.CreatedAt.UTC().Format(time.RFC3339),
+		"created_at":   v.CreatedAt.UTC().Format(time.RFC3339),
+		"confirmed_at": timeOrNil(v.ConfirmedAt), "confirm_code": v.ConfirmCode, "confirm_reason": v.ConfirmReason,
 	}
+}
+
+// CheckAlertHold answers POST /v1/line-alert-hold-checks (service only):
+// whether the alert sender must stay silent about a line. The number is in
+// the body so it is not written to access logs; the answer says only yes or
+// no, never why.
+func (h *HTTPHandler) CheckAlertHold(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MSISDN string `json:"msisdn"`
+	}
+	if !decodeBody(w, r, &req) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with the line's msisdn.")
+		return
+	}
+	held, err := h.lineProtectionUC.AlertWithheld(r.Context(), GetTenantID(r.Context()), req.MSISDN)
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]bool{"withhold": held})
+}
+
+// PlaceAlertHold answers POST /v1/line-protections/{id}/alert-holds: withhold
+// ordinary SIM-change and port-out alerts on the line (Safe Connections).
+func (h *HTTPHandler) PlaceAlertHold(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CaseRef string `json:"case_ref"`
+	}
+	if !uuidPattern.MatchString(r.PathValue("id")) || !decodeBody(w, r, &req) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The line protection id must be a UUID and the body JSON (case_ref optional).")
+		return
+	}
+	hold, err := h.lineProtectionUC.PlaceAlertHold(r.Context(), lpUC.PlaceAlertHoldInput{
+		TenantID: GetTenantID(r.Context()), ProtectionID: r.PathValue("id"), CaseRef: req.CaseRef, Actor: actorOf(r.Context()),
+	})
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusCreated, hold)
+}
+
+// ListAlertHolds answers GET /v1/line-protections/{id}/alert-holds.
+func (h *HTTPHandler) ListAlertHolds(w http.ResponseWriter, r *http.Request) {
+	if !uuidPattern.MatchString(r.PathValue("id")) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The line protection id must be a UUID.")
+		return
+	}
+	list, err := h.lineProtectionUC.ListAlertHolds(r.Context(), GetTenantID(r.Context()), r.PathValue("id"))
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, map[string]any{"data": list})
+}
+
+// ReleaseAlertHold answers POST /v1/line-alert-holds/{id}/release.
+func (h *HTTPHandler) ReleaseAlertHold(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Version int    `json:"version"`
+		Note    string `json:"note"`
+	}
+	if !uuidPattern.MatchString(r.PathValue("id")) || !decodeBody(w, r, &req) || req.Version <= 0 {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Body must be JSON with version and note.")
+		return
+	}
+	hold, err := h.lineProtectionUC.ReleaseAlertHold(r.Context(), lpUC.ReleaseAlertHoldInput{
+		TenantID: GetTenantID(r.Context()), HoldID: r.PathValue("id"), Version: req.Version, Note: req.Note, Actor: actorOf(r.Context()),
+	})
+	if err != nil {
+		h.lineProtectionError(w, err)
+		return
+	}
+	h.respondJSON(w, http.StatusOK, hold)
 }

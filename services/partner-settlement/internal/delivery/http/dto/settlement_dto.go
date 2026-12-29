@@ -27,7 +27,8 @@ type SettlementRunResponse struct {
 	PeriodEnd               time.Time `json:"period_end"`
 	TotalCostMinorUnits     int64     `json:"total_cost_minor_units"`
 	TotalRevenueMinorUnits  int64     `json:"total_revenue_minor_units"`
-	NetSettlementMinorUnits int64     `json:"net_settlement_minor_units"`
+	GrossMarginMinorUnits   int64     `json:"gross_margin_minor_units"`
+	NetSettlementMinorUnits *int64    `json:"net_settlement_minor_units"` // null until Finance approves the settlement terms
 	CurrencyCode            string    `json:"currency_code"`
 	SettlementCurrency      string    `json:"settlement_currency"`
 	CostLineCount           int       `json:"cost_line_count"`

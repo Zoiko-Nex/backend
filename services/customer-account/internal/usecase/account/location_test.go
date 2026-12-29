@@ -42,7 +42,7 @@ func TestCreateAccountInheritsHolderLocation(t *testing.T) {
 	create := func(customerID, jurisdiction, region string) (string, string, error) {
 		in := validCreateInput()
 		in.CustomerID, in.JurisdictionCode, in.DataResidencyRegion = customerID, jurisdiction, region
-		uc := NewAccountUsecase(newFakeAccountRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, customers, parties)
+		uc := NewAccountUsecase(newFakeAccountRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, customers, parties, fakeLocks(false))
 		a, err := uc.CreateAccount(context.Background(), in)
 		if err != nil {
 			return "", "", err

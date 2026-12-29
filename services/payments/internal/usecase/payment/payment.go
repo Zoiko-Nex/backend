@@ -225,7 +225,7 @@ func (uc *paymentUsecase) Capture(ctx context.Context, tenantID, intentID string
 		return nil, err
 	}
 	// Evidence requirement: no charge is complete without an evidence_id (ZN-ADR-012).
-	evResp, err := uc.evidence.Append(ctx, &evidenceclient.AppendRequest{
+	evidenceID, err := evidenceclient.Record(ctx, uc.evidence, &evidenceclient.AppendRequest{
 		TenantID:            pi.TenantID,
 		BrandID:             pi.BrandID,
 		AggregateType:       "PaymentIntent",
@@ -239,7 +239,7 @@ func (uc *paymentUsecase) Capture(ctx context.Context, tenantID, intentID string
 	if err != nil {
 		return nil, fmt.Errorf("payments: append evidence failed: %w", err)
 	}
-	pi.EvidenceID = evResp.EvidenceID
+	pi.EvidenceID = evidenceID
 
 	if err := uc.persistWithEmit(ctx, pi, domain.EventCapture, from, pi.AmountMinorUnits, pi.EvidenceID, domain.EventCaptureSucceeded); err != nil {
 		return nil, err
