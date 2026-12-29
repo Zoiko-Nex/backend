@@ -46,6 +46,7 @@ type billingUsecase struct {
 	taxClient tax.Client
 	accounts  customeraccount.Client
 	balance   func(ctx context.Context, tenantID, invoiceID string) error
+	mayIssue  func(ctx context.Context, tenantID, brandID string) error
 }
 
 // requestTrail returns the causation, correlation and trace IDs and the acting
@@ -82,6 +83,7 @@ func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxMan
 		taxClient: taxClient,
 		accounts:  accounts,
 		balance:   func(context.Context, string, string) error { return nil },
+		mayIssue:  func(context.Context, string, string) error { return nil },
 	}
 	for _, o := range opts {
 		o(u)
@@ -95,6 +97,11 @@ type Option func(*billingUsecase)
 // what the invoice still owes.
 func WithBalance(fn func(ctx context.Context, tenantID, invoiceID string) error) Option {
 	return func(u *billingUsecase) { u.balance = fn }
+}
+
+// WithIssueCheck is asked before an invoice is issued; an error stops it.
+func WithIssueCheck(fn func(ctx context.Context, tenantID, brandID string) error) Option {
+	return func(u *billingUsecase) { u.mayIssue = fn }
 }
 
 // AccountLocation returns the jurisdiction and residency region of the
@@ -348,6 +355,10 @@ func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, 
 		}
 		if inv == nil {
 			return errors.New("invoice not found")
+		}
+
+		if err := u.mayIssue(ctx, tenantID, inv.BrandID); err != nil {
+			return err
 		}
 
 		event, err := inv.Issue(uuid.NewString(), actor, evidenceID, causationID, time.Now().UTC())

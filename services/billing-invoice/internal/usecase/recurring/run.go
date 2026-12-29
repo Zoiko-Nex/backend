@@ -81,6 +81,9 @@ func (u *Usecase) ApproveRun(ctx context.Context, tenantID, runID, approver stri
 	if run.Status != dom.RunReady && run.Status != dom.RunNeedsAttention {
 		return nil, fmt.Errorf("%w: it is %s", dom.ErrRunNotReady, run.Status)
 	}
+	if err := u.RequireBillDetails(ctx, tenantID, run.BrandID); err != nil {
+		return nil, err
+	}
 	if err := u.Repo.ApproveRun(ctx, tenantID, runID, approver); err != nil {
 		return nil, err
 	}
@@ -174,6 +177,9 @@ func (u *Usecase) work(ctx context.Context, s dom.Settings, run dom.Run) error {
 	}
 	approver := now.ApprovedBy
 	if s.AutoIssue && approver == "" {
+		if err := u.RequireBillDetails(ctx, run.TenantID, run.BrandID); err != nil {
+			return err // the bills wait; the next pass issues them once it is there
+		}
 		approver = s.ApprovedBy
 		if err := u.Repo.ApproveRun(ctx, run.TenantID, run.ID, approver); err != nil {
 			return err
@@ -395,6 +401,9 @@ func (u *Usecase) write(ctx context.Context, run dom.Run, invoiceID string, char
 // issue issues a run's approved invoices. Ones already issued, or cancelled by
 // a person, are left alone.
 func (u *Usecase) issue(ctx context.Context, run dom.Run, approver string) error {
+	if err := u.RequireBillDetails(ctx, run.TenantID, run.BrandID); err != nil {
+		return err
+	}
 	full, err := u.Repo.GetRun(ctx, run.TenantID, run.ID)
 	if err != nil {
 		return err

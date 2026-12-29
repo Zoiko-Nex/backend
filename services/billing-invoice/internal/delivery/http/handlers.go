@@ -14,6 +14,7 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/dto"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/mapper"
 	billing "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	usecase "github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 )
@@ -435,6 +436,8 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "IDENTITY_REQUIRED", err.Error())
 	case errors.Is(err, billing.ErrSelfApproval):
 		writeError(w, http.StatusForbidden, "SELF_APPROVAL", err.Error())
+	case errors.Is(err, dom.ErrNoBillDetails):
+		writeError(w, http.StatusConflict, "BILL_DETAILS_MISSING", err.Error())
 	case errors.Is(err, billing.ErrAccountNotFound):
 		writeError(w, http.StatusNotFound, "ACCOUNT_NOT_FOUND", err.Error())
 	case errors.Is(err, billing.ErrAccountCustomerMismatch):

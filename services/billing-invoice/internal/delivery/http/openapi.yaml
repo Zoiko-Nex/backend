@@ -194,6 +194,7 @@ paths:
               schema: { $ref: "#/components/schemas/Invoice" }
         "401": { description: No authenticated caller identity }
         "403": { description: "SELF_APPROVAL: the caller submitted this invoice" }
+        "409": { description: "BILL_DETAILS_MISSING: the brand has not said who its bills come from" }
         "422": { $ref: "#/components/responses/BusinessError" }
 
   /v1/invoices/{id}/cancel:
@@ -554,6 +555,7 @@ paths:
       parameters: [{ $ref: "#/components/parameters/PathID" }]
       responses:
         "200": { description: OK }
+        "409": { description: "BILL_DETAILS_MISSING, or the run is not ready" }
   /v1/invoices/{id}/write-offs:
     post:
       summary: "Write off a bill, or ask for it"

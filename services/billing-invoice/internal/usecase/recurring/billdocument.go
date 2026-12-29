@@ -17,6 +17,19 @@ func (u *Usecase) BillDetails(ctx context.Context, tenantID, brandID string) ([]
 	return u.Repo.BillDetails(ctx, tenantID, brandID)
 }
 
+// RequireBillDetails refuses a brand that has not said who its bills come from.
+// No bill is issued without it.
+func (u *Usecase) RequireBillDetails(ctx context.Context, tenantID, brandID string) error {
+	if brandID == "" {
+		return dom.ErrNoBillDetails
+	}
+	versions, err := u.Repo.BillDetails(ctx, tenantID, brandID)
+	if err == nil && len(versions) == 0 {
+		err = dom.ErrNoBillDetails
+	}
+	return err
+}
+
 // PublishBillDetails changes who a brand's bills come from, for bills issued
 // from now on. It is the tenant's own statement; nobody checks it for them.
 func (u *Usecase) PublishBillDetails(ctx context.Context, d dom.BillDetails) (*dom.BillDetails, error) {

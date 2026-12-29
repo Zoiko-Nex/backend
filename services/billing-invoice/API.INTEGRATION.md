@@ -123,7 +123,7 @@ integer minor units.
 | `GET /v1/invoices/{id}` | — | `200 {invoice, line_items}` · `404` |
 | `POST /v1/invoices/{id}/line-items` | `{line_description, unit_amount_minor_units, tax_amount_minor_units?, quantity?}` | `201` · `422` if not DRAFT |
 | `POST /v1/invoices/{id}/submit` | — | `200` PENDING_APPROVAL · `401` no identity · `422` not DRAFT |
-| `POST /v1/invoices/{id}/issue` | `{evidence_id?}` | `200` ISSUED · `403 SELF_APPROVAL` if you submitted it · `422` not PENDING_APPROVAL |
+| `POST /v1/invoices/{id}/issue` | `{evidence_id?}` | `200` ISSUED · `403 SELF_APPROVAL` if you submitted it · `409 BILL_DETAILS_MISSING` · `422` not PENDING_APPROVAL |
 | `POST /v1/invoices/{id}/cancel` | `{reason?, evidence_id?}` | `200` CANCELLED · `422` |
 
 ### Credit / debit notes (invoice must be ISSUED)
@@ -164,7 +164,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/promotions/{id}/close` | — | `200`. No new customers; those in it keep their cycles |
 | `GET /v1/bill-runs`, `GET /v1/bill-runs/{id}` | `?brand_id` | `200`; the single run lists each account's invoice or error |
 | `POST /v1/bill-runs` | `{brand_id}` | `202`. Asks for a run now instead of at the next hour |
-| `POST /v1/bill-runs/{id}/approve` | — | `200`. Approves the invoices prepared so far; one added later needs a new approval |
+| `POST /v1/bill-runs/{id}/approve` | — | `200`. Approves the invoices prepared so far; one added later needs a new approval · `409 BILL_DETAILS_MISSING` |
 | `POST /v1/invoices/{id}/write-offs` | `{reason, amount_minor_units?, accounting_date?}` | `201` POSTED, or `202` PENDING when a second person must approve. No amount means everything owed · `409` more than is owed, or one is already waiting · `409 WRITE_OFFS_OFF`, `PERIOD_CLOSED` · `403 TENANT_PERMISSION_REQUIRED` |
 | `GET /v1/write-offs` | `?invoice_id&status&from&to&limit&offset` | `200 {data}`, newest first: PENDING, POSTED and REJECTED. `from` and `to` are accounting dates |
 | `POST /v1/write-offs/{id}/approve` | `{note?}` | `200` POSTED · `403 SELF_APPROVAL` if you asked for it · `409` the customer has paid since, so it is more than is owed |
@@ -368,6 +368,11 @@ Set up once per environment, or monthly billing stays off and says so at startup
 | Alert `REFUND_NOT_RECORDED` | Payments sent money back that no approved refund here matches. Compare the refund in payments with `GET /v1/bill-refunds?invoice_id=`. |
 | A refund stays `APPROVED` | Read its `status_note`. `PAYMENT_GATEWAY_NOT_CONFIGURED`: Stripe is not connected yet. `FORBIDDEN`: the service account lacks `platform:payments:bill-refund`. Then call `/send`. |
 | Alert `SETTLEMENT_NOT_RECORDED` | A payment names an invoice that is unknown, not issued or in another currency. Record it by hand. |
+
+**Who a bill comes from** (ZCG-US-BILL-001). No bill is issued, by a person or
+automatically, until its brand has bill details: `409 BILL_DETAILS_MISSING`. Prepared
+bills wait, and automatic issue picks them up on its next pass after the details are
+added. The details are data per tenant and brand, never in the code.
 
 **The bill PDF.** An issued bill's PDF is made the first time it is opened, with the
 bill details in force when it was issued, and kept: later openings give the same

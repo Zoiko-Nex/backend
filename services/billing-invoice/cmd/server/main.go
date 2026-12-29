@@ -100,7 +100,8 @@ func main() {
 	accountClient := customeraccount.NewHTTPClient(cfg.CustomerAccountURL)
 	logger.Info("customer-account HTTP client initialized", slog.String("url", cfg.CustomerAccountURL))
 	monthly := recurring.New(recurringDeps(cfg, logger, pool, repo, txManager, accountClient))
-	usecase := billing.NewBillingUsecase(repo, txManager, taxClient, accountClient, billing.WithBalance(monthly.Refresh))
+	usecase := billing.NewBillingUsecase(repo, txManager, taxClient, accountClient, billing.WithBalance(monthly.Refresh),
+		billing.WithIssueCheck(monthly.RequireBillDetails))
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	verifier, err := delivery.NewJWTVerifier(cfg.IdentityJWKSURL)

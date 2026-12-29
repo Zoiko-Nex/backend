@@ -86,7 +86,16 @@ func (b *bench) Verify(context.Context, string) (*evidenceclient.VerifyResponse,
 	return nil, errors.New("not used")
 }
 
+// newBench is a brand ready to bill.
 func newBench(t *testing.T, autoIssue bool) *bench {
+	t.Helper()
+	b := newBareBench(t, autoIssue)
+	b.details("Example Mobile Inc.")
+	return b
+}
+
+// newBareBench has not said who its bills come from.
+func newBareBench(t *testing.T, autoIssue bool) *bench {
 	t.Helper()
 	t.Parallel()
 	dsn := os.Getenv("INTEGRATION_TEST_DSN")
