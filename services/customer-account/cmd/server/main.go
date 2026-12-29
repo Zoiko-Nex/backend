@@ -22,8 +22,8 @@ import (
 	"zoikonex/customer-account/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/customer-account/internal/delivery/http"
 	"zoikonex/customer-account/internal/domain/outbox"
-	kycClient "zoikonex/customer-account/internal/repository/kyc"
 	"zoikonex/customer-account/internal/repository/bills"
+	kycClient "zoikonex/customer-account/internal/repository/kyc"
 	"zoikonex/customer-account/internal/repository/piivault"
 	pgstore "zoikonex/customer-account/internal/repository/postgres"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
@@ -99,7 +99,6 @@ func main() {
 	_ = pgstore.NewPreferenceRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	partyUsecase := partyUC.NewPartyUsecase(partyRepo, outboxRepo, txManager)
 	// Activation is gated on an approved KYC case (audit B9). Without KYC_URL
 	// the service still runs, but every activation is refused with 503.
 	var customerOpts []customerUC.Option
@@ -143,6 +142,7 @@ func main() {
 		logger.Warn("email OFF: set SMTP_HOST and SMTP_FROM_ADDRESS; until then no code and no customer message is sent")
 	}
 	messages := messageUC.New(messageDeps)
+	partyUsecase := partyUC.NewPartyUsecase(partyRepo, outboxRepo, txManager, partyUC.WithVault(vault))
 	contacts := contactUC.New(pgstore.NewContactRepository(pool), vault, lineEvidence, mail, outboxRepo, txManager)
 	customerOpts = append(customerOpts, customerUC.WithDetailsEraser(contacts))
 	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)

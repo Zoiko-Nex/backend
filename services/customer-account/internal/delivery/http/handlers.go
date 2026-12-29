@@ -11,6 +11,7 @@ import (
 	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 
 	"zoikonex/customer-account/internal/delivery/http/mapper"
+	"zoikonex/customer-account/internal/domain/party"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
@@ -77,57 +78,55 @@ func (h *HTTPHandler) respondError(w http.ResponseWriter, status int, code, msg 
 
 // ─── Party Handlers ───────────────────────────────────────────────────────────
 
-// createPartyRequest — ZN-ADR-013: raw PII is NEVER accepted. The client first
-// stores PII in the identity-tenancy vault and passes the opaque pii_token here.
+// createPartyRequest takes the name in plain text once and puts it in the vault
+// (ZN-ADR-013). A vault token is not taken: a made-up one cannot be told from a
+// real one, and the customer would have no name.
 type createPartyRequest struct {
-	PartyType           string `json:"party_type"`
-	PIIToken            string `json:"pii_token"`
+	PartyType string `json:"party_type"`
+	party.Name
 	DataResidencyRegion string `json:"data_residency_region"`
 	JurisdictionCode    string `json:"jurisdiction_code"`
 }
 
 func (h *HTTPHandler) CreateParty(w http.ResponseWriter, r *http.Request) {
-	tenantID := GetTenantID(r.Context())
-	brandID := GetBrandID(r.Context())
-	correlationID := GetCorrelationID(r.Context())
-
 	var req createPartyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
+	if !decodeBody(w, r, &req) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The body is not valid JSON.")
 		return
 	}
-	if req.PartyType == "" {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "party_type is required.")
-		return
+	if req.DataResidencyRegion == "" {
+		req.DataResidencyRegion = defaultResidencyRegion
 	}
-	if req.PIIToken == "" {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "pii_token is required — store PII in the vault first (ZN-ADR-013).")
-		return
-	}
-	region := req.DataResidencyRegion
-	if region == "" {
-		region = defaultResidencyRegion
-	}
-
 	p, err := h.partyUC.CreateParty(r.Context(), partyUC.CreatePartyInput{
 		ID:                  newUUID(),
-		TenantID:            tenantID,
-		BrandID:             brandID,
+		TenantID:            GetTenantID(r.Context()),
+		BrandID:             GetBrandID(r.Context()),
 		PartyType:           req.PartyType,
-		PIIToken:            req.PIIToken,
-		DataResidencyRegion: region,
+		Name:                &req.Name,
+		DataResidencyRegion: req.DataResidencyRegion,
 		JurisdictionCode:    req.JurisdictionCode,
-		CorrelationID:       correlationID,
+		CorrelationID:       GetCorrelationID(r.Context()),
 		SourceSystem:        httpActor,
-		CreatedBy:           httpActor,
+		CreatedBy:           actorOf(r.Context()),
 	})
 	if err != nil {
-		h.logger.Error("CreateParty failed", slog.String("error", err.Error()))
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Party creation failed: %s", err.Error()))
+		h.partyError(w, err)
 		return
 	}
-
 	h.respondJSON(w, http.StatusCreated, mapper.MapToPartyResponse(p))
+}
+
+func (h *HTTPHandler) partyError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, party.ErrInvalidName), errors.Is(err, party.ErrInvalidPartyType):
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, party.ErrNotFound):
+		h.respondError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, party.ErrVersionConflict):
+		h.respondError(w, http.StatusConflict, "CONFLICT", "It was changed meanwhile. Try again.")
+	default:
+		h.contactError(w, err) // the vault's answers
+	}
 }
 
 func (h *HTTPHandler) GetParty(w http.ResponseWriter, r *http.Request) {
@@ -149,32 +148,19 @@ func (h *HTTPHandler) GetParty(w http.ResponseWriter, r *http.Request) {
 	h.respondJSON(w, http.StatusOK, mapper.MapToPartyResponse(p))
 }
 
-// updatePartyRequest rotates the PII vault token (re-key or subject PII update).
-type updatePartyRequest struct {
-	PIIToken string `json:"pii_token"`
-}
-
+// UpdateParty changes the name.
 func (h *HTTPHandler) UpdateParty(w http.ResponseWriter, r *http.Request) {
-	tenantID := GetTenantID(r.Context())
-	partyID := r.PathValue("id")
-
-	var req updatePartyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
+	var name party.Name
+	if !decodeBody(w, r, &name) {
+		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The body is not valid JSON.")
 		return
 	}
-	if req.PIIToken == "" {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "pii_token is required.")
-		return
-	}
-
-	p, err := h.partyUC.UpdatePIIToken(r.Context(), tenantID, partyID, req.PIIToken,
-		GetCorrelationID(r.Context()), httpActor)
+	p, err := h.partyUC.Rename(r.Context(), GetTenantID(r.Context()), r.PathValue("id"), name,
+		GetCorrelationID(r.Context()), actorOf(r.Context()))
 	if err != nil {
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		h.partyError(w, err)
 		return
 	}
-
 	h.respondJSON(w, http.StatusOK, map[string]any{
 		"party_id":   p.PartyID,
 		"updated_at": p.UpdatedAt.Format(time.RFC3339),

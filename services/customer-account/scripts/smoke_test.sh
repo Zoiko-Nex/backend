@@ -119,15 +119,15 @@ check "POST /v1/parties (no token => 401)"       "401" \
 
 # ── 4. Party APIs ──────────────────────────────────────────────────────────────
 check "POST /v1/parties (create)"        "201" \
-  "$(status "$(req POST '/v1/parties' '{"party_type":"INDIVIDUAL","pii_token":"f2220099-0000-4000-8000-000000000099","data_residency_region":"us-east-1","jurisdiction_code":"US-CA"}' "${AUTH[@]}")")"
-check "POST /v1/parties (missing pii_token => 400)" "400" \
+  "$(status "$(req POST '/v1/parties' '{"party_type":"INDIVIDUAL","first_name":"Example","last_name":"Person","data_residency_region":"us-east-1","jurisdiction_code":"US-CA"}' "${AUTH[@]}")")"
+check "POST /v1/parties (no name => 400)" "400" \
   "$(status "$(req POST '/v1/parties' '{"party_type":"INDIVIDUAL"}' "${AUTH[@]}")")"
 check "GET /v1/parties/{id} (seeded)"    "200" \
   "$(status "$(req GET "/v1/parties/$SEED_PARTY_ID" '' "${AUTH[@]}")")"
 check "GET /v1/parties/{id} (404)"       "404" \
   "$(status "$(req GET '/v1/parties/00000000-0000-4000-8000-000000000000' '' "${AUTH[@]}")")"
-check "PATCH /v1/parties/{id} (rotate pii_token)" "200" \
-  "$(status "$(req PATCH "/v1/parties/$SEED_PARTY_ID" '{"pii_token":"f1110001-0000-4000-8000-000000000001"}' "${AUTH[@]}")")"
+check "PATCH /v1/parties/{id} (change the name)" "200" \
+  "$(status "$(req PATCH "/v1/parties/$SEED_PARTY_ID" '{"first_name":"Example","last_name":"Person"}' "${AUTH[@]}")")"
 
 # ── 5. Customer APIs ───────────────────────────────────────────────────────────
 check "GET /v1/customers/{id} (seeded retail)" "200" \

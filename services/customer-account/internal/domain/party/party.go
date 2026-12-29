@@ -6,6 +6,7 @@ import (
 )
 
 var (
+	ErrNotFound           = errors.New("party not found")
 	ErrInvalidPartyType   = errors.New("invalid party type")
 	ErrMissingTenantID    = errors.New("tenant ID is required")
 	ErrMissingPartyFields = errors.New("party requires at least a legal name or first+last name — supply via PII vault token, not plaintext")

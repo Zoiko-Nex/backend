@@ -7,9 +7,9 @@ For seeded test data and per-endpoint request/response bodies, see
 This service owns the **Party → Customer → Account** domain (TMF629/TMF666-shaped)
 with three platform invariants the frontend must respect:
 
-- **ZN-ADR-013 — PII is vaulted.** Names/DOB/legal name never travel through this
-  API. You store PII in the identity-tenancy vault and pass only the opaque
-  `pii_token` here. Reads return `pii_token`, never plaintext.
+- **ZN-ADR-013 — PII is vaulted.** Send a name or contact detail once, when it is
+  created or changed; this service puts it in the identity-tenancy vault. Reads return
+  `pii_token` and masked hints, never plaintext.
 - **ZN-ADR-011 — Exact money.** Credit limits are **integer minor units + currency
   code**, never floats. `50000` + `USD` = `$500.00`.
 - **ZN-ADR auth — Tenant from the token.** `tenant_id`/`brand_id` come from the
@@ -103,10 +103,15 @@ automatically (5-min cache).
 ## 4. The two domain invariants the UI must encode
 
 ### 3a. PII vault (ZN-ADR-013)
-Before creating a Party, POST the person's PII to the identity-tenancy vault and
-keep the returned token. Send that as `pii_token` (a UUID). To display a name,
-resolve `pii_token` against the vault — it is **not** in any customer-account
-response.
+Send the name when creating or renaming a party. This service puts it in the
+identity-tenancy vault itself and keeps only the token; no response, event or log
+carries the name. A `pii_token` is not accepted over HTTP. Without the vault settings
+(`IDENTITY_URL` and the others in §1) no party can be created: 503 `VAULT_UNAVAILABLE`.
+
+**Lesson (2026-12-29), customers with no name:** the form asked staff for a `pii_token`
+that no screen could give them, and any UUID was accepted. The form also sent party type
+`ORGANISATION` and customer type `BUSINESS`, which do not exist, so adding a company
+always failed. Quick check: `TestPartyNeedsAName`.
 
 Erasure (`POST /v1/customers/{id}/erase`, §6) is how the right-to-erasure request
 is fulfilled under this model: it crypto-shreds the subject's per-subject vault
@@ -185,7 +190,7 @@ Every non-2xx response is shaped like this:
 ```json
 {
   "code": "INVALID_INPUT",
-  "message": "pii_token is required — store PII in the vault first (ZN-ADR-013).",
+  "message": "invalid name: a person needs first_name and last_name",
   "details": {},
   "correlation_id": "f1e2d3c4-…",
   "retryable": false
@@ -217,9 +222,9 @@ in bodies must be **UUIDs**.
 |---|---|---|
 | `GET /health` | – | 200 `{status:"ok"}` (public) |
 | `GET /swagger` · `GET /swagger/openapi.yaml` | – | 200 (public) |
-| `POST /v1/parties` | `{party_type, pii_token, data_residency_region?, jurisdiction_code?}` | 201 |
+| `POST /v1/parties` | `{party_type, first_name, middle_name?, last_name, data_residency_region?, jurisdiction_code?}`; not INDIVIDUAL: `legal_name` instead of the names | 201 / 400 / 503 `VAULT_UNAVAILABLE` |
 | `GET /v1/parties/{id}` | – | 200 / 404 |
-| `PATCH /v1/parties/{id}` | `{pii_token}` | 200 |
+| `PATCH /v1/parties/{id}` | the names, all of them | 200 / 400 / 404 / 410 `ERASED` / 503 `VAULT_UNAVAILABLE` |
 | `POST /v1/customers` | `{party_id, customer_type, segment?}` | 201 |
 | `GET /v1/customers` | – | 200 `{customers:[…], total}` (tenant-scoped, no pagination/filters) |
 | `GET /v1/customers/{id}` | – | 200 / 404 |
