@@ -11,16 +11,32 @@ import (
 // ScopeBillRefund lets billing-invoice send back money for a refund it approved.
 const ScopeBillRefund = "platform:payments:bill-refund"
 
-// forBilling serves the one route where the tenant comes from X-Tenant-ID, for
-// billing's own platform service account only. Everything else goes to next.
-func forBilling(verifier *JWTVerifier, refund, next http.Handler) http.Handler {
+// ScopeCustomerRecord lets customer-account read one account's payments for its
+// customer page, which checks the customer's identity first.
+const ScopeCustomerRecord = "platform:payments:customer-record"
+
+// forServices serves the routes where the tenant comes from X-Tenant-ID, each
+// for a platform service account with its scope only. Everything else goes to next.
+func forServices(verifier *JWTVerifier, refund, payments, next http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", next)
-	mux.Handle("POST /v1/payment-intents/{id}/bill-refunds", AuthMiddleware(verifier)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /v1/payment-intents/{id}/bill-refunds", AuthMiddleware(verifier)(forService(ScopeBillRefund, refund)))
+	mux.Handle("GET /v1/customer-records/payments", AuthMiddleware(verifier)(forService(ScopeCustomerRecord, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("account_id") == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "account_id is required", false)
+			return
+		}
+		payments.ServeHTTP(w, r)
+	}))))
+	return mux
+}
+
+func forService(scope string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c := GetClaims(r.Context())
-		tenant, allowed := authz.ServiceTenant(c.PlatformTenant, c.IdentityType, c.Roles, ScopeBillRefund, r.Header.Get("X-Tenant-ID"))
+		tenant, allowed := authz.ServiceTenant(c.PlatformTenant, c.IdentityType, c.Roles, scope, r.Header.Get("X-Tenant-ID"))
 		if !allowed {
-			writeError(w, http.StatusForbidden, "FORBIDDEN", "requires a platform service identity with scope "+ScopeBillRefund, false)
+			writeError(w, http.StatusForbidden, "FORBIDDEN", "requires a platform service identity with scope "+scope, false)
 			return
 		}
 		if tenant == "" {
@@ -28,7 +44,6 @@ func forBilling(verifier *JWTVerifier, refund, next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenant)
-		refund.ServeHTTP(w, r.WithContext(context.WithValue(ctx, postgres.TenantIDKey, tenant)))
-	})))
-	return mux
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, postgres.TenantIDKey, tenant)))
+	})
 }

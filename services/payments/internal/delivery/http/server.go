@@ -98,7 +98,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		}
 		authed.ServeHTTP(w, r)
 	})
-	h = forBilling(verifier, http.HandlerFunc(handler.CreateBillRefund), h)
+	h = forServices(verifier, http.HandlerFunc(handler.CreateBillRefund), http.HandlerFunc(handler.ListIntents), h)
 	h = CorrelationIDMiddleware(h)
 	h = LoggingMiddleware(logger)(h)
 	h = CORSMiddleware(cfg.AllowedOrigins)(h)

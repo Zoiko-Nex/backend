@@ -1,5 +1,5 @@
-// Package holders asks the order and billing services which customer holds a
-// SIM, line, order or bill, as this service's own platform account.
+// Package holders asks other services, as this service's own platform account,
+// which customer holds a SIM, line, order or bill, and what one customer has there.
 package holders
 
 import (
@@ -11,7 +11,7 @@ import (
 	"zoikonex/customer-account/internal/domain/search"
 )
 
-type Client struct{ Orders, Billing *serviceclient.Client }
+type Client struct{ Orders, Billing, Payments, Fraud *serviceclient.Client }
 
 func (c Client) Holders(ctx context.Context, tenantID, by, value string) ([]string, error) {
 	svc := c.Orders

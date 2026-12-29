@@ -204,6 +204,16 @@ func TestDBOnlyAnIssuedBillIsAttached(t *testing.T) {
 	}
 	_, err = b.BillHolders(b.ctx, b.tenant, " ")
 	b.wants("no number", err, dom.ErrInvalid)
+
+	// What the customer page shows.
+	bills, plans, err := b.CustomerRecord(b.ctx, b.tenant, inv.CustomerID)
+	if b.must(err); len(bills) != 1 || len(plans) != 1 || bills[0].InvoiceNumber != inv.InvoiceNumber || bills[0].Outstanding <= 0 || bills[0].Outstanding != bills[0].Total {
+		t.Errorf("record %+v, %+v", bills, plans)
+	}
+	bills, plans, err = b.CustomerRecord(b.ctx, uuid.NewString(), inv.CustomerID)
+	if b.must(err); len(bills)+len(plans) != 0 {
+		t.Error("another tenant sees the customer's bills")
+	}
 }
 
 func TestDBNotePDF(t *testing.T) {

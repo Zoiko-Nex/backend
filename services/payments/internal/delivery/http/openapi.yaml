@@ -108,6 +108,15 @@ security:
   - bearerAuth: []
 
 paths:
+  /v1/customer-records/payments:
+    get:
+      summary: "An account's payments (platform service only, scope platform:payments:customer-record)"
+      parameters:
+        - { name: account_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "403": { description: Not the platform service identity }
   /health:
     get:
       summary: Liveness probe (public)

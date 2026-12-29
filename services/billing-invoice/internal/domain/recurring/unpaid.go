@@ -2,6 +2,20 @@ package recurring
 
 import "time"
 
+// CustomerBill is a bill as the customer page shows it.
+type CustomerBill struct {
+	InvoiceID     string     `json:"invoice_id"`
+	InvoiceNumber string     `json:"invoice_number"`
+	Status        string     `json:"status"`
+	PaymentStatus string     `json:"payment_status"`
+	Total         int64      `json:"total_minor_units"`
+	Outstanding   int64      `json:"outstanding_minor_units"` // 0 unless the bill is issued
+	CurrencyCode  string     `json:"currency_code"`
+	IssuedAt      *time.Time `json:"issued_at,omitempty"`
+	DueDate       *time.Time `json:"due_date,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
 // UnpaidBill is what the missed-payment schedule needs to know about a bill.
 type UnpaidBill struct {
 	InvoiceID     string `json:"invoice_id"`

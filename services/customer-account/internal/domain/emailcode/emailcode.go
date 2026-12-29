@@ -32,6 +32,11 @@ func Matches(hash, code string) bool {
 	return hash != "" && bcrypt.CompareHashAndPassword([]byte(hash), []byte(code)) == nil
 }
 
+// SupportText is the email with the code a customer reads out to support staff.
+func SupportText(code string) string {
+	return "Your customer support code is " + code + ". Read it only to the person you are speaking with now. It works for 15 minutes. If you did not contact us, ignore this email and tell nobody the code."
+}
+
 // Text is the email that carries the code.
 func Text(code string) string {
 	return "Your code to confirm this email address is " + code + ". It works for 15 minutes. If you did not ask for it, ignore this email."

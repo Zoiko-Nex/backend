@@ -12,6 +12,9 @@ import (
 type Repository interface {
 	// BillHolders answers the ids of the customers of the bill with this number.
 	BillHolders(ctx context.Context, tenantID, number string) ([]string, error)
+	// CustomerBills and CustomerPlans are the customer's, newest first, limit at most.
+	CustomerBills(ctx context.Context, tenantID, customerID string, limit int) ([]CustomerBill, error)
+	CustomerPlans(ctx context.Context, tenantID, customerID string, limit int) ([]Subscription, error)
 
 	SaveSettings(ctx context.Context, s *Settings) error
 	GetSettings(ctx context.Context, tenantID, brandID string) (*Settings, error)

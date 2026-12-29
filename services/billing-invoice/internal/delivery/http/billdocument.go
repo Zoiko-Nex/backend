@@ -1,6 +1,7 @@
 package http
 
 import (
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/dto"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -14,6 +15,9 @@ const actionBillDetails = "billing:bill-details:manage"
 
 // ScopeIssuedBill lets a platform service read the PDF of an issued bill.
 const ScopeIssuedBill = "platform:billing:issued-bill"
+
+// ScopeCustomerRecord lets customer-account read one customer's bills and plans.
+const ScopeCustomerRecord = "platform:billing:customer-record"
 
 // ScopeBillHolder lets customer-account's customer search ask whose bill it is.
 const ScopeBillHolder = "platform:billing:holder"
@@ -126,4 +130,19 @@ func (h *RecurringHandler) BillHolder(w http.ResponseWriter, r *http.Request) {
 		ids = []string{}
 	}
 	reply(w, http.StatusOK, map[string]any{"customer_ids": ids}, err)
+}
+
+// CustomerRecord answers GET /v1/customer-records/{id}, for the customer page of
+// customer-account, which checks the customer's identity first.
+func (h *RecurringHandler) CustomerRecord(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	bills, list, err := h.uc.CustomerRecord(r.Context(), tenantID(r), id)
+	plans := make([]dto.SubscriptionResponse, 0, len(list))
+	for i := range list {
+		plans = append(plans, subscriptionDTO(&list[i]))
+	}
+	reply(w, http.StatusOK, map[string]any{"bills": bills, "plans": plans}, err)
 }

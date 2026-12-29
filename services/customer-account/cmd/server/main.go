@@ -129,17 +129,19 @@ func main() {
 	var details lpUC.DetailReader
 	var finder searchUC.Vault
 	var held searchUC.Holders
+	var elsewhere contactUC.Elsewhere
 	messageDeps := messageUC.Deps{Repo: pgstore.NewMessageRepository(pool), Evidence: lineEvidence, Outbox: outboxRepo, Tx: txManager}
 	if cfg.Vault.Complete() {
 		c := piivault.New(cfg.Vault, nil)
 		vault, details, finder, messageDeps.Vault = c, c, c, c
-		billing := cfg.Vault
-		billing.BaseURL = cfg.BillingURL
-		billingClient := serviceclient.New(billing, nil)
-		messageDeps.Bills = bills.Client{Service: billingClient}
-		orders := cfg.Vault
-		orders.BaseURL = cfg.OrderingURL
-		held = holders.Client{Orders: serviceclient.New(orders, nil), Billing: billingClient}
+		at := func(url string) *serviceclient.Client {
+			account := cfg.Vault
+			account.BaseURL = url
+			return serviceclient.New(account, nil)
+		}
+		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL)}
+		messageDeps.Bills = bills.Client{Service: others.Billing}
+		held, elsewhere = others, others
 	} else {
 		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found, customers are found by account only and erasure is REFUSED")
 	}
@@ -173,6 +175,7 @@ func main() {
 	httpHandler.SetSafeConnections(safeConnections)
 	httpHandler.SetContacts(contacts)
 	httpHandler.SetMessages(messages)
+	httpHandler.SetIdentity(contactUC.NewIdentity(contacts, pgstore.NewRecordRepository(pool), elsewhere))
 	httpHandler.SetSearch(searchUC.New(pgstore.NewSearchRepository(pool), finder, held))
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

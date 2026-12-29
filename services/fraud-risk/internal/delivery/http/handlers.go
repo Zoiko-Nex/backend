@@ -116,6 +116,27 @@ func (h *HTTPHandler) ListCases(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// GET /v1/customer-records/{id}/fraud-cases (platform service only): what kind of
+// case, where it stands and when, not what is suspected.
+func (h *HTTPHandler) ListCustomerCases(w http.ResponseWriter, r *http.Request) {
+	cases, err := h.caseUsecase.ListByCustomer(r.Context(), getTenantIDFromCtx(r.Context()), r.PathValue("id"), 50)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	type row struct {
+		ID         string    `json:"id"`
+		CaseType   string    `json:"case_type"`
+		Status     string    `json:"status"`
+		DetectedAt time.Time `json:"detected_at"`
+	}
+	out := make([]row, 0, len(cases))
+	for _, c := range cases {
+		out = append(out, row{c.ID, c.CaseType, c.Status, c.DetectedAt})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cases": out})
+}
+
 // GET /v1/fraud-cases/dashboard
 func (h *HTTPHandler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 	tenantID := getTenantIDFromCtx(r.Context())

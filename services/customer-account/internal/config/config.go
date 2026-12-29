@@ -28,7 +28,8 @@ type Config struct {
 	// BillingURL gives the PDF of a bill that is emailed, to the same account.
 	BillingURL string
 	// OrderingURL tells the customer search whose SIM, line or order something is.
-	OrderingURL string
+	// These three and BillingURL also give the customer page what a customer has.
+	OrderingURL, PaymentsURL, FraudRiskURL string
 
 	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
@@ -59,6 +60,8 @@ func Load() Config {
 			ClientID: os.Getenv("PII_CLIENT_ID"), ClientSecret: os.Getenv("PII_CLIENT_SECRET")},
 		BillingURL:              envOrDefault("BILLING_URL", "http://billing-invoice:8092"),
 		OrderingURL:             envOrDefault("ORDERING_URL", "http://order-management-provisioning:8083"),
+		PaymentsURL:             envOrDefault("PAYMENTS_URL", "http://payments:8096"),
+		FraudRiskURL:            envOrDefault("FRAUD_RISK_URL", "http://fraud-risk:8090"),
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,

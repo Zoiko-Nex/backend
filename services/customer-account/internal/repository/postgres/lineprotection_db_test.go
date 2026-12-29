@@ -135,9 +135,13 @@ func TestLineProtectionAndRequestsRoundTrip(t *testing.T) {
 		t.Fatalf("resolve twice: %v", err)
 	}
 
-	p.SIMChangeLocked, p.SIMLockChangedAt, p.SIMLockChangedBy, p.SIMLockReason, p.UpdatedBy = true, &at, "agent", "customer asked", "agent"
+	p.SIMChangeLocked, p.SIMLockChangedAt, p.SIMLockChangedBy, p.SIMLockReason, p.UpdatedBy = true, &at, "agent", "customer asked", "colleague"
 	if err := repo.UpdateProtection(ctx, p); err != nil || p.Version != 2 {
 		t.Fatalf("update: %v, version %d", err, p.Version)
+	}
+	var setBy string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(pin_set_by, '') FROM customer.line_protections WHERE protection_id = $1`, p.ProtectionID).Scan(&setBy); err != nil || setBy != "agent" {
+		t.Errorf("a lock change says %q set the PIN, %v", setBy, err)
 	}
 	stale := *p
 	stale.Version = 1

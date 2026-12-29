@@ -103,8 +103,9 @@ services:
     # the message sender and customer erasure read them.
     # 000015 adds the masked name and the search log; every customer and party read
     # reads the masked name.
-    requires_schema: 15
-    ships_schema: 15
+    # 000016 adds the identity checks of the customer page, which reads them.
+    requires_schema: 16
+    ships_schema: 16
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

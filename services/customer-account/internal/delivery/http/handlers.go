@@ -38,6 +38,7 @@ type HTTPHandler struct {
 	safeConnections  *scUC.Usecase      // nil: the case routes answer 503
 	contacts         *contactUC.Usecase // nil: the contact routes answer 503
 	messages         *messageUC.Usecase
+	identity         *contactUC.Identity // nil: the customer page answers 503
 	search           *searchUC.Usecase // nil: the search answers 503
 }
 

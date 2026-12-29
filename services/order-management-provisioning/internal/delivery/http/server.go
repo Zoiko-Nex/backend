@@ -91,6 +91,11 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("GET /v1/sims/{id}", tenant(http.HandlerFunc(handler.GetSIM)))
 	mux.Handle("PATCH /v1/sims/{id}", idempotent(handler.UpdateSIM))
 	mux.Handle("POST /v1/holder-lookups", standard(AuthMiddleware(verifier)(requirePlatformService(ScopeHolderLookup, handler.LookupHolder))))
+	record := func(h http.HandlerFunc) http.Handler {
+		return standard(AuthMiddleware(verifier)(requirePlatformService(ScopeCustomerRecord, h)))
+	}
+	mux.Handle("GET /v1/customer-records/{id}/orders", record(handler.ListOrdersByCustomer))
+	mux.Handle("GET /v1/customer-records/{id}/sims", record(handler.ListSIMsByCustomer))
 	mux.Handle("GET /v1/customers/{id}/sims", tenant(http.HandlerFunc(handler.ListSIMsByCustomer)))
 
 	// Retail order activation (approved 2026-12-18). A brand's retail website

@@ -143,6 +143,7 @@ Async rails (`ACH`, `DIRECT_DEBIT`, `MOBILE_MONEY`, `WIRE`) stay `CREATED` after
 |---|---|---|
 | `POST` | `/v1/payment-intents` | Create. `Idempotency-Key` header (mandatory for replay safety). |
 | `GET` | `/v1/payment-intents` | List. Filters: `account_id`, `status`. Cursor pagination: `cursor`, `page_size`. |
+| `GET` | `/v1/customer-records/payments?account_id=` | As the list, for one account. **Service only**, scope `platform:payments:customer-record`, tenant in `X-Tenant-ID`. |
 | `GET` | `/v1/payment-intents/dashboard` | Counts by status. |
 | `GET` | `/v1/payment-intents/{id}` | Fetch one. |
 | `POST` | `/v1/payment-intents/{id}/authorise` | `CREATED → AUTHORISED` (idempotent). |

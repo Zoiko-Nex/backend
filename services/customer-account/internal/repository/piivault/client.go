@@ -21,6 +21,7 @@ var (
 const (
 	PurposeSecurityAlert  = "security_alert"
 	PurposeServiceMessage = "service_message"
+	PurposeCustomerCare   = "customer_care"
 )
 
 type Client struct{ svc *serviceclient.Client }

@@ -232,6 +232,7 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `GET /v1/sims/{id}` | ✅ | – | – | 200 SIM / 404 |
 | `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}`. `ASSIGN` requires `order_id`, and its parties must match the order (§6.1) | 200 `{id, status, updated_at, msisdn}` / 400 / 404 / 422 / 503 |
 | `POST /v1/holder-lookups` | – | – | `{by: SIM\|PHONE\|ORDER, value}`: ICCID, line number (live lines only), order id or external reference | 200 `{customer_ids:[…]}`, 50 at most. **Service only**, scope `platform:order:holder`, tenant in `X-Tenant-ID` |
+| `GET /v1/customer-records/{id}/orders`, `…/sims` | – | – | query `limit,offset` | As `/v1/customers/{id}/orders` and `/sims`. **Service only**, scope `platform:order:customer-record`, tenant in `X-Tenant-ID` |
 | `GET /v1/customers/{id}/sims` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 
 > `GET /health` is unauthenticated and not counted above (16 business routes

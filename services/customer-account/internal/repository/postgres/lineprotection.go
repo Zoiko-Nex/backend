@@ -258,11 +258,11 @@ func (r *lineProtectionRepository) ResolveRequest(ctx context.Context, v *linepr
 func (r *lineProtectionRepository) CreateProtection(ctx context.Context, p *lineprotection.Protection) error {
 	db := GetQueryer(ctx, r.pool)
 	err := db.QueryRow(ctx, `INSERT INTO customer.line_protections
-		(tenant_id, brand_id, account_id, msisdn, pin_hash, pin_set_at,
+		(tenant_id, brand_id, account_id, msisdn, pin_hash, pin_set_at, pin_set_by,
 		 port_out_locked, port_lock_changed_at, port_lock_changed_by, port_lock_reason,
 		 sim_change_locked, sim_lock_changed_at, sim_lock_changed_by, sim_lock_reason,
 		 created_by, updated_by, correlation_id, source_system)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15, $16, 'customer-account')
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $15, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15, $16, 'customer-account')
 		RETURNING protection_id, status, version, created_at, updated_at`,
 		p.TenantID, p.BrandID, p.AccountID, p.MSISDN, nullStr(p.PINHash), p.PINSetAt,
 		p.PortOutLocked, p.PortLockChangedAt, nullStr(p.PortLockChangedBy), nullStr(p.PortLockReason),
@@ -318,6 +318,7 @@ func (r *lineProtectionRepository) UpdateProtection(ctx context.Context, p *line
 	db := GetQueryer(ctx, r.pool)
 	err := db.QueryRow(ctx, `UPDATE customer.line_protections
 		SET pin_hash = $4, pin_set_at = $5,
+		    pin_set_by = CASE WHEN pin_set_at IS DISTINCT FROM $5 THEN $14 ELSE pin_set_by END,
 		    port_out_locked = $6, port_lock_changed_at = $7, port_lock_changed_by = $8, port_lock_reason = $9,
 		    sim_change_locked = $10, sim_lock_changed_at = $11, sim_lock_changed_by = $12, sim_lock_reason = $13,
 		    updated_by = $14, updated_at = NOW(), version = version + 1

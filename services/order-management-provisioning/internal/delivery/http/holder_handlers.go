@@ -15,6 +15,10 @@ import (
 // or order it is.
 const ScopeHolderLookup = "platform:order:holder"
 
+// ScopeCustomerRecord lets customer-account read one customer's orders and SIMs
+// for its customer page, which checks the customer's identity first.
+const ScopeCustomerRecord = "platform:order:customer-record"
+
 // requirePlatformService lets through only a platform machine account with the
 // exact scope, for the tenant named in X-Tenant-ID.
 func requirePlatformService(scope string, next http.HandlerFunc) http.Handler {

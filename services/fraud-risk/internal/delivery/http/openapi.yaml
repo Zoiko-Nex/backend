@@ -17,6 +17,15 @@ servers:
     description: Local development
 
 paths:
+  /v1/customer-records/{id}/fraud-cases:
+    get:
+      summary: "A customer's fraud cases (platform service only, scope platform:fraud:customer-record)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "403": { description: Not the platform service identity }
   /health:
     get:
       summary: Health check

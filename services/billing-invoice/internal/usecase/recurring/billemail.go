@@ -125,3 +125,16 @@ func (u *Usecase) BillHolders(ctx context.Context, tenantID, number string) ([]s
 	}
 	return u.Repo.BillHolders(ctx, tenantID, number)
 }
+
+// customerPage is how many bills and plans the customer page shows.
+const customerPage = 50
+
+// CustomerRecord answers a customer's latest bills and line plans.
+func (u *Usecase) CustomerRecord(ctx context.Context, tenantID, customerID string) ([]dom.CustomerBill, []dom.Subscription, error) {
+	bills, err := u.Repo.CustomerBills(ctx, tenantID, customerID, customerPage)
+	if err != nil {
+		return nil, nil, err
+	}
+	plans, err := u.Repo.CustomerPlans(ctx, tenantID, customerID, customerPage)
+	return bills, plans, err
+}

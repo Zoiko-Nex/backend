@@ -174,6 +174,10 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 // fraud case, before it is suspended for a missed payment (backend #227).
 const ScopeCaseCheck = "platform:fraud:case-check"
 
+// ScopeCustomerRecord lets customer-account read one customer's cases for its
+// customer page, which checks the customer's identity first.
+const ScopeCustomerRecord = "platform:fraud:customer-record"
+
 type claimsKey struct{}
 
 // requirePlatformService admits only a machine identity of the platform tenant

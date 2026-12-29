@@ -502,3 +502,27 @@ func (r *recurringRepository) BillHolders(ctx context.Context, tenantID, number 
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
+
+func (r *recurringRepository) CustomerBills(ctx context.Context, tenantID, customerID string, limit int) ([]dom.CustomerBill, error) {
+	rows, err := r.q(ctx).Query(ctx, `
+		SELECT b.invoice_id::text, b.invoice_number, b.status, b.payment_status, b.total_minor_units, b.currency_code, b.issued_at, b.due_date,
+		       b.created_at, b.due, b.settled, b.written_off
+		FROM (SELECT i.*, `+balanceColumns+` FROM billing.invoices i WHERE i.tenant_id = $1::uuid AND i.customer_id = $2::uuid) b
+		ORDER BY b.created_at DESC, b.invoice_id LIMIT $3`, tenantID, customerID, limit)
+	return collect(rows, err, func(row rowScanner) (dom.CustomerBill, error) {
+		var c dom.CustomerBill
+		var b dom.Balance
+		err := row.Scan(&c.InvoiceID, &c.InvoiceNumber, &c.Status, &c.PaymentStatus, &c.Total, &c.CurrencyCode, &c.IssuedAt, &c.DueDate,
+			&c.CreatedAt, &b.Due, &b.Settled, &b.WrittenOff)
+		if c.Status == "ISSUED" {
+			c.Outstanding = b.Outstanding()
+		}
+		return c, err
+	})
+}
+
+func (r *recurringRepository) CustomerPlans(ctx context.Context, tenantID, customerID string, limit int) ([]dom.Subscription, error) {
+	rows, err := r.q(ctx).Query(ctx, `SELECT `+subscriptionColumns+` FROM billing.subscriptions
+		WHERE tenant_id = $1 AND customer_id = $2 ORDER BY created_at DESC, subscription_id LIMIT $3`, tenantID, customerID, limit)
+	return collect(rows, err, scanSubscription)
+}
