@@ -674,6 +674,27 @@ paths:
         "200": { description: "How the email stands" }
         "409": { description: "The bill is not issued" }
         "503": { description: "EMAIL_UNAVAILABLE" }
+  /v1/holder-lookups:
+    post:
+      summary: "Whose bill has this number (platform service only, scope platform:billing:holder)"
+      operationId: billHolder
+      tags: [Monthly billing]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [by, value]
+              properties:
+                by: { type: string, enum: [BILL] }
+                value: { type: string }
+      responses:
+        "200": { description: "{customer_ids}" }
+        "400": { description: "No bill number" }
+        "403": { description: "Not a platform service with the scope" }
   /v1/issued-bills/{id}/pdf:
     get:
       summary: "The PDF of an issued bill (platform service only, scope platform:billing:issued-bill)"

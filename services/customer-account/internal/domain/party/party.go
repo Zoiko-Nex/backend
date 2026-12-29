@@ -51,6 +51,9 @@ type Party struct {
 	// Populated by the usecase layer after successfully calling the vault store endpoint.
 	PIIToken string
 
+	// MaskedName is Name.Masked, "" for a party made before it was kept.
+	MaskedName string
+
 	PartyType string
 	Status    string
 

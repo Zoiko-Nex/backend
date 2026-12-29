@@ -27,6 +27,8 @@ type Config struct {
 	Vault serviceclient.Config
 	// BillingURL gives the PDF of a bill that is emailed, to the same account.
 	BillingURL string
+	// OrderingURL tells the customer search whose SIM, line or order something is.
+	OrderingURL string
 
 	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
@@ -56,6 +58,7 @@ func Load() Config {
 		Vault: serviceclient.Config{BaseURL: os.Getenv("IDENTITY_URL"), TokenURL: os.Getenv("IDENTITY_TOKEN_URL"),
 			ClientID: os.Getenv("PII_CLIENT_ID"), ClientSecret: os.Getenv("PII_CLIENT_SECRET")},
 		BillingURL:              envOrDefault("BILLING_URL", "http://billing-invoice:8092"),
+		OrderingURL:             envOrDefault("ORDERING_URL", "http://order-management-provisioning:8083"),
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,

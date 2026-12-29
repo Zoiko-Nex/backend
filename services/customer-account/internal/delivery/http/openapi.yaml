@@ -454,6 +454,27 @@ paths:
         "403": { description: Not the platform service identity }
         "404": { description: "NO_ALERT_CONTACT: no verified email, or the customer was erased" }
 
+  /v1/customer-searches:
+    post:
+      summary: Find a customer. Whole values only; every search is logged
+      description: Scope customer:search.
+      tags: [Customers]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [by, value]
+              properties:
+                by: { type: string, enum: [NAME, EMAIL, PHONE, ACCOUNT, CUSTOMER, SIM, ORDER, BILL] }
+                value: { type: string }
+      responses:
+        "200": { description: "{customers, more}, 20 at most" }
+        "400": { description: Not enough to search for }
+        "429": { description: TOO_MANY_SEARCHES }
+        "503": { description: "SEARCH_UNAVAILABLE: a service the search needs did not answer" }
+
   /v1/customers/{id}/contact-details:
     get:
       summary: Contact methods and addresses, masked, earlier ones included

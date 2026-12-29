@@ -63,6 +63,8 @@ func TestPIIVaultAdmitsOnlyAPlatformServiceWithTheScope(t *testing.T) {
 		"store":                  {svc("platform:pii:store"), "POST", "/v1/pii/store", tenant, 503},
 		"reader cannot store":    {svc("platform:pii:read:billing"), "POST", "/v1/pii/store", tenant, 403},
 		"storer cannot erase":    {svc("platform:pii:store"), "DELETE", tok, tenant, 403},
+		"search":                 {svc("platform:pii:search"), "POST", "/v1/pii/search", tenant, 503},
+		"storer cannot search":   {svc("platform:pii:store"), "POST", "/v1/pii/search", tenant, 403},
 		"erase":                  {svc("platform:pii:erase"), "DELETE", tok, tenant, 503},
 	} {
 		w := piiRequest(t, c.claims, c.method, c.path, c.tenant)

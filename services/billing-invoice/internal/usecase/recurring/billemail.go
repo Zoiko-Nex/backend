@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
@@ -115,4 +116,12 @@ func (u *Usecase) emailAll(ctx context.Context, brands []dom.Settings, logger *s
 	if moving {
 		time.AfterFunc(emailLook, u.wake)
 	}
+}
+
+// BillHolders answers whose bill it is, for the customer search.
+func (u *Usecase) BillHolders(ctx context.Context, tenantID, number string) ([]string, error) {
+	if number = strings.TrimSpace(number); number == "" {
+		return nil, fmt.Errorf("%w: value must be a bill number", dom.ErrInvalid)
+	}
+	return u.Repo.BillHolders(ctx, tenantID, number)
 }

@@ -196,3 +196,22 @@ func (r *simRepository) ListByCustomer(ctx context.Context, tenantID, customerID
 	}
 	return sims, rows.Err()
 }
+
+var holderQueries = map[string]string{
+	sim.HolderBySIM: `SELECT assigned_customer_id AS id, updated_at AS at FROM ordering.sim_records WHERE tenant_id = $1::uuid AND iccid = $2`,
+	// A US number is stored with or without its country code.
+	sim.HolderByPhone: `SELECT assigned_customer_id AS id, updated_at AS at FROM ordering.sim_records
+		WHERE tenant_id = $1::uuid AND msisdn <> '' AND ltrim(msisdn, '+') IN ($2::text, '1' || $2::text, regexp_replace($2::text, '^1([0-9]{10})$', '\1'))
+		  AND status IN ('ACTIVATED', 'SUSPENDED')`,
+	sim.HolderByOrder: `SELECT customer_id AS id, created_at AS at FROM ordering.orders WHERE tenant_id = $1::uuid AND order_id::text = lower($2)
+		UNION ALL SELECT customer_id, created_at FROM ordering.order_activations WHERE tenant_id = $1::uuid AND external_order_reference = $2`,
+}
+
+func (r *simRepository) Holders(ctx context.Context, tenantID, by, value string) ([]string, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT id::text FROM (`+holderQueries[by]+`) f
+		WHERE id IS NOT NULL GROUP BY id ORDER BY max(at) DESC LIMIT 50`, tenantID, value)
+	if err != nil {
+		return nil, fmt.Errorf("holders: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

@@ -163,6 +163,10 @@ func (f *fakeSIMRepo) Update(ctx context.Context, s *sim.SIMRecord) error {
 	return nil
 }
 
+func (f *fakeSIMRepo) Holders(_ context.Context, _, by, value string) ([]string, error) {
+	return []string{by + " " + value}, nil
+}
+
 func (f *fakeSIMRepo) ListByCustomer(ctx context.Context, tenantID, customerID string, limit, offset int) ([]*sim.SIMRecord, error) {
 	if f.listErr != nil {
 		return nil, f.listErr

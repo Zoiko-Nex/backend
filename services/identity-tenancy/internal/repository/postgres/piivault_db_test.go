@@ -188,3 +188,47 @@ func TestPIIVaultStoresNothingWhileTheKeyServiceIsDown(t *testing.T) {
 		t.Fatalf("%d rows left behind", n)
 	}
 }
+
+func TestPIIVaultSearch(t *testing.T) {
+	h := newVault(t)
+	subject := uuid.NewString()
+	name := h.store(t, subject, dom.Fields{"first_name": "Testname", "last_name": "Pe\u00f1a"})
+	phone := h.store(t, subject, dom.Fields{"phone": "+16465550100"})
+	h.store(t, uuid.NewString(), dom.Fields{"first_name": "Testname", "last_name": "Other"})
+	find := func(tenant, field, value string) []string {
+		t.Helper()
+		got, err := h.Search(h.ctx, tenant, field, value, "agent@example.test", caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := find(h.tenant, "name", "testname PENA"); len(got) != 1 || got[0] != name {
+		t.Errorf("full name: %v", got)
+	}
+	if got := find(h.tenant, "name", "Testname"); len(got) != 2 {
+		t.Errorf("one word: %v", got)
+	}
+	if got := find(h.tenant, "phone", "646 555 0100"); len(got) != 1 || got[0] != phone {
+		t.Errorf("phone: %v", got)
+	}
+	if got := find(uuid.NewString(), "name", "Testname"); len(got) != 0 {
+		t.Errorf("another tenant found %v", got)
+	}
+	if n := h.count(t, `SELECT count(*) FROM audit.audit_trails WHERE tenant_id = $1::uuid AND event_type = 'PII_SEARCHED' AND payload_json::text NOT ILIKE '%testname%'`, h.tenant); n != 3 {
+		t.Errorf("%d searches in the audit trail", n)
+	}
+	if n := h.count(t, `SELECT count(*) FROM pii_vault.search_index WHERE digest ILIKE '%testname%' OR digest LIKE '%5550100%'`); n != 0 {
+		t.Error("the index holds a detail")
+	}
+	if err := h.Shred(h.ctx, h.tenant, name, "ERASURE_REQUEST", "ev", caller); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(h.tenant, "phone", "6465550100"); len(got) != 0 {
+		t.Errorf("an erased subject was found: %v", got)
+	}
+	h.keys.Seal(true)
+	if _, err := h.Search(h.ctx, h.tenant, "name", "Testname", "a", caller); !errors.Is(err, dom.ErrKeyUnavailable) {
+		t.Errorf("sealed: %v", err)
+	}
+}

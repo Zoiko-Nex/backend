@@ -14,6 +14,7 @@ type PartyResponse struct {
 type CustomerResponse struct {
 	ID              string     `json:"id"`
 	PartyID         string     `json:"party_id"`
+	MaskedName      string     `json:"masked_name,omitempty"`
 	CustomerType    string     `json:"customer_type"`
 	Segment         string     `json:"segment,omitempty"`
 	RiskLevel       string     `json:"risk_level,omitempty"`

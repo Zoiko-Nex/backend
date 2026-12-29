@@ -9,6 +9,7 @@ import (
 	"time"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
+	searchUC "zoikonex/customer-account/internal/usecase/search"
 
 	"zoikonex/customer-account/internal/delivery/http/mapper"
 	"zoikonex/customer-account/internal/domain/party"
@@ -37,6 +38,7 @@ type HTTPHandler struct {
 	safeConnections  *scUC.Usecase      // nil: the case routes answer 503
 	contacts         *contactUC.Usecase // nil: the contact routes answer 503
 	messages         *messageUC.Usecase
+	search           *searchUC.Usecase // nil: the search answers 503
 }
 
 // SetSafeConnections turns on the Safe Connections case routes.

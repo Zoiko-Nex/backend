@@ -77,8 +77,10 @@ services:
     # 20 adds schema pii_vault (ZN-ADR-013, issue #219). Only the /v1/pii routes
     # use it, and they are off until PII_VAULT_TOKEN is set, so requires_schema
     # stays at 16.
+    #
+    # 21 adds the vault's search index and catalog entries. Same routes, same reason.
     requires_schema: 16
-    ships_schema: 20
+    ships_schema: 21
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
@@ -99,8 +101,10 @@ services:
     # check reads addresses.status and the alert email lookup reads pii_token.
     # 000014 adds each brand's message sender and wording and the message log;
     # the message sender and customer erasure read them.
-    requires_schema: 14
-    ships_schema: 14
+    # 000015 adds the masked name and the search log; every customer and party read
+    # reads the masked name.
+    requires_schema: 15
+    ships_schema: 15
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

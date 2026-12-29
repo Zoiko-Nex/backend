@@ -268,6 +268,7 @@ scope; administrators and browsers get `403`. `X-Tenant-ID` names the customer's
 | Route | Scope | Answer |
 |---|---|---|
 | `POST /v1/pii/store` `{brand_id, subject_id, fields}` | `platform:pii:store` | `201 {pii_token, status}` |
+| `POST /v1/pii/search` `{field, value, requested_by}` | `platform:pii:search` | `200 {pii_tokens}`, 200 at most, never a detail |
 | `GET /v1/pii/{token}?purpose=` | `platform:pii:read:<purpose>` | `200 {pii_token, fields}` |
 | `GET /v1/pii/{token}/status` | `platform:pii:store` | `200 {status}`: `ACTIVE` or `SHREDDED` |
 | `DELETE /v1/pii/{token}?reason=ERASURE_REQUEST&evidence_id=` | `platform:pii:erase` | `200 {status: SHREDDED}` |
@@ -287,6 +288,12 @@ scope; administrators and browsers get `403`. `X-Tenant-ID` names the customer's
 | `customer_care`, `dispute` | names, email, phone, address |
 | `kyc`, `regulatory` | all |
 
+- Search: `field` is `name`, `email` or `phone`. An email or phone must be whole; a US
+  number may leave out the 1. For a name, every word given must be in the name, whole;
+  capitals and accents do not matter. Earlier details are found too: the caller keeps
+  only the tokens it still uses. The index holds digests keyed by Vault
+  (`pii-index-<tenant>`), is deleted with the subject, and each search is written to the
+  audit trail (`PII_SEARCHED`) without what was searched for. Do not rotate that key.
 - Every read is written to the audit trail (`PII_READ`) before it is answered. If it
   cannot be written, nothing is returned.
 - Erasing cannot be undone. It publishes `identity.subject.erased.v1`.
@@ -302,6 +309,7 @@ scope; administrators and browsers get `403`. `X-Tenant-ID` names the customer's
    path "transit/keys/pii-*"    { capabilities = ["create", "read", "update", "delete"] }
    path "transit/encrypt/pii-*" { capabilities = ["update"] }
    path "transit/decrypt/pii-*" { capabilities = ["update"] }
+   path "transit/hmac/pii-*"    { capabilities = ["update"] }
    ```
 4. `vault token create -policy=identity-pii -period=768h` and set the result as
    `PII_VAULT_TOKEN`, with `VAULT_ADDR`. The service renews it.

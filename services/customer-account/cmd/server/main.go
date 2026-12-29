@@ -9,8 +9,10 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"zoikonex/customer-account/internal/repository/holders"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
+	searchUC "zoikonex/customer-account/internal/usecase/search"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -125,15 +127,21 @@ func main() {
 	// Personal details are in identity-tenancy's vault (ZN-ADR-013).
 	var vault contactUC.Vault
 	var details lpUC.DetailReader
+	var finder searchUC.Vault
+	var held searchUC.Holders
 	messageDeps := messageUC.Deps{Repo: pgstore.NewMessageRepository(pool), Evidence: lineEvidence, Outbox: outboxRepo, Tx: txManager}
 	if cfg.Vault.Complete() {
 		c := piivault.New(cfg.Vault, nil)
-		vault, details, messageDeps.Vault = c, c, c
+		vault, details, finder, messageDeps.Vault = c, c, c, c
 		billing := cfg.Vault
 		billing.BaseURL = cfg.BillingURL
-		messageDeps.Bills = bills.Client{Service: serviceclient.New(billing, nil)}
+		billingClient := serviceclient.New(billing, nil)
+		messageDeps.Bills = bills.Client{Service: billingClient}
+		orders := cfg.Vault
+		orders.BaseURL = cfg.OrderingURL
+		held = holders.Client{Orders: serviceclient.New(orders, nil), Billing: billingClient}
 	} else {
-		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found and erasure is REFUSED")
+		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found, customers are found by account only and erasure is REFUSED")
 	}
 	var mail mailer.Mailer
 	if mailCfg, ok := mailer.ConfigFromEnv(); ok {
@@ -165,6 +173,7 @@ func main() {
 	httpHandler.SetSafeConnections(safeConnections)
 	httpHandler.SetContacts(contacts)
 	httpHandler.SetMessages(messages)
+	httpHandler.SetSearch(searchUC.New(pgstore.NewSearchRepository(pool), finder, held))
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("customer-account").

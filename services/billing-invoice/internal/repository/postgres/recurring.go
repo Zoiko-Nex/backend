@@ -493,3 +493,12 @@ func (r *recurringRepository) UnpaidBills(ctx context.Context, tenantID, brandID
 		return u, json.Unmarshal(plans, &u.Plans)
 	})
 }
+
+func (r *recurringRepository) BillHolders(ctx context.Context, tenantID, number string) ([]string, error) {
+	rows, err := r.q(ctx).Query(ctx, `SELECT DISTINCT customer_id::text FROM billing.invoices
+		WHERE tenant_id = $1::uuid AND upper(invoice_number) = upper($2) LIMIT 50`, tenantID, number)
+	if err != nil {
+		return nil, fmt.Errorf("bill holders: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}

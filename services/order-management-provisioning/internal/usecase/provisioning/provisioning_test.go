@@ -708,3 +708,16 @@ func TestProvisioningUsecase_SagaCrossAggregate_NoPartialStateOnFailure(t *testi
 		t.Errorf("expected exactly one provisioning.record.failed.v1 compensation event")
 	}
 }
+
+func TestHoldersCleansWhatItLooksFor(t *testing.T) {
+	uc := NewProvisioningUsecase(newFakeProvisioningRepo(), newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, nil)
+	for in, want := range map[[2]string]string{
+		{"PHONE", "+1 (646) 555-0100"}: "PHONE 16465550100", {"SIM", "8901 2401"}: "SIM 89012401", {"ORDER", " web-1 "}: "ORDER web-1",
+		{"SIM", "abc"}: "", {"BILL", "1"}: "", {"ORDER", ""}: "",
+	} {
+		got, err := uc.Holders(context.Background(), "tn_1", in[0], in[1])
+		if want == "" && !errors.Is(err, ErrHolderLookup) || want != "" && (err != nil || got[0] != want) {
+			t.Errorf("%v: %v, %v", in, got, err)
+		}
+	}
+}

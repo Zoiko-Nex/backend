@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,6 +194,16 @@ func TestDBOnlyAnIssuedBillIsAttached(t *testing.T) {
 	if b.must(err); !bytes.HasPrefix(pdf, []byte("%PDF-")) {
 		t.Fatal("no PDF")
 	}
+
+	// Whose bill it is, for the customer search.
+	for tenant, want := range map[string]int{b.tenant: 1, uuid.NewString(): 0} {
+		got, err := b.BillHolders(b.ctx, tenant, " "+strings.ToLower(inv.InvoiceNumber))
+		if err != nil || len(got) != want || (want == 1 && got[0] != inv.CustomerID) {
+			t.Errorf("holders %v, %v", got, err)
+		}
+	}
+	_, err = b.BillHolders(b.ctx, b.tenant, " ")
+	b.wants("no number", err, dom.ErrInvalid)
 }
 
 func TestDBNotePDF(t *testing.T) {

@@ -10,6 +10,9 @@ import (
 // Repository stores monthly billing. Every method is scoped to a tenant, except
 // EnabledSettings, which the scheduler uses to find the brands to bill.
 type Repository interface {
+	// BillHolders answers the ids of the customers of the bill with this number.
+	BillHolders(ctx context.Context, tenantID, number string) ([]string, error)
+
 	SaveSettings(ctx context.Context, s *Settings) error
 	GetSettings(ctx context.Context, tenantID, brandID string) (*Settings, error)
 	EnabledSettings(ctx context.Context) ([]Settings, error)

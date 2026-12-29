@@ -4,6 +4,8 @@
 package faketransit
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -38,8 +40,17 @@ func New(t *testing.T) *Server {
 // Seal makes every call answer 503, as after a Vault restart.
 func (s *Server) Seal(on bool) { s.mu.Lock(); s.sealed = on; s.mu.Unlock() }
 
-// Keys returns how many keys exist.
-func (s *Server) Keys() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.keys) }
+// Keys returns how many subjects have a key. The tenants' search keys are not counted.
+func (s *Server) Keys() (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name := range s.keys {
+		if !strings.HasPrefix(name, "pii-index-") {
+			n++
+		}
+	}
+	return n
+}
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
@@ -61,12 +72,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		Plaintext       string `json:"plaintext"`
 		Ciphertext      string `json:"ciphertext"`
 		DeletionAllowed bool   `json:"deletion_allowed"`
+		Batch           []struct {
+			Input string `json:"input"`
+		} `json:"batch_input"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&in)
 	action, name, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/transit/"), "/")
 	name, config := strings.CutSuffix(name, "/config")
+	name = strings.TrimSuffix(name, "/sha2-256")
 	k := s.keys[name]
-	data := map[string]string{}
+	data := map[string]any{}
 	switch {
 	case action == "keys" && r.Method == http.MethodPost && !config:
 		if k == nil {
@@ -89,6 +104,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	case action == "keys":
+	case action == "hmac":
+		out := []map[string]string{}
+		for _, b := range in.Batch {
+			m := hmac.New(sha256.New, []byte(name)) // the name stands in for the secret key
+			m.Write([]byte(b.Input))
+			out = append(out, map[string]string{"hmac": "vault:v1:" + base64.StdEncoding.EncodeToString(m.Sum(nil))})
+		}
+		data["batch_results"] = out
 	case action == "encrypt":
 		s.calls++
 		ct := "vault:v1:" + base64.StdEncoding.EncodeToString([]byte(name+string(rune('a'+s.calls))))

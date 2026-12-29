@@ -135,6 +135,9 @@ type ProvisioningUsecase interface {
 
 	ListSIMsByCustomer(ctx context.Context, tenantID, customerID string, limit, offset int) ([]*sim.SIMRecord, error)
 
+	// Holders answers whose SIM, line or order it is (see sim.SIMRepository).
+	Holders(ctx context.Context, tenantID, by, value string) ([]string, error)
+
 	AssignSIM(ctx context.Context, tenantID, simID, customerID, accountID, subscriberID, orderID string) error
 
 	ActivateSIM(ctx context.Context, tenantID, simID, msisdn string) error
@@ -604,6 +607,27 @@ func (u *provisioningUsecase) GetSIMByICCID(ctx context.Context, tenantID, iccid
 func (u *provisioningUsecase) ListSIMsByCustomer(ctx context.Context, tenantID, customerID string, limit, offset int) ([]*sim.SIMRecord, error) {
 	return u.simRepo.ListByCustomer(ctx, tenantID, customerID, limit, offset)
 }
+
+func (u *provisioningUsecase) Holders(ctx context.Context, tenantID, by, value string) ([]string, error) {
+	value = strings.TrimSpace(value)
+	if by == sim.HolderBySIM || by == sim.HolderByPhone {
+		value = strings.Map(func(r rune) rune {
+			if r < '0' || r > '9' {
+				return -1
+			}
+			return r
+		}, value)
+	} else if by != sim.HolderByOrder {
+		return nil, ErrHolderLookup
+	}
+	if value == "" || len(value) > 200 {
+		return nil, ErrHolderLookup
+	}
+	return u.simRepo.Holders(ctx, tenantID, by, value)
+}
+
+// ErrHolderLookup: what to look for is missing or not known.
+var ErrHolderLookup = errors.New("by must be SIM, PHONE or ORDER, with a value")
 
 // AssignSIM binds a tenant's SIM to an order's customer, account and subscriber.
 // The SIM must be the tenant's, and the references must pass

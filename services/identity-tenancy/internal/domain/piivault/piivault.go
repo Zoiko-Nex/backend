@@ -120,6 +120,10 @@ type Subject struct {
 // KeyName names the subject's own key in the key service.
 func (s Subject) KeyName() string { return "pii-" + s.TenantID + "-" + s.SubjectID }
 
+// IndexKeyName names the tenant's key for the search index. Rotating or losing it
+// means every subject must be indexed again.
+func IndexKeyName(tenantID string) string { return "pii-index-" + tenantID }
+
 // Record is one stored set of details, each field encrypted.
 type Record struct {
 	Token     string
@@ -136,6 +140,11 @@ type Repository interface {
 	LockSubject(ctx context.Context, tenantID, brandID, subjectID, actor string) (*Subject, error)
 	SetWrappedDEK(ctx context.Context, s *Subject, actor string) error
 	Create(ctx context.Context, r *Record, actor string) error
+	// Index makes the record findable by the terms, given with their digests.
+	Index(ctx context.Context, r *Record, terms []Term, digests []string) error
+	// Find returns the tokens of the tenant's records that have at least need of
+	// the digests, MaxMatches at most.
+	Find(ctx context.Context, tenantID, field string, digests []string, need int) ([]string, error)
 	// Get returns nil when the tenant has no such token.
 	Get(ctx context.Context, tenantID, token string) (*Record, error)
 	Shred(ctx context.Context, s *Subject, reason, evidenceID, actor string) error
@@ -146,6 +155,8 @@ type KeyService interface {
 	CreateKey(ctx context.Context, name string) error
 	Wrap(ctx context.Context, name string, dek []byte) (string, error)
 	Unwrap(ctx context.Context, name, wrapped string) ([]byte, error)
+	// Digests answers a keyed digest of each input, in order.
+	Digests(ctx context.Context, name string, inputs []string) ([]string, error)
 	// DestroyKey succeeds when the key is already gone.
 	DestroyKey(ctx context.Context, name string) error
 }

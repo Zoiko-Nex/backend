@@ -44,6 +44,9 @@ func (r *piiVaultRepository) SetWrappedDEK(ctx context.Context, s *piivault.Subj
 }
 
 func (r *piiVaultRepository) Shred(ctx context.Context, s *piivault.Subject, reason, evidenceID, actor string) error {
+	if _, err := GetQueryer(ctx, r.pool).Exec(ctx, `DELETE FROM pii_vault.search_index WHERE subject_ref = $1::uuid`, s.ID); err != nil {
+		return fmt.Errorf("erase search index: %w", err)
+	}
 	return r.updateOne(ctx, "erase pii subject", `UPDATE pii_vault.subjects
 		SET status = 'SHREDDED', wrapped_dek = NULL, shredded_at = NOW(), shredded_by = $3, shred_reason = $2,
 		    evidence_id = NULLIF($4, ''), version = version + 1, updated_at = NOW(), updated_by = $3
@@ -73,6 +76,30 @@ func (r *piiVaultRepository) Create(ctx context.Context, rec *piivault.Record, a
 		return fmt.Errorf("store pii record: %w", err)
 	}
 	return nil
+}
+
+func (r *piiVaultRepository) Index(ctx context.Context, rec *piivault.Record, terms []piivault.Term, digests []string) error {
+	fields := make([]string, len(terms))
+	for i, t := range terms {
+		fields[i] = t.Field
+	}
+	if _, err := GetQueryer(ctx, r.pool).Exec(ctx, `INSERT INTO pii_vault.search_index (tenant_id, subject_ref, pii_token, field, digest)
+		SELECT $1::uuid, $2::uuid, $3::uuid, t.field, t.digest FROM unnest($4::text[], $5::text[]) AS t(field, digest)`,
+		rec.Subject.TenantID, rec.Subject.ID, rec.Token, fields, digests); err != nil {
+		return fmt.Errorf("index pii record: %w", err)
+	}
+	return nil
+}
+
+func (r *piiVaultRepository) Find(ctx context.Context, tenantID, field string, digests []string, need int) ([]string, error) {
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `SELECT pii_token::text FROM pii_vault.search_index
+		WHERE tenant_id = $1::uuid AND field = $2 AND digest = ANY($3::text[])
+		GROUP BY pii_token HAVING count(*) >= $4 ORDER BY max(created_at) DESC LIMIT $5`,
+		tenantID, field, digests, need, piivault.MaxMatches)
+	if err != nil {
+		return nil, fmt.Errorf("search pii index: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func (r *piiVaultRepository) Get(ctx context.Context, tenantID, token string) (*piivault.Record, error) {

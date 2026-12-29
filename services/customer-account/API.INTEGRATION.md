@@ -47,8 +47,9 @@ these, but they explain the auth/CORS behaviour described below.
 | `JWT_EXPECTED_ISSUER` | No | *(empty)* | If set, incoming JWTs must match this `iss` claim. |
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | If set, incoming JWTs must match this `aud` claim. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | For writes | *(empty)* | Evidence Ledger. Without it line protection, contact changes and erasure are refused. |
-| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert`, `platform:pii:read:service_message` and `platform:pii:erase`. Any unset: contact details, alert emails and erasure are refused, and no customer message is sent. |
-| `BILLING_URL` | For emailing bills | `http://billing-invoice:8092` | Where the bill's PDF is read, with the service account above, which also needs scope `platform:billing:issued-bill`. |
+| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert`, `platform:pii:read:service_message`, `platform:pii:search` and `platform:pii:erase`. Any unset: contact details, alert emails and erasure are refused, and no customer message is sent. |
+| `BILLING_URL` | For emailing bills | `http://billing-invoice:8092` | Where the bill's PDF is read, with the service account above, which also needs scope `platform:billing:issued-bill`. The customer search asks it whose bill it is: scope `platform:billing:holder`. |
+| `ORDERING_URL` | For the customer search | `http://order-management-provisioning:8083` | Whose SIM, line or order it is. Scope `platform:order:holder` on the same service account. |
 | `SMTP_HOST`, `SMTP_FROM_ADDRESS` (and `SMTP_*`) | For email | *(empty)* | Mail server for verification codes and customer messages. Unset: none is sent. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated brokers for the transactional outbox relay. Empty disables publishing. |
 
@@ -231,6 +232,7 @@ in bodies must be **UUIDs**.
 | `PATCH /v1/customers/{id}` | `{action, reason?}` | 200 / 422 |
 | `GET /v1/customers/{id}/accounts` | – | 200 `{accounts:[…]}` |
 | `POST /v1/customers/{id}/erase` | `{evidence_id?, erasure_key_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` / 409 `SHARED_PARTY` / 503 `VAULT_UNAVAILABLE` or `EVIDENCE_UNAVAILABLE`: nothing was marked erased, ask again. See §3a |
+| `POST /v1/customer-searches` | `{by, value}` | 200 `{customers:[…], more}`, 20 at most / 429 `TOO_MANY_SEARCHES` (30 a minute for one person) / 503 `SEARCH_UNAVAILABLE`: a service it needs did not answer. `by`: NAME (whole words), EMAIL, PHONE (contact or line), ACCOUNT, CUSTOMER, SIM (ICCID), ORDER (id or website reference), BILL. Every search is kept in `customer.customer_searches` with who searched and the customers shown, never what was typed. Erased customers are not found. Scope `customer:search` |
 | `GET /v1/customers/{id}/contact-details` | – | 200 `{contact_methods:[…], addresses:[…]}`, masked, earlier ones included (`status` ACTIVE, REPLACED, ERASED). Scope `customer:contact:read` |
 | `POST /v1/customers/{id}/contact-methods` | `{contact_type, value}` | 201 / 409 `CONFLICT` one of this type exists / 409 `NOTICE_REQUIRED` / 410 `ERASED`. `contact_type` EMAIL, MOBILE, PHONE or WHATSAPP; numbers as `+16465550100`. Scope `customer:contact:manage` |
 | `POST /v1/customers/{id}/contact-methods/{contact_method_id}/replace` | `{contact_type, value, version}` | 201 the new one, not verified / 409. Same scope |

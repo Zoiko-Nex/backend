@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 
@@ -13,6 +14,9 @@ const actionBillDetails = "billing:bill-details:manage"
 
 // ScopeIssuedBill lets a platform service read the PDF of an issued bill.
 const ScopeIssuedBill = "platform:billing:issued-bill"
+
+// ScopeBillHolder lets customer-account's customer search ask whose bill it is.
+const ScopeBillHolder = "platform:billing:holder"
 
 func (h *RecurringHandler) ListBillDetails(w http.ResponseWriter, r *http.Request) {
 	brand := orOwnBrand(r.URL.Query().Get("brand_id"), r)
@@ -105,4 +109,21 @@ func writePDF(w http.ResponseWriter, pdf []byte, number string, err error) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(pdf)
+}
+
+// BillHolder answers POST /v1/holder-lookups {by: BILL, value} with customer ids only.
+func (h *RecurringHandler) BillHolder(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		By    string `json:"by"`
+		Value string `json:"value"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.By != "BILL" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "by must be BILL, with a value")
+		return
+	}
+	ids, err := h.uc.BillHolders(r.Context(), tenantID(r), req.Value)
+	if ids == nil {
+		ids = []string{}
+	}
+	reply(w, http.StatusOK, map[string]any{"customer_ids": ids}, err)
 }

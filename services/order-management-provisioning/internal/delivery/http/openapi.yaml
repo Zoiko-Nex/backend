@@ -19,6 +19,25 @@ tags:
     description: SIM and eSIM inventory management
 
 paths:
+  /v1/holder-lookups:
+    post:
+      summary: Whose SIM, line or order it is (platform service only, scope platform:order:holder)
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [by, value]
+              properties:
+                by: { type: string, enum: [SIM, PHONE, ORDER] }
+                value: { type: string }
+      responses:
+        "200": { description: "{customer_ids}" }
+        "400": { description: Nothing usable to look for }
+        "403": { description: Not the platform service identity }
   /health:
     get:
       summary: Health check

@@ -175,6 +175,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/bill-details` | `{brand_id, brand_name, legal_name, address, support_phone?, support_email?, website?, note?, reason}` | `201`. Who bills issued from now on come from. A phone or an email is required. Needs a tenant admin or `billing:bill-details:manage` |
 | `GET /v1/invoices/{id}/pdf` | — | `200 application/pdf` · `409 BILL_DETAILS_MISSING` the brand has none yet · `409 CONFLICT` the lines do not add up, or a character cannot be printed |
 | `POST /v1/invoices/{id}/email` | — | `200 {message_id, status, reason?, accepted_at?}`: emails an issued bill now, however old. One already sent is not sent again: resend it in customer-account · `409` not issued · `503 EMAIL_UNAVAILABLE` |
+| `POST /v1/holder-lookups` | `{by: "BILL", value}` | `200 {customer_ids}`: whose bill has this number. **Service only**, scope `platform:billing:holder`, tenant in `X-Tenant-ID` |
 | `GET /v1/issued-bills/{id}/pdf` | — | **Service only**, scope `platform:billing:issued-bill`: the PDF for the email. `404` when it is not issued or was cancelled |
 | `GET /v1/refund-policies` | `?brand_id` | `200 {data}`, newest version first, withdrawn ones too |
 | `POST /v1/refund-policies` | `{brand_id, effective_from, rules, disclosure, terms_reference, second_person_required?, reason}` | `201`. Needs a tenant admin or `billing:refund-policy:manage`; `billing:write` is not enough · `400` when `effective_from` is today or earlier · `409` when a scheduled version starts later |

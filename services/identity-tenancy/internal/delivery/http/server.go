@@ -173,6 +173,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// 5b. Personal data vault (ZN-ADR-013). Platform services only.
 	pii := func(h http.Handler) http.Handler { return standardChain(AuthMiddleware(jwtManager)(h)) }
 	mux.Handle("POST /v1/pii/store", pii(handler.piiService(fixedScope(ScopePIIStore), handler.storePII)))
+	mux.Handle("POST /v1/pii/search", pii(handler.piiService(fixedScope(ScopePIISearch), handler.searchPII)))
 	mux.Handle("GET /v1/pii/{token}", pii(handler.piiService(purposeScope, handler.readPII)))
 	mux.Handle("GET /v1/pii/{token}/status", pii(handler.piiService(fixedScope(ScopePIIStore), handler.piiStatus)))
 	mux.Handle("DELETE /v1/pii/{token}", pii(handler.piiService(fixedScope(ScopePIIErase), handler.erasePII)))

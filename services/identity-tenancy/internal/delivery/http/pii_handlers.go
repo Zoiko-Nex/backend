@@ -17,9 +17,10 @@ import (
 // namespace, which no tenant can grant, and only a platform service account
 // passes RequirePlatformService. A read needs ScopePIIRead + its purpose.
 const (
-	ScopePIIStore = "platform:pii:store"
-	ScopePIIErase = "platform:pii:erase"
-	ScopePIIRead  = "platform:pii:read:"
+	ScopePIIStore  = "platform:pii:store"
+	ScopePIIErase  = "platform:pii:erase"
+	ScopePIISearch = "platform:pii:search"
+	ScopePIIRead   = "platform:pii:read:"
 )
 
 // SetPIIVault enables the vault. Without it the routes answer 503.
@@ -84,6 +85,29 @@ func (h *HTTPHandler) storePII(w http.ResponseWriter, r *http.Request, tenant st
 		return
 	}
 	h.respondJSON(w, http.StatusCreated, map[string]any{"pii_token": token, "status": dom.StatusActive})
+}
+
+// searchPII takes what is searched for in the body, so it is not written to
+// access logs, and answers tokens only.
+func (h *HTTPHandler) searchPII(w http.ResponseWriter, r *http.Request, tenant string, by piiUC.Caller) {
+	var req struct {
+		Field       string `json:"field"`
+		Value       string `json:"value"`
+		RequestedBy string `json:"requested_by"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.RequestedBy == "" {
+		respondMiddlewareError(w, r, http.StatusBadRequest, "INVALID_INPUT", "The body must be JSON with field, value and requested_by.")
+		return
+	}
+	tokens, err := h.piiUC.Search(r.Context(), tenant, req.Field, req.Value, req.RequestedBy, by)
+	if err != nil {
+		h.respondPIIError(w, r, err)
+		return
+	}
+	if tokens == nil {
+		tokens = []string{}
+	}
+	h.respondJSON(w, http.StatusOK, map[string]any{"pii_tokens": tokens})
 }
 
 func (h *HTTPHandler) readPII(w http.ResponseWriter, r *http.Request, tenant string, by piiUC.Caller) {

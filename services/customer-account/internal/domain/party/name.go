@@ -17,6 +17,19 @@ type Name struct {
 	Legal  string `json:"legal_name"`
 }
 
+// Masked is the first letter of each name, for telling customers apart on a
+// screen. It is all that is kept outside the vault.
+func (n Name) Masked() string {
+	var out []string
+	for _, v := range []string{n.First, n.Last, n.Legal} {
+		for _, r := range strings.TrimSpace(v) {
+			out = append(out, string(r)+"***")
+			break
+		}
+	}
+	return strings.Join(out, " ")
+}
+
 // maxName keeps a name inside what the vault takes for one field.
 const maxName = 200
 

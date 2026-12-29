@@ -151,6 +151,9 @@ func (r *contactRepository) Tokens(ctx context.Context, h *contact.Holder) ([]st
 
 func (r *contactRepository) Clear(ctx context.Context, h *contact.Holder, actor string) error {
 	db := GetQueryer(ctx, r.pool)
+	if _, err := db.Exec(ctx, `UPDATE customer.parties SET masked_name = NULL WHERE party_id = $1::uuid AND tenant_id = $2::uuid`, h.PartyID, h.TenantID); err != nil {
+		return fmt.Errorf("clear masked name: %w", err)
+	}
 	if _, err := db.Exec(ctx, `UPDATE customer.contact_methods SET status = 'ERASED', contact_value = NULL, masked_value = NULL,
 		verification_code_hash = NULL, ended_at = COALESCE(ended_at, NOW()), updated_at = NOW(), updated_by = $3, version = version + 1
 		WHERE party_id = $1::uuid AND tenant_id = $2::uuid`, h.PartyID, h.TenantID, actor); err != nil {

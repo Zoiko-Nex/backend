@@ -99,6 +99,9 @@ func (u *partyUsecase) CreateParty(ctx context.Context, in CreatePartyInput) (*p
 		if err != nil {
 			return err
 		}
+		if in.Name != nil {
+			p.MaskedName = in.Name.Masked()
+		}
 		if err := u.repo.Create(ctx, p); err != nil {
 			return err
 		}
@@ -141,6 +144,7 @@ func (u *partyUsecase) Rename(ctx context.Context, tenantID, partyID string, nam
 		if err != nil {
 			return nil, err
 		}
+		p.MaskedName = name.Masked()
 		return p.UpdatePIIToken(token, causationID, updatedBy)
 	})
 }

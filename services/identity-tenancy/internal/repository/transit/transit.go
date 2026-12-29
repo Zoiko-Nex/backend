@@ -37,6 +37,9 @@ type answer struct {
 	Data struct {
 		Ciphertext string `json:"ciphertext"`
 		Plaintext  string `json:"plaintext"`
+		Batch      []struct {
+			HMAC string `json:"hmac"`
+		} `json:"batch_results"`
 	} `json:"data"`
 }
 
@@ -103,6 +106,27 @@ func (c *Client) Unwrap(ctx context.Context, name, wrapped string) ([]byte, erro
 		return nil, fmt.Errorf("%w: the data key is not usable", piivault.ErrKeyUnavailable)
 	}
 	return dek, nil
+}
+
+func (c *Client) Digests(ctx context.Context, name string, inputs []string) ([]string, error) {
+	batch := make([]map[string]string, len(inputs))
+	for i, s := range inputs {
+		batch[i] = map[string]string{"input": base64.StdEncoding.EncodeToString([]byte(s))}
+	}
+	a, _, err := c.call(ctx, http.MethodPost, "hmac/"+name+"/sha2-256", map[string]any{"batch_input": batch})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(inputs))
+	for _, r := range a.Data.Batch {
+		if r.HMAC != "" {
+			out = append(out, r.HMAC)
+		}
+	}
+	if len(out) != len(inputs) {
+		return nil, fmt.Errorf("%w: a digest is missing in the answer", piivault.ErrKeyUnavailable)
+	}
+	return out, nil
 }
 
 // DestroyKey deletes the key. Transit refuses that until the key is marked

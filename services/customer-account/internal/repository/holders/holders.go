@@ -1,0 +1,26 @@
+// Package holders asks the order and billing services which customer holds a
+// SIM, line, order or bill, as this service's own platform account.
+package holders
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
+
+	"zoikonex/customer-account/internal/domain/search"
+)
+
+type Client struct{ Orders, Billing *serviceclient.Client }
+
+func (c Client) Holders(ctx context.Context, tenantID, by, value string) ([]string, error) {
+	svc := c.Orders
+	if by == search.ByBill {
+		svc = c.Billing
+	}
+	var out struct {
+		CustomerIDs []string `json:"customer_ids"`
+	}
+	err := svc.Do(ctx, http.MethodPost, tenantID, "/v1/holder-lookups", map[string]string{"by": by, "value": value}, &out)
+	return out.CustomerIDs, err
+}

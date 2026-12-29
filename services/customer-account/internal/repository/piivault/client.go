@@ -45,6 +45,17 @@ func (c *Client) Store(ctx context.Context, tenantID, brandID, subjectID string,
 	return out.Token, nil
 }
 
+// Search returns the tokens of the tenant's records with this name, email or
+// phone number, earlier ones included. field is name, email or phone.
+func (c *Client) Search(ctx context.Context, tenantID, field, value, requestedBy string) ([]string, error) {
+	var out struct {
+		Tokens []string `json:"pii_tokens"`
+	}
+	err := c.svc.Do(ctx, http.MethodPost, tenantID, "/v1/pii/search",
+		map[string]string{"field": field, "value": value, "requested_by": requestedBy}, &out)
+	return out.Tokens, wrap("search", err)
+}
+
 // Read returns the fields the purpose may see.
 func (c *Client) Read(ctx context.Context, tenantID, token, purpose string) (map[string]string, error) {
 	var out struct {

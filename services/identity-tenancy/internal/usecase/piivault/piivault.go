@@ -83,7 +83,18 @@ func (u *Usecase) Store(ctx context.Context, in StoreInput) (string, error) {
 			return err
 		}
 		rec.Subject = *s
-		return u.repo.Create(ctx, rec, in.Caller.ID)
+		if err := u.repo.Create(ctx, rec, in.Caller.ID); err != nil {
+			return err
+		}
+		terms := dom.Terms(fields)
+		if len(terms) == 0 {
+			return nil
+		}
+		digests, err := u.digests(ctx, in.TenantID, terms)
+		if err != nil {
+			return err
+		}
+		return u.repo.Index(ctx, rec, terms, digests)
 	})
 	if err != nil {
 		return "", err
@@ -145,6 +156,41 @@ func (u *Usecase) Read(ctx context.Context, tenantID, token, purpose string, by 
 		return nil, fmt.Errorf("the read could not be recorded: %w", err)
 	}
 	return out, nil
+}
+
+func (u *Usecase) digests(ctx context.Context, tenantID string, terms []dom.Term) ([]string, error) {
+	inputs := make([]string, len(terms))
+	for i, t := range terms {
+		inputs[i] = t.Input()
+	}
+	name := dom.IndexKeyName(tenantID)
+	if err := u.keys.CreateKey(ctx, name); err != nil { // does nothing when it exists
+		return nil, err
+	}
+	return u.keys.Digests(ctx, name, inputs)
+}
+
+// Search returns the tokens of the records with this name, email or phone
+// number. It reads no detail. The search is written to the audit trail, without
+// what was searched for; without that entry nothing is returned.
+func (u *Usecase) Search(ctx context.Context, tenantID, field, value, requestedBy string, by Caller) ([]string, error) {
+	terms, need, err := dom.Wanted(field, value)
+	if err != nil {
+		return nil, err
+	}
+	digests, err := u.digests(ctx, tenantID, terms)
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := u.repo.Find(ctx, tenantID, field, digests, need)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.record(ctx, tenantID, "PII_SEARCHED", by, map[string]any{
+		"field": field, "matches": len(tokens), "requested_by": requestedBy}); err != nil {
+		return nil, fmt.Errorf("the search could not be recorded: %w", err)
+	}
+	return tokens, nil
 }
 
 // Status answers ACTIVE or SHREDDED without reading any detail.
