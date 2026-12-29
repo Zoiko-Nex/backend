@@ -236,6 +236,16 @@ func (a *EmergencyAddress) Validate() error {
 	return nil
 }
 
+// blockedManualReferences are internal SKUs that must never reach a provider
+// as a plan or billing reference (issue #226).
+var blockedManualReferences = map[string]bool{"DXT0001": true, "DXT0002": true}
+
+// IsBlockedManualReference reports whether v is DXT0001 or DXT0002, ignoring
+// case and surrounding space.
+func IsBlockedManualReference(v string) bool {
+	return blockedManualReferences[strings.ToUpper(strings.TrimSpace(v))]
+}
+
 func (r *SIMActivateRequest) Validate() error {
 	if err := r.Subscriber.Validate(); err != nil {
 		return err
@@ -248,6 +258,13 @@ func (r *SIMActivateRequest) Validate() error {
 	if strings.TrimSpace(r.PlanReference) == "" {
 		return NewError(ErrCodeInvalidRequest,
 			"plan_reference is required: an activation must not fall back to a default plan", "", "")
+	}
+	// Issue #226: DXT0001 and DXT0002 are internal SKUs (DriverX Voice Boost
+	// add-ons), never a plan or billing reference. Refused before any mapping
+	// lookup or dispatch, whoever supplies them.
+	if IsBlockedManualReference(r.PlanReference) || IsBlockedManualReference(r.BillingReference) {
+		return NewError(ErrCodeInvalidRequest,
+			"DXT0001 and DXT0002 are internal SKUs and are never accepted as a plan_reference or billing_reference", "", "")
 	}
 	return requireIdempotency(OpSIMActivate, r.IdempotencyKey)
 }

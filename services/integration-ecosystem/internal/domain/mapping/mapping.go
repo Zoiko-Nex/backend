@@ -49,6 +49,10 @@ var (
 	ErrInvalidKind = errors.New("unrecognised mapping kind")
 	// ErrIncomplete is a mapping or entry missing a required field.
 	ErrIncomplete = errors.New("a mapping entry requires a kind, a canonical value and a provider value")
+	// ErrBlockedInternalSKU: DXT0001 and DXT0002 are internal SKUs (DriverX
+	// Voice Boost add-ons, issue #226) and are never translated to or from a
+	// provider value.
+	ErrBlockedInternalSKU = errors.New("DXT0001 and DXT0002 are internal SKUs and are never a canonical or provider value")
 	// ErrSelfRegistration is INT-MON-006 applied to mappings: a plan mapping
 	// decides what a subscriber is billed for, so the person who wrote it is not
 	// the person who attests it is fit for production.
@@ -117,8 +121,16 @@ func (e Entry) Validate() error {
 	if strings.TrimSpace(e.CanonicalValue) == "" || strings.TrimSpace(e.ProviderValue) == "" {
 		return ErrIncomplete
 	}
+	if blockedInternalSKUs[strings.ToUpper(strings.TrimSpace(e.CanonicalValue))] ||
+		blockedInternalSKUs[strings.ToUpper(strings.TrimSpace(e.ProviderValue))] {
+		return ErrBlockedInternalSKU
+	}
 	return nil
 }
+
+// blockedInternalSKUs (issue #226). Kept here rather than imported so the
+// domain packages stay independent; providercontract holds the same list.
+var blockedInternalSKUs = map[string]bool{"DXT0001": true, "DXT0002": true}
 
 // Repository persists mapping definitions and their entries.
 type Repository interface {

@@ -70,6 +70,19 @@ Resolved tenant `1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d`, brand `9f8e7d6c-5b4a-3f2
 | Acme Postpaid Unlimited | `b0000002-0000-4000-8000-000000000002` | `POSTPAID` | `OFFLINE` / recurring | `ACTIVE` |
 | Acme Enterprise Pooled 1TB | `b0000003-0000-4000-8000-000000000003` | `WHOLESALE` | `OFFLINE` / pooled | `DRAFT` (for lifecycle tests) |
 
+**Seeded products are not sellable (issue #226).** On a fresh database the
+seed runs after migration `000004`, so every seeded product starts `UNMAPPED`
+with `sellable: false`. (On a database seeded before `000004`, the seeded
+non-ADDON/VAS products became `EXEMPT_LEGACY` and stay sellable.) Order Management refuses order items, provisioning
+records and activations for them (`PRODUCT_NOT_SELLABLE`). The seed records no
+carrier or billing codes and no sellability facts: codes come from the carrier
+and billing systems and are never invented. To exercise a sellable product
+locally, record synthetic values through the carrier mapping routes
+(`PUT /v1/products/{id}/carrier-mapping`, then carrier proof, verification, a
+`PASSED` end-to-end test and commercial approval). See
+[API.INTEGRATION.md](../API.INTEGRATION.md#carrier-mapping-and-sellability-issue-226).
+No Voice Boost product is seeded or marked sellable.
+
 Product lifecycle: `DRAFT → REVIEW → ACTIVE → SUSPENDED → RETIRED`. Actions: `SUBMIT_FOR_REVIEW` (from DRAFT), `ACTIVATE` (from DRAFT/REVIEW), `SUSPEND` (from ACTIVE), `RETIRE` (from ACTIVE/SUSPENDED).
 
 ### Offers (Class B)

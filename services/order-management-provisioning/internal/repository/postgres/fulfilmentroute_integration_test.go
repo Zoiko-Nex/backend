@@ -184,10 +184,10 @@ func TestIntegrationOrderActivationWaitsForProductFulfilment(t *testing.T) {
 	tx := pgstore.NewTxManager(e.pool)
 	store := ucmanual.Store{Tasks: tasks, Outbox: outbox}
 	orders := ucorder.WithFulfilmentGate(
-		ucorder.NewOrderUsecaseWithManualTasks(store, e.orders, e.items, outbox, tx, allowCustomerAccountOwnership{}), gate)
+		ucorder.WithSellability(ucorder.NewOrderUsecaseWithManualTasks(store, e.orders, e.items, outbox, tx, allowCustomerAccountOwnership{}), allowSellable{}), gate)
 	gw := &completingGateway{}
 	provs := ucprov.WithProductRouting(
-		ucprov.NewProvisioningUsecaseWithManualFulfilment(store, pgstore.NewProvisioningRepository(e.pool), pgstore.NewSIMRepository(e.pool), outbox, tx, e.orders),
+		ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, pgstore.NewProvisioningRepository(e.pool), pgstore.NewSIMRepository(e.pool), outbox, tx, e.orders), allowSellable{}),
 		ucprov.ProductRouting{Policies: routes, Items: e.items, API: gw})
 
 	status := func() string {

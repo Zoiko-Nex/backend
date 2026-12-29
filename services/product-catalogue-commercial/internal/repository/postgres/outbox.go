@@ -35,6 +35,12 @@ func mapEventName(eventType string) string {
 		"ProductActivated":            "catalogue.product.activated.v1",
 		"ProductSuspended":            "catalogue.product.suspended.v1",
 		"ProductRetired":              "catalogue.product.retired.v1",
+		// Carrier mapping and sellability (issue #226).
+		"ProductCarrierMappingRecorded":     "catalogue.product.carrier_mapping_recorded.v1",
+		"ProductCarrierProofRecorded":       "catalogue.product.carrier_proof_recorded.v1",
+		"ProductCarrierMappingVerified":     "catalogue.product.carrier_mapping_verified.v1",
+		"ProductEndToEndTestRecorded":       "catalogue.product.end_to_end_test_recorded.v1",
+		"ProductCommercialApprovalRecorded": "catalogue.product.commercial_approval_recorded.v1",
 		"OfferCreated":                "catalogue.offer.created.v1",
 		"OfferActivated":              "catalogue.offer.activated.v1",
 		"OfferExpired":                "catalogue.offer.expired.v1",

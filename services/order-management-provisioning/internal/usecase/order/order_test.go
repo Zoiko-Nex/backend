@@ -15,7 +15,7 @@ func TestOrderUsecase_CreateOrder(t *testing.T) {
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
 		ownership := validOwnership()
-		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership)
+		uc := WithSellability(NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership), allowSellable{})
 
 		created, err := uc.CreateOrder(context.Background(),
 			"ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
@@ -48,7 +48,7 @@ func TestOrderUsecase_CreateOrder(t *testing.T) {
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
 		ownership := validOwnership()
-		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership)
+		uc := WithSellability(NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership), allowSellable{})
 
 		_, err := uc.CreateOrder(context.Background(),
 			"ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
@@ -71,7 +71,7 @@ func TestOrderUsecase_CreateOrder(t *testing.T) {
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
 		ownership := validOwnership()
-		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership)
+		uc := WithSellability(NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}, ownership), allowSellable{})
 
 		_, err := uc.CreateOrder(context.Background(),
 			"ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
@@ -101,7 +101,7 @@ func TestOrderUsecase_CreateOrderRejectsUnverifiedOwnership(t *testing.T) {
 			repo := newFakeOrderRepo()
 			outboxRepo := &fakeOutboxRepo{}
 			validator := &fakeOwnershipValidator{err: tt.err}
-			uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}, validator)
+			uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}, validator), allowSellable{})
 
 			_, err := uc.CreateOrder(context.Background(), "ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
 				order.TypeNewService, "cat_v1", "pol_v1", "US", "US", "USD", "cor_1", "trace_1")
@@ -117,7 +117,7 @@ func TestOrderUsecase_CreateOrderRejectsUnverifiedOwnership(t *testing.T) {
 	t.Run("missing lookup fails closed", func(t *testing.T) {
 		repo := newFakeOrderRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 		_, err := uc.CreateOrder(context.Background(), "ord_1", "tn_1", "brand_1", "cust_1", "acc_1", "sub_1",
 			order.TypeNewService, "cat_v1", "pol_v1", "US", "US", "USD", "cor_1", "trace_1")
 		if !errors.Is(err, ErrOwnershipLookupUnavailable) {
@@ -135,7 +135,7 @@ func TestOrderUsecase_AddOrderItem(t *testing.T) {
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending}
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		created, err := uc.AddOrderItem(context.Background(),
 			"tn_1", "item_1", "ord_1", "prod_1", "offer_1", "cat_v1", "USD",
@@ -159,7 +159,7 @@ func TestOrderUsecase_AddOrderItem(t *testing.T) {
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending}
 		itemRepo := newFakeOrderItemRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, itemRepo, outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		_, err := uc.AddOrderItem(context.Background(),
 			"tn_1", "item_1", "ord_1", "prod_1", "offer_1", "cat_v1", "USD",
@@ -181,7 +181,7 @@ func TestOrderUsecase_ValidateOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.ValidateOrder(context.Background(), "tn_1", "ord_1")
 		if err != nil {
@@ -199,7 +199,7 @@ func TestOrderUsecase_ValidateOrder(t *testing.T) {
 	t.Run("errors when order does not exist", func(t *testing.T) {
 		repo := newFakeOrderRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.ValidateOrder(context.Background(), "tn_1", "does_not_exist")
 		if err == nil {
@@ -211,7 +211,7 @@ func TestOrderUsecase_ValidateOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusCompleted, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.ValidateOrder(context.Background(), "tn_1", "ord_1")
 		if !errors.Is(err, order.ErrInvalidLifecycleTransition) {
@@ -231,7 +231,7 @@ func TestOrderUsecase_ConfirmOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusValidating, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.ConfirmOrder(context.Background(), "tn_1", "ord_1")
 		if err != nil {
@@ -247,7 +247,7 @@ func TestOrderUsecase_ConfirmOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.ConfirmOrder(context.Background(), "tn_1", "ord_1")
 		if !errors.Is(err, order.ErrInvalidLifecycleTransition) {
@@ -267,7 +267,7 @@ func TestOrderUsecase_StartProvisioning(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusConfirmed, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.StartProvisioning(context.Background(), "tn_1", "ord_1")
 		if err != nil {
@@ -283,7 +283,7 @@ func TestOrderUsecase_StartProvisioning(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.StartProvisioning(context.Background(), "tn_1", "ord_1")
 		if !errors.Is(err, order.ErrInvalidLifecycleTransition) {
@@ -299,7 +299,7 @@ func TestOrderUsecase_StartProvisioning(t *testing.T) {
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusConfirmed, Version: 1}
 		repo.updateErr = errors.New("db unavailable")
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.StartProvisioning(context.Background(), "tn_1", "ord_1")
 		if err == nil {
@@ -316,7 +316,7 @@ func TestOrderUsecase_ActivateOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusProvisioning, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.ActivateOrder(context.Background(), "tn_1", "ord_1")
 		if err != nil {
@@ -332,7 +332,7 @@ func TestOrderUsecase_ActivateOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.ActivateOrder(context.Background(), "tn_1", "ord_1")
 		if !errors.Is(err, order.ErrInvalidLifecycleTransition) {
@@ -349,7 +349,7 @@ func TestOrderUsecase_CompleteOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusActive, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.CompleteOrder(context.Background(), "tn_1", "ord_1")
 		if err != nil {
@@ -365,7 +365,7 @@ func TestOrderUsecase_CompleteOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusProvisioning, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.CompleteOrder(context.Background(), "tn_1", "ord_1")
 		if !errors.Is(err, order.ErrInvalidLifecycleTransition) {
@@ -383,7 +383,7 @@ func TestOrderUsecase_FailOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusProvisioning, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.FailOrder(context.Background(), "tn_1", "ord_1", "provisioning provider timeout")
 		if err != nil {
@@ -405,7 +405,7 @@ func TestOrderUsecase_FailOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusCompleted, Version: 3}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.FailOrder(context.Background(), "tn_1", "ord_1", "late failure")
 		if !errors.Is(err, order.ErrInvalidLifecycleTransition) {
@@ -429,7 +429,7 @@ func TestOrderUsecase_CancelOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending, Version: 1}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.CancelOrder(context.Background(), "tn_1", "ord_1", "customer request")
 		if err != nil {
@@ -445,7 +445,7 @@ func TestOrderUsecase_CancelOrder(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusCancelled, Version: 2}
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.CancelOrder(context.Background(), "tn_1", "ord_1", "customer request")
 		if !errors.Is(err, order.ErrInvalidLifecycleTransition) {
@@ -462,7 +462,7 @@ func TestOrderUsecase_CancelOrder(t *testing.T) {
 	t.Run("errors when order does not exist", func(t *testing.T) {
 		repo := newFakeOrderRepo()
 		outboxRepo := &fakeOutboxRepo{}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), outboxRepo, &fakeTxManager{}), allowSellable{})
 
 		err := uc.CancelOrder(context.Background(), "tn_1", "does_not_exist", "reason")
 		if err == nil {
@@ -475,7 +475,7 @@ func TestOrderUsecase_GetOrder(t *testing.T) {
 	t.Run("returns persisted order", func(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", Status: order.StatusPending}
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{}), allowSellable{})
 
 		got, err := uc.GetOrder(context.Background(), "tn_1", "ord_1")
 		if err != nil {
@@ -489,7 +489,7 @@ func TestOrderUsecase_GetOrder(t *testing.T) {
 	t.Run("repository failure propagates", func(t *testing.T) {
 		repo := newFakeOrderRepo()
 		repo.getErr = errors.New("db unavailable")
-		uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+		uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{}), allowSellable{})
 
 		_, err := uc.GetOrder(context.Background(), "tn_1", "ord_1")
 		if err == nil {
@@ -502,7 +502,7 @@ func TestOrderUsecase_ListOrdersByAccount(t *testing.T) {
 	repo := newFakeOrderRepo()
 	repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", AccountID: "acc_1"}
 	repo.orders["ord_2"] = &order.Order{OrderID: "ord_2", TenantID: "tn_1", AccountID: "acc_2"}
-	uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{}), allowSellable{})
 
 	got, err := uc.ListOrdersByAccount(context.Background(), "tn_1", "acc_1", 10, 0)
 	if err != nil {
@@ -517,7 +517,7 @@ func TestOrderUsecase_ListOrdersByCustomer(t *testing.T) {
 	repo := newFakeOrderRepo()
 	repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", CustomerID: "cust_1"}
 	repo.orders["ord_2"] = &order.Order{OrderID: "ord_2", TenantID: "tn_1", CustomerID: "cust_2"}
-	uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{}), allowSellable{})
 
 	got, err := uc.ListOrdersByCustomer(context.Background(), "tn_1", "cust_1", 10, 0)
 	if err != nil {
@@ -533,7 +533,7 @@ func TestOrderUsecase_ListOrdersByTenant(t *testing.T) {
 	repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", CustomerID: "cust_1"}
 	repo.orders["ord_2"] = &order.Order{OrderID: "ord_2", TenantID: "tn_1", CustomerID: "cust_2"}
 	repo.orders["ord_3"] = &order.Order{OrderID: "ord_3", TenantID: "tn_2", CustomerID: "cust_3"}
-	uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{}), allowSellable{})
 
 	got, err := uc.ListOrdersByTenant(context.Background(), "tn_1", "", 10, 0)
 	if err != nil {
@@ -548,7 +548,7 @@ func TestOrderUsecase_ListOrdersByTenant_FilteredByBrand(t *testing.T) {
 	repo := newFakeOrderRepo()
 	repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1", BrandID: "brand_vodafone", CustomerID: "cust_1"}
 	repo.orders["ord_2"] = &order.Order{OrderID: "ord_2", TenantID: "tn_1", BrandID: "brand_idea", CustomerID: "cust_2"}
-	uc := NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := WithSellability(NewOrderUsecase(repo, newFakeOrderItemRepo(), &fakeOutboxRepo{}, &fakeTxManager{}), allowSellable{})
 
 	got, err := uc.ListOrdersByTenant(context.Background(), "tn_1", "brand_vodafone", 10, 0)
 	if err != nil {
@@ -564,7 +564,7 @@ func TestOrderUsecase_ListOrderItems(t *testing.T) {
 	repo.orders["ord_1"] = &order.Order{OrderID: "ord_1", TenantID: "tn_1"}
 	itemRepo := newFakeOrderItemRepo()
 	itemRepo.items["item_1"] = &orderitem.OrderItem{OrderItemID: "item_1", OrderID: "ord_1", TenantID: "tn_1"}
-	uc := NewOrderUsecase(repo, itemRepo, &fakeOutboxRepo{}, &fakeTxManager{})
+	uc := WithSellability(NewOrderUsecase(repo, itemRepo, &fakeOutboxRepo{}, &fakeTxManager{}), allowSellable{})
 
 	got, err := uc.ListOrderItems(context.Background(), "tn_1", "ord_1")
 	if err != nil {

@@ -95,6 +95,13 @@ func main() {
 	}
 
 	httpHandler := httpDelivery.NewHTTPHandler(logger, productUsecase, offerUsecase, priceRuleUsecase)
+	// Carrier mapping and sellability (issue #226).
+	mappingUsecase, ok := productUC.AsCarrierMappingUsecase(productUsecase)
+	if !ok {
+		logger.Error("carrier mapping usecase unavailable")
+		os.Exit(1)
+	}
+	httpHandler.WithCarrierMapping(mappingUsecase)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("product-catalogue-commercial").

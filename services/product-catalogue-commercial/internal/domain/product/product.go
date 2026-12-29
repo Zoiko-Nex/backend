@@ -84,17 +84,22 @@ type Product struct {
 	TraceID          string
 	CorrelationID    string
 	EvidenceID       string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
+	// Mapping is the carrier mapping and its sellability facts (issue #226).
+	Mapping   CarrierMapping
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 type ProductEvent struct {
-	ProductID  string    `json:"product_id"`
-	TenantID   string    `json:"tenant_id"`
-	BrandID    string    `json:"brand_id"`
-	EventType  string    `json:"event_type"`
-	Reason     string    `json:"reason,omitempty"`
-	Timestamp  time.Time `json:"timestamp"`
+	ProductID string `json:"product_id"`
+	TenantID  string `json:"tenant_id"`
+	BrandID   string `json:"brand_id"`
+	EventType string `json:"event_type"`
+	Reason    string `json:"reason,omitempty"`
+	// Set on carrier mapping events (issue #226).
+	CarrierMappingState string    `json:"carrier_mapping_state,omitempty"`
+	Sellable            *bool     `json:"sellable,omitempty"`
+	Timestamp           time.Time `json:"timestamp"`
 }
 
 func (p *Product) Validate() error {
@@ -137,6 +142,8 @@ func (p *Product) Create(
 	p.EffectiveFrom = effectiveFrom
 	p.TraceID = traceID
 	p.CorrelationID = correlationID
+	// Every new product starts UNMAPPED and unsellable (issue #226).
+	p.Mapping = NewCarrierMapping()
 	p.CreatedAt = time.Now().UTC()
 	p.UpdatedAt = time.Now().UTC()
 

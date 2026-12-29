@@ -370,7 +370,10 @@ services:
       REDIS_ADDR:      redis:6379
       REDIS_PASSWORD:  ${REDIS_PASSWORD}
       HTTP_ADDR:       :8080
-      GRPC_ADDR:       :50051
+      # Loopback only and never published: the gRPC services do not
+      # authenticate callers yet (temporary containment, see
+      # services/identity-tenancy/API.INTEGRATION.md "gRPC containment").
+      GRPC_ADDR:       127.0.0.1:50051
       ALLOWED_ORIGINS: "https://zoikonex.com,https://www.zoikonex.com"
       POLICY_HMAC_KEY: ${POLICY_HMAC_KEY:?required}
       KAFKA_BROKERS:   kafka:29092
