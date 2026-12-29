@@ -30,6 +30,56 @@ components:
         correlation_id: { type: string, format: uuid }
         retryable: { type: boolean }
 
+    MissingConditions:
+      type: array
+      description: Unmet sellability conditions, in this order.
+      items:
+        type: string
+        enum: [CARRIER_MAPPING, CARRIER_PROOF, MAPPING_VERIFIED, END_TO_END_TEST, COMMERCIAL_APPROVAL]
+    CarrierMappingResponse:
+      type: object
+      properties:
+        product_id: { type: string, format: uuid }
+        internal_sku: { type: string }
+        carrier_code: { type: string }
+        billing_code: { type: string }
+        carrier_mapping_state: { type: string, enum: [UNMAPPED, VERIFIED, EXEMPT_LEGACY] }
+        sellable: { type: boolean, readOnly: true }
+        missing_conditions: { $ref: "#/components/schemas/MissingConditions" }
+        carrier_proof:
+          type: object
+          properties:
+            reference: { type: string }
+            recorded_at: { type: string, format: date-time }
+            recorded_by: { type: string }
+        mapping_verification:
+          type: object
+          properties:
+            verified_at: { type: string, format: date-time }
+            verified_by: { type: string }
+        end_to_end_test:
+          type: object
+          properties:
+            result: { type: string, enum: [NOT_RUN, PASSED, FAILED] }
+            reference: { type: string }
+            recorded_at: { type: string, format: date-time }
+            recorded_by: { type: string }
+        commercial_approval:
+          type: object
+          properties:
+            reference: { type: string }
+            approved_at: { type: string, format: date-time }
+            approved_by: { type: string }
+    SellabilityResponse:
+      type: object
+      required: [product_id, sellable, carrier_mapping_state, missing_conditions]
+      properties:
+        product_id: { type: string, format: uuid }
+        status: { type: string }
+        carrier_mapping_state: { type: string, enum: [UNMAPPED, VERIFIED, EXEMPT_LEGACY] }
+        sellable: { type: boolean, readOnly: true }
+        missing_conditions: { $ref: "#/components/schemas/MissingConditions" }
+
 paths:
   /health:
     get:
@@ -144,6 +194,172 @@ paths:
       responses:
         "200": { description: Product updated }
         "422": { description: Invalid state transition }
+
+  # Carrier mapping and sellability (issue #226). Tenant comes from the bearer
+  # token. Bodies refuse unknown fields; "sellable" and "carrier_mapping_state"
+  # are computed and refused with 400 SELLABILITY_NOT_SETTABLE.
+  /v1/products/{id}/carrier-mapping:
+    get:
+      summary: Get a product's carrier mapping and sellability facts (catalogue:read)
+      tags: [CarrierMapping]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The carrier mapping
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CarrierMappingResponse" }
+        "404": { description: Not found (also another tenant's product) }
+    put:
+      summary: Record the internal SKU, carrier code and billing code (catalogue:write)
+      description: |
+        Values are stored exactly as given; none is derived from another, from the
+        product name or from a SKU sequence. Clears every recorded fact and
+        returns the mapping to UNMAPPED.
+      tags: [CarrierMapping]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [carrier_code, billing_code]
+              properties:
+                internal_sku: { type: string, maxLength: 64 }
+                carrier_code: { type: string, maxLength: 128 }
+                billing_code: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: The carrier mapping
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CarrierMappingResponse" }
+        "400": { description: INVALID_INPUT or SELLABILITY_NOT_SETTABLE }
+        "404": { description: Not found }
+        "409": { description: DUPLICATE_INTERNAL_SKU }
+        "422": { description: BLOCKED_INTERNAL_SKU (DXT0001/DXT0002 as a code), CODE_IS_INTERNAL_SKU or MAPPING_REJECTED }
+  /v1/products/{id}/carrier-mapping/carrier-proof:
+    post:
+      summary: Record that carrier proof was received (catalogue:write)
+      tags: [CarrierMapping]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reference]
+              properties:
+                reference: { type: string, maxLength: 255 }
+      responses:
+        "200":
+          description: The carrier mapping
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CarrierMappingResponse" }
+        "409": { description: MAPPING_PREREQUISITE_MISSING (no codes recorded) }
+  /v1/products/{id}/carrier-mapping/verification:
+    post:
+      summary: Record that the mapping was verified against the carrier proof (catalogue:write)
+      tags: [CarrierMapping]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The carrier mapping
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CarrierMappingResponse" }
+        "409": { description: MAPPING_PREREQUISITE_MISSING (no codes or no carrier proof) }
+  /v1/products/{id}/carrier-mapping/end-to-end-test:
+    post:
+      summary: Record an end-to-end test result (catalogue:write)
+      tags: [CarrierMapping]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [result, reference]
+              properties:
+                result: { type: string, enum: [PASSED, FAILED] }
+                reference: { type: string, maxLength: 255 }
+      responses:
+        "200":
+          description: The carrier mapping
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CarrierMappingResponse" }
+        "409": { description: MAPPING_PREREQUISITE_MISSING }
+  /v1/products/{id}/carrier-mapping/commercial-approval:
+    post:
+      summary: Record commercial approval (catalogue:write)
+      tags: [CarrierMapping]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reference]
+              properties:
+                reference: { type: string, maxLength: 255 }
+      responses:
+        "200":
+          description: The carrier mapping
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CarrierMappingResponse" }
+        "409": { description: MAPPING_PREREQUISITE_MISSING }
+  /v1/products/{id}/sellability:
+    get:
+      summary: Whether the product may be sold and provisioned (catalogue:read or order:write)
+      description: Called by Order Management with the caller's token before it creates an order item, provisioning record or activation.
+      tags: [CarrierMapping]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Sellability
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SellabilityResponse" }
+        "404": { description: Not found (also another tenant's product) }
 
   /v1/products/{id}/offers:
     get:

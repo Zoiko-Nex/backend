@@ -365,6 +365,10 @@ it: they call OMP `POST /v1/order-activations`.
 - **Plan and billing codes come from the connection's registered mappings.**
   `plan_reference` and `billing_reference` are canonical; a value with no
   registered mapping is `400 INVALID_REQUEST` and nothing is sent.
+- **`DXT0001` and `DXT0002` are never sent** (issue #226). They are internal
+  SKUs of the DriverX Voice Boost add-ons, not plan or billing references. As
+  `plan_reference` or `billing_reference` (any case) they are refused with
+  `400 INVALID_REQUEST` before any mapping lookup or dispatch.
 - **Sent at most once per `Idempotency-Key`** (Stage 1 claim). A repeat with
   the same key never reaches the provider: it answers `202` with
   `replayed: true`. The key is separate from the MVNO-C `partnerTransactionId`,
@@ -1107,7 +1111,7 @@ alert. Nothing reopens — a recurrence is a new incident.
 |---|---|---|---|
 | `POST /v1/connectors/{id}/mappings` | `integration:mapping:write` | `{mapping_name, version, mapping_spec_url?, mapping_spec_hash?}` | `201 {mapping}` — always unregistered |
 | `GET /v1/connectors/{id}/mappings` | tenant | — | `200 {mappings}` with `entry_count` |
-| `POST /v1/mappings/{id}/entries` | `integration:mapping:write` | `{entries:[{entry_kind, canonical_value, provider_value, notes?}]}` | `201 {entries}` |
+| `POST /v1/mappings/{id}/entries` | `integration:mapping:write` | `{entries:[{entry_kind, canonical_value, provider_value, notes?}]}` | `201 {entries}` · `422 BLOCKED_INTERNAL_SKU` when a canonical or provider value is `DXT0001` or `DXT0002` (issue #226) |
 | `GET /v1/mappings/{id}/entries` | tenant | `?entry_kind` | `200 {entries}` |
 | `POST /v1/mappings/{id}/register` | `integration:mapping:approve` | `{override_reason?}` | `200 {mapping}` · `403 OVERRIDE_NOT_PERMITTED` · `409 SELF_REGISTRATION` |
 | `DELETE /v1/mapping-entries/{id}` | `integration:mapping:write` | — | `200` — deactivated, not deleted |

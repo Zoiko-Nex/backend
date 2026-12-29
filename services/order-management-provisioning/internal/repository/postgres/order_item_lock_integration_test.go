@@ -198,7 +198,7 @@ func (r routedOrder) fulfil(t *testing.T, e env, product string) {
 	outbox := pgstore.NewOutboxRepository(e.pool)
 	store := ucmanual.Store{Tasks: tasks, Outbox: outbox}
 	provs := ucprov.WithProductRouting(
-		ucprov.NewProvisioningUsecaseWithManualFulfilment(store, pgstore.NewProvisioningRepository(e.pool), pgstore.NewSIMRepository(e.pool), outbox, pgstore.NewTxManager(e.pool), e.orders),
+		ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, pgstore.NewProvisioningRepository(e.pool), pgstore.NewSIMRepository(e.pool), outbox, pgstore.NewTxManager(e.pool), e.orders), allowSellable{}),
 		ucprov.ProductRouting{Policies: r.routes, Items: e.items, API: &completingGateway{}})
 	p, err := provs.CreateProvisioningRecordWithRoute(ctx, "", "", "", r.o.OrderID, r.tenant, r.o.BrandID,
 		r.o.CustomerID, r.o.AccountID, "", product, "", "SYNTHETIC", "US", "it-corr", "it-trace")
@@ -218,8 +218,8 @@ func gatedOrdersWith(e env, policies fulfilmentroute.Repository, gateItems fulfi
 	outbox := pgstore.NewOutboxRepository(e.pool)
 	gate := &fulfilmentgate.Gate{Policies: policies, Items: gateItems, Records: pgstore.NewProvisioningOrderLister(e.pool), Tasks: tasks}
 	return ucorder.WithFulfilmentGate(
-		ucorder.NewOrderUsecaseWithManualTasks(ucmanual.Store{Tasks: tasks, Outbox: outbox}, e.orders, itemRepo, outbox,
-			pgstore.NewTxManager(e.pool), allowCustomerAccountOwnership{}), gate)
+		ucorder.WithSellability(ucorder.NewOrderUsecaseWithManualTasks(ucmanual.Store{Tasks: tasks, Outbox: outbox}, e.orders, itemRepo, outbox,
+			pgstore.NewTxManager(e.pool), allowCustomerAccountOwnership{}), allowSellable{}), gate)
 }
 
 func gatedOrders(e env, policies fulfilmentroute.Repository, gateItems fulfilmentgate.ItemLister) ucorder.OrderUsecase {

@@ -68,8 +68,8 @@ func setupManual(t *testing.T) manualEnv {
 	tasks := pgstore.NewManualTaskRepository(pool)
 	store := ucmanual.Store{Tasks: tasks, Outbox: outbox}
 	ledger := &dedupeLedger{byEvent: map[string]string{}}
-	base.ordUC = ucorder.NewOrderUsecaseWithManualTasks(store, orders, base.items, outbox, tx, allowCustomerAccountOwnership{})
-	base.provUC = ucprov.NewProvisioningUsecaseWithManualFulfilment(store, provs, pgstore.NewSIMRepository(pool), outbox, tx, orders)
+	base.ordUC = ucorder.WithSellability(ucorder.NewOrderUsecaseWithManualTasks(store, orders, base.items, outbox, tx, allowCustomerAccountOwnership{}), allowSellable{})
+	base.provUC = ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, provs, pgstore.NewSIMRepository(pool), outbox, tx, orders), allowSellable{})
 	return manualEnv{
 		env: base, tasks: tasks, ledger: ledger,
 		queue: ucmanual.New(ucmanual.Deps{Tasks: tasks, Orders: orders, Provisioning: provs, Outbox: outbox, Tx: tx, Evidence: ledger}),

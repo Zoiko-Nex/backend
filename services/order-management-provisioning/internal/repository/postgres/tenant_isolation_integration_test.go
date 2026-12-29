@@ -68,8 +68,8 @@ func setup(t *testing.T) env {
 	outbox := pgstore.NewOutboxRepository(pool)
 	return env{
 		pool: pool, items: items, orders: orders,
-		ordUC:  ucorder.NewOrderUsecase(orders, items, outbox, tx, allowCustomerAccountOwnership{}),
-		provUC: ucprov.NewProvisioningUsecase(pgstore.NewProvisioningRepository(pool), pgstore.NewSIMRepository(pool), outbox, tx, orders),
+		ordUC:  ucorder.WithSellability(ucorder.NewOrderUsecase(orders, items, outbox, tx, allowCustomerAccountOwnership{}), allowSellable{}),
+		provUC: ucprov.WithSellability(ucprov.NewProvisioningUsecase(pgstore.NewProvisioningRepository(pool), pgstore.NewSIMRepository(pool), outbox, tx, orders), allowSellable{}),
 	}
 }
 

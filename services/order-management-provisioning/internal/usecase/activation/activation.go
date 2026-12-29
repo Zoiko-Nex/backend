@@ -33,6 +33,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"zoikonex/order-management-provisioning/internal/catalogue"
 	domain "zoikonex/order-management-provisioning/internal/domain/activation"
 	"zoikonex/order-management-provisioning/internal/domain/fulfilmentroute"
 	"zoikonex/order-management-provisioning/internal/domain/order"
@@ -43,6 +44,9 @@ import (
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
 )
+
+// errBlockedReference explains the issue #226 refusal of DXT0001 and DXT0002.
+const errBlockedReference = "DXT0001 and DXT0002 are internal SKUs and are never sent as a plan or billing reference"
 
 const (
 	actor       = "order-activation-saga"
@@ -416,6 +420,11 @@ func (u *Usecase) route(ctx context.Context, tenantID, brandID, productID string
 		strings.TrimSpace(p.PlanReference) == "" || strings.TrimSpace(p.BillingReference) == "" {
 		return nil, domain.ErrPlanMapping
 	}
+	// Issue #226: DXT0001 and DXT0002 are internal SKUs, never carrier plan
+	// or billing references. A route carrying one was entered by hand.
+	if catalogue.IsBlockedManualReference(p.PlanReference) || catalogue.IsBlockedManualReference(p.BillingReference) {
+		return nil, fmt.Errorf("%w: %s", domain.ErrPlanMapping, errBlockedReference)
+	}
 	return p, nil
 }
 
@@ -498,6 +507,12 @@ func (u *Usecase) Advance(ctx context.Context, tenantID, activationID string) er
 // send sends the activation. Called only when the gateway reports that
 // nothing has reached the provider under this activation's key.
 func (u *Usecase) send(ctx context.Context, a *domain.Activation) error {
+	// Issue #226: never send an internal SKU as a plan or billing reference,
+	// including for an activation accepted before this check existed. Nothing
+	// is sent, so the SIM stays eligible.
+	if catalogue.IsBlockedManualReference(a.PlanReference) || catalogue.IsBlockedManualReference(a.BillingReference) {
+		return u.fail(ctx, a, domain.FailurePlanMappingInvalid, errBlockedReference, "", true)
+	}
 	acc, err := u.d.Gateway.ActivateSIM(ctx, a.TenantID, a.BrandID, ActivationRequest{
 		IdempotencyKey: a.ProvisioningID, ICCID: a.ICCID,
 		PlanReference: a.PlanReference, BillingReference: a.BillingReference,

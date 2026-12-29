@@ -80,6 +80,14 @@ type Config struct {
 	InviteTTL time.Duration
 }
 
+// DefaultGRPCAddr binds the gRPC server to loopback only. Temporary
+// containment: the gRPC services (tenancy, users, credentials, machine
+// identity, authorization, audit) do not yet authenticate their callers, so
+// they must not be reachable from other containers or hosts. Overriding
+// GRPC_ADDR with a non-loopback address re-exposes them. Remove this only
+// together with authenticated gRPC (mTLS plus per-RPC authorization).
+const DefaultGRPCAddr = "127.0.0.1:50051"
+
 // Load reads Config from environment variables, applying defaults where needed.
 func Load() Config {
 	brokersVal := os.Getenv("KAFKA_BROKERS")
@@ -89,7 +97,7 @@ func Load() Config {
 	}
 
 	return Config{
-		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50051"),
+		GRPCAddr:       envOrDefault("GRPC_ADDR", DefaultGRPCAddr),
 		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8080"),
 		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
 		// No insecure default: fail closed at boot (Validate) if unset. CLAUDE.md §15.

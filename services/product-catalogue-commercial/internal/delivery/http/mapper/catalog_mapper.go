@@ -25,6 +25,58 @@ func MapToProductResponse(p *product.Product) dto.ProductResponse {
 		CurrencyCode:    p.CurrencyCode,
 		TaxCategory:     p.TaxCategory,
 		EffectiveFrom:   &p.EffectiveFrom,
+
+		CarrierMappingState: p.Mapping.State,
+		Sellable:            p.Mapping.Sellable(),
+	}
+}
+
+func missingConditions(p *product.Product) []string {
+	mc := p.Mapping.MissingConditions()
+	if mc == nil {
+		mc = []string{}
+	}
+	return mc
+}
+
+// MapToCarrierMappingResponse maps a product's carrier mapping.
+func MapToCarrierMappingResponse(p *product.Product) dto.CarrierMappingResponse {
+	if p == nil {
+		return dto.CarrierMappingResponse{}
+	}
+	m := p.Mapping
+	return dto.CarrierMappingResponse{
+		ProductID:           p.ProductID,
+		InternalSKU:         m.InternalSKU,
+		CarrierCode:         m.CarrierCode,
+		BillingCode:         m.BillingCode,
+		CarrierMappingState: m.State,
+		Sellable:            m.Sellable(),
+		MissingConditions:   missingConditions(p),
+		CarrierProof: dto.CarrierProofResponse{
+			Reference: m.CarrierProofRef, RecordedAt: m.CarrierProofRecordedAt, RecordedBy: m.CarrierProofRecordedBy,
+		},
+		MappingVerification: dto.MappingVerificationResponse{VerifiedAt: m.VerifiedAt, VerifiedBy: m.VerifiedBy},
+		EndToEndTest: dto.EndToEndTestResponse{
+			Result: m.EndToEndResult, Reference: m.EndToEndRef, RecordedAt: m.EndToEndRecordedAt, RecordedBy: m.EndToEndRecordedBy,
+		},
+		CommercialApproval: dto.CommercialApprovalResponse{
+			Reference: m.CommercialApprovalRef, ApprovedAt: m.CommercialApprovedAt, ApprovedBy: m.CommercialApprovedBy,
+		},
+	}
+}
+
+// MapToSellabilityResponse maps whether a product may be sold.
+func MapToSellabilityResponse(p *product.Product) dto.SellabilityResponse {
+	if p == nil {
+		return dto.SellabilityResponse{MissingConditions: []string{}}
+	}
+	return dto.SellabilityResponse{
+		ProductID:           p.ProductID,
+		Status:              p.Status,
+		CarrierMappingState: p.Mapping.State,
+		Sellable:            p.Mapping.Sellable(),
+		MissingConditions:   missingConditions(p),
 	}
 }
 

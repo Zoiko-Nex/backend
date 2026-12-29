@@ -239,6 +239,8 @@ func (h *HTTPHandler) writeMappingError(w http.ResponseWriter, r *http.Request, 
 		respondHTTPError(w, r, http.StatusConflict, "MAPPING_VERSION_EXISTS", err.Error())
 	case errors.Is(err, dommap.ErrInvalidKind), errors.Is(err, dommap.ErrIncomplete):
 		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, dommap.ErrBlockedInternalSKU):
+		respondHTTPError(w, r, http.StatusUnprocessableEntity, "BLOCKED_INTERNAL_SKU", err.Error())
 	default:
 		h.logger.ErrorContext(r.Context(), op+" failed", slog.String("error", err.Error()))
 		respondHTTPError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR",

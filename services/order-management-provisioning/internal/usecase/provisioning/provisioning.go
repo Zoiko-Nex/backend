@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/domain/manualtask"
 	"zoikonex/order-management-provisioning/internal/domain/order"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
@@ -164,6 +165,20 @@ type provisioningUsecase struct {
 	// routing is product-level fulfilment routing (issue #70), attached with
 	// WithProductRouting. Nil: every brand keeps the caller-selected route.
 	routing *ProductRouting
+	// sellability asks the catalogue whether the record's product may be
+	// provisioned (issue #226), attached with WithSellability. Nil refuses
+	// every record that names a product.
+	sellability catalogue.SellabilityChecker
+}
+
+// WithSellability attaches the catalogue sellability check. Without it a
+// provisioning record naming a product is refused
+// (catalogue.ErrSellabilityUnavailable).
+func WithSellability(u ProvisioningUsecase, c catalogue.SellabilityChecker) ProvisioningUsecase {
+	if pu, ok := u.(*provisioningUsecase); ok {
+		pu.sellability = c
+	}
+	return u
 }
 
 // NewProvisioningUsecaseWithManualFulfilment is NewProvisioningUsecase with the
@@ -280,6 +295,15 @@ func (u *provisioningUsecase) CreateProvisioningRecordWithRoute(ctx context.Cont
 	}
 	if u.orders == nil {
 		return nil, ErrNoOrderLookup
+	}
+	// Issue #226: a product is provisioned only when the catalogue says it is
+	// sellable, whatever product id the caller supplies. Asked before the
+	// transaction. A record naming no product has nothing to provision from
+	// the catalogue and is unaffected.
+	if productID != "" {
+		if err := catalogue.Check(ctx, u.sellability, tenantID, productID); err != nil {
+			return nil, err
+		}
 	}
 	var created *provisioning.ProvisioningRecord
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {

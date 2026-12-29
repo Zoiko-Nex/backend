@@ -123,8 +123,8 @@ func setupActivation(t *testing.T) activationEnv {
 	routes := pgstore.NewFulfilmentRouteRepository(pool)
 	store := ucmanual.Store{Tasks: tasks, Outbox: outbox}
 	// Wired as cmd/server/main.go wires them.
-	ord := ucorder.NewOrderUsecaseWithManualTasks(store, orders, base.items, outbox, tx, allowCustomerAccountOwnership{})
-	prov := ucprov.NewProvisioningUsecaseWithManualFulfilment(store, provs, pgstore.NewSIMRepository(pool), outbox, tx, orders)
+	ord := ucorder.WithSellability(ucorder.NewOrderUsecaseWithManualTasks(store, orders, base.items, outbox, tx, allowCustomerAccountOwnership{}), allowSellable{})
+	prov := ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, provs, pgstore.NewSIMRepository(pool), outbox, tx, orders), allowSellable{})
 	prov = ucprov.WithProductRouting(prov, ucprov.ProductRouting{Policies: routes, Items: base.items})
 	ord = ucorder.WithFulfilmentGate(ord, &fulfilmentgate.Gate{
 		Policies: routes, Items: base.items, Records: pgstore.NewProvisioningOrderLister(pool), Tasks: tasks,

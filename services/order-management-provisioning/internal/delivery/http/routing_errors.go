@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/domain/fulfilmentroute"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
 	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
@@ -17,6 +18,13 @@ import (
 // joined cause is echoed.
 func respondRoutingError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
+	// Issue #226: the catalogue decides whether a product may be sold.
+	case errors.Is(err, catalogue.ErrNotSellable):
+		writeErrorReq(w, r, http.StatusUnprocessableEntity, "PRODUCT_NOT_SELLABLE", catalogue.ErrNotSellable.Error())
+	case errors.Is(err, catalogue.ErrNotInCatalogue):
+		writeErrorReq(w, r, http.StatusUnprocessableEntity, "PRODUCT_NOT_IN_CATALOGUE", catalogue.ErrNotInCatalogue.Error())
+	case errors.Is(err, catalogue.ErrSellabilityUnavailable):
+		writeErrorReq(w, r, http.StatusServiceUnavailable, "CATALOGUE_UNAVAILABLE", catalogue.ErrSellabilityUnavailable.Error())
 	case errors.Is(err, fulfilmentgate.ErrFulfilmentIncomplete):
 		// The wrapped message names the blocking product and record by id only.
 		writeErrorReq(w, r, http.StatusConflict, "FULFILMENT_INCOMPLETE", err.Error())

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/customeraccount"
 	"zoikonex/order-management-provisioning/internal/domain/manualtask"
 	"zoikonex/order-management-provisioning/internal/domain/order"
@@ -121,6 +122,20 @@ type orderUsecase struct {
 	// enrolled in product routing is refused until every product is
 	// fulfilled. Brands that are not enrolled are unaffected.
 	fulfilment *fulfilmentgate.Gate
+	// sellability asks the catalogue whether a product may be sold (issue
+	// #226), attached with WithSellability. Nil refuses every item: an item
+	// is added only when the catalogue answers sellable.
+	sellability catalogue.SellabilityChecker
+}
+
+// WithSellability attaches the catalogue sellability check to a usecase built
+// by NewOrderUsecase or NewOrderUsecaseWithManualTasks. Without it AddOrderItem
+// refuses every item (catalogue.ErrSellabilityUnavailable).
+func WithSellability(u OrderUsecase, c catalogue.SellabilityChecker) OrderUsecase {
+	if ou, ok := u.(*orderUsecase); ok {
+		ou.sellability = c
+	}
+	return u
 }
 
 // WithFulfilmentGate attaches the product routing activation check to a
@@ -249,6 +264,15 @@ func (u *orderUsecase) AddOrderItem(ctx context.Context,
 ) (*orderitem.OrderItem, error) {
 	if tenantID == "" {
 		return nil, ErrMissingTenant
+	}
+	// Issue #226: only a product the catalogue says is sellable is ordered,
+	// whoever the caller and whatever product id they supply. Asked before
+	// the transaction so no lock is held during the call. An empty product id
+	// is left to domain validation (ErrMissingProductID).
+	if productID != "" {
+		if err := catalogue.Check(ctx, u.sellability, tenantID, productID); err != nil {
+			return nil, err
+		}
 	}
 	var created *orderitem.OrderItem
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {

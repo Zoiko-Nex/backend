@@ -76,7 +76,7 @@ func newItemGateRig(t *testing.T, brand, status string, withGate bool) *itemGate
 		orderID: "ord_1",
 	}
 	r.orders.orders[r.orderID] = &order.Order{OrderID: r.orderID, TenantID: gateTenant, BrandID: brand, Status: status}
-	r.uc = NewOrderUsecase(r.orders, r.items, r.outbox, &fakeTxManager{})
+	r.uc = WithSellability(NewOrderUsecase(r.orders, r.items, r.outbox, &fakeTxManager{}), allowSellable{})
 	if withGate {
 		r.uc = WithFulfilmentGate(r.uc, &fulfilmentgate.Gate{Policies: r.enrol})
 	}

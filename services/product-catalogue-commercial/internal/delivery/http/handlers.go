@@ -23,6 +23,9 @@ type HTTPHandler struct {
 	productUC   productUC.ProductUsecase
 	offerUC     offerUC.OfferUsecase
 	priceRuleUC priceRuleUC.PriceRuleUsecase
+	// mappingUC records carrier mappings and sellability facts (issue #226);
+	// attached with WithCarrierMapping.
+	mappingUC productUC.CarrierMappingUsecase
 }
 
 func NewHTTPHandler(
@@ -90,8 +93,16 @@ func (h *HTTPHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 	brandID := GetBrandID(r.Context())
 	correlationID := GetCorrelationID(r.Context())
 
+	body, err := readBody(r)
+	if err != nil {
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
+		return
+	}
+	if refuseSellabilityFields(w, r, body) {
+		return
+	}
 	var req createProductRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
 		return
 	}
@@ -207,13 +218,20 @@ func (h *HTTPHandler) UpdateProduct(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
 	productID := r.PathValue("id")
 
+	body, err := readBody(r)
+	if err != nil {
+		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
+		return
+	}
+	if refuseSellabilityFields(w, r, body) {
+		return
+	}
 	var req updateProductRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		respondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
 		return
 	}
 
-	var err error
 	switch req.Action {
 	case "SUBMIT_FOR_REVIEW":
 		err = h.productUC.SubmitForReview(r.Context(), tenantID, productID)

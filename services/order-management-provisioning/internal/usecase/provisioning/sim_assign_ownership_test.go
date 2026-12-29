@@ -85,7 +85,7 @@ func TestAssignSIMRejectsUnownedReferencesAndPersistsNothing(t *testing.T) {
 				lookup = nil
 			}
 			outbox := &fakeOutboxRepo{}
-			uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outbox, &fakeTxManager{}, lookup, tc.subscribers)
+			uc := WithSellability(NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outbox, &fakeTxManager{}, lookup, tc.subscribers), allowSellable{})
 
 			c := tc.call
 			err := uc.AssignSIM(context.Background(), c.tenant, c.sim, c.customer, c.account, c.subscriber, c.order)
@@ -105,7 +105,7 @@ func TestAssignSIMRejectsUnownedReferencesAndPersistsNothing(t *testing.T) {
 func TestAssignSIMRejectsAnotherTenantsSIM(t *testing.T) {
 	simRepo, orders := simAssignFixture()
 	outbox := &fakeOutboxRepo{}
-	uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outbox, &fakeTxManager{}, orders, &fakeSubscriberOwnershipLookup{})
+	uc := WithSellability(NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outbox, &fakeTxManager{}, orders, &fakeSubscriberOwnershipLookup{}), allowSellable{})
 
 	if err := uc.AssignSIM(context.Background(), "tn_a", "sim_b", "cust_1", "acc_1", "sub", "ord_a"); err == nil {
 		t.Fatal("expected tenant A to be refused tenant B's SIM")
@@ -118,7 +118,7 @@ func TestAssignSIMSameTenantStillWorks(t *testing.T) {
 		simRepo, orders := simAssignFixture()
 		outbox := &fakeOutboxRepo{}
 		subs := &fakeSubscriberOwnershipLookup{}
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outbox, &fakeTxManager{}, orders, subs)
+		uc := WithSellability(NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outbox, &fakeTxManager{}, orders, subs), allowSellable{})
 
 		// Upper-case ids are the same UUIDs; the comparison is case-insensitive.
 		if err := uc.AssignSIM(context.Background(), "tn_a", "sim_a", "CUST_1", "acc_1", "sub", "ord_a"); err != nil {
@@ -135,7 +135,7 @@ func TestAssignSIMSameTenantStillWorks(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		// No subscriber lookup is configured, as in production today: an
 		// assignment that carries no subscriber does not need one.
-		uc := NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outbox, &fakeTxManager{}, orders)
+		uc := WithSellability(NewProvisioningUsecase(newFakeProvisioningRepo(), simRepo, outbox, &fakeTxManager{}, orders), allowSellable{})
 
 		if err := uc.AssignSIM(context.Background(), "tn_a", "sim_a", "cust_1", "acc_1", "", "ord_nosub"); err != nil {
 			t.Fatalf("unexpected error: %v", err)

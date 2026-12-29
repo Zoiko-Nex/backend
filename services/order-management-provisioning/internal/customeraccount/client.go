@@ -42,6 +42,14 @@ func verifiedTenantID(ctx context.Context) string {
 	return tenantID
 }
 
+// BearerToken returns the caller's verified bearer token bound by the
+// delivery layer, or "". Other clients that forward the caller's own token to
+// a peer service (the catalogue sellability check, issue #226) use it.
+func BearerToken(ctx context.Context) string { return bearerToken(ctx) }
+
+// VerifiedTenantID returns the tenant of the caller's verified token, or "".
+func VerifiedTenantID(ctx context.Context) string { return verifiedTenantID(ctx) }
+
 func normalizeTenantID(tenantID string) string {
 	return strings.TrimPrefix(tenantID, "ten_")
 }

@@ -18,6 +18,7 @@ import (
 	"go.temporal.io/sdk/worker"
 	googlegrpc "google.golang.org/grpc"
 
+	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/config"
 	"zoikonex/order-management-provisioning/internal/customeraccount"
 	grpcDelivery "zoikonex/order-management-provisioning/internal/delivery/grpc"
@@ -146,6 +147,12 @@ func main() {
 		Tasks:    manualTaskRepo,
 	}
 	orderUsecase = orderUC.WithFulfilmentGate(orderUsecase, fulfilmentGate)
+	// Catalogue sellability (issue #226): an order item or provisioning record
+	// for a product is created only when the catalogue answers that the
+	// product is sellable. Fails closed: an unreachable catalogue refuses.
+	sellabilityClient := catalogue.NewHTTPClient(cfg.CatalogueURL, nil)
+	orderUsecase = orderUC.WithSellability(orderUsecase, sellabilityClient)
+	provUsecase = provUC.WithSellability(provUsecase, sellabilityClient)
 	manualUsecase := manualtaskuc.New(manualtaskuc.Deps{
 		Tasks: manualTaskRepo, Orders: orderRepo, Provisioning: provRepo,
 		Outbox: outboxRepo, Tx: txManager, Evidence: evClient,
