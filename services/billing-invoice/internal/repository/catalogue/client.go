@@ -30,6 +30,7 @@ type product struct {
 	ProductName  string `json:"product_name"`
 	TaxCategory  string `json:"tax_category"`
 	CurrencyCode string `json:"currency_code"`
+	Sellable     bool   `json:"sellable"`
 }
 
 type priceRule struct {
@@ -60,6 +61,8 @@ func (c *Client) MonthlyPrice(ctx context.Context, productID, priceRuleID string
 		why = "the catalogue answered with another item"
 	case p.Status != "ACTIVE":
 		why = "the plan is not active"
+	case !p.Sellable:
+		why = "the plan is not cleared for sale: its carrier codes, test and approval are not all recorded"
 	case !strings.EqualFold(r.ProductID, p.ID):
 		why = "the price belongs to another plan"
 	case r.ChargeStructure != "RECURRING" || r.BillingPeriod != "MONTHLY":

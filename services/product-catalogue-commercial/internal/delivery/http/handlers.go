@@ -26,6 +26,8 @@ type HTTPHandler struct {
 	// mappingUC records carrier mappings and sellability facts (issue #226);
 	// attached with WithCarrierMapping.
 	mappingUC productUC.CarrierMappingUsecase
+	// allowances is what plans include; attached with WithAllowances.
+	allowances *productUC.Allowances
 }
 
 func NewHTTPHandler(

@@ -41,6 +41,7 @@ func mapEventName(eventType string) string {
 		"ProductCarrierMappingVerified":     "catalogue.product.carrier_mapping_verified.v1",
 		"ProductEndToEndTestRecorded":       "catalogue.product.end_to_end_test_recorded.v1",
 		"ProductCommercialApprovalRecorded": "catalogue.product.commercial_approval_recorded.v1",
+		"ProductAllowancesRecorded":         "catalogue.product.allowances_recorded.v1",
 		"OfferCreated":                "catalogue.offer.created.v1",
 		"OfferActivated":              "catalogue.offer.activated.v1",
 		"OfferExpired":                "catalogue.offer.expired.v1",

@@ -13,13 +13,14 @@ import (
 )
 
 func TestMonthlyPrice(t *testing.T) {
-	const product = `{"id":"p","status":"ACTIVE","product_name":"ZoikoCore","tax_category":"TELECOM"}`
+	const product = `{"id":"p","status":"ACTIVE","product_name":"ZoikoCore","tax_category":"TELECOM","sellable":true}`
 	const rule = `{"id":"r","product_id":"p","amount_minor_units":2999,"currency_code":"USD","charge_structure":"RECURRING","billing_period":"MONTHLY"}`
 	for name, c := range map[string]struct {
 		product, rule string
 		want          error
 	}{
 		"good":              {product, rule, nil},
+		"not cleared":       {strings.Replace(product, `"sellable":true`, `"sellable":false`, 1), rule, dom.ErrPriceUnusable},
 		"inactive plan":     {strings.Replace(product, "ACTIVE", "RETIRED", 1), rule, dom.ErrPriceUnusable},
 		"another plan":      {product, strings.Replace(rule, `"product_id":"p"`, `"product_id":"q"`, 1), dom.ErrPriceUnusable},
 		"one-time charge":   {product, strings.Replace(rule, "RECURRING", "ONE_TIME", 1), dom.ErrPriceUnusable},

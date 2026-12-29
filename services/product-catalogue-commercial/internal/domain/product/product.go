@@ -99,6 +99,7 @@ type ProductEvent struct {
 	// Set on carrier mapping events (issue #226).
 	CarrierMappingState string    `json:"carrier_mapping_state,omitempty"`
 	Sellable            *bool     `json:"sellable,omitempty"`
+	Allowances          []Allowance `json:"allowances,omitempty"`
 	Timestamp           time.Time `json:"timestamp"`
 }
 

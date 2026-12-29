@@ -119,8 +119,9 @@ services:
     # and the carrier mapping routes write them, so the new code fails on 3.
     # Code from 3 runs unchanged on 4 (additive columns with defaults; the new
     # triggers fire only on the new columns).
-    requires_schema: 4
-    ships_schema: 4
+    # 5 adds product_allowances (closure item 29), which this code reads.
+    requires_schema: 5
+    ships_schema: 5
 
   # ── Domain 4 ──────────────────────────────────────────────────────────────
   ordering:
