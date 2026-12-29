@@ -40,7 +40,8 @@ func encode(v any, what string) ([]byte, error) {
 	return b, nil
 }
 
-// btTime is the timestamp form the document uses in request bodies.
+// btTime is the millisecond form API 6 sends. The DOCX and HTML API 6
+// examples differ in precision; which one BT requires is unconfirmed.
 func btTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
 
 // btTimeSeconds is the form used in the booking and order samples.
@@ -334,6 +335,29 @@ func appointmentEntity(spec string, chars []btCharacteristic, place []btPlace) b
 	}
 }
 
+// appointmentTechnology is the AccessTechnology value APIs 6 and 7 send.
+//
+// The HTML flow document maps technology and line type onto BT's values:
+// SOGEA is "SOGEA New Line" or "SOGEA Existing Line"; FTTP, FTTC and SOADSL
+// keep their names for a new or an existing line. ADSL is not in that list,
+// but the DOCX API 6 example sends "ADSL", so it is sent as the DOCX shows.
+// The two documents conflict on ADSL; that is a question for BT.
+func appointmentTechnology(t pc.AccessTechnology, l pc.LineType) (string, error) {
+	switch t {
+	case pc.AccessFTTP, pc.AccessFTTC, pc.AccessSOADSL, pc.AccessADSL:
+		return string(t), nil
+	case pc.AccessSOGEA:
+		switch l {
+		case pc.LineNew:
+			return "SOGEA New Line", nil
+		case pc.LineExisting:
+			return "SOGEA Existing Line", nil
+		}
+	}
+	return "", pc.NewError(pc.ErrCodeInvalidRequest,
+		fmt.Sprintf("no documented BT Wholesale appointment value for access_technology %s with line_type %s", t, l), "", "")
+}
+
 // appointmentProduct resolves the productFamily header and the
 // productSpecification id, both connector settings.
 func (a *Adapter) appointmentProduct(ctx context.Context) (family, spec string, err error) {
@@ -354,13 +378,17 @@ func (a *Adapter) buildAppointmentSearch(ctx context.Context, canonical any) (*p
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	tech, err := appointmentTechnology(req.AccessTechnology, req.LineType)
+	if err != nil {
+		return nil, err
+	}
 	family, spec, err := a.appointmentProduct(ctx)
 	if err != nil {
 		return nil, err
 	}
 	body := btSearchTimeSlot{
 		RelatedEntity: []btAppointmentEntity{appointmentEntity(spec,
-			[]btCharacteristic{{Name: "AccessTechnology", Value: string(req.AccessTechnology)}},
+			[]btCharacteristic{{Name: "AccessTechnology", Value: tech}},
 			[]btPlace{{
 				ID:           strings.TrimSpace(req.OpenreachAddress.NADID),
 				Role:         "install address",
@@ -386,17 +414,24 @@ func (a *Adapter) buildAppointmentBook(ctx context.Context, canonical any) (*pc.
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	tech, err := appointmentTechnology(req.AccessTechnology, req.LineType)
+	if err != nil {
+		return nil, err
+	}
 	family, spec, err := a.appointmentProduct(ctx)
 	if err != nil {
 		return nil, err
 	}
-	chars := []btCharacteristic{{Name: "AccessTechnology", Value: string(req.AccessTechnology)}}
+	chars := []btCharacteristic{{Name: "AccessTechnology", Value: tech}}
 	if dn := strings.TrimSpace(req.DirectoryNumber); dn != "" {
-		// Required for FTTC migrations, per the document.
+		// The DOCX requires it for FTTC migrations. It is not enforced: the
+		// request cannot tell a migration from another existing-line booking.
 		chars = append(chars, btCharacteristic{Name: "DirectoryNumber", Value: dn})
 	}
-	// The API 7 sample carries no place: the address is not sent, exactly as
-	// documented. Whether BT needs it is an open question for BT.
+	// No address is sent. The DOCX and HTML API 7 examples structure the
+	// address differently, so none is sent until BT confirms which, if any,
+	// it needs. The slot is booked by its window: both API 7 examples send
+	// validFor only, not the slot id API 6 returns.
 	body := btAppointment{
 		RelatedEntity: []btAppointmentEntity{appointmentEntity(spec, chars, nil)},
 		ValidFor: btValidFor{

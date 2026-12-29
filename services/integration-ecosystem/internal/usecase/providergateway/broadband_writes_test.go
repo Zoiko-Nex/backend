@@ -12,6 +12,7 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/domain/connector"
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
+	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 )
 
 // FIXED_BROADBAND writes through the gateway (issue #69, stage 3).
@@ -206,5 +207,147 @@ func TestOrderWithAnUnusableContactFailsClosed(t *testing.T) {
 	}
 	if l := strings.ToLower(logs.String()); strings.Contains(l, "zelda") || strings.Contains(l, "quixote") {
 		t.Errorf("logs echo contact data:\n%s", logs.String())
+	}
+}
+
+// ─── the echoed order reference ──────────────────────────────────────────────
+
+func TestAnOrderAnswerEchoingTheReferenceIsReported(t *testing.T) {
+	h := newBBHarnessWith(t, []Option{WithBroadbandWrites(&stubContacts{contact: bbContact})}, broadbandConnector("bb-1", connector.StatusActive, ""))
+	req := bbOrder()
+	req.OrderReference = "  ZN-1  "
+	result, err := h.u.SubmitOrder(ctxFor(tenantA), req)
+	if err != nil {
+		t.Fatalf("order: %v", err)
+	}
+	resp := result.Response.(*pc.OrderSubmitResponse)
+	if !resp.Accepted || resp.ProviderOrderReference != "PRV-1" || result.Replayed {
+		t.Errorf("order = %+v (replayed %v)", resp, result.Replayed)
+	}
+}
+
+func TestAnOrderAnswerNotEchoingTheReferenceIsAnUnknownOutcome(t *testing.T) {
+	for name, echo := range map[string]string{"another reference": "ZN-2", "no reference": "", "case differs": "zn-1"} {
+		h := newBBHarnessWith(t, []Option{WithBroadbandWrites(&stubContacts{contact: bbContact})}, broadbandConnector("bb-1", connector.StatusActive, ""))
+		h.adapter.echoOverride, h.adapter.echo = true, echo
+		result, err := h.u.SubmitOrder(ctxFor(tenantA), bbOrder())
+		if result != nil {
+			t.Errorf("%s: a mismatched answer was reported: %+v", name, result.Response)
+		}
+		assertCode(t, err, pc.ErrCodeOutcomeUnknown)
+		if len(h.invoker.gotRequests) != 1 {
+			t.Errorf("%s: %d invocations, want 1", name, len(h.invoker.gotRequests))
+		}
+	}
+}
+
+// ─── replay ──────────────────────────────────────────────────────────────────
+
+func replayedOrderResult(outcome string, status int, orderID string) *invocationUC.Result {
+	return &invocationUC.Result{InvocationID: "inv_first", Status: status, Attempts: 1, Outcome: outcome,
+		OutcomeClass: "SUCCESS", ProviderTransactionID: orderID, Replayed: true}
+}
+
+func TestASuccessfulOrderReplayReturnsTheRecordedOrder(t *testing.T) {
+	h := newBBHarnessWith(t, []Option{WithBroadbandWrites(&stubContacts{contact: bbContact})}, broadbandConnector("bb-1", connector.StatusActive, ""))
+	h.invoker.result = replayedOrderResult("SUCCESS", 201, "PRV-7")
+	// Parse is never reached: an echo mismatch here would fail the call.
+	h.adapter.echoOverride, h.adapter.echo = true, "not-read"
+	result, err := h.u.SubmitOrder(ctxFor(tenantA), bbOrder())
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	resp := result.Response.(*pc.OrderSubmitResponse)
+	if !result.Replayed || result.InvocationID != "inv_first" || !resp.Accepted || resp.State != pc.OrderAcknowledged ||
+		resp.ProviderOrderReference != "PRV-7" || resp.OrderReference != "ZN-1" || resp.RequestedCompletionDate != nil {
+		t.Errorf("replay = %+v, response %+v", result, resp)
+	}
+}
+
+func TestAnOrderReplayWithoutARecordedSuccessIsAnUnknownOutcome(t *testing.T) {
+	cases := map[string]struct {
+		res *invocationUC.Result
+		err error
+	}{
+		"no order id":       {res: replayedOrderResult("SUCCESS", 201, "")},
+		"blank order id":    {res: replayedOrderResult("SUCCESS", 201, "  ")},
+		"provider rejected": {res: replayedOrderResult("PROVIDER_REJECTED", 400, ""), err: errors.New("recorded refusal")},
+		"outcome unknown":   {res: replayedOrderResult("OUTCOME_UNKNOWN", 0, ""), err: errors.New("recorded timeout")},
+		"recorded error":    {res: replayedOrderResult("SUCCESS", 201, "PRV-7"), err: errors.New("recorded error")},
+		"non-2xx success":   {res: replayedOrderResult("SUCCESS", 500, "PRV-7")},
+		"pending":           {res: replayedOrderResult("PENDING", 202, "PRV-7")},
+	}
+	for name, c := range cases {
+		h := newBBHarnessWith(t, []Option{WithBroadbandWrites(&stubContacts{contact: bbContact})}, broadbandConnector("bb-1", connector.StatusActive, ""))
+		h.invoker.result, h.invoker.err = c.res, c.err
+		result, err := h.u.SubmitOrder(ctxFor(tenantA), bbOrder())
+		if result != nil {
+			t.Errorf("%s: replay reported %+v", name, result.Response)
+		}
+		var ce *pc.Error
+		if !errors.As(err, &ce) || ce.Code != pc.ErrCodeOutcomeUnknown {
+			t.Errorf("%s: err = %v, want OUTCOME_UNKNOWN", name, err)
+		}
+	}
+}
+
+// ─── registration replay ─────────────────────────────────────────────────────
+
+func replayedRegistrationResult(outcome string, status int, siteID string) *invocationUC.Result {
+	return &invocationUC.Result{InvocationID: "inv_first", Status: status, Attempts: 1, Outcome: outcome,
+		OutcomeClass: "SUCCESS", ReplayReference: siteID, Replayed: true}
+}
+
+func TestASuccessfulRegistrationReplayReturnsTheRecordedSiteAddress(t *testing.T) {
+	h := newBBHarnessWith(t, []Option{WithBroadbandWrites(&stubContacts{contact: bbContact})}, broadbandConnector("bb-1", connector.StatusActive, ""))
+	h.invoker.result = replayedRegistrationResult("SUCCESS", 201, "R-7")
+	result, err := h.u.RegisterAddress(ctxFor(tenantA), bbRegistration())
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	resp := result.Response.(*pc.AddressRegisterResponse)
+	if !result.Replayed || result.InvocationID != "inv_first" || resp.SiteAddress.SiteAddressID != "R-7" || resp.Address != (pc.PostalAddress{}) {
+		t.Errorf("replay = %+v, response %+v", result, resp)
+	}
+}
+
+func TestARegistrationReplayWithoutARecordedSiteAddressIsAnUnknownOutcome(t *testing.T) {
+	withTxn := replayedRegistrationResult("SUCCESS", 201, "")
+	// A transaction id is never taken for a site address.
+	withTxn.ProviderTransactionID = "R-7"
+	cases := map[string]struct {
+		res *invocationUC.Result
+		err error
+	}{
+		"no site address":       {res: replayedRegistrationResult("SUCCESS", 201, "")},
+		"blank site address":    {res: replayedRegistrationResult("SUCCESS", 201, "  ")},
+		"only a transaction id": {res: withTxn},
+		"provider rejected":     {res: replayedRegistrationResult("PROVIDER_REJECTED", 400, ""), err: errors.New("recorded refusal")},
+		"outcome unknown":       {res: replayedRegistrationResult("OUTCOME_UNKNOWN", 0, ""), err: errors.New("recorded timeout")},
+		"recorded error":        {res: replayedRegistrationResult("SUCCESS", 201, "R-7"), err: errors.New("recorded error")},
+		"non-2xx success":       {res: replayedRegistrationResult("SUCCESS", 503, "R-7")},
+		"pending":               {res: replayedRegistrationResult("PENDING", 202, "R-7")},
+	}
+	for name, c := range cases {
+		h := newBBHarnessWith(t, []Option{WithBroadbandWrites(&stubContacts{contact: bbContact})}, broadbandConnector("bb-1", connector.StatusActive, ""))
+		h.invoker.result, h.invoker.err = c.res, c.err
+		result, err := h.u.RegisterAddress(ctxFor(tenantA), bbRegistration())
+		if result != nil {
+			t.Errorf("%s: replay reported %+v", name, result.Response)
+		}
+		var ce *pc.Error
+		if !errors.As(err, &ce) || ce.Code != pc.ErrCodeOutcomeUnknown {
+			t.Errorf("%s: err = %v, want OUTCOME_UNKNOWN", name, err)
+		}
+	}
+}
+
+// A replay reference answers only the registration it was recorded for: an
+// order replay never reads it.
+func TestAnOrderReplayIgnoresAReplayReference(t *testing.T) {
+	h := newBBHarnessWith(t, []Option{WithBroadbandWrites(&stubContacts{contact: bbContact})}, broadbandConnector("bb-1", connector.StatusActive, ""))
+	h.invoker.result = replayedRegistrationResult("SUCCESS", 201, "R-7")
+	if _, err := h.u.SubmitOrder(ctxFor(tenantA), bbOrder()); err == nil {
+		t.Fatal("an order replay with only a replay reference was reported accepted")
 	}
 }

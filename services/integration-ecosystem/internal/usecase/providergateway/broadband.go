@@ -221,7 +221,24 @@ func (u *usecase) SubmitOrder(ctx context.Context, req *pc.OrderSubmitRequest) (
 		return nil, err
 	}
 
-	return u.dispatch(ctx, pc.OpBroadbandOrderSubmit,
+	result, err := u.dispatch(ctx, pc.OpBroadbandOrderSubmit,
 		&pc.OrderSubmission{Request: req, Contact: contact},
 		expect[*pc.OrderSubmitResponse]("an order submission"))
+	if err != nil {
+		return nil, err
+	}
+	// The provider echoes our order reference. An answer naming another
+	// reference, or none, may be about another order: it is not reported as
+	// this order's outcome. The provider may still have placed this order, so
+	// the outcome is unknown. The interpreter has already declined to record
+	// the provider's order id for it, so no notification is matched to it.
+	if resp, _ := result.Response.(*pc.OrderSubmitResponse); resp == nil ||
+		strings.TrimSpace(resp.OrderReference) != strings.TrimSpace(req.OrderReference) {
+		u.logger.WarnContext(ctx, "order answer does not echo the order reference; outcome unknown",
+			slog.String("tenant_id", tenantFrom(ctx)),
+			slog.String("invocation_id", result.InvocationID))
+		return nil, pc.NewError(pc.ErrCodeOutcomeUnknown,
+			"the provider's answer does not carry this order's reference, so it cannot be taken as this order's outcome; the order may have been placed, so reconcile with the provider before repeating it", "", "")
+	}
+	return result, nil
 }

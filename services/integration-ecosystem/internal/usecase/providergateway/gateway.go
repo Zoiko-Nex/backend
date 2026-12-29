@@ -295,6 +295,13 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 	// operation, unresolvable credential, local rate limit) is not a provider
 	// outcome and must not be translated as one.
 	if res == nil {
+		// An earlier request with the same key may still be running, or was
+		// interrupted after it claimed the key: either may have reached the
+		// provider, so neither is "not attempted".
+		if errors.Is(invokeErr, invocationUC.ErrIdempotencyOutcomeUnknown) ||
+			errors.Is(invokeErr, invocationUC.ErrIdempotencyInProgress) {
+			return nil, u.redact(capability, u.classifyTransport(invokeErr, &invocationUC.Result{}))
+		}
 		return nil, u.redact(capability, pc.NewError(pc.ErrCodeProviderUnavailable,
 			fmt.Sprintf("call was not attempted: %v", invokeErr), "", ""))
 	}
@@ -314,7 +321,43 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 			Replayed:           true,
 		}, nil
 	}
-	if len(res.Body) == 0 && invokeErr != nil {
+	if res.Replayed && (op == pc.OpBroadbandOrderSubmit || op == pc.OpBroadbandAddressRegister) {
+		var resp any
+		var err error
+		if op == pc.OpBroadbandOrderSubmit {
+			resp, err = replayedOrder(res, invokeErr, canonical)
+		} else {
+			resp, err = replayedRegistration(res, invokeErr)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &Result{
+			Response:           resp,
+			Provider:           conn.ProviderName,
+			ProviderAPIVersion: adapter.APIVersion(),
+			ContractVersion:    pc.ContractVersion,
+			InvocationID:       res.InvocationID,
+			Attempts:           res.Attempts,
+			DurationMs:         res.DurationMs,
+			UAT:                res.UAT,
+			Replayed:           true,
+		}, nil
+	}
+	// The connection failed after the write may have been delivered, and the
+	// invocation layer recorded that as OUTCOME_UNKNOWN: live, or replayed
+	// from the key's recorded result. Never PROVIDER_UNAVAILABLE, which tells
+	// the caller a retry is safe. A 4xx the provider did send stands, even if
+	// its body could not be read: the adapter classifies it by its status.
+	refusedThenCut := false
+	if invokeErr != nil && res.Outcome == invocation.OutcomeOutcomeUnknown {
+		if res.Status < 400 || res.Status >= 500 {
+			return nil, u.redact(capability, pc.NewError(pc.ErrCodeOutcomeUnknown,
+				"the write may have reached the provider before the connection failed; its outcome is unknown. Query the provider's state, and do not repeat the write under a new idempotency key", "", ""))
+		}
+		refusedThenCut = true
+	}
+	if len(res.Body) == 0 && invokeErr != nil && !refusedThenCut {
 		return nil, u.redact(capability, u.classifyTransport(invokeErr, res))
 	}
 
@@ -362,6 +405,48 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 		DurationMs:         res.DurationMs,
 		UAT:                res.UAT,
 	}, nil
+}
+
+// replayedOrder answers an order submission that repeats an earlier one under
+// the same idempotency key. Nothing was sent now, and the provider's answer
+// was not kept (bodies never are), so the answer is rebuilt from what the
+// ledger recorded. The order is reported accepted only when the first
+// submission succeeded and recorded the provider's order id, which an
+// interpreter records only for an accepted order that echoed our reference
+// (BT Wholesale: Interpreter.SentTransactionID). Anything else is
+// OUTCOME_UNKNOWN: the first submission may have reached the provider, and
+// only the provider can say what it did. The requested completion date was
+// in the unkept answer and is not reported.
+func replayedOrder(res *invocationUC.Result, invokeErr error, canonical any) (*pc.OrderSubmitResponse, error) {
+	sub, _ := canonical.(*pc.OrderSubmission)
+	orderID := strings.TrimSpace(res.ProviderTransactionID)
+	if invokeErr != nil || res.Outcome != invocation.OutcomeSuccess || res.Status < 200 || res.Status >= 300 ||
+		orderID == "" || sub == nil || sub.Request == nil {
+		return nil, pc.NewError(pc.ErrCodeOutcomeUnknown,
+			"this order submission repeats an earlier one with the same idempotency key, and the earlier one was not recorded as accepted; nothing was sent now, so reconcile with the provider before placing the order again", "", "")
+	}
+	return &pc.OrderSubmitResponse{
+		OrderReference:         strings.TrimSpace(sub.Request.OrderReference),
+		ProviderOrderReference: orderID,
+		State:                  pc.OrderAcknowledged,
+		Accepted:               true,
+	}, nil
+}
+
+// replayedRegistration answers an address registration that repeats an
+// earlier one under the same idempotency key. Nothing was sent now. The site
+// address is reported only when the first registration succeeded and its
+// answer's site address id was kept for replay (Result.ReplayReference, read
+// by the interpreter from a successful answer only). The postal address BT
+// answered with was not kept, so it is not reported. Anything else is
+// OUTCOME_UNKNOWN: the first registration may have reached the provider.
+func replayedRegistration(res *invocationUC.Result, invokeErr error) (*pc.AddressRegisterResponse, error) {
+	siteID := strings.TrimSpace(res.ReplayReference)
+	if invokeErr != nil || res.Outcome != invocation.OutcomeSuccess || res.Status < 200 || res.Status >= 300 || siteID == "" {
+		return nil, pc.NewError(pc.ErrCodeOutcomeUnknown,
+			"this address registration repeats an earlier one with the same idempotency key, and the earlier one was not recorded as successful with a site address; nothing was sent now, so reconcile with the provider before registering the address again", "", "")
+	}
+	return &pc.AddressRegisterResponse{SiteAddress: pc.SiteAddressRef{SiteAddressID: siteID}}, nil
 }
 
 // interpretationOf rebuilds the registry classification the invocation gateway
@@ -604,6 +689,12 @@ func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Err
 		// queried instead (INT-API-016).
 		return pc.NewError(pc.ErrCodeOutcomeUnknown,
 			"an earlier request with this idempotency key was interrupted; its outcome is unknown and it will not be sent again", "", err.Error())
+	case errors.Is(err, invocationUC.ErrIdempotencyInProgress):
+		// An earlier request with this key is still running and may reach the
+		// provider. Nothing was sent now. Not retryable under a new key: the
+		// same key answers with the first request's result once it settles.
+		return pc.NewError(pc.ErrCodeOutcomeUnknown,
+			"an earlier request with this idempotency key is still in progress and may reach the provider; nothing was sent now. Repeat with the same key later, never under a new one", "", err.Error())
 	case errors.Is(err, invocationUC.ErrUnsupportedAuth):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the connector's authentication method is not yet supported by the gateway", "", err.Error())

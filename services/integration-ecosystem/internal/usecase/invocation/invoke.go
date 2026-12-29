@@ -118,6 +118,12 @@ type Result struct {
 	RequiresEscalation    bool     `json:"requires_escalation,omitempty"`
 	WarningCodes          []string `json:"warning_codes,omitempty"`
 	ProviderTransactionID string   `json:"provider_transaction_id,omitempty"`
+	// ReplayReference is an identifier a successful write answered with that
+	// the caller needs again on a repeat (ReplayReferenceReader). It is kept
+	// in the idempotency key's recorded result, which is why it is
+	// serialised, and nowhere else: not on the ledger row, not in the raw
+	// invoke response, and never matched against notifications.
+	ReplayReference string `json:"replay_reference,omitempty"`
 	// Retryable reports whether the caller may repeat the call. Never true for a
 	// write against a provider that does not deduplicate.
 	Retryable bool `json:"retryable"`
@@ -211,6 +217,11 @@ type usecase struct {
 	logger     *slog.Logger
 	opts       Options
 	newID      func() string
+	// oneShot sends interpreted writes that have no body, on a connection
+	// used once (oneshot.go). Nil, with oneShotErr set, when client's
+	// transport cannot be cloned: such writes are then refused unsent.
+	oneShot    *http.Client
+	oneShotErr error
 }
 
 func NewUsecase(
@@ -237,10 +248,12 @@ func NewUsecase(
 	if client == nil {
 		client = &http.Client{}
 	}
+	oneShot, oneShotErr := oneShotClient(client)
 	return &usecase{
 		connectors: connectors, operations: operations, ledger: ledger,
 		creds: creds, dlq: dlq, limiter: limiter, client: client,
 		logger: logger, opts: opts, newID: newID,
+		oneShot: oneShot, oneShotErr: oneShotErr,
 	}
 }
 
@@ -488,6 +501,18 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 
 	timeout := attemptTimeout(u.opts.DefaultTimeout, conn.TimeoutMs, op.TimeoutMs)
 
+	// Go's HTTP client resends a request it considers idempotent when a reused
+	// keep-alive connection fails before the answer, and an Idempotency-Key
+	// header makes a POST qualify. Nexus, BT Wholesale and Transatel are not
+	// known to deduplicate a write, so their writes must reach the provider
+	// at most once per attempt. Providers with no interpreter (Stripe) keep
+	// the client's behaviour.
+	noTransportResend := writes && interpreter != nil
+	if noTransportResend && !carriesBody(op, req.Body) && u.oneShot == nil {
+		return u.reject(ctx, conn, req, op.HTTPMethod, started,
+			fmt.Errorf("%w: a write with no body is sent on a connection used once, and none is available: %w", ErrRequestNotPrepared, u.oneShotErr))
+	}
+
 	// A write is attempted once and never dead-lettered for replay, whatever
 	// is_retryable says (INT-API-015).
 	replayable := op.IsRetryable && !writes
@@ -607,7 +632,7 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 		}
 
 		markDispatched(ctx)
-		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout, decorate)
+		status, body, headers, err := u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout, decorate, noTransportResend)
 
 		// A refused bearer token is renewed once. The provider rejected the call
 		// before acting on it, so repeating it is safe even for a write — unlike
@@ -629,7 +654,7 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 					slog.String("connector_id", conn.ConnectorID), slog.String("error", rerr.Error()))
 			} else {
 				bearer = fresh
-				status, body, headers, err = u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout, decorate)
+				status, body, headers, err = u.doAttempt(ctx, conn, op, send, targetURL, cred, bearer, timeout, decorate, noTransportResend)
 			}
 		}
 		lastStatus, lastBody, lastHeaders, lastErr = status, body, headers, err
@@ -637,13 +662,22 @@ func (u *usecase) invoke(ctx context.Context, req Request) (*Result, error) {
 
 		var reading *providerReading
 		if interpreter != nil && err == nil {
-			if r, ok := interpreter.(ResponseTransactionReader); ok && txnID == "" {
-				txnID = r.ResponseTransactionID(status, body)
+			if txnID == "" {
+				if r, ok := interpreter.(SentTransactionReader); ok {
+					txnID = r.SentTransactionID(send.Body, status, body)
+				} else if r, ok := interpreter.(ResponseTransactionReader); ok {
+					txnID = r.ResponseTransactionID(status, body)
+				}
+			}
+			replayRef := ""
+			if r, ok := interpreter.(ReplayReferenceReader); ok {
+				replayRef = r.ReplayReference(send.Body, status, body)
 			}
 			reading = &providerReading{
 				interpreted: true,
 				interp:      interpreter.Interpret(ctx, conn, op, status, body, writes),
 				txnID:       txnID,
+				replayRef:   replayRef,
 			}
 		}
 		if u.opts.Breakers != nil {
@@ -736,18 +770,25 @@ func (u *usecase) doAttempt(
 	bearer string,
 	timeout time.Duration,
 	decorate func(http.Header),
+	noTransportResend bool,
 ) (int, []byte, map[string]string, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	var bodyReader io.Reader
-	if len(req.Body) > 0 && op.HTTPMethod != http.MethodGet {
+	if carriesBody(op, req.Body) {
 		bodyReader = bytes.NewReader(req.Body)
 	}
 
 	httpReq, err := http.NewRequestWithContext(attemptCtx, op.HTTPMethod, targetURL, bodyReader)
 	if err != nil {
 		return 0, nil, nil, err
+	}
+	if noTransportResend && bodyReader != nil {
+		// Without GetBody the client cannot rewind the body, so it never sends
+		// this write a second time; the Idempotency-Key header is still sent.
+		// A write with no body is sent on a connection used once instead.
+		httpReq.GetBody = nil
 	}
 
 	httpReq.Header.Set("Accept", "application/json")
@@ -783,7 +824,16 @@ func (u *usecase) doAttempt(
 		return 0, nil, nil, err
 	}
 
-	resp, err := u.client.Do(httpReq)
+	client := u.client
+	if noTransportResend && bodyReader == nil {
+		// Nothing to withhold from the client's resend: the connection is
+		// never reused instead, and a redirect is never followed.
+		if u.oneShot == nil {
+			return 0, nil, nil, fmt.Errorf("%w: no connection-per-write client: %w", ErrRequestNotPrepared, u.oneShotErr)
+		}
+		client = u.oneShot
+	}
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -803,6 +853,11 @@ func (u *usecase) doAttempt(
 		}
 	}
 	return resp.StatusCode, body, headers, nil
+}
+
+// carriesBody reports whether a request is sent with a body.
+func carriesBody(op *capability.Operation, body []byte) bool {
+	return len(body) > 0 && op.HTTPMethod != http.MethodGet
 }
 
 // applyAuth attaches connector credentials to the outbound request.
@@ -1083,6 +1138,11 @@ func (u *usecase) record(
 	}
 	if reading != nil {
 		res.ProviderTransactionID = reading.txnID
+		if reading.interpreted && outcome == invocation.OutcomeSuccess {
+			// Only a successful answer's reference may answer a repeat. It is
+			// not copied to the ledger row below.
+			res.ReplayReference = reading.replayRef
+		}
 		if reading.interpreted {
 			res.ProviderCode = reading.interp.Code
 			res.ProviderMessage = reading.interp.Message

@@ -3,6 +3,7 @@ package btwholesale
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -44,6 +45,86 @@ func (*Interpreter) PrepareBody(_ string, body []byte) ([]byte, string, error) {
 // Interpret classifies an answer by HTTP status. See errors.go.
 func (*Interpreter) Interpret(_ context.Context, _ *connector.Connector, _ *capability.Operation, status int, body []byte, mutates bool) resultcode.Interpretation {
 	return interpret(status, body, mutates)
+}
+
+// SentTransactionID records BT's order id (API 9's productOrder.id) on the
+// ledger row of an accepted order submission, so a later notification naming
+// that order can be correlated with it, and a repeated submission under the
+// same idempotency key can be answered from the ledger
+// (invocation.SentTransactionReader).
+//
+// The invocation layer asks for every BT answer and does not say which
+// operation it was, so the order is recognised by what was sent: a
+// BTProductOrder body. Its answer is recorded only when it is a 2xx JSON
+// object whose externalId is exactly the order reference we sent and whose
+// state is "acknowledged", the one state the document shows. A missing or
+// different externalId may be an answer about another order, and is recorded
+// under nothing, so it can neither complete this invocation nor be matched
+// to a notification. An id longer than the ledger column records nothing.
+func (*Interpreter) SentTransactionID(sent []byte, status int, body []byte) string {
+	if status < 200 || status >= 300 {
+		return ""
+	}
+	var asked struct {
+		Type       string `json:"@type"`
+		ExternalID string `json:"externalId"`
+	}
+	if json.Unmarshal(sent, &asked) != nil || asked.Type != "BTProductOrder" {
+		return ""
+	}
+	ref := strings.TrimSpace(asked.ExternalID)
+	var v struct {
+		ID         string `json:"id"`
+		ExternalID string `json:"externalId"`
+		State      string `json:"state"`
+	}
+	if json.Unmarshal(body, &v) != nil {
+		return ""
+	}
+	id := strings.TrimSpace(v.ID)
+	if id == "" || len(id) > maxCallbackIDLen || ref == "" ||
+		strings.TrimSpace(v.ExternalID) != ref || !orderAcknowledged(v.State) {
+		return ""
+	}
+	return id
+}
+
+// maxReplaySiteAddressIDLen bounds the site address id kept for a replay.
+// It is this service's storage bound, not a BT rule: a longer id is still
+// returned by the live call, but a repeat of it is answered OUTCOME_UNKNOWN.
+const maxReplaySiteAddressIDLen = 64
+
+// ReplayReference keeps the site address id an address registration (API 4)
+// was answered with, so a repeat of the same request under the same
+// idempotency key returns it without registering again
+// (invocation.ReplayReferenceReader).
+//
+// The registration is recognised by what was sent, a BtGeographicAddress
+// body, and its answer must be a 2xx JSON object with a non-empty id: the id
+// the live call reports (parseAddressRegister). The id's format is not
+// checked; BT has not confirmed it. It is never a transaction id: it is not
+// recorded on the ledger row and never correlated with an order notification.
+func (*Interpreter) ReplayReference(sent []byte, status int, body []byte) string {
+	if status < 200 || status >= 300 {
+		return ""
+	}
+	var asked struct {
+		Type string `json:"@type"`
+	}
+	if json.Unmarshal(sent, &asked) != nil || asked.Type != "BtGeographicAddress" {
+		return ""
+	}
+	var v struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(body, &v) != nil {
+		return ""
+	}
+	id := strings.TrimSpace(v.ID)
+	if id == "" || len(id) > maxReplaySiteAddressIDLen {
+		return ""
+	}
+	return id
 }
 
 // Mutates reports whether an operation may have an effect at BT. Unknown
