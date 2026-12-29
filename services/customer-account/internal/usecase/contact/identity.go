@@ -28,6 +28,7 @@ type Identity struct {
 	*Usecase
 	checks    record.Repository
 	elsewhere Elsewhere // nil: only what this service keeps is shown
+	lines     Lines     // nil: lines cannot be changed
 }
 
 func NewIdentity(u *Usecase, checks record.Repository, elsewhere Elsewhere) *Identity {
@@ -42,6 +43,8 @@ type Page struct {
 	EmailProblem string         `json:"email_problem,omitempty"`
 	HasPIN       bool           `json:"has_line_pin"`
 	Record       *record.Record `json:"record"`
+	// CanChangeLines: this member of staff may change lines.
+	CanChangeLines bool `json:"can_change_lines"`
 }
 
 // email is the address a code may go to: not a new one, nor one that this
@@ -133,7 +136,7 @@ func (i *Identity) Page(ctx context.Context, who Who, withFraud bool) (*Page, er
 		}
 	}
 	if i.elsewhere == nil {
-		p.Record.Missing = append(p.Record.Missing, "bills", "fraud", "lines", "orders", "payments")
+		p.Record.Missing = append(p.Record.Missing, "bills", "fraud", "line changes", "lines", "orders", "payments")
 		return &p, nil
 	}
 	i.elsewhere.Fill(ctx, who.TenantID, who.CustomerID, accounts, withFraud, p.Record)

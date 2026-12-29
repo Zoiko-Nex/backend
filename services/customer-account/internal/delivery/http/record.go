@@ -11,10 +11,12 @@ import (
 )
 
 // Customer page permissions. The page opens after an identity check; whoever
-// has the second one may open it without, giving a reason. Tenant admins have both.
+// has the second one may open it without, giving a reason; the third may also
+// change lines. Tenant admins have all.
 const (
 	ScopeRecordRead     = "customer:record:read"
 	ScopeRecordNoCheck  = "customer:record:without-check"
+	ScopeLineChange     = "customer:line:change"
 	scopeSeesFraudCases = "fraud:read"
 )
 
@@ -53,6 +55,7 @@ func (h *HTTPHandler) recordRoutes(handle func(pattern string, next http.Handler
 				h.recordError(w, err)
 				return
 			}
+			p.CanChangeLines = allowed(r, ScopeLineChange)
 			w.Header().Set("Cache-Control", "no-store")
 			h.respondJSON(w, http.StatusOK, p)
 		})
@@ -74,12 +77,49 @@ func (h *HTTPHandler) recordRoutes(handle func(pattern string, next http.Handler
 	handle("POST"+at+"/close", page(func(r *http.Request, by contactUC.Who, _ recordInput) error {
 		return h.identity.Close(r.Context(), by)
 	}))
+	change := func(fn func(r *http.Request, by contactUC.Who, in recordInput) error) http.Handler {
+		return page(func(r *http.Request, by contactUC.Who, in recordInput) error {
+			if !allowed(r, ScopeLineChange) {
+				return record.ErrLinesNo
+			}
+			return fn(r, by, in)
+		})
+	}
+	handle("POST"+at+"/line-actions", change(func(r *http.Request, by contactUC.Who, in recordInput) error {
+		in.LineRequest.Reason = in.Reason
+		return h.identity.ChangeLine(r.Context(), by, in.LineRequest)
+	}))
+	handle("POST"+at+"/line-actions/{action}/close", change(func(r *http.Request, by contactUC.Who, in recordInput) error {
+		return h.identity.CloseLineAction(r.Context(), by, r.PathValue("action"), in.Reason)
+	}))
+	handle("POST"+at+"/line-quote", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in record.LineRequest
+		switch {
+		case h.identity == nil:
+			h.recordError(w, record.ErrLineService)
+			return
+		case !allowed(r, ScopeLineChange):
+			h.recordError(w, record.ErrLinesNo)
+			return
+		case !decodeBody(w, r, &in):
+			h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The body is not valid JSON.")
+			return
+		}
+		q, err := h.identity.LineQuote(r.Context(), who(r), in.SIMID, in.ProductID, in.PriceRuleID)
+		if err != nil {
+			h.recordError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		h.respondJSON(w, http.StatusOK, q)
+	}))
 }
 
 type recordInput struct {
 	Code   string `json:"code"`
 	PIN    string `json:"pin"`
 	Reason string `json:"reason"`
+	record.LineRequest
 }
 
 func (h *HTTPHandler) recordError(w http.ResponseWriter, err error) {
@@ -89,6 +129,12 @@ func (h *HTTPHandler) recordError(w http.ResponseWriter, err error) {
 		code   string
 	}{
 		{record.ErrInvalid, http.StatusBadRequest, "INVALID_INPUT"},
+		{record.ErrLinesNo, http.StatusForbidden, "FORBIDDEN"},
+		{record.ErrNotOpen, http.StatusConflict, "CHECK_ENDED"},
+		{record.ErrNeedsCustomer, http.StatusConflict, "CUSTOMER_NEEDED"},
+		{record.ErrNoLine, http.StatusNotFound, "NO_SUCH_LINE"},
+		{record.ErrLineChange, http.StatusConflict, "NOT_POSSIBLE"},
+		{record.ErrLineEvidence, http.StatusServiceUnavailable, "EVIDENCE_UNAVAILABLE"},
 		{record.ErrNotAllowed, http.StatusForbidden, "FORBIDDEN"},
 		{record.ErrWrong, http.StatusUnprocessableEntity, "WRONG_ANSWER"},
 		{record.ErrLocked, http.StatusTooManyRequests, "TOO_MANY_WRONG"},
@@ -101,6 +147,11 @@ func (h *HTTPHandler) recordError(w http.ResponseWriter, err error) {
 			h.respondError(w, m.status, m.code, err.Error())
 			return
 		}
+	}
+	if errors.Is(err, record.ErrLineService) {
+		h.logger.Error("line change", "error", err.Error())
+		h.respondError(w, http.StatusServiceUnavailable, "LINES_UNAVAILABLE", record.ErrLineService.Error())
+		return
 	}
 	if errors.Is(err, record.ErrUnavailable) {
 		h.logger.Error("identity check", "error", err.Error())

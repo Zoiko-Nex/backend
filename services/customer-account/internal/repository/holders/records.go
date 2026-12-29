@@ -45,13 +45,29 @@ func (c Client) Fill(ctx context.Context, tenantID, customerID string, accounts 
 		var out struct {
 			Items []struct {
 				record.Line
+				ID    string `json:"id"`
 				ICCID string `json:"iccid"`
 			} `json:"items"`
 		}
 		err := c.Orders.Do(ctx, http.MethodGet, tenantID, base+id+"/sims"+page, nil, &out)
 		for _, s := range out.Items {
-			s.SIM = maskICCID(s.ICCID)
+			s.SIMID, s.SIM = s.ID, maskICCID(s.ICCID)
 			r.Lines = append(r.Lines, s.Line)
+		}
+		return err
+	})
+	read("line changes", func() error {
+		var out struct {
+			Items []struct {
+				record.LineAction
+				ICCID    string `json:"iccid"`
+				NewICCID string `json:"new_iccid"`
+			} `json:"line_actions"`
+		}
+		err := c.Orders.Do(ctx, http.MethodGet, tenantID, base+id+"/line-actions", nil, &out)
+		for _, a := range out.Items {
+			a.SIM, a.NewSIM = maskICCID(a.ICCID), maskICCID(a.NewICCID)
+			r.LineActions = append(r.LineActions, a.LineAction)
 		}
 		return err
 	})

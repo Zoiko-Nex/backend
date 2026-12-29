@@ -96,6 +96,13 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	}
 	mux.Handle("GET /v1/customer-records/{id}/orders", record(handler.ListOrdersByCustomer))
 	mux.Handle("GET /v1/customer-records/{id}/sims", record(handler.ListSIMsByCustomer))
+	line := func(h http.HandlerFunc) http.Handler {
+		return standard(AuthMiddleware(verifier)(requirePlatformService(ScopeLineAction, h)))
+	}
+	mux.Handle("GET /v1/customer-records/{id}/lines/{sim}", line(handler.GetLine()))
+	mux.Handle("GET /v1/customer-records/{id}/line-actions", line(handler.ListLineActions()))
+	mux.Handle("POST /v1/customer-records/{id}/line-actions", line(handler.SubmitLineAction))
+	mux.Handle("POST /v1/customer-records/{id}/line-actions/{action}/close", line(handler.CloseLineAction))
 	mux.Handle("GET /v1/customers/{id}/sims", tenant(http.HandlerFunc(handler.ListSIMsByCustomer)))
 
 	// Retail order activation (approved 2026-12-18). A brand's retail website

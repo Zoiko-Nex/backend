@@ -123,11 +123,11 @@ func (r *activationRepository) Get(ctx context.Context, tenantID, activationID s
 }
 
 // ListActive pages through the tenant's ACTIVE activations, ordered by id
-// (the live lines ZoikoNex bills), for reconciliation against the carrier.
+// (the live lines ZoikoNex bills; not one since turned off), for reconciliation against the carrier.
 func (r *activationRepository) ListActive(ctx context.Context, tenantID, afterID string, limit int) ([]*activation.Activation, error) {
 	rows, err := GetQueryer(ctx, r.pool).Query(ctx,
 		`SELECT `+activationColumns+activationFrom+`
-		 WHERE a.tenant_id = $1::uuid AND a.status = 'ACTIVE' AND ($2 = '' OR a.activation_id > $2::uuid)
+		 WHERE a.tenant_id = $1::uuid AND a.status = 'ACTIVE' AND s.status IS DISTINCT FROM 'TERMINATED' AND ($2 = '' OR a.activation_id > $2::uuid)
 		 ORDER BY a.activation_id LIMIT $3`, tenantID, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list active activations: %w", err)
@@ -237,8 +237,8 @@ func (r *activationRepository) ReserveSIM(ctx context.Context, res activation.SI
 	var out activation.ReservedSIM
 	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `
 		UPDATE ordering.sim_records s
-		   SET status = 'ASSIGNED', order_id = $5::uuid, provisioning_id = $6::uuid,
-		       assigned_customer_id = $7::uuid, assigned_account_id = $8::uuid,
+		   SET status = 'ASSIGNED', order_id = NULLIF($5,'')::uuid, provisioning_id = NULLIF($6,'')::uuid,
+		       assigned_customer_id = $7::uuid, assigned_account_id = NULLIF($8,'')::uuid,
 		       reserved_at = NOW(), updated_at = NOW(), updated_by = $9, version = s.version + 1
 		 WHERE s.tenant_id = $1::uuid
 		   AND s.sim_id = (

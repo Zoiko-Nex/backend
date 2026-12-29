@@ -163,10 +163,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/providers/provisioning/subscribers/usage", scoped("integration:provider:invoke", handler.GetProvisioningSubscriberUsage))
 	// The one canonical provisioning write: SIM activation (approved
 	// 2026-12-18). Sent once per Idempotency-Key; its answer is acceptance only,
-	// and the activation-status read is the only confirmation. Suspend, restore
-	// and terminate stay unrouted.
+	// and the activation-status read is the only confirmation. Changes to a line
+	// in service (closure item 15) follow the same rule.
 	mux.Handle("POST /v1/providers/provisioning/sims/activate", idem(scoped("integration:provider:invoke", handler.ActivateSIM)))
 	mux.Handle("POST /v1/providers/provisioning/sims/activation-status", scoped("integration:provider:invoke", handler.GetSIMActivationStatus))
+	mux.Handle("POST /v1/providers/provisioning/subscribers/change", idem(scoped("integration:provider:invoke", handler.ChangeLine)))
+	mux.Handle("POST /v1/providers/provisioning/subscribers/change-status", scoped("integration:provider:invoke", handler.GetLineChangeStatus))
 	// Canonical fixed-broadband reads (issue #69). No idem wrapper: they have no
 	// side effect. POST so postcodes and Openreach keys never appear in a URL.
 	// Appointment search, qualification and the broadband writes stay unrouted.

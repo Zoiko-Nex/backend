@@ -34,6 +34,30 @@ func (e *elsewhere) Fill(_ context.Context, _, _ string, accounts []string, _ bo
 	r.Missing = append(r.Missing, "payments")
 }
 
+// lines answers for ordering and billing.
+type lines struct {
+	sent []record.LineRequest
+	plan record.LinePlan
+}
+
+func (l *lines) Line(context.Context, string, string, string) (*record.LineFacts, error) {
+	return &record.LineFacts{References: []string{"ref"}}, nil
+}
+func (l *lines) LinePlan(_ context.Context, _, _ string, refs []string, product, _ string) (*record.LinePlan, error) {
+	p := l.plan
+	if len(refs) != 1 || product == "" {
+		p.NewPlan = nil
+	}
+	return &p, nil
+}
+func (l *lines) ChangeLine(_ context.Context, _, _ string, r record.LineRequest) error {
+	l.sent = append(l.sent, r)
+	return nil
+}
+func (l *lines) CloseLineAction(context.Context, string, string, string, string, string) error {
+	return nil
+}
+
 func TestCustomerPageOpensAfterTheCheck(t *testing.T) {
 	pool := postgres.TestPool(t)
 	tenant := uuid.NewString()
@@ -111,6 +135,43 @@ func TestCustomerPageOpensAfterTheCheck(t *testing.T) {
 	}
 	wants("the code again", u.ConfirmCode(ctx, who("a"), code), record.ErrWrong)
 	page("a", true)
+
+	// A change to a line goes out on that check, and on nobody else's.
+	ask := func(staff, kind string, edit func(*record.LineRequest)) error {
+		r := record.LineRequest{RequestKey: "k", SIMID: "s", Kind: kind, Reason: "customer asked", CheckID: "made up", Actor: "made up"}
+		if edit != nil {
+			edit(&r)
+		}
+		return u.ChangeLine(ctx, who(staff), r)
+	}
+	wants("lines not set up", ask("a", record.LineSuspend, nil), record.ErrLineService)
+	svc := &lines{plan: record.LinePlan{Plan: &record.Plan{ID: "sub"}, NewPlan: &record.NewPlan{PlanName: "Big", Monthly: 3000, CurrencyCode: "USD"}}}
+	u.SetLines(svc)
+	wants("without a check", ask("b", record.LineSuspend, nil), record.ErrNotOpen)
+	if _, err := u.LineQuote(ctx, who("b"), "s", "", ""); !errors.Is(err, record.ErrNotOpen) {
+		t.Fatalf("a quote without a check: %v", err)
+	}
+	wants("closing without a check", u.CloseLineAction(ctx, who("b"), "x", "looked at it"), record.ErrNotOpen)
+	wants("no reason", ask("a", record.LineSuspend, func(r *record.LineRequest) { r.Reason = " " }), record.ErrInvalid)
+	toPlan := func(price int64) func(*record.LineRequest) {
+		return func(r *record.LineRequest) {
+			r.ProductID, r.PriceRuleID, r.ToldMonthly, r.ToldCurrency = "p", "r", price, "USD"
+		}
+	}
+	wants("another price than the customer was told", ask("a", record.LineChangePlan, toPlan(2500)), record.ErrLineChange)
+	if len(svc.sent) != 0 {
+		t.Fatalf("sent %+v", svc.sent)
+	}
+	wants("plan change", ask("a", record.LineChangePlan, toPlan(3000)), nil)
+	if r := svc.sent[0]; r.PlanName != "Big" || r.SubscriptionID != "sub" || r.CheckID != p.Check.ID || r.CheckMethod != record.ByEmailCode || r.Actor != "a" {
+		t.Fatalf("sent %+v", r)
+	}
+	svc.plan.MissedPayment = true
+	wants("resume before paying", ask("a", record.LineResume, nil), record.ErrLineChange)
+	svc.plan = record.LinePlan{}
+	wants("plan change without a plan in billing", ask("a", record.LineChangePlan, toPlan(3000)), record.ErrLineChange)
+	wants("suspend without a plan in billing", ask("a", record.LineSuspend, nil), nil)
+
 	wants("close", u.Close(ctx, who("a")), nil)
 	page("a", false)
 
@@ -139,6 +200,8 @@ func TestCustomerPageOpensAfterTheCheck(t *testing.T) {
 	wants("no reason", u.OpenWithout(ctx, who("c"), true, " "), record.ErrInvalid)
 	wants("with a reason", u.OpenWithout(ctx, who("c"), true, "billing query"), nil)
 	page("c", true)
+	wants("a new SIM without the customer", ask("c", record.LineChangeSIM, nil), record.ErrNeedsCustomer)
+	wants("suspend without the customer", ask("c", record.LineSuspend, nil), nil)
 	exec(`UPDATE customer.identity_checks SET open_until = NOW() - interval '1 second' WHERE tenant_id = $1 AND staff = 'c'`, tenant)
 	page("c", false)
 

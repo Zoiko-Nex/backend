@@ -161,7 +161,8 @@ func main() {
 
 	// ─── Payment Settlements ──────────────────────────────────────────────────
 	if len(cfg.KafkaBrokers) > 0 {
-		for _, feed := range []kafka.Feed{kafka.Settlements(monthly), kafka.MissedPayments(monthly), kafka.Refunds(monthly), kafka.Reversals(monthly)} {
+		for _, feed := range []kafka.Feed{kafka.Settlements(monthly), kafka.MissedPayments(monthly), kafka.Refunds(monthly), kafka.Reversals(monthly),
+			kafka.LineActions(monthly)} {
 			go kafka.Run(outboxCtx, cfg.KafkaBrokers, feed, logger)
 		}
 	} else {

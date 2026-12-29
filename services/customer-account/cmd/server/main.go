@@ -130,6 +130,7 @@ func main() {
 	var finder searchUC.Vault
 	var held searchUC.Holders
 	var elsewhere contactUC.Elsewhere
+	var lines contactUC.Lines
 	messageDeps := messageUC.Deps{Repo: pgstore.NewMessageRepository(pool), Evidence: lineEvidence, Outbox: outboxRepo, Tx: txManager}
 	if cfg.Vault.Complete() {
 		c := piivault.New(cfg.Vault, nil)
@@ -141,7 +142,7 @@ func main() {
 		}
 		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL)}
 		messageDeps.Bills = bills.Client{Service: others.Billing}
-		held, elsewhere = others, others
+		held, elsewhere, lines = others, others, others
 	} else {
 		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found, customers are found by account only and erasure is REFUSED")
 	}
@@ -175,7 +176,9 @@ func main() {
 	httpHandler.SetSafeConnections(safeConnections)
 	httpHandler.SetContacts(contacts)
 	httpHandler.SetMessages(messages)
-	httpHandler.SetIdentity(contactUC.NewIdentity(contacts, pgstore.NewRecordRepository(pool), elsewhere))
+	identity := contactUC.NewIdentity(contacts, pgstore.NewRecordRepository(pool), elsewhere)
+	identity.SetLines(lines)
+	httpHandler.SetIdentity(identity)
 	httpHandler.SetSearch(searchUC.New(pgstore.NewSearchRepository(pool), finder, held))
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

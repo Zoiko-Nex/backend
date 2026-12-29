@@ -1,5 +1,5 @@
 // Package kafka receives the other services' events that change billing: payment
-// settlements and missed-payment outcomes.
+// settlements, missed-payment outcomes and changes to lines.
 package kafka
 
 import (
@@ -47,7 +47,8 @@ func (e envelope) context(ctx context.Context) context.Context {
 
 // final reports an error that trying again cannot fix.
 func final(err error) bool {
-	return errors.Is(err, dom.ErrInvalid) || errors.Is(err, dom.ErrNotFound) || errors.Is(err, dom.ErrConflict)
+	return errors.Is(err, dom.ErrInvalid) || errors.Is(err, dom.ErrNotFound) || errors.Is(err, dom.ErrConflict) ||
+		errors.Is(err, dom.ErrPriceUnusable)
 }
 
 // Run reads a feed until ctx ends. A message is acknowledged only once it

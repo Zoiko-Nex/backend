@@ -49,6 +49,9 @@ const (
 	opSubscriberSIM         = "nexus_subscriber_sim"
 	opSubscriberSuspend     = "nexus_subscriber_suspend"
 	opSubscriberRestore     = "nexus_subscriber_restore"
+	opSubscriberDeactivate  = "nexus_subscriber_deactivate"
+	opSubscriberSIMChange   = "nexus_subscriber_sim_change"
+	opSubscriberPlanChange  = "nexus_subscriber_plan_change"
 )
 
 // PlanMapper resolves canonical product references to provider plan codes and
@@ -119,6 +122,9 @@ func (a *Adapter) Operations() []pc.Operation {
 		pc.OpSIMActivate,
 		pc.OpSubscriberSuspend,
 		pc.OpSubscriberRestore,
+		pc.OpSubscriberTerminate,
+		pc.OpSubscriberChangeSIM,
+		pc.OpSubscriberChangePlan,
 	}
 }
 
@@ -139,6 +145,10 @@ func (a *Adapter) Build(ctx context.Context, op pc.Operation, canonical any) (*p
 		return a.buildServiceChange(op, opSubscriberSuspend, canonical)
 	case pc.OpSubscriberRestore:
 		return a.buildServiceChange(op, opSubscriberRestore, canonical)
+	case pc.OpSubscriberTerminate:
+		return a.buildServiceChange(op, opSubscriberDeactivate, canonical)
+	case pc.OpSubscriberChangeSIM, pc.OpSubscriberChangePlan:
+		return a.buildLineChange(ctx, op, canonical)
 	default:
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("nexus adapter does not implement %q", op), "", "")
@@ -182,17 +192,9 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	if a.plans == nil {
-		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			"no plan mapping is configured, so a canonical product cannot be resolved to a provider plan (INT-ARC-012)", "", "")
-	}
-	providerPlan, err := a.plans.ToProviderPlan(ctx, req.PlanReference)
-	if err != nil || strings.TrimSpace(providerPlan) == "" {
-		// An unmapped product must not fall through to whatever the provider
-		// treats as a default: that activates a subscriber on a plan nobody chose
-		// and bills them for it.
-		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			fmt.Sprintf("no registered plan mapping for product %q", req.PlanReference), "", "")
+	providerPlan, err := a.providerPlan(ctx, req.PlanReference)
+	if err != nil {
+		return nil, err
 	}
 
 	// ActivateSubscriberDto (swagger 2026-12-12) requires all four fields, and
@@ -223,6 +225,44 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 		body["e911Address"] = address
 	}
 	return jsonCall(opSubscriberSIM, req.IdempotencyKey, body)
+}
+
+// providerPlan resolves a canonical plan to its Nexus code. An unmapped one is
+// refused: whatever Nexus treats as a default is a plan nobody chose.
+func (a *Adapter) providerPlan(ctx context.Context, planReference string) (string, error) {
+	if a.plans == nil {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			"no plan mapping is configured, so a canonical product cannot be resolved to a provider plan (INT-ARC-012)", "", "")
+	}
+	code, err := a.plans.ToProviderPlan(ctx, planReference)
+	if err != nil || strings.TrimSpace(code) == "" {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("no registered plan mapping for product %q", planReference), "", "")
+	}
+	return code, nil
+}
+
+// buildLineChange builds a SIM or plan change. A plan change takes effect at
+// once and starts the plan's allowances again; no end date is sent, because
+// Nexus refuses one on a plan that renews by itself.
+func (a *Adapter) buildLineChange(ctx context.Context, op pc.Operation, canonical any) (*pc.ProviderCall, error) {
+	req, err := cast[*pc.LineChangeRequest](canonical)
+	if err != nil {
+		return nil, err
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	body, name := subscriberKey(req.Subscriber), opSubscriberSIMChange
+	if op == pc.OpSubscriberChangePlan {
+		name = opSubscriberPlanChange
+		if body["newPlanId"], err = a.providerPlan(ctx, req.PlanReference); err != nil {
+			return nil, err
+		}
+	} else {
+		body["newIccid"] = strings.TrimSpace(req.NewICCID)
+	}
+	return jsonCall(name, req.IdempotencyKey, body)
 }
 
 func (a *Adapter) buildServiceChange(op pc.Operation, operationName string, canonical any) (*pc.ProviderCall, error) {
@@ -347,7 +387,8 @@ func (a *Adapter) ParseInterpreted(ctx context.Context, op pc.Operation, in resu
 		return a.parseDevice(body, raw)
 	case pc.OpSubscriberUsage:
 		return a.parseUsage(body, time.Now())
-	case pc.OpSIMActivate, pc.OpSubscriberSuspend, pc.OpSubscriberRestore:
+	case pc.OpSIMActivate, pc.OpSubscriberSuspend, pc.OpSubscriberRestore,
+		pc.OpSubscriberTerminate, pc.OpSubscriberChangeSIM, pc.OpSubscriberChangePlan:
 		return a.parseProvisioningResult(ctx, body, raw, in.Class == resultcode.ClassPending)
 	default:
 		return nil, pc.NewError(pc.ErrCodeUnsupported,

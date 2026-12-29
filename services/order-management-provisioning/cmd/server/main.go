@@ -28,6 +28,7 @@ import (
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	activationUC "zoikonex/order-management-provisioning/internal/usecase/activation"
 	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
+	lineactionUC "zoikonex/order-management-provisioning/internal/usecase/lineaction"
 	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -188,11 +189,17 @@ func main() {
 		os.Exit(1)
 	}
 	activationRepo := pgstore.NewActivationRepository(pool)
+	gateway := ieclient.New(cfg.IntegrationEcosystemURL, cfg.IdentityTokenURL, creds, nil)
 	activationUsecase := activationUC.New(activationUC.Deps{
 		Repo: activationRepo, Orders: orderUsecase, Provisioning: provUsecase,
 		Recorder: recorder, Routes: pgstore.NewFulfilmentRouteRepository(pool), Outbox: outboxRepo, Tx: txManager,
-		Gateway: ieclient.New(cfg.IntegrationEcosystemURL, cfg.IdentityTokenURL, creds, nil),
+		Gateway: gateway,
 		Logger:  logger,
+	})
+	// Changes to lines in service, asked for on the customer page (item 15).
+	lineActions := lineactionUC.New(lineactionUC.Deps{
+		Repo: pgstore.NewLineActionRepository(pool), SIMs: simRepo, Provisioning: provRepo, Stock: activationRepo,
+		Plans: activationUsecase, Gateway: gateway, Evidence: evClient, Outbox: outboxRepo, Tx: txManager, Logger: logger,
 	})
 
 	// SIM import batches (#192): staged with every row's outcome, published
@@ -203,7 +210,7 @@ func main() {
 	})
 
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).
-		WithActivations(activationUsecase).WithSIMImports(simImportUsecase).
+		WithActivations(activationUsecase).WithLineActions(lineActions).WithSIMImports(simImportUsecase).
 		WithCustody(custodyUC.New(pgstore.NewCustodyRepository(pool), outboxRepo, txManager)).
 		// Physical stock counts (#192): reconciled in one REPEATABLE READ
 		// snapshot; SIMs are only read.
@@ -346,6 +353,8 @@ func main() {
 			}
 		}
 	}()
+
+	go lineActions.Run(outboxCtx, cfg.ActivationWorkerInterval)
 
 	// ─── Net Listener ────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)

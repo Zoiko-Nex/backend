@@ -66,13 +66,16 @@ func (e *GatewayError) Error() string {
 // Canonical gateway error codes Order Management acts on.
 const (
 	GatewayInvalidRequest = "INVALID_REQUEST"
+	GatewayDeclined       = "DECLINED"
+	GatewayUnsupported    = "UNSUPPORTED_OPERATION"
 )
 
 // ErrGatewayUnavailable: the gateway could not be reached or is not
 // configured. Nothing is known to have been sent.
 var ErrGatewayUnavailable = errors.New("provider gateway unavailable")
 
-func gatewayCode(err error) string {
+// GatewayCode is the canonical code of a gateway refusal, or "".
+func GatewayCode(err error) string {
 	var ge *GatewayError
 	if errors.As(err, &ge) {
 		return ge.Code

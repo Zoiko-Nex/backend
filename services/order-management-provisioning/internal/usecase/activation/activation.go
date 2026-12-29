@@ -428,6 +428,15 @@ func (u *Usecase) route(ctx context.Context, tenantID, brandID, productID string
 	return p, nil
 }
 
+// PlanReference is what the carrier calls one of the brand's plans.
+func (u *Usecase) PlanReference(ctx context.Context, tenantID, brandID, productID string) (string, error) {
+	p, err := u.route(ctx, tenantID, brandID, productID)
+	if err != nil {
+		return "", err
+	}
+	return p.PlanReference, nil
+}
+
 // Get returns an activation of the tenant, restricted to the caller's brand
 // when the caller is brand-scoped.
 func (u *Usecase) Get(ctx context.Context, tenantID, brandID, activationID string) (*domain.Activation, error) {
@@ -531,7 +540,7 @@ func (u *Usecase) send(ctx context.Context, a *domain.Activation) error {
 	if st.Status != domain.ProviderNotSent {
 		return u.apply(ctx, a, st)
 	}
-	if gatewayCode(err) == GatewayInvalidRequest {
+	if GatewayCode(err) == GatewayInvalidRequest {
 		// Refused before dispatch for a reason a retry cannot change. Nothing
 		// reached the provider, so the SIM is still eligible.
 		code := domain.FailureRequestInvalid
@@ -600,7 +609,7 @@ func (u *Usecase) attention(ctx context.Context, a *domain.Activation, st *Provi
 	return u.transition(ctx, a, func(cur *domain.Activation) (string, error) {
 		now := u.d.Now()
 		cur.Checks++
-		cur.FailureReason = truncate(detail, 500)
+		cur.FailureReason = Truncate(detail, 500)
 		cur.NextCheckAt = now.Add(u.d.Config.AttentionInterval)
 		if cur.Status == domain.StatusRequiresAttention {
 			return "", nil
@@ -692,7 +701,7 @@ func (u *Usecase) fail(ctx context.Context, a *domain.Activation, code, reason, 
 		}
 		cur.Status = domain.StatusFailed
 		cur.FailureCode = code
-		cur.FailureReason = truncate(reason, 500)
+		cur.FailureReason = Truncate(reason, 500)
 		cur.ProviderResultCode = resultCode
 		if resultCode != "" {
 			cur.ProviderStatus = domain.ProviderRejected
@@ -716,7 +725,7 @@ func (u *Usecase) reschedule(ctx context.Context, a *domain.Activation, st *Prov
 				cur.ProviderResultCode = st.ProviderResultCode
 			}
 		}
-		cur.FailureReason = truncate(detail, 500)
+		cur.FailureReason = Truncate(detail, 500)
 		event := ""
 		if cur.Status != domain.StatusRequiresAttention && now.After(cur.DeadlineAt) {
 			cur.Status = domain.StatusRequiresAttention
@@ -725,7 +734,7 @@ func (u *Usecase) reschedule(ctx context.Context, a *domain.Activation, st *Prov
 		if cur.Status == domain.StatusRequiresAttention {
 			cur.NextCheckAt = now.Add(u.d.Config.AttentionInterval)
 		} else {
-			cur.NextCheckAt = now.Add(backoff(u.d.Config.FirstCheck, u.d.Config.MaxBackoff, cur.Checks))
+			cur.NextCheckAt = now.Add(Backoff(u.d.Config.FirstCheck, u.d.Config.MaxBackoff, cur.Checks))
 		}
 		return event, nil
 	})
@@ -925,7 +934,8 @@ func actorOf(ctx context.Context) string {
 	return actor
 }
 
-func backoff(first, max time.Duration, checks int) time.Duration {
+// Backoff doubles first with every check, up to max.
+func Backoff(first, max time.Duration, checks int) time.Duration {
 	d := first
 	for i := 1; i < checks && d < max; i++ {
 		d *= 2
@@ -985,7 +995,8 @@ func firstNonEmpty(v ...string) string {
 	return ""
 }
 
-func truncate(s string, n int) string {
+// Truncate cuts s to n characters.
+func Truncate(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
 		return s

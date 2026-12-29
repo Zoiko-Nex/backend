@@ -4,6 +4,7 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/dto"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"strconv"
 
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
@@ -18,6 +19,9 @@ const ScopeIssuedBill = "platform:billing:issued-bill"
 
 // ScopeCustomerRecord lets customer-account read one customer's bills and plans.
 const ScopeCustomerRecord = "platform:billing:customer-record"
+
+// ScopeLinePlan lets customer-account read a line's plan and price a change of it.
+const ScopeLinePlan = "platform:billing:line-plan"
 
 // ScopeBillHolder lets customer-account's customer search ask whose bill it is.
 const ScopeBillHolder = "platform:billing:holder"
@@ -145,4 +149,29 @@ func (h *RecurringHandler) CustomerRecord(w http.ResponseWriter, r *http.Request
 		plans = append(plans, subscriptionDTO(&list[i]))
 	}
 	reply(w, http.StatusOK, map[string]any{"bills": bills, "plans": plans}, err)
+}
+
+// LinePlan answers POST /v1/line-plans: the running plan of a line, null when
+// there is none, and what a change to another plan would cost before tax.
+func (h *RecurringHandler) LinePlan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CustomerID     string   `json:"customer_id"`
+		LineReferences []string `json:"line_references"`
+		ProductID      string   `json:"product_id"`
+		PriceRuleID    string   `json:"price_rule_id"`
+	}
+	if !decode(w, r, &req) || !ids(w, map[string]string{"customer_id": req.CustomerID}) {
+		return
+	}
+	if len(req.LineReferences) == 0 || (req.ProductID == "") != (req.PriceRuleID == "") {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "line_references is required, and product_id goes with price_rule_id")
+		return
+	}
+	s, next, err := h.uc.LinePlan(r.Context(), tenantID(r), req.CustomerID, req.LineReferences, req.ProductID, req.PriceRuleID)
+	out := map[string]any{"plan": nil, "new_plan": next, "suspended_for_missed_payment": false}
+	if s != nil {
+		out["plan"] = subscriptionDTO(s)
+		out["suspended_for_missed_payment"] = s.Status == dom.SubSuspended && strings.HasPrefix(s.StatusReason, dom.MissedReasonPrefix)
+	}
+	reply(w, http.StatusOK, out, err)
 }

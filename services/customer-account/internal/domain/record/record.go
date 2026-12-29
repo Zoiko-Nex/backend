@@ -82,6 +82,7 @@ func CleanReason(reason string) (string, error) {
 
 // Line is a phone line. Its SIM number is masked.
 type Line struct {
+	SIMID     string    `json:"sim_id"`
 	MSISDN    string    `json:"msisdn"`
 	SIM       string    `json:"masked_iccid"`
 	SIMType   string    `json:"sim_type"`
@@ -160,15 +161,17 @@ type Message struct {
 
 // Record is what the page shows once the customer's identity was checked.
 type Record struct {
-	Name     string      `json:"name"`
-	Lines    []Line      `json:"lines"`
-	Orders   []Order     `json:"orders"`
-	Bills    []Bill      `json:"bills"`
-	Plans    []Plan      `json:"plans"`
-	Payments []Payment   `json:"payments"`
-	Requests []Request   `json:"requests"`
-	Messages []Message   `json:"messages"`
-	Fraud    []FraudCase `json:"fraud_cases"`
+	Name  string `json:"name"`
+	Lines []Line `json:"lines"`
+	// LineActions are changes to lines, newest first.
+	LineActions []LineAction `json:"line_actions"`
+	Orders      []Order      `json:"orders"`
+	Bills       []Bill       `json:"bills"`
+	Plans       []Plan       `json:"plans"`
+	Payments    []Payment    `json:"payments"`
+	Requests    []Request    `json:"requests"`
+	Messages    []Message    `json:"messages"`
+	Fraud       []FraudCase  `json:"fraud_cases"`
 	// FraudHidden: this member of staff may not see fraud cases.
 	FraudHidden bool `json:"fraud_hidden"`
 	// Missing names the parts that could not be read, so that an empty list is
@@ -180,6 +183,7 @@ type Record struct {
 func (r Record) MarshalJSON() ([]byte, error) {
 	type plain Record
 	fill(&r.Lines)
+	fill(&r.LineActions)
 	fill(&r.Orders)
 	fill(&r.Bills)
 	fill(&r.Plans)

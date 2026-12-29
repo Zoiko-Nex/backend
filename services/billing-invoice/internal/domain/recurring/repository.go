@@ -16,6 +16,11 @@ type Repository interface {
 	CustomerBills(ctx context.Context, tenantID, customerID string, limit int) ([]CustomerBill, error)
 	CustomerPlans(ctx context.Context, tenantID, customerID string, limit int) ([]Subscription, error)
 
+	// LineActionSeen reports whether a line change is recorded already, and
+	// whether a later one of the same sort is. SaveLineAction records it.
+	LineActionSeen(ctx context.Context, a LineAction) (known, overtaken bool, err error)
+	SaveLineAction(ctx context.Context, a LineAction, region, jurisdiction string, applied bool) error
+
 	SaveSettings(ctx context.Context, s *Settings) error
 	GetSettings(ctx context.Context, tenantID, brandID string) (*Settings, error)
 	EnabledSettings(ctx context.Context) ([]Settings, error)

@@ -13,6 +13,7 @@ import (
 
 	"zoikonex/order-management-provisioning/internal/delivery/http/mapper"
 	ucactivation "zoikonex/order-management-provisioning/internal/usecase/activation"
+	uclineaction "zoikonex/order-management-provisioning/internal/usecase/lineaction"
 	ucmanual "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -27,6 +28,8 @@ type HTTPHandler struct {
 	// activationUC is the retail order activation saga, attached with
 	// WithActivations.
 	activationUC *ucactivation.Usecase
+	// lineActions changes lines in service, attached with WithLineActions.
+	lineActions *uclineaction.Usecase
 	// simImportUC stages and publishes SIM import batches (#192), attached
 	// with WithSIMImports.
 	simImportUC *ucsimimport.Usecase
