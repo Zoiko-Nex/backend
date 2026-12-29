@@ -30,6 +30,39 @@ type Bill struct {
 	Mark                                string    // e.g. DRAFT; empty on an issued bill
 	Lines                               []Line
 	Subtotal, TaxTotal, Total           int64
+	Corrects                            *Corrected // set on a credit or debit note
+}
+
+// Corrected makes the document a note about an earlier bill.
+type Corrected struct {
+	Title      string // Credit note, Debit note
+	Total      string // what its total means to the customer
+	BillNumber string
+	BillDate   *time.Time
+}
+
+// name is what the document calls itself.
+func (b *Bill) name() string {
+	if b.Corrects != nil {
+		return b.Corrects.Title
+	}
+	return "Bill"
+}
+
+// totalLabel says what the total is.
+func (b *Bill) totalLabel(bill string) string {
+	if b.Corrects != nil {
+		return b.Corrects.Total
+	}
+	return bill
+}
+
+// facts are the lines beside the total.
+func (b *Bill) facts() [][2]string {
+	if c := b.Corrects; c != nil {
+		return [][2]string{{"Number", b.Number}, {"Date", day(b.IssueDate)}, {"For bill", c.BillNumber + ", " + day(c.BillDate)}, {"Account", b.Account}}
+	}
+	return [][2]string{{"Bill number", b.Number}, {"Bill date", day(b.IssueDate)}, {"Due date", day(b.DueDate)}, {"Account", b.Account}}
 }
 
 // Line is one charge or discount. Taxes explain Tax; without them the tax is
@@ -76,6 +109,9 @@ func CheckText(texts ...string) error {
 
 func (b *Bill) check() error {
 	texts := []string{b.BrandName, b.LegalName, b.Address, b.SupportPhone, b.SupportEmail, b.Website, b.Note, b.Number, b.Jurisdiction}
+	if b.Corrects != nil {
+		texts = append(texts, b.Corrects.BillNumber)
+	}
 	var sub, tax int64
 	for _, l := range b.Lines {
 		sub, tax = sub+l.Amount, tax+l.Tax
@@ -89,6 +125,9 @@ func (b *Bill) check() error {
 	}
 	return CheckText(texts...)
 }
+
+// unnamedTax is tax whose parts are not known.
+const unnamedTax = "Tax"
 
 // taxes adds up the same tax over all lines, in the order first seen.
 func (b *Bill) taxes() []billing.TaxPart {
@@ -115,7 +154,7 @@ func (b *Bill) taxes() []billing.TaxPart {
 		}
 		if len(l.Taxes) == 0 || sum != l.Tax {
 			if l.Tax != 0 {
-				add(billing.TaxPart{Name: "Tax", AmountMinorUnits: l.Tax})
+				add(billing.TaxPart{Name: unnamedTax, AmountMinorUnits: l.Tax})
 			}
 			continue
 		}
@@ -195,7 +234,7 @@ func Render(b *Bill) ([]byte, error) {
 	p.AddUTF8FontFromBytes("Go", "B", gobold.TTF)
 	p.SetMargins(margin, margin, margin)
 	p.SetAutoPageBreak(true, 22)
-	p.SetTitle("Bill "+b.Number+", "+b.BrandName, true)
+	p.SetTitle(b.name()+" "+b.Number+", "+b.BrandName, true)
 	p.SetAuthor(b.LegalName, true)
 	p.SetLang(b.Language)
 	p.SetCatalogSort(true)
@@ -205,7 +244,7 @@ func Render(b *Bill) ([]byte, error) {
 	p.SetFooterFunc(func() {
 		p.SetY(-15)
 		p.font("", 8, 110)
-		p.CellFormat(width, 5, "Bill "+b.Number+", page "+strconv.Itoa(p.PageNo())+" of {pages}", "", 0, "L", false, 0, "")
+		p.CellFormat(width, 5, b.name()+" "+b.Number+", page "+strconv.Itoa(p.PageNo())+" of {pages}", "", 0, "L", false, 0, "")
 	})
 	p.AddPage()
 	p.head()
@@ -230,6 +269,10 @@ func (p *page) head() {
 	p.font("B", 20, 20)
 	p.MultiCell(width, 9, b.BrandName, "", "L", false)
 	p.Ln(1)
+	if b.Corrects != nil {
+		p.font("B", 13, 20)
+		p.CellFormat(width, 7, b.name(), "", 1, "L", false, 0, "")
+	}
 	p.font("", 9, 70)
 	p.MultiCell(width, 4.6, "Service sold by "+b.LegalName+"\n"+b.Address, "", "L", false)
 	p.Ln(6)
@@ -239,14 +282,18 @@ func (p *page) head() {
 	p.Rect(margin, top, width, 27, "F")
 	p.SetXY(margin+5, top+4)
 	p.font("", 9, 70)
-	p.CellFormat(70, 5, "Amount due", "", 2, "L", false, 0, "")
+	p.CellFormat(70, 5, b.totalLabel("Amount due"), "", 2, "L", false, 0, "")
 	p.font("B", 20, 20)
 	p.CellFormat(70, 10, p.money(b.Total), "", 0, "L", false, 0, "")
-	for i, f := range [][2]string{{"Bill number", b.Number}, {"Bill date", day(b.IssueDate)}, {"Due date", day(b.DueDate)}, {"Account", b.Account}} {
+	for i, f := range b.facts() {
 		p.SetXY(margin+80, top+3+float64(i)*5.3)
 		p.font("", 9, 70)
 		p.CellFormat(24, 5, f[0], "", 0, "L", false, 0, "")
 		p.font("B", 9, 20)
+		for size := 9.0; p.GetStringWidth(f[1]) > width-80-24-7 && size > 6; {
+			size -= 0.5 // the number of a refund's note is long
+			p.font("B", size, 20)
+		}
 		p.CellFormat(width-80-24-5, 5, f[1], "", 0, "R", false, 0, "")
 	}
 	p.SetXY(margin, top+33)
@@ -254,7 +301,11 @@ func (p *page) head() {
 
 func (p *page) columns() {
 	p.font("B", 9, 70)
-	p.CellFormat(width-amount, 6, "Charges", "", 0, "L", false, 0, "")
+	heading := "Charges"
+	if p.bill.Corrects != nil {
+		heading = "What for"
+	}
+	p.CellFormat(width-amount, 6, heading, "", 0, "L", false, 0, "")
 	p.CellFormat(amount, 6, "Amount", "", 1, "R", false, 0, "")
 	p.rule()
 	p.Ln(2)
@@ -296,6 +347,9 @@ func (p *page) totals() {
 		p.CellFormat(amount, 5.5, p.money(n), "", 1, "R", false, 0, "")
 	}
 	row("Total before tax", p.bill.Subtotal, "", 10)
+	if len(taxes) == 1 && taxes[0].Name == unnamedTax {
+		taxes = nil // the total says the same
+	}
 	for _, t := range taxes {
 		row(label(t), t.AmountMinorUnits, "", 10)
 	}
@@ -305,7 +359,7 @@ func (p *page) totals() {
 	}
 	row(tax, p.bill.TaxTotal, "", 10)
 	p.Ln(1.5)
-	row("Total due", p.bill.Total, "B", 12)
+	row(p.bill.totalLabel("Total due"), p.bill.Total, "B", 12)
 	p.Ln(8)
 }
 
@@ -319,7 +373,7 @@ func (p *page) foot() {
 	}
 	p.room(16)
 	p.font("B", 9, 20)
-	p.CellFormat(width, 5, "Questions about this bill?", "", 1, "L", false, 0, "")
+	p.CellFormat(width, 5, "Questions about this "+strings.ToLower(b.name())+"?", "", 1, "L", false, 0, "")
 	p.font("", 9, 70)
 	p.MultiCell(width, 4.6, "Contact "+b.BrandName+": "+strings.Join(ask, ", "), "", "L", false)
 	if b.Note != "" {

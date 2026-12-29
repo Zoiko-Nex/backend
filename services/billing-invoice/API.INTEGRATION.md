@@ -130,7 +130,8 @@ integer minor units.
 | Method & Path | Body | Success |
 |---|---|---|
 | `POST /v1/invoices/{id}/credit-notes` | `{reason_code, amount_minor_units, tax_minor_units?, reason_description?}` | `201` · `422` if not ISSUED |
-| `GET /v1/invoices/{id}/credit-notes` | — | `200 {items}` |
+| `GET /v1/invoices/{id}/credit-notes` | — | `200 {items}`: `id, note_number, status, reason_code, reason_description?, amount_minor_units` (tax included)`, currency_code, issued_at` |
+| `GET /v1/invoices/{id}/credit-notes/{note_id}/pdf`, `/debit-notes/{note_id}/pdf` | — | `200 application/pdf` · `404` · `409 BILL_DETAILS_MISSING` |
 | `POST /v1/invoices/{id}/debit-notes` | `{reason_code, amount_minor_units, tax_minor_units?}` | `201` · `422` |
 | `GET /v1/invoices/{id}/debit-notes` | — | `200 {items}` |
 
@@ -384,6 +385,15 @@ legal seller is what the tenant states from its signed terms; it is never guesse
 from the brand. The PDF holds no customer name or address: the kept file could not
 be erased with the rest of the customer's data. Taxes are listed by name when
 tax-jurisdiction gave them, otherwise as one amount.
+
+**The PDF of a credit or debit note** is made once and kept like a bill's, with the bill
+details in force when the note was issued. It names the bill it corrects. It says
+"Refund" or "Correction"; the staff's own reason is never printed, as it may not be meant
+for the customer. Notes are not emailed yet.
+
+**Lesson (2026-12-29), a list of notes showed blank rows:** the list answered the internal
+Go fields (`CreditNoteNumber`) while creating one answered `note_number`, which the console
+reads. Lists now use the same DTO. Quick check: `TestNotesAreListedAsTheConsoleReadsThem`.
 
 **Emailing bills.** After each pass billing asks customer-account to email every bill
 issued in the last 7 days whose email has not left, in the brand's own approved

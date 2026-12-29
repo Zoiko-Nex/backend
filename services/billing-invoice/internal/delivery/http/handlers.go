@@ -326,7 +326,7 @@ func (h *HTTPHandler) ListCreditNotes(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": notes})
+	writeJSON(w, http.StatusOK, map[string]any{"items": mapped(notes, mapper.ToCreditNoteResponse)})
 }
 
 // POST /v1/invoices/{id}/debit-notes
@@ -352,7 +352,7 @@ func (h *HTTPHandler) ListDebitNotes(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": notes})
+	writeJSON(w, http.StatusOK, map[string]any{"items": mapped(notes, mapper.ToDebitNoteResponse)})
 }
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -455,4 +455,13 @@ func writeMappedError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 	}
+}
+
+// mapped answers a list as its DTOs, and an empty one as [].
+func mapped[T, D any](list []*T, to func(*T) D) []D {
+	out := make([]D, 0, len(list))
+	for _, v := range list {
+		out = append(out, to(v))
+	}
+	return out
 }

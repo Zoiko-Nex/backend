@@ -61,6 +61,19 @@ func (h *RecurringHandler) BillPDF(w http.ResponseWriter, r *http.Request) {
 	writePDF(w, pdf, number, err)
 }
 
+// NotePDF answers GET /v1/invoices/{id}/credit-notes/{note_id}/pdf, and the same
+// for debit notes.
+func (h *RecurringHandler) NotePDF(kind string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, note := r.PathValue("id"), r.PathValue("note_id")
+		if !ids(w, map[string]string{"id": id, "note_id": note}) {
+			return
+		}
+		pdf, number, err := h.uc.NotePDF(r.Context(), tenantID(r), id, kind, note)
+		writePDF(w, pdf, number, err)
+	}
+}
+
 // IssuedBillPDF answers GET /v1/issued-bills/{id}/pdf, for the service that
 // emails the bill. A bill that is not issued, or was cancelled, is 404.
 func (h *RecurringHandler) IssuedBillPDF(w http.ResponseWriter, r *http.Request) {

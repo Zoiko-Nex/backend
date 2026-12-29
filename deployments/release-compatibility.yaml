@@ -211,8 +211,9 @@ services:
     # 000010 lets a wrong write-off be undone.
     # 000011 adds who a brand's bills come from and the kept PDF of each bill.
     # 000012 adds how the email of each bill stands; bill runs read it.
-    requires_schema: 12
-    ships_schema: 12
+    # 000013 adds the kept PDF of each credit and debit note.
+    requires_schema: 13
+    ships_schema: 13
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

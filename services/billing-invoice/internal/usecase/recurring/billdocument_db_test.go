@@ -195,6 +195,47 @@ func TestDBOnlyAnIssuedBillIsAttached(t *testing.T) {
 	}
 }
 
+func TestDBNotePDF(t *testing.T) {
+	b := newBench(t, true)
+	account := uuid.NewString()
+	b.plan(b.product(2000), account, uuid.NewString())
+	b.bill(2)
+	inv := b.bill1(account, 2)
+	var id string
+	b.must(b.Tx.WithinTransaction(b.ctx, func(ctx context.Context) (err error) {
+		id, err = b.credit(ctx, inv, "CN-1", "REFUND_OTHER", "staff words \u8a08", "ev", 500, true)
+		return err
+	}))
+	first, number, err := b.NotePDF(b.ctx, b.tenant, inv.InvoiceID, billing.Credit, id)
+	b.must(err)
+	if number != "CN-1" || !bytes.HasPrefix(first, []byte("%PDF-")) {
+		t.Fatalf("number %q, %d bytes", number, len(first))
+	}
+	b.details("Second Inc.")
+	b.now = b.now.AddDate(0, 0, 3)
+	again, _, err := b.NotePDF(b.ctx, b.tenant, inv.InvoiceID, billing.Credit, id)
+	b.must(err)
+	if !bytes.Equal(first, again) {
+		t.Fatal("the kept PDF changed")
+	}
+	if _, err := b.pool.Exec(b.ctx, `DELETE FROM billing.note_documents WHERE note_id = $1`, id); err == nil {
+		t.Fatal("a kept PDF was deleted")
+	}
+	dn, _, err := billing.NewDebitNote(uuid.NewString(), inv, "DN-1", "UNDER_BILLED", "", 100, 9, "", "ev", "")
+	b.must(err)
+	b.must(b.Invoices.CreateDebitNote(b.ctx, dn))
+	_, number, err = b.NotePDF(b.ctx, b.tenant, inv.InvoiceID, billing.Debit, dn.DebitNoteID)
+	b.must(err)
+	if number != "DN-1" {
+		t.Fatalf("number %q", number)
+	}
+	for name, c := range map[string][3]string{"another tenant": {uuid.NewString(), billing.Credit, id}, "the wrong kind": {b.tenant, billing.Debit, id},
+		"unknown": {b.tenant, billing.Credit, uuid.NewString()}} {
+		_, _, err := b.NotePDF(b.ctx, c[0], inv.InvoiceID, c[1], c[2])
+		b.wants(name, err, dom.ErrNotFound)
+	}
+}
+
 func TestDBDraftBillPDFIsNotKept(t *testing.T) {
 	b := newBench(t, false)
 	account := uuid.NewString()

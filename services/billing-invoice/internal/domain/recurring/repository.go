@@ -3,6 +3,8 @@ package recurring
 import (
 	"context"
 	"time"
+
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
 )
 
 // Repository stores monthly billing. Every method is scoped to a tenant, except
@@ -96,6 +98,8 @@ type Repository interface {
 	BillPDF(ctx context.Context, tenantID, invoiceID string) ([]byte, error)
 	// KeepBillPDF keeps a bill's PDF. It answers false if one is kept already.
 	KeepBillPDF(ctx context.Context, tenantID, region, invoiceID, detailsID, sum string, pdf []byte) (bool, error)
+	NotePDF(ctx context.Context, tenantID, noteID string) ([]byte, error)
+	KeepNotePDF(ctx context.Context, inv *billing.Invoice, n billing.Note, detailsID, sum string, pdf []byte) (bool, error)
 	// BillsToEmail lists issued bills since a time whose email has not left, by
 	// id after the one given.
 	BillsToEmail(ctx context.Context, tenantID, brandID string, since time.Time, after string, limit int) ([]EmailDue, error)

@@ -15,6 +15,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/stepup"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
 
@@ -91,9 +92,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// ─── Credit / debit notes ─────────────────────────────────────────────────
 	mux.Handle("POST /v1/invoices/{id}/credit-notes", idempotent(handler.CreateCreditNote))
-	mux.Handle("GET /v1/invoices/{id}/credit-notes", authed(http.HandlerFunc(handler.ListCreditNotes)))
+	mux.Handle("GET /v1/invoices/{id}/credit-notes/{note_id}/pdf", acting(monthly.NotePDF(billing.Credit)))
+	mux.Handle("GET /v1/invoices/{id}/debit-notes/{note_id}/pdf", acting(monthly.NotePDF(billing.Debit)))
+	mux.Handle("GET /v1/invoices/{id}/credit-notes", acting(http.HandlerFunc(handler.ListCreditNotes)))
 	mux.Handle("POST /v1/invoices/{id}/debit-notes", idempotent(handler.CreateDebitNote))
-	mux.Handle("GET /v1/invoices/{id}/debit-notes", authed(http.HandlerFunc(handler.ListDebitNotes)))
+	mux.Handle("GET /v1/invoices/{id}/debit-notes", acting(http.HandlerFunc(handler.ListDebitNotes)))
 
 	// ─── Bill cycles ────────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/bill-cycles", idempotent(handler.OpenBillCycle))

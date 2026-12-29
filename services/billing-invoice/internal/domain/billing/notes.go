@@ -2,6 +2,7 @@ package billing
 
 import (
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -197,4 +198,37 @@ func NewDebitNote(
 		CorrelationID: dn.CorrelationID, Timestamp: now,
 	}
 	return dn, evt, nil
+}
+
+// Note kinds.
+const (
+	Credit = "CREDIT"
+	Debit  = "DEBIT"
+)
+
+// Note is what a credit and a debit note have in common.
+type Note struct {
+	ID, Kind, Number, ReasonCode, Status string
+	Amount, Tax, Total                   int64
+	IssuedAt                             time.Time
+}
+
+func (n *CreditNote) Note() Note {
+	return Note{n.CreditNoteID, Credit, n.CreditNoteNumber, n.ReasonCode, n.Status, n.AmountMinorUnits, n.TaxCreditMinorUnits, n.TotalCreditMinorUnits, n.IssuedAt}
+}
+
+func (n *DebitNote) Note() Note {
+	return Note{n.DebitNoteID, Debit, n.DebitNoteNumber, n.ReasonCode, n.Status, n.AmountMinorUnits, n.TaxDebitMinorUnits, n.TotalDebitMinorUnits, n.IssuedAt}
+}
+
+// PrintedReason is what the customer reads. The staff's own words and codes may
+// not be meant for the customer, so they are never printed.
+func (n Note) PrintedReason() string {
+	switch {
+	case strings.HasPrefix(n.ReasonCode, "REFUND_"):
+		return "Refund"
+	case n.Kind == Debit:
+		return "Correction: more is owed than the bill said"
+	}
+	return "Correction: less is owed than the bill said"
 }

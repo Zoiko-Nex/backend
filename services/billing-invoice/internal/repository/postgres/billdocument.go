@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
 
@@ -34,9 +35,23 @@ func (r *recurringRepository) BillDetails(ctx context.Context, tenantID, brandID
 }
 
 func (r *recurringRepository) BillPDF(ctx context.Context, tenantID, invoiceID string) ([]byte, error) {
+	return r.kept(ctx, `SELECT pdf FROM billing.invoice_documents WHERE tenant_id = $1 AND invoice_id = $2`, tenantID, invoiceID)
+}
+
+func (r *recurringRepository) NotePDF(ctx context.Context, tenantID, noteID string) ([]byte, error) {
+	return r.kept(ctx, `SELECT pdf FROM billing.note_documents WHERE tenant_id = $1 AND note_id = $2`, tenantID, noteID)
+}
+
+func (r *recurringRepository) KeepNotePDF(ctx context.Context, inv *billing.Invoice, n billing.Note, detailsID, sum string, pdf []byte) (bool, error) {
+	tag, err := r.q(ctx).Exec(ctx, `INSERT INTO billing.note_documents (note_id, kind, tenant_id, data_residency_region, invoice_id, details_id, sha256, pdf)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (note_id) DO NOTHING`,
+		n.ID, n.Kind, inv.TenantID, inv.DataResidencyRegion, inv.InvoiceID, detailsID, sum, pdf)
+	return tag.RowsAffected() == 1, err
+}
+
+func (r *recurringRepository) kept(ctx context.Context, query, tenantID, id string) ([]byte, error) {
 	var pdf []byte
-	err := r.q(ctx).QueryRow(ctx, `SELECT pdf FROM billing.invoice_documents WHERE tenant_id = $1 AND invoice_id = $2`,
-		tenantID, invoiceID).Scan(&pdf)
+	err := r.q(ctx).QueryRow(ctx, query, tenantID, id).Scan(&pdf)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

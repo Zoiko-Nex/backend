@@ -48,6 +48,26 @@ func TestRender(t *testing.T) {
 	}
 }
 
+func TestRenderNote(t *testing.T) {
+	d := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	b := sample(0)
+	b.Number, b.Corrects = "CN-R-3b0f8f0e-0000-4000-8000-000000000001", &Corrected{Title: "Credit note", Total: "Amount credited", BillNumber: "INV-202702-0001", BillDate: &d}
+	b.Lines, b.Subtotal, b.TaxTotal, b.Total = []Line{{Description: "Refund", Amount: 1000, Tax: 89}}, 1000, 89, 1089
+	pdf, err := Render(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir := os.Getenv("BILLPDF_OUT"); dir != "" {
+		if err := os.WriteFile(dir+"/note.pdf", pdf, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Corrects.BillNumber = "\u8a08"
+	if _, err := Render(b); !errors.Is(err, ErrText) {
+		t.Errorf("a character the font lacks: %v", err)
+	}
+}
+
 func TestRenderRefuses(t *testing.T) {
 	b := sample(1)
 	b.Total++
