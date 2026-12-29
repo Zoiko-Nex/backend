@@ -255,7 +255,7 @@ var ErrNotDelivered = errors.New("email not delivered: SMTP is not configured")
 // Send records that a message was NOT sent and returns ErrNotDelivered.
 //
 // It logs only the recipient and subject. These bodies carry temporary
-// passwords and invite tokens, which must never reach the logs. It used to
+// invite and password-link tokens, which must never reach the logs. It used to
 // log the full text body and return nil, so the API reported credentials as
 // emailed when they had only been written to the log.
 func (m *logMailer) Send(ctx context.Context, to, subject, htmlBody, textBody string) error {

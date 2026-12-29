@@ -4,6 +4,7 @@ import (
 	"errors"
 	"regexp"
 	"time"
+	"unicode/utf8"
 )
 
 // Domain States for User
@@ -40,6 +41,8 @@ var (
 	ErrAPIKeyExpired         = errors.New("api key has expired")
 	ErrAPIKeyRevoked         = errors.New("api key has been revoked and cannot be modified")
 	ErrPasswordHistoryMatch  = errors.New("new password cannot match any of the last 5 password history entries")
+	ErrPasswordTooShort      = errors.New("Password must be at least 12 characters.")
+	ErrPasswordTooLong       = errors.New("Password must be at most 72 characters.")
 	ErrAccountLocked         = errors.New("credential is locked due to consecutive authentication failures")
 )
 
@@ -356,5 +359,24 @@ func (auth *Authenticator) UpdatePassword(newHash string) error {
 
 	auth.PasswordHash = newHash
 	auth.ResetFailure()
+	now := time.Now().UTC()
+	auth.SessionsValidAfter = &now // whoever signed in with the old one signs in again
+	return nil
+}
+
+// SessionValid reports whether a session that signed in at a moment may go on.
+func (auth *Authenticator) SessionValid(signedInAt time.Time) bool {
+	return auth == nil || auth.SessionsValidAfter == nil || signedInAt.After(*auth.SessionsValidAfter)
+}
+
+// CheckNewPassword is the rule for every password a person chooses. The upper
+// limit is bcrypt's, which reads no more than 72 bytes.
+func CheckNewPassword(password string) error {
+	if utf8.RuneCountInString(password) < 12 {
+		return ErrPasswordTooShort
+	}
+	if len(password) > 72 {
+		return ErrPasswordTooLong
+	}
 	return nil
 }

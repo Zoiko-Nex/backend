@@ -106,6 +106,8 @@ type Repository interface {
 	// LockFailures counts a person's wrong codes since a moment, and makes their
 	// other tries wait until the transaction ends.
 	LockFailures(ctx context.Context, identityID string, since time.Time) (int, error)
+	// CancelChallenges ends the person's open challenges. They stay counted.
+	CancelChallenges(ctx context.Context, identityID string, at time.Time) error
 	DeleteExpiredChallenges(ctx context.Context, before time.Time) (int64, error)
 }
 

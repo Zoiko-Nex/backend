@@ -1,10 +1,12 @@
-// Package mailtemplates renders identity-tenancy's emails (invites, tenant
-// credentials); packages/platform/mailer sends them.
+// Package mailtemplates renders identity-tenancy's emails (invites, password
+// links); packages/platform/mailer sends them.
 package mailtemplates
 
 import (
 	"fmt"
 	"html"
+	"strings"
+	"time"
 )
 
 // InviteEmail renders the subject, HTML and plain-text bodies for a user
@@ -69,72 +71,66 @@ invitation you can safely ignore this email.
 	return subject, htmlBody, textBody
 }
 
-// TenantCredentialsEmail renders credentials and login instructions for a newly onboarded tenant admin.
-func TenantCredentialsEmail(adminName, tenantName, loginURL, tenantID, email, tempPassword string) (subject, htmlBody, textBody string) {
-	if tenantName == "" {
-		tenantName = "ZoikoNex"
+// PasswordLinkEmail carries the link with which a person chooses a password:
+// their first one (setup), or a new one.
+func PasswordLinkEmail(fullName, email, link string, setup bool, validFor time.Duration) (subject, htmlBody, textBody string) {
+	n := notice{name: fullName, button: "Reset password", link: link,
+		title: "Reset your ZoikoNex password",
+		lines: []string{"We received a request to reset the password of " + email + ".",
+			"The link works once, for " + duration(validFor) + "."},
+		after: "If you did not ask for this, ignore this email. Your password stays as it is."}
+	if setup {
+		n.title, n.button = "Set your ZoikoNex password", "Set password"
+		n.lines[0] = "Your ZoikoNex account " + email + " is ready. Choose a password to sign in."
+		n.after = "If you were not expecting this, ignore this email."
 	}
-	greetName := adminName
-	if greetName == "" {
-		greetName = "there"
+	return n.render()
+}
+
+// PasswordChangedEmail tells a person that their password was changed.
+func PasswordChangedEmail(fullName, email, resetLink string) (subject, htmlBody, textBody string) {
+	return notice{name: fullName, button: "Reset it again", link: resetLink,
+		title: "Your ZoikoNex password was changed",
+		lines: []string{"The password of " + email + " was changed, and every open session was ended.", "If this was you, there is nothing to do."},
+		after: "If it was not you, reset your password again now and tell your administrator."}.render()
+}
+
+// notice is a short account email with one button.
+type notice struct {
+	name, title, button, link, after string
+	lines                            []string
+}
+
+func (n notice) render() (subject, htmlBody, textBody string) {
+	name := n.name
+	if name == "" {
+		name = "there"
 	}
-
-	subject = fmt.Sprintf("Your ZoikoNex login credentials for %s", tenantName)
-
-	textBody = fmt.Sprintf(`Hi %s,
-
-Your tenant account for %s has been provisioned on ZoikoNex Operations Console.
-
-Here are your administrator login details:
-Console URL: %s
-Tenant ID: %s
-Email: %s
-Temporary Password: %s
-
-Please sign in and change your temporary password upon first login.
-
-— The ZoikoNex Team`, greetName, tenantName, loginURL, tenantID, email, tempPassword)
-
-	eName := html.EscapeString(greetName)
-	eTenant := html.EscapeString(tenantName)
-	eURL := html.EscapeString(loginURL)
-	eTenantID := html.EscapeString(tenantID)
-	eEmail := html.EscapeString(email)
-	ePassword := html.EscapeString(tempPassword)
-
+	textBody = fmt.Sprintf("Hi %s,\n\n%s\n\n%s:\n%s\n\n%s\n\nThe ZoikoNex team", name, strings.Join(n.lines, "\n"), n.button, n.link, n.after)
+	body := ""
+	for _, l := range n.lines {
+		body += "<p style=\"margin:0 0 12px;\">" + html.EscapeString(l) + "</p>"
+	}
+	link := html.EscapeString(n.link)
 	htmlBody = fmt.Sprintf(`<!doctype html>
 <html>
-  <body style="margin:0;padding:0;background:#f4f5f7;font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;">
-    <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="padding:32px 0;">
-      <tr>
-        <td align="center">
-          <table role="presentation" width="520" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;padding:36px;box-shadow:0 4px 12px rgba(0,0,0,0.05);">
-            <tr><td style="font-size:22px;font-weight:700;color:#0f172a;padding-bottom:12px;">ZoikoNex Operations Console Credentials</td></tr>
-            <tr><td style="font-size:15px;color:#475467;line-height:1.6;padding-bottom:20px;">
-              Hi %s,<br><br>
-              Your tenant account <strong>%s</strong> has been successfully provisioned. You have been designated as a Tenant Administrator.
-            </td></tr>
-            <tr><td style="padding-bottom:20px;">
-              <table role="presentation" width="100%%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;font-family:Courier New,monospace;font-size:13px;color:#1e293b;">
-                <tr><td style="padding:4px 0;"><strong>Console URL:</strong> <a href="%s" style="color:#0284c7;">%s</a></td></tr>
-                <tr><td style="padding:4px 0;"><strong>Tenant ID:</strong> %s</td></tr>
-                <tr><td style="padding:4px 0;"><strong>Admin Email:</strong> %s</td></tr>
-                <tr><td style="padding:4px 0;"><strong>Temporary Password:</strong> <span style="background:#e0f2fe;color:#0369a1;padding:2px 6px;border-radius:4px;font-weight:bold;">%s</span></td></tr>
-              </table>
-            </td></tr>
-            <tr><td style="padding-bottom:24px;">
-              <a href="%s" style="display:inline-block;background:#0284c7;color:#ffffff;text-decoration:none;font-size:15px;font-weight:600;padding:12px 24px;border-radius:8px;">Sign in to Console</a>
-            </td></tr>
-            <tr><td style="font-size:13px;color:#94a3b8;line-height:1.5;">
-              For security, please change your temporary password immediately after your first sign in.<br>
-              If you have any questions, contact platform support.
-            </td></tr>
-          </table>
-        </td>
-      </tr>
-    </table>
+  <body style="margin:0;padding:32px 12px;background:#f4f5f7;font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;">
+    <div style="max-width:480px;margin:0 auto;background:#ffffff;border-radius:12px;padding:32px;font-size:15px;color:#475467;line-height:1.6;">
+      <h1 style="font-size:20px;color:#101828;margin:0 0 16px;">%s</h1>
+      <p style="margin:0 0 12px;">Hi %s,</p>
+      %s
+      <p style="margin:20px 0;"><a href="%s" style="display:inline-block;background:#0369a1;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 24px;border-radius:8px;">%s</a></p>
+      <p style="font-size:13px;color:#667085;margin:0 0 12px;">If the button does not work, open this address:<br><span style="word-break:break-all;">%s</span></p>
+      <p style="font-size:13px;color:#667085;margin:0;">%s</p>
+    </div>
   </body>
-</html>`, eName, eTenant, eURL, eURL, eTenantID, eEmail, ePassword, eURL)
+</html>`, html.EscapeString(n.title), html.EscapeString(name), body, link, html.EscapeString(n.button), link, html.EscapeString(n.after))
+	return n.title, htmlBody, textBody
+}
 
-	return subject, htmlBody, textBody
+func duration(d time.Duration) string {
+	if h := int(d.Hours()); h >= 1 {
+		return fmt.Sprintf("%d hours", h)
+	}
+	return fmt.Sprintf("%d minutes", int(d.Minutes()))
 }

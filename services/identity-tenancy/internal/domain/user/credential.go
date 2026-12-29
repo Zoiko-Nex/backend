@@ -29,6 +29,7 @@ type Authenticator struct {
 	FailureCount        int                  `json:"failure_count"`
 	LockedUntil         *time.Time           `json:"locked_until"`
 	CreatedAt           time.Time            `json:"created_at"`
+	SessionsValidAfter  *time.Time           `json:"sessions_valid_after"`
 	PasswordHistory     []PasswordHistory    `json:"password_history"`
 	WebAuthnCredentials []WebAuthnCredential `json:"webauthn_credentials"`
 }

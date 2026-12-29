@@ -9,7 +9,10 @@ credentials:
 - If the account does not exist, it is created (user + credential + a
   `super_admin` access-policy binding) in the platform tenant.
 - If the account exists and the configured password no longer matches the
-  stored hash, the hash is rotated.
+  stored hash, the hash is rotated and that person's sessions end.
+- If the configured password is one the account had before, it is left alone:
+  the owner changed it since, with a reset link, and a restart must not undo
+  that. To take the account back, configure a password it never had.
 - If the account exists and the password already matches, nothing happens.
 
 This is the mechanism for onboarding and rotating the platform super-admin

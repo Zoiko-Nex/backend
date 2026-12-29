@@ -123,6 +123,37 @@ if (res.status === 401) {
 const { access_token, refresh_token } = await res.json();
 ```
 
+### Password links
+
+No email ever carries a password. A person chooses it from an emailed link,
+`{APP_BASE_URL}/set-password#token=...`. The token is after `#`, so it is in no
+server log; only its SHA-256 is stored.
+
+| Link | Sent by | Works for |
+|---|---|---|
+| Reset | `POST /v1/password-resets` (the person) or `POST /v1/users/{id}/password-reset` (an administrator) | 30 minutes |
+| First password | `admin-user` with `send_email`, or `send-credentials` | `INVITE_TTL` |
+
+- **The request always answers 202**, before any work is done, so neither the
+  answer nor its timing says whether the account exists. Show the same words
+  every time. Only `503 EMAIL_NOT_SET_UP` and `429 BUSY` are about the server.
+- **At most 3 links in 30 minutes for one person.** More are dropped silently
+  for the public request, and refused with `429 TOO_MANY_LINKS` for an
+  administrator. The last link still works. An email that failed is not counted.
+- **A link works once.** Using one cancels the person's others.
+- **A person with an authenticator also gives its code**, or a recovery code:
+  `needs_code` in the check says so. Five wrong codes in 15 minutes: `429`.
+- **The new password** has 12 to 72 characters and is not the current one or one of the last five.
+- **Saving ends every session of that person.** Refresh tokens stop at once, even
+  if Redis is away (`credential.authenticators.sessions_valid_after`). An access
+  token already issued runs out within its 15 minutes.
+- The person is emailed that the password changed. Both steps are in the audit
+  trail (`PASSWORD_RESET_REQUESTED`, `PASSWORD_RESET_COMPLETED`) and are published as
+  `identity.password_reset.requested.v1` and `identity.password_reset.completed.v1`.
+- Off until `SMTP_HOST` and `APP_BASE_URL` are both set; the server says so at start.
+- Someone who lost both the password and the authenticator with its recovery
+  codes cannot get back in with a link. There is no route for that yet.
+
 ---
 
 ## 4. Error handling — one consistent envelope
@@ -212,11 +243,16 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |
 | `GET /v1/tenants` | ✅ | – | – | 200 `{tenants:[…]}` — platform-wide, not tenant-scoped |
 | `PATCH /v1/tenants/{id}` | ✅ | – | `{action: ACTIVATE\|SUSPEND\|REACTIVATE\|ARCHIVE, reason?}` | 200 |
-| `POST /v1/tenants/{id}/admin-user` | ✅ | – | `{email, full_name, password, brand_id}` | 201 `{user_id, email, tenant_id, status}` |
+| `POST /v1/tenants/{id}/admin-user` | ✅ | – | `{email, full_name, brand_id, password?, send_email?}` | 201 `{user_id, email, tenant_id, status, email_sent}`. `send_email` emails a link to choose a password; without it `password` is required |
+| `POST /v1/tenants/{id}/send-credentials` | yes | – | `{email}` | 200 `{status, email, sent_at}`. Emails that person a link to choose a password. A `password` in the body is ignored |
 | `GET /v1/tenants/resolve?domain=` | – | – | – | 200 `{tenant_id, name, status}` — public, used to resolve a tenant slug before login |
 | `POST /v1/users` | ✅ | ✅ | `{email, full_name, brand_id}` | 201 |
 | `POST /v1/users/invite` | ✅ | ✅ | `{email, full_name, brand_id?}` | 201 `{invite_id, status, expires_at}` |
 | `POST /v1/invites/accept` | – | – | `{token, password, full_name?}` | 201 `{user_id, status}` |
+| `POST /v1/users/{id}/password-reset` | yes | yes | – | 200 `{status, email, sent_at}`, never the link · 404 · 409 `ACCOUNT_NOT_ACTIVE` · 429 `TOO_MANY_LINKS` · 502 `MAIL_DELIVERY_FAILED` · 503 `EMAIL_NOT_SET_UP`. Needs `tenant:user:create` |
+| `POST /v1/password-resets` | – | yes | `{email}` | 202 always, see *Password links* in §3 |
+| `POST /v1/password-resets/check` | – | – | `{token}` | 200 `{email, needs_code, platform}` · 410 `LINK_INVALID`. Does not use the link up |
+| `POST /v1/password-resets/confirm` | – | – | `{token, password, mfa_code?}` | 200 `{status, platform}` · 400 `PASSWORD_REFUSED` · 401 `MFA_REQUIRED`, `MFA_INVALID_CODE` · 409 `PASSWORD_USED_BEFORE` · 410 `LINK_INVALID` · 429 |
 | `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
 | `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 `{role_id, name, created_at}` |
 | `GET /v1/roles` | ✅ | ✅ | – | 200 `{roles:[…]}` |
@@ -287,14 +323,14 @@ environment missing the platform tenant).
 | `KAFKA_BROKERS` | No | *(none)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 | `POLICY_HMAC_KEY` | No | `change-me-in-production` | Signs access-policy records. The default is insecure — must be overridden outside local dev. |
 | `BOOTSTRAP_SUPERADMIN_*`, `BOOTSTRAP_PLATFORM_*` | No | see [`BOOTSTRAP.md`](BOOTSTRAP.md) | Opt-in platform super-admin reconciliation on startup. Full details, preconditions and fail-closed behavior are documented in `BOOTSTRAP.md` — not duplicated here. |
-| `SMTP_HOST` | No | *(empty)* | SMTP server host for outbound mail (invites). **Empty ⇒ log-only mailer**: invite links are written to logs, nothing is sent. |
+| `SMTP_HOST` | No | *(empty)* | SMTP server host for outbound mail (invites, password links). **Empty ⇒ nothing is sent**, and password links are off. |
 | `SMTP_PORT` | No | `465` | SMTP port. |
 | `SMTP_USE_TLS` | No | `true` | `true` ⇒ implicit TLS (465); `false` ⇒ STARTTLS (typically 587). |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | No | *(empty)* | SMTP auth credentials. Never commit a real password. |
 | `SMTP_FROM_ADDRESS` | No | `info@zoikonex.com` | Envelope + header `From` address. |
 | `SMTP_FROM_NAME` | No | `ZoikoNex` | Display name on outbound mail; also the org name shown in invite emails. |
-| `APP_BASE_URL` | Yes in deployments | `http://localhost:3000` | Tenant sign-in origin used to build invite links (`{APP_BASE_URL}/accept-invite?token=...`). Production compose sets `https://zoikonex.com`; `app.zoikonex.com` serves only the super-admin console. |
-| `INVITE_TTL` | No | `72h` | How long an issued invite stays valid (Go duration). |
+| `APP_BASE_URL` | Yes in deployments | `http://localhost:3000` | Tenant sign-in origin used to build invite and password links (`/accept-invite`, `/set-password`). Unset, password links are off. Production compose sets `https://zoikonex.com`; `app.zoikonex.com` serves only the super-admin console. |
+| `INVITE_TTL` | No | `72h` | How long an invite, and the link to a first password, stays valid (Go duration). |
 
 A ready-to-copy template with placeholder values lives at
 [`.env.example`](.env.example).

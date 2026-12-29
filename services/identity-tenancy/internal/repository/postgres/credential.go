@@ -54,7 +54,7 @@ func (r *credentialRepository) GetByID(ctx context.Context, id string) (*user.Au
 	db := GetQueryer(ctx, r.pool)
 
 	query := `
-		SELECT id, identity_id, password_hash, mfa_secret, failure_count, locked_until, created_at
+		SELECT id, identity_id, password_hash, mfa_secret, failure_count, locked_until, created_at, sessions_valid_after
 		FROM credential.authenticators
 		WHERE id = $1::uuid
 	`
@@ -70,6 +70,7 @@ func (r *credentialRepository) GetByID(ctx context.Context, id string) (*user.Au
 		&auth.FailureCount,
 		&auth.LockedUntil,
 		&auth.CreatedAt,
+		&auth.SessionsValidAfter,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -102,9 +103,10 @@ func (r *credentialRepository) GetByIdentityID(ctx context.Context, identityID s
 	db := GetQueryer(ctx, r.pool)
 
 	query := `
-		SELECT id, identity_id, password_hash, mfa_secret, failure_count, locked_until, created_at
+		SELECT id, identity_id, password_hash, mfa_secret, failure_count, locked_until, created_at, sessions_valid_after
 		FROM credential.authenticators
 		WHERE identity_id = $1::uuid
+		FOR UPDATE -- Update writes the whole row, so a sign-in must not undo a password change
 	`
 
 	var auth user.Authenticator
@@ -118,6 +120,7 @@ func (r *credentialRepository) GetByIdentityID(ctx context.Context, identityID s
 		&auth.FailureCount,
 		&auth.LockedUntil,
 		&auth.CreatedAt,
+		&auth.SessionsValidAfter,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -151,7 +154,7 @@ func (r *credentialRepository) Update(ctx context.Context, auth *user.Authentica
 
 	query := `
 		UPDATE credential.authenticators
-		SET password_hash = $1, mfa_secret = $2, failure_count = $3, locked_until = $4
+		SET password_hash = $1, mfa_secret = $2, failure_count = $3, locked_until = $4, sessions_valid_after = $6
 		WHERE id = $5::uuid
 	`
 
@@ -161,6 +164,7 @@ func (r *credentialRepository) Update(ctx context.Context, auth *user.Authentica
 		auth.FailureCount,
 		auth.LockedUntil,
 		auth.ID,
+		auth.SessionsValidAfter,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update authenticator: %w", err)

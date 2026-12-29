@@ -31,6 +31,7 @@ import (
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
+	resetUC "zoikonex/identity-tenancy/internal/usecase/passwordreset"
 	piiUC "zoikonex/identity-tenancy/internal/usecase/piivault"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 
@@ -206,6 +207,16 @@ func main() {
 		cfg.SMTPFromName,
 		cfg.PolicyHMACKey,
 	)
+
+	// ─── Password links ───────────────────────────────────────────────────────
+	resets := resetUC.New(resetUC.Deps{Repo: pgstore.NewPasswordResetRepository(pool), Users: userRepo, Creds: credUsecase, MFA: mfaUsecase,
+		Sessions: sessionUsecase, Outbox: outboxRepo, Audit: auditUsecase, Tx: txManager, Mail: mailerSvc, MailReady: cfg.SMTPHost != "",
+		BaseURL: os.Getenv("APP_BASE_URL"), SetupTTL: cfg.InviteTTL, Logger: logger})
+	if !resets.Ready() {
+		logger.Warn("password links OFF: set SMTP_HOST and APP_BASE_URL; nobody can reset a password by email")
+	}
+	defer resets.Wait()
+	httpHandler.SetPasswordResets(resets)
 
 	// ─── Personal data vault (ZN-ADR-013) ─────────────────────────────────────
 	if cfg.VaultAddr != "" && cfg.PIIVaultToken != "" {

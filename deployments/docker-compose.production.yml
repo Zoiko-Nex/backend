@@ -363,7 +363,7 @@ services:
     container_name: zoikonex-prod-identity-tenancy
     environment:
       # Tenant sign-in origin (not app.zoikonex.com, which serves only the
-      # super-admin console); invite emails link to {APP_BASE_URL}/accept-invite (backend #206).
+      # super-admin console); invite and password emails link to it (backend #206).
       APP_BASE_URL: https://zoikonex.com
       POSTGRES_DSN: ${IDENTITY_DSN:?required}
       ALLOW_INSECURE_DB: "true"
@@ -388,7 +388,7 @@ services:
       BOOTSTRAP_SUPERADMIN_FULL_NAME: "${BOOTSTRAP_SUPERADMIN_FULL_NAME}"
       BOOTSTRAP_PLATFORM_DOMAIN_SUFFIX: "${BOOTSTRAP_PLATFORM_DOMAIN_SUFFIX}"
       BOOTSTRAP_PLATFORM_BRAND_CODE: "${BOOTSTRAP_PLATFORM_BRAND_CODE}"
-      # Outbound mail (invites, credentials). Empty SMTP_HOST => log-only mailer.
+      # Outbound mail (invites, password links). Empty SMTP_HOST: none is sent.
       SMTP_HOST:         "${SMTP_HOST}"
       SMTP_PORT:         "${SMTP_PORT:-465}"
       SMTP_USE_TLS:      "${SMTP_USE_TLS:-true}"

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,6 +28,8 @@ type EventEnvelope struct {
 	CorrelationID string          `json:"correlation_id"`
 	Payload       json.RawMessage `json:"payload"`
 }
+
+var eventNamePattern = regexp.MustCompile(`^[a-z_]+(\.[a-z_]+){2}\.v[0-9]+$`)
 
 func mapEventName(eventType string) string {
 	switch eventType {
@@ -78,7 +81,48 @@ func mapEventName(eventType string) string {
 		return "identity.subject.erased.v1"
 	case "GroupMemberRemoved":
 		return "authorization.group.member_removed.v1"
+	case "BrandAdded":
+		return "tenancy.brand.added.v1"
+	case "CredentialInitialized":
+		return "identity.credential.initialized.v1"
+	case "CredentialLocked":
+		return "identity.credential.locked.v1"
+	case "GroupCreated":
+		return "authorization.group.created.v1"
+	case "PolicyPublished":
+		return "authorization.policy.published.v1"
+	case "RoleMemberAdded":
+		return "authorization.role.member_added.v1"
+	case "RoleMemberRemoved":
+		return "authorization.role.member_removed.v1"
+	case "ServiceAccountCreated":
+		return "identity.service_account.created.v1"
+	case "ServiceAccountReactivated":
+		return "identity.service_account.reactivated.v1"
+	case "ServiceAccountSuspended":
+		return "identity.service_account.suspended.v1"
+	case "ServiceAccountTerminated":
+		return "identity.service_account.terminated.v1"
+	case "UserActivated":
+		return "identity.user.activated.v1"
+	case "UserTerminated":
+		return "identity.user.terminated.v1"
+	case "UserUnlocked":
+		return "identity.user.unlocked.v1"
+	case "MFADisabled":
+		return "identity.mfa.disabled.v1"
+	case "MFAEnrolled":
+		return "identity.mfa.enrolled.v1"
+	case "MFARecoveryCodesRegenerated":
+		return "identity.mfa.recovery_codes_regenerated.v1"
+	case "StepUpConfirmed":
+		return "identity.mfa.step_up_confirmed.v1"
+	case "TenantMFAPolicyChanged":
+		return "tenancy.tenant.mfa_policy_changed.v1"
 	default:
+		if eventNamePattern.MatchString(eventType) { // already the published name
+			return eventType
+		}
 		return "identity.unknown.event.v1"
 	}
 }

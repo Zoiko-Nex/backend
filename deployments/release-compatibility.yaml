@@ -79,8 +79,11 @@ services:
     # stays at 16.
     #
     # 21 adds the vault's search index and catalog entries. Same routes, same reason.
-    requires_schema: 16
-    ships_schema: 21
+    #
+    # 22 adds password links and authenticators.sessions_valid_after, which every
+    # sign-in and refresh reads.
+    requires_schema: 22
+    ships_schema: 22
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:

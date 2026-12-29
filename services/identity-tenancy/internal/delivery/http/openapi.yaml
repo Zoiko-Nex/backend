@@ -423,6 +423,66 @@ paths:
                           type: boolean
                           example: true
 
+  /v1/password-resets:
+    post:
+      summary: Ask for a link to choose a new password
+      description: Public. The answer is the same whether or not the account exists.
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [email], properties: { email: { type: string } } }
+      responses:
+        "202": { description: Accepted }
+        "429": { description: The server is busy }
+        "503": { description: Email is not set up }
+  /v1/password-resets/check:
+    post:
+      summary: Whether a password link still works
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [token], properties: { token: { type: string } } }
+      responses:
+        "200": { description: "email, needs_code and platform" }
+        "410": { description: Expired or already used }
+  /v1/password-resets/confirm:
+    post:
+      summary: Set the new password and end every session of that person
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 12, maxLength: 72 }
+                mfa_code: { type: string, description: Needed when the person has an authenticator }
+      responses:
+        "200": { description: Password changed }
+        "400": { description: Too short or too long }
+        "401": { description: The authenticator code is missing or wrong }
+        "409": { description: Used before }
+        "410": { description: Expired or already used }
+        "429": { description: Too many wrong codes }
+  /v1/users/{id}/password-reset:
+    post:
+      summary: Email a person of the tenant a link to choose a new password
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "Sent. The link is not in the answer" }
+        "404": { description: No such user in this tenant }
+        "409": { description: The account is not active }
+        "429": { description: Too many links in 30 minutes }
+        "502": { description: The email could not be delivered }
+        "503": { description: Email is not set up }
   /v1/me/step-up:
     post:
       summary: Confirm a sensitive action with the second factor

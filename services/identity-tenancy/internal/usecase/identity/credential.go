@@ -6,6 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/user"
 	"zoikonex/identity-tenancy/internal/repository/postgres"
@@ -15,6 +17,10 @@ type CredentialUsecase interface {
 	BindCredential(ctx context.Context, id, identityID, passwordHash, mfaSecret string) error
 	VerifyPassword(ctx context.Context, identityID, password string, verifyFn func(storedHash, rawPassword string) bool) (bool, error)
 	UpdatePassword(ctx context.Context, identityID, newHash string) error
+	// CheckReuse refuses the current password and the last five.
+	CheckReuse(ctx context.Context, identityID, password string) error
+	// SessionValid is false for a session signed in before the last password change.
+	SessionValid(ctx context.Context, identityID string, signedInAt time.Time) (bool, error)
 	AddWebAuthn(ctx context.Context, id, identityID, keyID, publicKey string) error
 }
 
@@ -145,6 +151,7 @@ func (u *credentialUsecase) UpdatePassword(ctx context.Context, identityID, newH
 		}
 
 		// Domain validation check for password history matching (past 5 history checks)
+		previous := auth.PasswordHash
 		err = auth.UpdatePassword(newHash)
 		if err != nil {
 			return err
@@ -158,7 +165,7 @@ func (u *credentialUsecase) UpdatePassword(ctx context.Context, identityID, newH
 		// Insert previous hash to histories
 		hist := &user.PasswordHistory{
 			AuthenticatorID: auth.ID,
-			PasswordHash:    auth.PasswordHash,
+			PasswordHash:    previous,
 			SetAt:           time.Now().UTC(),
 		}
 		err = u.repo.AddPasswordHistory(ctx, hist)
@@ -188,6 +195,34 @@ func (u *credentialUsecase) UpdatePassword(ctx context.Context, identityID, newH
 
 		return u.outboxRepo.Create(ctx, outboxMsg)
 	})
+}
+
+func (u *credentialUsecase) CheckReuse(ctx context.Context, identityID, password string) error {
+	auth, err := u.repo.GetByIdentityID(ctx, identityID)
+	if err != nil {
+		return err
+	}
+	if auth == nil {
+		return errors.New("authenticator not found")
+	}
+	hashes := []string{auth.PasswordHash}
+	for _, h := range auth.PasswordHistory {
+		hashes = append(hashes, h.PasswordHash)
+	}
+	for _, h := range hashes {
+		if bcrypt.CompareHashAndPassword([]byte(h), []byte(password)) == nil {
+			return user.ErrPasswordHistoryMatch
+		}
+	}
+	return nil
+}
+
+func (u *credentialUsecase) SessionValid(ctx context.Context, identityID string, signedInAt time.Time) (bool, error) {
+	auth, err := u.repo.GetByIdentityID(ctx, identityID)
+	if err != nil {
+		return false, err
+	}
+	return auth.SessionValid(signedInAt), nil
 }
 
 func (u *credentialUsecase) AddWebAuthn(ctx context.Context, id, identityID, keyID, publicKey string) error {

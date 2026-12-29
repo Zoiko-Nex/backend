@@ -243,6 +243,14 @@ func (r *mfaRepository) LockFailures(ctx context.Context, identityID string, sin
 	return n, nil
 }
 
+func (r *mfaRepository) CancelChallenges(ctx context.Context, identityID string, at time.Time) error {
+	if _, err := GetQueryer(ctx, r.pool).Exec(ctx, `UPDATE credential.mfa_challenges SET expires_at = $2
+		WHERE identity_id = $1::uuid AND consumed_at IS NULL AND expires_at > $2`, identityID, at); err != nil {
+		return fmt.Errorf("failed to cancel MFA challenges: %w", err)
+	}
+	return nil
+}
+
 func (r *mfaRepository) DeleteExpiredChallenges(ctx context.Context, before time.Time) (int64, error) {
 	db := GetQueryer(ctx, r.pool)
 

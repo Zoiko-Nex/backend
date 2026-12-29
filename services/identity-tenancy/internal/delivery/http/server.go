@@ -115,6 +115,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Invite acceptance is public — the token is the credential (no session yet).
 	mux.Handle("POST /v1/invites/accept", standardChain(http.HandlerFunc(handler.AcceptInvite)))
 
+	mux.Handle("POST /v1/users/{id}/password-reset", authTenantChain(http.HandlerFunc(handler.SendPasswordReset), "tenant:user:create"))
+	// Public: whoever forgot a password has no session, and the emailed token is the credential.
+	mux.Handle("POST /v1/password-resets", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.RequestPasswordReset)))))
+	mux.Handle("POST /v1/password-resets/check", standardChain(http.HandlerFunc(handler.CheckPasswordReset)))
+	mux.Handle("POST /v1/password-resets/confirm", standardChain(http.HandlerFunc(handler.ConfirmPasswordReset)))
+
 	// 4. Session management
 	mux.Handle("GET /v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
 	mux.Handle("GET /v1/me", selfChain(http.HandlerFunc(handler.GetMe)))

@@ -245,6 +245,9 @@ func createSuperAdmin(
 	return nil
 }
 
+// bootstrapHistory is how many earlier passwords are compared at startup.
+const bootstrapHistory = 200
+
 func reconcileExistingSuperAdmin(
 	ctx context.Context,
 	cfg config.Config,
@@ -278,11 +281,25 @@ func reconcileExistingSuperAdmin(
 		return nil
 	}
 
+	// The owner may have changed it since, with a reset link. The configured
+	// password is then one of the earlier ones, and must not come back.
+	earlier, err := credRepo.GetPasswordHistory(ctx, cred.ID, bootstrapHistory)
+	if err != nil {
+		return fmt.Errorf("failed to read bootstrap superadmin password history: %w", err)
+	}
+	for _, h := range earlier {
+		if bcrypt.CompareHashAndPassword([]byte(h.PasswordHash), []byte(cfg.BootstrapSuperAdminPassword)) == nil {
+			logger.Info("superadmin password was changed after the configured one; leaving it", slog.String("user_id", existing.ID))
+			return nil
+		}
+	}
+
 	newHash, err := bcrypt.GenerateFromPassword([]byte(cfg.BootstrapSuperAdminPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("failed to hash rotated bootstrap superadmin password: %w", err)
 	}
 
+	previous := cred.PasswordHash
 	if err := cred.UpdatePassword(string(newHash)); err != nil {
 		return fmt.Errorf("failed to rotate bootstrap superadmin password: %w", err)
 	}
@@ -291,7 +308,7 @@ func reconcileExistingSuperAdmin(
 	}
 	if err := credRepo.AddPasswordHistory(ctx, &user.PasswordHistory{
 		AuthenticatorID: cred.ID,
-		PasswordHash:    cred.PasswordHash,
+		PasswordHash:    previous,
 	}); err != nil {
 		return fmt.Errorf("failed to record bootstrap superadmin password history: %w", err)
 	}

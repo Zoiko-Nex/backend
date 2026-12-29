@@ -153,6 +153,15 @@ func TestCredentialUsecase_UpdatePassword(t *testing.T) {
 		if len(repo.passwordHistory) != 1 {
 			t.Fatalf("expected 1 password history entry, got %d", len(repo.passwordHistory))
 		}
+		if repo.passwordHistory[0].PasswordHash != "old_hash" {
+			t.Errorf("history must keep the password that was replaced, got %q", repo.passwordHistory[0].PasswordHash)
+		}
+		if ok, _ := uc.SessionValid(context.Background(), "usr_1", time.Now().Add(-time.Minute)); ok {
+			t.Errorf("a session from before the change must end")
+		}
+		if ok, _ := uc.SessionValid(context.Background(), "usr_1", time.Now().Add(time.Minute)); !ok {
+			t.Errorf("a session from after the change must go on")
+		}
 		if len(outbox.messages) != 1 || outbox.messages[0].EventType != "CredentialPasswordUpdated" {
 			t.Errorf("expected CredentialPasswordUpdated outbox event")
 		}
