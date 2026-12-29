@@ -53,6 +53,27 @@ security:
   - BearerAuth: []
 
 paths:
+  /v1/line-plans:
+    post:
+      summary: "The running plan of a line, and what another plan would cost before tax (platform service only, scope platform:billing:line-plan)"
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_id, line_references]
+              properties:
+                customer_id: { type: string, format: uuid }
+                line_references: { type: array, items: { type: string } }
+                product_id: { type: string }
+                price_rule_id: { type: string }
+      responses:
+        "200": { description: "{plan, new_plan, suspended_for_missed_payment}; plan is null when billing has none" }
+        "409": { description: More than one running plan for the line }
+        "422": { description: PRICE_UNUSABLE }
   /v1/customer-records/{id}:
     get:
       summary: "A customer's bills with what is owed, and their line plans (platform service only, scope platform:billing:customer-record)"

@@ -28,6 +28,7 @@ FROM (VALUES
     ('e2100000-0000-4021-8021-000000000002', 'View Contact Details', 'customer:contact:read', 'See a customer''s contact details, masked'),
     ('e2100000-0000-4021-8021-000000000003', 'Manage Contact Details', 'customer:contact:manage', 'Add, change and confirm a customer''s contact details'),
     ('e2100000-0000-4021-8021-000000000004', 'Open Customer Page', 'customer:record:read', 'See a customer''s lines, bills, payments and orders after checking their identity'),
-    ('e2100000-0000-4021-8021-000000000005', 'Open Customer Page Without Check', 'customer:record:without-check', 'Open the customer page when the customer is not there, giving a reason. Logged')
+    ('e2100000-0000-4021-8021-000000000005', 'Open Customer Page Without Check', 'customer:record:without-check', 'Open the customer page when the customer is not there, giving a reason. Logged'),
+    ('e2100000-0000-4021-8021-000000000006', 'Change Customer Lines', 'customer:line:change', 'Suspend, resume and turn off a customer''s line, and give it a new SIM or plan, on the customer page')
 ) AS v(id, name, action, description)
 WHERE NOT EXISTS (SELECT 1 FROM "authorization".permissions p WHERE LOWER(p.action) = v.action);

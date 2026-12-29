@@ -188,8 +188,12 @@ services:
     # product fulfilment route's plan or billing reference (issue #226), added
     # NOT VALID. requires_schema stays 13: the code refuses such routes itself
     # and does not depend on the constraint.
-    requires_schema: 13
-    ships_schema: 14
+    #
+    # 15 adds line_actions, changes to lines asked for on the customer page
+    # (closure item 15). requires_schema moves with it: the line-action routes and
+    # worker read it. Code from 14 runs unchanged on 15.
+    requires_schema: 15
+    ships_schema: 15
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:
@@ -230,8 +234,10 @@ services:
     # 000011 adds who a brand's bills come from and the kept PDF of each bill.
     # 000012 adds how the email of each bill stands; bill runs read it.
     # 000013 adds the kept PDF of each credit and debit note.
-    requires_schema: 13
-    ships_schema: 13
+    # 000014 adds the line changes taken over from ordering; the event feed
+    # reads it.
+    requires_schema: 14
+    ships_schema: 14
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

@@ -1422,3 +1422,27 @@ first, none needs a migration:
 alert on once thresholds exist: token-fetch failures; `AUTHENTICATION_FAILED` rate;
 `OUTCOME_UNKNOWN` on any BT operation (every one needs a human); `501`
 "lacks configuration" (a connection missing its apigw-client-id).
+
+### 8.11 Line changes asked for on the customer page (closure item 15)
+
+Suspend, resume, new SIM, new plan and turn off. Order: the console asks
+customer-account (identity check and permission), which asks
+order-management-provisioning (`ordering.line_actions`), which sends it here once
+under the action's own id. This service asks for the line's locks right before
+sending. The action becomes `DONE` only when a subscriber read shows it; billing
+then follows from the event `ordering.line_action.completed.v1`.
+
+Before it can work for a brand, the operations `provisioning.subscriber.suspend`,
+`.restore`, `.terminate`, `.change_sim` and `.change_plan` must be registered and
+certified on its connector. Otherwise each change ends as refused with
+`UNSUPPORTED_OPERATION`, and nothing is sent.
+
+| Seen | Cause | Do |
+|---|---|---|
+| Alert `LINE_ACTION_UNCLEAR` (ordering) | No proof from the carrier for 30 minutes, or our record of the send is gone | Look at the line in the carrier's portal. If it did change, the action finishes by itself within 30 minutes. If not, close it on the customer page with "It did not happen". Never send it again by hand first |
+| Alert `LINE_ACTION_NOT_APPLIED` (billing) | The carrier did it, but the plan in billing could not follow, for example its price was withdrawn meanwhile | Correct the plan in Billing by hand |
+| Refused, "nothing was sent" | A lock on the line, or an open manual change | Clear that first, then ask again |
+
+Lesson: a refusal before sending releases the idempotency claim, so the status
+then reads `NOT_SENT`. The reason is only in the answer to the change itself;
+ordering keeps it in the action's note.

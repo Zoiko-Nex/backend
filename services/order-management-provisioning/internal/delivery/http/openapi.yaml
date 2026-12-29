@@ -19,6 +19,69 @@ tags:
     description: SIM and eSIM inventory management
 
 paths:
+  /v1/customer-records/{id}/lines/{sim}:
+    get:
+      summary: "One line of a customer (platform service only, scope platform:order:line-action)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sim, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: Not a line of this customer }
+  /v1/customer-records/{id}/line-actions:
+    get:
+      summary: "Changes to a customer's lines, newest first (platform service only, scope platform:order:line-action)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Ask for a change to a line (platform service only, scope platform:order:line-action)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_key, sim_id, kind, reason, check_id, check_method, actor]
+              properties:
+                request_key: { type: string, maxLength: 255 }
+                sim_id: { type: string, format: uuid }
+                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, TURN_OFF] }
+                reason: { type: string, maxLength: 500 }
+                new_sim_type: { type: string, enum: [PHYSICAL, ESIM] }
+                new_iccid: { type: string }
+                product_id: { type: string, format: uuid }
+                price_rule_id: { type: string, format: uuid }
+                plan_name: { type: string }
+                subscription_id: { type: string, format: uuid }
+                check_id: { type: string, format: uuid }
+                check_method: { type: string }
+                actor: { type: string }
+      responses:
+        "200": { description: "The action, REQUESTED. It is sent afterwards" }
+        "409": { description: "LINE_ACTION_OPEN, LINE_ACTION_NOT_POSSIBLE, SIM_NOT_AVAILABLE or NO_SIM_AVAILABLE" }
+        "503": { description: "NOT_CONFIGURED or EVIDENCE_UNAVAILABLE" }
+  /v1/customer-records/{id}/line-actions/{action}/close:
+    post:
+      summary: "Close a change the carrier never answered clearly (platform service only, scope platform:order:line-action)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: action, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason, actor], properties: { reason: { type: string }, actor: { type: string } } }
+      responses:
+        "200": { description: The action }
+        "409": { description: It has an answer already, or the carrier's record cannot be read }
   /v1/customer-records/{id}/sims:
     get:
       summary: "A customer's sims (platform service only, scope platform:order:customer-record)"

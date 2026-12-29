@@ -533,6 +533,67 @@ paths:
       responses:
         "200": { description: "{check, masked_email, has_line_pin, record}" }
 
+  /v1/customers/{id}/record/line-actions:
+    post:
+      summary: "Change a line: suspend, resume, new SIM, new plan or turn off"
+      description: Scopes customer:record:read and customer:line:change, on this member of staff's open check.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_key, sim_id, kind, reason]
+              properties:
+                request_key: { type: string }
+                sim_id: { type: string, format: uuid }
+                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, TURN_OFF] }
+                reason: { type: string, minLength: 5, maxLength: 200 }
+                new_sim_type: { type: string, enum: [PHYSICAL, ESIM] }
+                new_iccid: { type: string }
+                product_id: { type: string, format: uuid }
+                price_rule_id: { type: string, format: uuid }
+                told_monthly_minor_units: { type: integer, format: int64 }
+                told_currency_code: { type: string }
+      responses:
+        "200": { description: The page; the change is asked for, not done }
+        "409": { description: "CHECK_ENDED, CUSTOMER_NEEDED or NOT_POSSIBLE" }
+        "503": { description: "LINES_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/record/line-actions/{action}/close:
+    post:
+      summary: "Say that a change without a clear answer did not happen"
+      description: Scopes customer:record:read and customer:line:change.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: action, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: The page }
+
+  /v1/customers/{id}/record/line-quote:
+    post:
+      summary: "A line's plan in billing and, given a plan, its new price before tax"
+      description: Scopes customer:record:read and customer:line:change.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [sim_id], properties: { sim_id: { type: string, format: uuid }, product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "{plan, new_plan, suspended_for_missed_payment}" }
+
   /v1/customer-searches:
     post:
       summary: Find a customer. Whole values only; every search is logged

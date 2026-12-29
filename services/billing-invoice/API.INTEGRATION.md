@@ -58,7 +58,7 @@ integrate against.
 | `DUNNING_URL` | No | `http://dunning-collections-disputes:8095` | Asked for an open dispute before every refund. |
 | `FINANCE_LEDGER_URL` | No | `http://finance-fabric-ledger:8084` | Asked for a closed month before every write-off. |
 | `PAYMENTS_URL` | For refunds | *(empty)* | Payments service (`http://payments:8096`). Without it approved refunds wait. |
-| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, the payment settlements that mark invoices paid, the refunds, and the missed-payment events. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers: the outbox relay, the payment settlements that mark invoices paid, the refunds, the missed-payment events, and the finished line changes of ordering (`ordering-events`), which suspend, resume, cancel or change the line's plan. |
 
 ---
 
@@ -177,6 +177,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/invoices/{id}/email` | — | `200 {message_id, status, reason?, accepted_at?}`: emails an issued bill now, however old. One already sent is not sent again: resend it in customer-account · `409` not issued · `503 EMAIL_UNAVAILABLE` |
 | `POST /v1/holder-lookups` | `{by: "BILL", value}` | `200 {customer_ids}`: whose bill has this number. **Service only**, scope `platform:billing:holder`, tenant in `X-Tenant-ID` |
 | `GET /v1/customer-records/{id}` | — | `200 {bills, plans}`: the customer's latest 50 of each, bills with what is still owed. **Service only**, scope `platform:billing:customer-record`, tenant in `X-Tenant-ID` |
+| `POST /v1/line-plans` | `{customer_id, line_references, product_id?, price_rule_id?}` | `200 {plan, new_plan, suspended_for_missed_payment}`: the line's running plan (null when billing has none) and, given a plan, its monthly price before tax, the bill it starts with and the offers that end · `409` more than one running plan. **Service only**, scope `platform:billing:line-plan`, tenant in `X-Tenant-ID` |
 | `GET /v1/issued-bills/{id}/pdf` | — | **Service only**, scope `platform:billing:issued-bill`: the PDF for the email. `404` when it is not issued or was cancelled |
 | `GET /v1/refund-policies` | `?brand_id` | `200 {data}`, newest version first, withdrawn ones too |
 | `POST /v1/refund-policies` | `{brand_id, effective_from, rules, disclosure, terms_reference, second_person_required?, reason}` | `201`. Needs a tenant admin or `billing:refund-policy:manage`; `billing:write` is not enough · `400` when `effective_from` is today or earlier · `409` when a scheduled version starts later |
