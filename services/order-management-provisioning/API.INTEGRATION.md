@@ -45,6 +45,7 @@ explain why auth may fail locally, and `ALLOWED_ORIGINS` explains CORS errors.
 | `TEMPORAL_TASK_QUEUE` | No | `ORDER_TASK_QUEUE` | Task queue the saga worker would poll. Unused (§7). |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 | `CUSTOMER_ACCOUNT_URL` | No* | `http://customer-account:8081` | Base URL of the customer-account service. `POST /v1/orders` validates `customer_id`/`account_id` against it (§3.2). *Effectively required: if customer-account is unreachable, order creation fails. |
+| `CATALOGUE_URL` | No* | `http://product-catalogue-commercial:8082` | Base URL of the product catalogue. Order items, provisioning records and retail activations for a product are created only when the catalogue answers that the product is sellable (§3.3). *Effectively required: if the catalogue is unreachable, every such request is refused with `503 CATALOGUE_UNAVAILABLE`. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | No* | *(empty)* | Evidence Ledger internal gRPC address. Manual task completion records evidence there (§6.2). *Required for manual fulfilment: when empty, `POST /v1/manual-tasks/{id}/complete` answers `503 EVIDENCE_UNAVAILABLE`. Uses mTLS from `GRPC_CLIENT_CERT_FILE`/`GRPC_CLIENT_KEY_FILE`. |
 | `ORDERING_INTEGRATION_ECOSYSTEM_URL` | No* | *(empty)* | Base URL of the Integration Ecosystem. Retail order activation (§6.4) sends SIM activations and reads their status there. *Required for §6.4: with it, `ORDERING_IDENTITY_TOKEN_URL` or `ORDERING_PROVIDER_CREDENTIALS_FILE` empty, `POST /v1/order-activations` answers `503 ACTIVATION_UNAVAILABLE` and nothing else changes. |
 | `ORDERING_IDENTITY_TOKEN_URL` | No* | *(empty)* | identity-tenancy `POST /oauth/v1/token`. OMP obtains a short-lived token per brand with the client-credentials grant. |
@@ -148,6 +149,48 @@ existed were not checked.
 has no subscriber data, and subscriber ownership has no authoritative source yet;
 see §6.1.
 
+### 3.3 Product sellability — dependency on the catalogue (issue #226)
+
+The catalogue owns whether a product may be sold. It is sellable only when its
+carrier mapping is verified against carrier proof, an end-to-end test passed and
+commercial approval is recorded. The exception is products marked
+`EXEMPT_LEGACY` when the catalogue added this check. Before OMP writes anything
+for a product it calls the catalogue's
+`GET /v1/products/{product_id}/sellability`, forwarding the **caller's own
+bearer token**. This happens on:
+
+- `POST /v1/orders/{id}/items` and gRPC `AddOrderItem`;
+- `POST /v1/provisioning` and gRPC `CreateProvisioningRecord`, when a
+  `product_id` is given (a record naming no product has nothing to check);
+- `POST /v1/order-activations`, for every item and for the activated product
+  (through the two calls above).
+
+It **fails closed**. The request is refused, and nothing is written, unless the
+catalogue answers `sellable: true` for that product:
+
+| Outcome | HTTP | gRPC |
+|---|---|---|
+| Catalogue says not sellable (for example an unmapped DriverX Voice Boost add-on) | `422 PRODUCT_NOT_SELLABLE` | `FailedPrecondition` |
+| No such product in the caller's catalogue: unknown, another tenant's, or a hand-typed SKU such as `DXT0001` | `422 PRODUCT_NOT_IN_CATALOGUE` | `FailedPrecondition` |
+| Catalogue unreachable, `CATALOGUE_URL` unset or wrong, non-200/404 answer, malformed answer, or no caller token | `503 CATALOGUE_UNAVAILABLE` | `Unavailable` |
+
+Consequences:
+
+- **Every product OMP orders or provisions must exist in the catalogue** under
+  the same product id, for the caller's tenant, and be sellable.
+- The caller's token must be accepted by the catalogue's sellability route,
+  which needs `catalogue:read` or `order:write`. The `order:write` already
+  needed for these routes is enough.
+- **Platform-admin cross-tenant writes are refused** (`PRODUCT_NOT_IN_CATALOGUE`):
+  the catalogue answers for the token's own tenant only.
+- **DXT0001 and DXT0002 are never sent to the provider.** A product fulfilment
+  route whose `plan_reference` or `billing_reference` is `DXT0001` or `DXT0002`
+  (any case) is refused at `POST /v1/order-activations`
+  (`422 PLAN_MAPPING_INVALID`). Migration `000014` stops such a route being
+  registered. An activation that already holds one fails with
+  `failure_code: PLAN_MAPPING_INVALID` before anything is sent, and its SIM
+  returns to verified stock.
+
 ## 4. Error envelope
 
 ```json
@@ -175,11 +218,14 @@ see §6.1.
 | 422 | `PRODUCT_NOT_ON_ORDER` | Enrolled brand: `product_id` is not an item of the order (§6.3) |
 | 422 | `FULFILMENT_ROUTE_CONFLICT` | Enrolled brand: the request's `fulfilment_route` or `supplier_code` differs from the product's registered route (§6.3) |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used with a different request |
+| 422 | `PRODUCT_NOT_SELLABLE` | The catalogue says the product may not be sold yet: its carrier mapping, carrier proof, end-to-end test and commercial approval are not all recorded. Nothing was written (§3.3) |
+| 422 | `PRODUCT_NOT_IN_CATALOGUE` | The product does not exist in the caller's catalogue (or belongs to another tenant). Nothing was written (§3.3) |
 | 409 | `IDEMPOTENCY_OUTCOME_UNKNOWN` | The first request with this `Idempotency-Key` never finished (its process stopped) and may have taken effect. Read the order's state before retrying with a new key |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) |
 | 503 | `EVIDENCE_UNAVAILABLE` | Manual completion could not be recorded in the Evidence Ledger. Nothing changed; retry (`retryable:true`) |
 | 502 | `API_FULFILMENT_FAILED` | `START` of a policy-routed API record: the provider gateway returned an error or no usable confirmation. The record is unchanged (§6.3) |
 | 503 | `MANUAL_QUEUE_UNAVAILABLE` | MANUAL routing requested but the queue is not configured |
+| 503 | `CATALOGUE_UNAVAILABLE` | Product sellability could not be established with the catalogue, so the product was refused. Nothing was written (§3.3) |
 | 503 | `API_FULFILMENT_UNAVAILABLE` | `START` of a policy-routed API record: no provider gateway client is configured (true of every deployment today). Nothing was sent; the record stays `PENDING` (§6.3) |
 | 503 | `FULFILMENT_ROUTING_UNAVAILABLE` | Product routing could not be resolved, or the order activation check could not be evaluated (policy, item, provisioning or task lookup unavailable). Nothing was written |
 | 503 | `FULFILMENT_ROUTE_MISCONFIGURED` | The product's registered route cannot be acted on (e.g. a manual task type the queue does not support). Nothing was written |
@@ -752,7 +798,10 @@ Errors (envelope §4): `400 INVALID_INPUT`/`INVALID_JSON`/`MISSING_IDEMPOTENCY_K
 `409 SIM_NOT_AVAILABLE`, `422 PAYMENT_NOT_AUTHORIZED`,
 `422 PAYMENT_AMOUNT_MISMATCH`, `422 PLAN_MAPPING_INVALID`,
 `422 CUSTOMER_ACCOUNT_NOT_OWNED`, `503 ACTIVATION_UNAVAILABLE`,
-`503 OWNERSHIP_LOOKUP_UNAVAILABLE`, plus the §6.3 routing errors.
+`503 OWNERSHIP_LOOKUP_UNAVAILABLE`, `422 PRODUCT_NOT_SELLABLE`,
+`422 PRODUCT_NOT_IN_CATALOGUE`, `503 CATALOGUE_UNAVAILABLE` (§3.3), plus the §6.3
+routing errors. A route whose plan or billing reference is `DXT0001` or
+`DXT0002` is refused with `422 PLAN_MAPPING_INVALID`.
 `failure_code` on a `FAILED` activation: `PROVIDER_REJECTED`,
 `PLAN_MAPPING_INVALID`, `PROVIDER_REQUEST_INVALID`.
 

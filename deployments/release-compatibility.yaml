@@ -112,8 +112,15 @@ services:
     dir: product-catalogue-commercial
     table: catalogue_schema_migrations
     dsn_var: CATALOGUE_MIGRATE_DSN
-    requires_schema: 3
-    ships_schema: 3
+    # 4 adds carrier mapping and sellability to catalogue.products (issue
+    # #226): internal_sku, carrier_code, billing_code, carrier_mapping_state,
+    # the four sellability facts and the generated sellable column.
+    # requires_schema moves with it: every product read selects the new columns
+    # and the carrier mapping routes write them, so the new code fails on 3.
+    # Code from 3 runs unchanged on 4 (additive columns with defaults; the new
+    # triggers fire only on the new columns).
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 4 ──────────────────────────────────────────────────────────────
   ordering:
@@ -175,8 +182,13 @@ services:
     # requires_schema moves with it: the stock-count routes read and write the
     # three tables. Code from 12 runs unchanged on 13 (new tables only;
     # sim_records and custody are not altered).
+    #
+    # 14 refuses DXT0001 and DXT0002 (DriverX Voice Boost internal SKUs) as a
+    # product fulfilment route's plan or billing reference (issue #226), added
+    # NOT VALID. requires_schema stays 13: the code refuses such routes itself
+    # and does not depend on the constraint.
     requires_schema: 13
-    ships_schema: 13
+    ships_schema: 14
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

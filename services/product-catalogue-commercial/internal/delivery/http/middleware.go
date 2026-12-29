@@ -88,6 +88,27 @@ func RequireDomain(domain string) func(http.Handler) http.Handler {
 	return requirePermission(func(r *http.Request) string { return authz.MethodAction(domain, r.Method) })
 }
 
+// RequireAnyScope lets a request through when its verified roles grant at
+// least one of actions (same matching as RequireScope).
+func RequireAnyScope(actions ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := GetClaims(r.Context())
+			if claims == nil {
+				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.")
+				return
+			}
+			for _, a := range actions {
+				if authz.Allows(claims.Roles, a) {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required permission: one of %s", strings.Join(actions, ", ")))
+		})
+	}
+}
+
 func requirePermission(action func(*http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

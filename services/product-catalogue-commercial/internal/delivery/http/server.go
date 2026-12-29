@@ -29,6 +29,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		scope := RequireDomain("catalogue")
 		return standard(auth(scope(RequireTenantID(h))))
 	}
+	sellability := func(h http.Handler) http.Handler {
+		auth := AuthMiddleware(verifier)
+		scope := RequireAnyScope("catalogue:read", "order:write")
+		return standard(auth(scope(RequireTenantID(h))))
+	}
 
 	// Health
 	mux.Handle("GET /health", health)
@@ -42,6 +47,19 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// other endpoint returns that truthfully.
 	mux.Handle("GET /v1/products/{id}/commercial-version", tenant(http.HandlerFunc(handler.GetProductCommercialVersion)))
 	mux.Handle("PATCH /v1/products/{id}", tenant(http.HandlerFunc(handler.UpdateProduct)))
+
+	// Carrier mapping and sellability (issue #226). Sellability is computed
+	// from the recorded facts; no route accepts it as input.
+	mux.Handle("GET /v1/products/{id}/carrier-mapping", tenant(http.HandlerFunc(handler.GetCarrierMapping)))
+	mux.Handle("PUT /v1/products/{id}/carrier-mapping", tenant(http.HandlerFunc(handler.PutCarrierMapping)))
+	mux.Handle("POST /v1/products/{id}/carrier-mapping/carrier-proof", tenant(http.HandlerFunc(handler.RecordCarrierProof)))
+	mux.Handle("POST /v1/products/{id}/carrier-mapping/verification", tenant(http.HandlerFunc(handler.VerifyCarrierMapping)))
+	mux.Handle("POST /v1/products/{id}/carrier-mapping/end-to-end-test", tenant(http.HandlerFunc(handler.RecordEndToEndTest)))
+	mux.Handle("POST /v1/products/{id}/carrier-mapping/commercial-approval", tenant(http.HandlerFunc(handler.RecordCommercialApproval)))
+	// Order Management asks this, forwarding the caller's token, before it
+	// creates an order item, provisioning record or activation. An order:write
+	// token is enough; it reveals no more than whether the product may be sold.
+	mux.Handle("GET /v1/products/{id}/sellability", sellability(http.HandlerFunc(handler.GetSellability)))
 
 	// Offers — top-level and nested under product
 	mux.Handle("POST /v1/offers", tenant(http.HandlerFunc(handler.CreateOffer)))

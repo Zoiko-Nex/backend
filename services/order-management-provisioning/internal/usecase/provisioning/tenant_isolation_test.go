@@ -21,7 +21,7 @@ func createFor(uc ProvisioningUsecase, tenantID, orderID string) error {
 
 func TestTenantBCannotProvisionTenantAsOrder(t *testing.T) {
 	provRepo, outbox := newFakeProvisioningRepo(), &fakeOutboxRepo{}
-	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outbox, &fakeTxManager{}, ordersOwnedBy("tn_a", "ord_a"))
+	uc := WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outbox, &fakeTxManager{}, ordersOwnedBy("tn_a", "ord_a")), allowSellable{})
 
 	if err := createFor(uc, "tn_b", "ord_a"); !errors.Is(err, ErrOrderNotFound) {
 		t.Fatalf("expected ErrOrderNotFound, got %v", err)
@@ -33,7 +33,7 @@ func TestTenantBCannotProvisionTenantAsOrder(t *testing.T) {
 
 func TestProvisioningForAnUnknownOrderIsRefused(t *testing.T) {
 	provRepo := newFakeProvisioningRepo()
-	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_a", "ord_a"), &fakeSubscriberOwnershipLookup{})
+	uc := WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_a", "ord_a"), &fakeSubscriberOwnershipLookup{}), allowSellable{})
 
 	if err := createFor(uc, "tn_a", "ord_missing"); !errors.Is(err, ErrOrderNotFound) {
 		t.Fatalf("expected ErrOrderNotFound, got %v", err)
@@ -47,7 +47,7 @@ func TestProvisioningWithoutTenantOrOrderLookupFailsClosed(t *testing.T) {
 	provRepo := newFakeProvisioningRepo()
 	orders := ordersOwnedBy("tn_a", "ord_a")
 
-	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, orders)
+	uc := WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, orders), allowSellable{})
 	if err := createFor(uc, "", "ord_a"); !errors.Is(err, ErrMissingTenant) {
 		t.Fatalf("missing tenant: expected ErrMissingTenant, got %v", err)
 	}
@@ -55,7 +55,7 @@ func TestProvisioningWithoutTenantOrOrderLookupFailsClosed(t *testing.T) {
 		t.Fatalf("order lookup ran for a tenantless call")
 	}
 
-	noLookup := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, nil)
+	noLookup := WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, nil), allowSellable{})
 	if err := createFor(noLookup, "tn_a", "ord_a"); !errors.Is(err, ErrNoOrderLookup) {
 		t.Fatalf("nil lookup: expected ErrNoOrderLookup, got %v", err)
 	}
@@ -66,7 +66,7 @@ func TestProvisioningWithoutTenantOrOrderLookupFailsClosed(t *testing.T) {
 
 func TestSameTenantProvisioningStillWorks(t *testing.T) {
 	provRepo := newFakeProvisioningRepo()
-	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_a", "ord_a"), &fakeSubscriberOwnershipLookup{})
+	uc := WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, ordersOwnedBy("tn_a", "ord_a"), &fakeSubscriberOwnershipLookup{}), allowSellable{})
 
 	if err := createFor(uc, "tn_a", "ord_a"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -97,7 +97,7 @@ func TestProvisioningRejectsACustomerOrAccountThatIsNotTheOrders(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			provRepo, outbox := newFakeProvisioningRepo(), &fakeOutboxRepo{}
-			uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outbox, &fakeTxManager{}, ordersOwnedBy("tn_a", "ord_a"))
+			uc := WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outbox, &fakeTxManager{}, ordersOwnedBy("tn_a", "ord_a")), allowSellable{})
 
 			_, err := uc.CreateProvisioningRecord(context.Background(),
 				"prov_x", "ord_a", "tn_a", "brand", tc.customer, tc.account, "sub",
@@ -123,7 +123,7 @@ func TestProvisioningPartyMatchIsCaseInsensitive(t *testing.T) {
 			CustomerID: "cc000001-0000-4000-8000-000000000001", AccountID: "ac000001-0000-4000-8000-000000000001"},
 	}}
 	provRepo := newFakeProvisioningRepo()
-	uc := NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, orders, &fakeSubscriberOwnershipLookup{})
+	uc := WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), &fakeOutboxRepo{}, &fakeTxManager{}, orders, &fakeSubscriberOwnershipLookup{}), allowSellable{})
 
 	_, err := uc.CreateProvisioningRecord(context.Background(),
 		"prov_x", "ord_a", "tn_a", "brand", "CC000001-0000-4000-8000-000000000001", "AC000001-0000-4000-8000-000000000001", "sub",
@@ -155,9 +155,9 @@ func TestProvisioningSubscriberOwnershipIsRequired(t *testing.T) {
 			orders.orders["ord_a"].SubscriberID = tt.orderSub
 			var uc ProvisioningUsecase
 			if tt.lookup == nil {
-				uc = NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outbox, &fakeTxManager{}, orders)
+				uc = WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outbox, &fakeTxManager{}, orders), allowSellable{})
 			} else {
-				uc = NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outbox, &fakeTxManager{}, orders, tt.lookup)
+				uc = WithSellability(NewProvisioningUsecase(provRepo, newFakeSIMRepo(), outbox, &fakeTxManager{}, orders, tt.lookup), allowSellable{})
 			}
 
 			_, err := uc.CreateProvisioningRecord(context.Background(), "prov_x", "ord_a", "tn_a", "brand", "cust_1", "acc_1", "sub", "prod", "net", "MOBILE_VOICE", "US", "cor", "trace")

@@ -15,6 +15,7 @@ type Config struct {
 	PostgresDSN             string
 	IdentityJWKSURL         string
 	CustomerAccountURL      string
+	CatalogueURL            string
 	TemporalHostPort        string
 	TemporalTaskQueue       string
 	KafkaBrokers            []string
@@ -58,6 +59,10 @@ func Load() Config {
 		// service can verify the RS256 JWTs it issues. Empty = dev fallback.
 		IdentityJWKSURL:    envOrDefault("IDENTITY_JWKS_URL", ""),
 		CustomerAccountURL: envOrDefault("CUSTOMER_ACCOUNT_URL", "http://customer-account:8081"),
+		// Product catalogue sellability check (issue #226). Every order item,
+		// provisioning record and activation naming a product is refused
+		// unless the catalogue at this URL answers that it is sellable.
+		CatalogueURL: envOrDefault("CATALOGUE_URL", "http://product-catalogue-commercial:8082"),
 		// Temporal connection. Optional in dev: if unreachable the service still
 		// serves HTTP/gRPC and only the saga worker is disabled.
 		TemporalHostPort:         envOrDefault("TEMPORAL_HOSTPORT", "temporal:7233"),

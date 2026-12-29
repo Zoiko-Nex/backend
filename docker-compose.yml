@@ -113,7 +113,10 @@ services:
       REDIS_PASSWORD:  ${REDIS_PASSWORD:-}
       HTTP_ADDR:       ${HTTP_ADDR:-:8080}
       ALLOWED_ORIGINS:     "https://zoikonex.com,https://www.zoikonex.com"
-      GRPC_ADDR:       ${GRPC_ADDR:-:50051}
+      # Loopback only, deliberately not taken from the environment: the gRPC
+      # services do not authenticate callers yet (temporary containment, see
+      # services/identity-tenancy/API.INTEGRATION.md "gRPC containment").
+      GRPC_ADDR:       127.0.0.1:50051
       POLICY_HMAC_KEY: ${POLICY_HMAC_KEY:-change-me-use-a-long-random-secret-here}
       KAFKA_BROKERS:   kafka:29092
       # Stable RS256 signing key, delivered as a mounted secret file (never an
@@ -132,7 +135,7 @@ services:
       - jwt_signing_key
     ports:
       - "8080:8080"   # HTTP REST Gateway
-      - "50051:50051" # gRPC
+      # gRPC 50051 is not published: it listens on loopback inside the container.
     depends_on:
       postgres:
         condition: service_healthy

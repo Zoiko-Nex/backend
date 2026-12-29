@@ -329,7 +329,7 @@ func TestActivationFailsClosedWhenTheGateCannotDecide(t *testing.T) {
 	db := newMemDB()
 	store := manualtask.Store{Tasks: memTasks{db}, Outbox: memOutbox{db}}
 	orders := ucorder.WithFulfilmentGate(
-		ucorder.NewOrderUsecaseWithManualTasks(store, memOrders{db}, nil, memOutbox{db}, memTx{db}), &fulfilmentgate.Gate{})
+		ucorder.WithSellability(ucorder.NewOrderUsecaseWithManualTasks(store, memOrders{db}, nil, memOutbox{db}, memTx{db}), allowSellable{}), &fulfilmentgate.Gate{})
 	db.orders[orderBrandY] = order.Order{OrderID: orderBrandY, TenantID: tenantA, BrandID: brandY, Status: order.StatusProvisioning, Version: 1}
 	if err := orders.ActivateOrder(actorCtx("x"), tenantA, orderBrandY); !errors.Is(err, fulfilmentroute.ErrRoutingUnavailable) {
 		t.Fatalf("gate without repositories: %v", err)

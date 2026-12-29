@@ -60,8 +60,8 @@ func newFixture(t *testing.T, route string) *fixture {
 			Outbox: memOutbox{db}, Tx: memTx{db}, Evidence: ledger,
 			Now: func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) },
 		}),
-		orders: ucorder.NewOrderUsecaseWithManualTasks(store, memOrders{db}, nil, memOutbox{db}, memTx{db}),
-		provs:  ucprov.NewProvisioningUsecaseWithManualFulfilment(store, memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db}),
+		orders: ucorder.WithSellability(ucorder.NewOrderUsecaseWithManualTasks(store, memOrders{db}, nil, memOutbox{db}, memTx{db}), allowSellable{}),
+		provs:  ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db}), allowSellable{}),
 	}
 	db.orders[orderID] = order.Order{
 		OrderID: orderID, TenantID: tenantA, BrandID: brandX, CustomerID: customerID, AccountID: accountID,
@@ -174,7 +174,7 @@ func TestAPIProvisioningCreatesNoTaskAndActivatesAsBefore(t *testing.T) {
 func TestManualStartRequiresTheOrderInProvisioning(t *testing.T) {
 	db := newMemDB()
 	store := manualtask.Store{Tasks: memTasks{db}, Outbox: memOutbox{db}}
-	provs := ucprov.NewProvisioningUsecaseWithManualFulfilment(store, memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db})
+	provs := ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db}), allowSellable{})
 	db.orders[orderID] = order.Order{OrderID: orderID, TenantID: tenantA, BrandID: brandX, CustomerID: customerID,
 		AccountID: accountID, Status: order.StatusConfirmed, Version: 3}
 	p, err := provs.CreateProvisioningRecordWithRoute(context.Background(), provisioning.RouteManual, "BT_OPS",
@@ -193,7 +193,7 @@ func TestManualStartRequiresTheOrderInProvisioning(t *testing.T) {
 func TestRouteAndSupplierAreValidated(t *testing.T) {
 	db := newMemDB()
 	store := manualtask.Store{Tasks: memTasks{db}, Outbox: memOutbox{db}}
-	provs := ucprov.NewProvisioningUsecaseWithManualFulfilment(store, memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db})
+	provs := ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db}), allowSellable{})
 	db.orders[orderID] = order.Order{OrderID: orderID, TenantID: tenantA, CustomerID: customerID, AccountID: accountID, Status: order.StatusProvisioning}
 	for _, c := range []struct{ route, supplier string }{{"FAX", "BT_OPS"}, {"manual", "BT_OPS"}, {provisioning.RouteManual, ""}, {provisioning.RouteManual, "bt ops"}} {
 		_, err := provs.CreateProvisioningRecordWithRoute(context.Background(), c.route, c.supplier,
@@ -209,7 +209,7 @@ func TestRouteAndSupplierAreValidated(t *testing.T) {
 
 func TestManualRoutingFailsClosedWithoutTheQueue(t *testing.T) {
 	db := newMemDB()
-	provs := ucprov.NewProvisioningUsecase(memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db})
+	provs := ucprov.WithSellability(ucprov.NewProvisioningUsecase(memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db}), allowSellable{})
 	_, err := provs.CreateProvisioningRecordWithRoute(context.Background(), provisioning.RouteManual, "BT_OPS",
 		"", orderID, tenantA, brandX, customerID, accountID, "", productID, "", "MOBILE", "GB", "c", "t")
 	if !errors.Is(err, domain.ErrManualQueueUnavailable) {

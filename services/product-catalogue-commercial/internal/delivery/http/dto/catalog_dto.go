@@ -19,6 +19,63 @@ type ProductResponse struct {
 	CurrencyCode    string     `json:"currency_code,omitempty"`
 	TaxCategory     string     `json:"tax_category,omitempty"`
 	EffectiveFrom   *time.Time `json:"effective_from,omitempty"`
+	// CarrierMappingState and Sellable (issue #226) are read-only: sellable is
+	// computed from the recorded carrier mapping facts and is always present.
+	CarrierMappingState string `json:"carrier_mapping_state,omitempty"`
+	Sellable            bool   `json:"sellable"`
+}
+
+// CarrierProofResponse is the recorded carrier proof of a mapping.
+type CarrierProofResponse struct {
+	Reference  string     `json:"reference,omitempty"`
+	RecordedAt *time.Time `json:"recorded_at,omitempty"`
+	RecordedBy string     `json:"recorded_by,omitempty"`
+}
+
+// MappingVerificationResponse is the recorded verification of a mapping.
+type MappingVerificationResponse struct {
+	VerifiedAt *time.Time `json:"verified_at,omitempty"`
+	VerifiedBy string     `json:"verified_by,omitempty"`
+}
+
+// EndToEndTestResponse is the recorded end-to-end test of a mapping.
+type EndToEndTestResponse struct {
+	Result     string     `json:"result"`
+	Reference  string     `json:"reference,omitempty"`
+	RecordedAt *time.Time `json:"recorded_at,omitempty"`
+	RecordedBy string     `json:"recorded_by,omitempty"`
+}
+
+// CommercialApprovalResponse is the recorded commercial approval of a mapping.
+type CommercialApprovalResponse struct {
+	Reference  string     `json:"reference,omitempty"`
+	ApprovedAt *time.Time `json:"approved_at,omitempty"`
+	ApprovedBy string     `json:"approved_by,omitempty"`
+}
+
+// CarrierMappingResponse is a product's carrier mapping and the four facts
+// that make it sellable (issue #226).
+type CarrierMappingResponse struct {
+	ProductID           string                      `json:"product_id"`
+	InternalSKU         string                      `json:"internal_sku,omitempty"`
+	CarrierCode         string                      `json:"carrier_code,omitempty"`
+	BillingCode         string                      `json:"billing_code,omitempty"`
+	CarrierMappingState string                      `json:"carrier_mapping_state"`
+	Sellable            bool                        `json:"sellable"`
+	MissingConditions   []string                    `json:"missing_conditions"`
+	CarrierProof        CarrierProofResponse        `json:"carrier_proof"`
+	MappingVerification MappingVerificationResponse `json:"mapping_verification"`
+	EndToEndTest        EndToEndTestResponse        `json:"end_to_end_test"`
+	CommercialApproval  CommercialApprovalResponse  `json:"commercial_approval"`
+}
+
+// SellabilityResponse answers whether a product may be sold and provisioned.
+type SellabilityResponse struct {
+	ProductID           string   `json:"product_id"`
+	Status              string   `json:"status"`
+	CarrierMappingState string   `json:"carrier_mapping_state"`
+	Sellable            bool     `json:"sellable"`
+	MissingConditions   []string `json:"missing_conditions"`
 }
 
 type OfferResponse struct {

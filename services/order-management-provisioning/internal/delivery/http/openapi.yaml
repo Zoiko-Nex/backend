@@ -139,6 +139,16 @@ paths:
       responses:
         "201":
           description: Item added
+        "422":
+          description: "`PRODUCT_NOT_SELLABLE` or `PRODUCT_NOT_IN_CATALOGUE` (issue #226; the catalogue decides), plus the business and routing errors. Nothing was written."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: "`CATALOGUE_UNAVAILABLE`: product sellability could not be established, so the product was refused. Nothing was written."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     get:
       summary: List order items
       operationId: listOrderItems
@@ -194,7 +204,15 @@ paths:
         "201":
           description: Provisioning record created
         "422":
-          $ref: "#/components/responses/BusinessError"
+          description: "Business rule violation, or (issue #226) `PRODUCT_NOT_SELLABLE` / `PRODUCT_NOT_IN_CATALOGUE` for the record's product. Nothing was written."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: "`CATALOGUE_UNAVAILABLE`: product sellability could not be established, so the product was refused. Nothing was written."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
   /v1/provisioning/{id}:
     get:
@@ -521,13 +539,15 @@ paths:
         "422":
           description: >-
             `PAYMENT_NOT_AUTHORIZED`, `PAYMENT_AMOUNT_MISMATCH`, `PLAN_MAPPING_INVALID`,
-            `CUSTOMER_ACCOUNT_NOT_OWNED`, `IDEMPOTENCY_KEY_REUSED`, and the product-routing
-            errors. Nothing was created.
+            `CUSTOMER_ACCOUNT_NOT_OWNED`, `IDEMPOTENCY_KEY_REUSED`, `PRODUCT_NOT_SELLABLE`,
+            `PRODUCT_NOT_IN_CATALOGUE` (issue #226), and the product-routing errors.
+            `PLAN_MAPPING_INVALID` also covers a route whose plan or billing reference is
+            DXT0001 or DXT0002. Nothing was created.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "503":
-          description: "`ACTIVATION_UNAVAILABLE` (not configured for this brand), `OWNERSHIP_LOOKUP_UNAVAILABLE`. Retry with the same body and key."
+          description: "`ACTIVATION_UNAVAILABLE` (not configured for this brand), `OWNERSHIP_LOOKUP_UNAVAILABLE`, `CATALOGUE_UNAVAILABLE` (issue #226). Retry with the same body and key."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }

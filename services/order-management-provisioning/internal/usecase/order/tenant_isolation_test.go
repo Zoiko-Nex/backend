@@ -24,7 +24,7 @@ func isolationFixture() (*fakeOrderRepo, *fakeOrderItemRepo, *fakeOutboxRepo, Or
 	items := newFakeOrderItemRepo()
 	items.items["item_a"] = &orderitem.OrderItem{OrderItemID: "item_a", OrderID: "ord_a", TenantID: tenantA, Quantity: 1}
 	outbox := &fakeOutboxRepo{}
-	return repo, items, outbox, NewOrderUsecase(repo, items, outbox, &fakeTxManager{}, validOwnership())
+	return repo, items, outbox, WithSellability(NewOrderUsecase(repo, items, outbox, &fakeTxManager{}, validOwnership()), allowSellable{})
 }
 
 func TestTenantBCannotReadTenantAsOrder(t *testing.T) {

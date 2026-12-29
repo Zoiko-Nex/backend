@@ -165,7 +165,7 @@ func newRoutingRig(t *testing.T, opts ...rigOption) *routingRig {
 			Gate: gate,
 		}),
 		orders: ucorder.WithFulfilmentGate(
-			ucorder.NewOrderUsecaseWithManualTasks(store, memOrders{db}, nil, memOutbox{db}, memTx{db}), gate),
+			ucorder.WithSellability(ucorder.NewOrderUsecaseWithManualTasks(store, memOrders{db}, nil, memOutbox{db}, memTx{db}), allowSellable{}), gate),
 	}
 	cfg := ucprov.ProductRouting{Policies: r.routes, Items: r.items}
 	for _, o := range opts {
@@ -175,7 +175,7 @@ func newRoutingRig(t *testing.T, opts ...rigOption) *routingRig {
 		r.gateway = g
 	}
 	r.provs = ucprov.WithProductRouting(
-		ucprov.NewProvisioningUsecaseWithManualFulfilment(store, uniqueProvs{memProvs{db}}, nil, memOutbox{db}, memTx{db}, memOrders{db}),
+		ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, uniqueProvs{memProvs{db}}, nil, memOutbox{db}, memTx{db}, memOrders{db}), allowSellable{}),
 		cfg)
 
 	r.routes.enrol(tenantA, brandX)
@@ -311,7 +311,7 @@ func TestRoutingFailsClosedWhenItCannotDecide(t *testing.T) {
 	db := newMemDB()
 	store := manualtask.Store{Tasks: memTasks{db}, Outbox: memOutbox{db}}
 	provs := ucprov.WithProductRouting(
-		ucprov.NewProvisioningUsecaseWithManualFulfilment(store, memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db}),
+		ucprov.WithSellability(ucprov.NewProvisioningUsecaseWithManualFulfilment(store, memProvs{db}, nil, memOutbox{db}, memTx{db}, memOrders{db}), allowSellable{}),
 		ucprov.ProductRouting{})
 	db.orders[orderBrandY] = order.Order{OrderID: orderBrandY, TenantID: tenantA, BrandID: brandY, CustomerID: customerID, AccountID: accountID, Status: order.StatusProvisioning}
 	if _, err := provs.CreateProvisioningRecordWithRoute(actorCtx("x"), "", "", "", orderBrandY, tenantA, brandY,

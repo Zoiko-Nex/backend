@@ -12,9 +12,52 @@ For seeded test credentials and per-endpoint request/response bodies, see
 |---|---|
 | REST base URL (dev) | `http://localhost:8080` |
 | Protocol | JSON over HTTP/1.1 |
-| gRPC `:50051` | **Internal service-to-service only — do NOT call from the browser.** |
+| gRPC `127.0.0.1:50051` | **Loopback only inside the container — not reachable from other services, the host or the browser.** See *gRPC containment* below. |
 
 > The frontend talks **only** to the REST gateway on `:8080`. Ignore gRPC.
+
+### gRPC containment (temporary)
+
+The gRPC services (Tenancy, User, Credential, MachineIdentity,
+AuthorizationAdmin, AccessEvaluator, AuditTrail) do not authenticate their
+callers yet:
+
+- the server does not verify client certificates;
+- no interceptor checks who is calling;
+- the tenant is taken from the caller-supplied `x-tenant-id` metadata;
+- MachineIdentity RPCs act on whatever service-account id the request names.
+
+Until that is fixed, the gRPC server listens on `127.0.0.1:50051` (the
+`GRPC_ADDR` default and the value in both compose files), and port 50051 is
+not published. Every RPC stays registered. HTTP on `:8080` is unchanged.
+
+**Operational limitation.** MachineIdentity (`CreateServiceAccount`,
+`SuspendServiceAccount`, `IssueAPIKey`, `RevokeAPIKey`, `RegisterOAuthClient`,
+`RotateOAuthSecret`) is the only runtime way to create or change service
+accounts and OAuth clients; there is no HTTP route for it. It cannot be
+reached from outside the container now. The runtime image (`alpine` with
+`ca-certificates`, `tzdata` and `wget`) contains no gRPC client, so
+`docker exec` into the container is not a provisioning path either. **There
+is currently no verified way to provision machine clients at runtime.**
+Existing clients are unaffected: they keep obtaining tokens from
+`POST /oauth/v1/token` on `:8080`.
+
+Do not work around this by publishing 50051, setting `GRPC_ADDR` to a
+non-loopback address, adding a gRPC tool to the image, or attaching a
+container to this one's network namespace. Each of those reopens an
+unauthenticated administrative path; any interim provisioning procedure
+needs Security approval.
+
+**Required before this is lifted.** Machine-client provisioning must go
+through an authenticated path:
+
+- the server verifies client certificates (mTLS) and fails closed without them;
+- every RPC has an explicit authorization rule, and unlisted RPCs are denied;
+- tenant, brand and roles come from a verified principal, never from metadata alone;
+- every id-keyed RPC checks that the resource belongs to the caller's tenant.
+
+An authenticated HTTP API for machine identity is an alternative. Only then
+may `GRPC_ADDR` leave loopback.
 
 ---
 
@@ -235,7 +278,7 @@ environment missing the platform tenant).
 | Variable | Required | Default | Purpose |
 |---|:---:|---|---|
 | `HTTP_ADDR` | No | `:8080` | REST gateway listen address. |
-| `GRPC_ADDR` | No | `:50051` | Internal gRPC listen address (not for the browser). |
+| `GRPC_ADDR` | No | `127.0.0.1:50051` | gRPC listen address. Must stay on loopback until gRPC authenticates callers — see *gRPC containment* in §1. |
 | `ALLOWED_ORIGINS` | No | `http://localhost:3000` | Comma-separated CORS allowlist — see §7. |
 | `POSTGRES_DSN` | **Yes** | — | Primary DB connection string. Service fails to start if unset/invalid. |
 | `ALLOW_INSECURE_DB` | No | `false` | Local-dev-only escape hatch to allow `sslmode=disable`. |
