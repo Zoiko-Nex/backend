@@ -2074,8 +2074,11 @@ paths:
         "403": { description: "Missing `integration:provider:invoke` scope (`FORBIDDEN`)." }
         "409":
           description: >-
-            `OUTCOME_UNKNOWN` (retryable): the write may have reached the provider.
-            Read `activation-status`; never repeat the write with a new key.
+            `OUTCOME_UNKNOWN` (not retryable): the write may have reached the
+            provider. The connection failed after sending (a timeout, a reset, an
+            answer cut off), or an earlier request with the same key is still
+            running or was interrupted. Read `activation-status`; never repeat the
+            write with a new key.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CanonicalError" }
@@ -2098,8 +2101,9 @@ paths:
               schema: { $ref: "#/components/schemas/CanonicalError" }
         "502":
           description: >-
-            `PROVIDER_UNAVAILABLE` (retryable), `AUTHENTICATION_FAILED` or
-            `UNMAPPED_PROVIDER_ERROR`.
+            `PROVIDER_UNAVAILABLE` (retryable: nothing was sent, e.g. the
+            connection was refused or the circuit breaker is open),
+            `AUTHENTICATION_FAILED` or `UNMAPPED_PROVIDER_ERROR`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CanonicalError" }
