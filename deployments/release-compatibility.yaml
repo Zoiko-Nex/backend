@@ -104,8 +104,10 @@ services:
     # 000015 adds the masked name and the search log; every customer and party read
     # reads the masked name.
     # 000016 adds the identity checks of the customer page, which reads them.
-    requires_schema: 16
-    ships_schema: 16
+    # 000017 adds support tickets; the ticket routes, the worker that escalates
+    # late ones and customer erasure read them.
+    requires_schema: 17
+    ships_schema: 17
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

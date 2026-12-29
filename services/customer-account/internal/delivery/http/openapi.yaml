@@ -777,6 +777,118 @@ paths:
         "410": { description: "ERASED" }
         "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
 
+  /v1/trouble-tickets:
+    get:
+      summary: "Support tickets"
+      operationId: listTroubleTickets
+      tags: [Tickets]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: customer_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: queue, in: query, required: false, schema: { type: string } }
+        - { name: assignee, in: query, required: false, schema: { type: string } }
+        - { name: unassigned, in: query, required: false, schema: { type: boolean } }
+        - { name: escalated, in: query, required: false, schema: { type: boolean } }
+        - { name: ticket_number, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer } }
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+    post:
+      summary: "Open a support ticket"
+      operationId: openTroubleTicket
+      tags: [Tickets]
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 255 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [subject, body, channel, category, priority], properties: { brand_id: { type: string, format: uuid }, customer_id: { type: string, format: uuid }, subject: { type: string, maxLength: 150 }, body: { type: string, maxLength: 4000 }, channel: { type: string, enum: [PHONE, EMAIL, CHAT, WEBSITE, STORE, SOCIAL, LETTER] }, category: { type: string, enum: [BILL, PAYMENT, SERVICE_PROBLEM, SIM_OR_DEVICE, PLAN, NUMBER_TRANSFER, ORDER, FRAUD, PRIVACY, COMPLAINT, OTHER] }, priority: { type: string, enum: [LOW, NORMAL, HIGH, URGENT] }, queue: { type: string }, protected: { type: boolean } } }
+      responses:
+        "201": { description: "Opened" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or CHECK_ENDED" }
+        "503": { description: "EVIDENCE_UNAVAILABLE or LINES_UNAVAILABLE; nothing was changed" }
+  /v1/trouble-tickets/{id}:
+    get:
+      summary: "One ticket; protected words only on the reader's open identity check"
+      operationId: getTroubleTicket
+      tags: [Tickets]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "OK" }
+        "403": { description: "FORBIDDEN" }
+        "404": { description: "NOT_FOUND" }
+    patch:
+      summary: "One change of a ticket"
+      operationId: changeTroubleTicket
+      tags: [Tickets]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [action], properties: { action: { type: string, enum: [TAKE, RELEASE, ASSIGN, SET_STATUS, PLACE, ESCALATE, LINK, REMOVE_WORDS] }, assignee: { type: string }, status: { type: string }, reason: { type: string, maxLength: 500 }, category: { type: string, enum: [BILL, PAYMENT, SERVICE_PROBLEM, SIM_OR_DEVICE, PLAN, NUMBER_TRANSFER, ORDER, FRAUD, PRIVACY, COMPLAINT, OTHER] }, priority: { type: string, enum: [LOW, NORMAL, HIGH, URGENT] }, queue: { type: string }, customer_id: { type: string, format: uuid }, order_id: { type: string, format: uuid }, line_id: { type: string, format: uuid }, entry_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "The ticket" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or CHECK_ENDED" }
+        "503": { description: "EVIDENCE_UNAVAILABLE or LINES_UNAVAILABLE; nothing was changed" }
+  /v1/trouble-tickets/{id}/entries:
+    post:
+      summary: "Add what was said, a note, or an answer; REPLY emails the customer"
+      operationId: addTroubleTicketEntry
+      tags: [Tickets]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 255 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [kind, body], properties: { kind: { type: string, enum: [CUSTOMER, NOTE, ANSWER, REPLY] }, channel: { type: string, enum: [PHONE, EMAIL, CHAT, WEBSITE, STORE, SOCIAL, LETTER] }, body: { type: string, maxLength: 4000 }, protected: { type: boolean } } }
+      responses:
+        "201": { description: "The ticket" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or CHECK_ENDED" }
+  /v1/trouble-ticket-settings:
+    get:
+      summary: "A brand's queues and time targets"
+      operationId: getTroubleTicketSettings
+      tags: [Tickets]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+    post:
+      summary: "Save a brand's queues and time targets"
+      operationId: saveTroubleTicketSettings
+      tags: [Tickets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [queues, targets, reason], properties: { brand_id: { type: string, format: uuid }, queues: { type: array, items: { type: string } }, targets: { type: object, additionalProperties: { type: object, properties: { answer_minutes: { type: integer }, solve_minutes: { type: integer } } } }, reason: { type: string }, version: { type: integer } } }
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+        "409": { description: "CONFLICT, or CHECK_ENDED" }
+        "503": { description: "EVIDENCE_UNAVAILABLE or LINES_UNAVAILABLE; nothing was changed" }
   /v1/message-kinds:
     get:
       summary: "Messages the platform sends and the fields their wording must use"

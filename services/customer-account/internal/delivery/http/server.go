@@ -105,9 +105,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/line-alert-contact-lookups", service(ScopeLineAlertContact, handler.LookupAlertContact))
 	mux.Handle("POST /v1/line-alert-hold-checks", service(ScopeLineAlertContact, handler.CheckAlertHold))
 	mux.Handle("POST /v1/account-hold-checks", service(ScopeAccountHoldCheck, handler.CheckAccountHold))
-	handler.messageRoutes(func(pattern, scope string, next http.Handler) {
+	forStaff := func(pattern, scope string, next http.Handler) {
 		mux.Handle(pattern, standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(scope)(RequireTenantID(next))))))
-	})
+	}
+	handler.messageRoutes(forStaff)
+	handler.ticketRoutes(forStaff)
 	handler.recordRoutes(func(pattern string, next http.Handler) {
 		mux.Handle(pattern, standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(ScopeRecordRead)(RequireTenantID(next))))))
 	})

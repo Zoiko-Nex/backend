@@ -46,7 +46,12 @@ const (
 	LineSuspended  = "LINE_SUSPENDED"
 	LineRestored   = "LINE_RESTORED"
 	LineCancelled  = "LINE_CANCELLED"
+	TicketReply    = "TICKET_REPLY"
 )
+
+// replyField is what staff wrote to the customer. It can have several lines, so
+// it may not stand in a subject.
+const replyField = "reply"
 
 // BrandName is filled with the brand's sender name. Every message must use it:
 // the customer must see which brand writes to them.
@@ -72,6 +77,7 @@ var Kinds = []Kind{
 	{LineSuspended, Operational, "The line was suspended for the unpaid bill.", []string{BrandName, "invoice_number", "amount_due", "cancel_on"}, ""},
 	{LineRestored, Operational, "The bill was paid and the line works again.", []string{BrandName, "invoice_number"}, ""},
 	{LineCancelled, Operational, "The line was cancelled for the unpaid bill.", []string{BrandName, "invoice_number", "amount_due"}, ""},
+	{TicketReply, Operational, "Staff answered the customer's support ticket.", []string{BrandName, "ticket_number", replyField}, ""},
 }
 
 func KindOf(code string) (Kind, error) {
@@ -93,12 +99,15 @@ type Facts struct {
 	CurrencyCode  string `json:"currency_code,omitempty"`
 	SuspendOn     string `json:"suspend_on,omitempty"`
 	CancelOn      string `json:"cancel_on,omitempty"`
+	TicketNumber  string `json:"ticket_number,omitempty"`
+	Reply         string `json:"reply,omitempty"`
 }
 
 // Example facts for the preview and the test email of a wording.
 func Example() Facts {
 	amount := int64(2500)
-	return Facts{InvoiceNumber: "EXAMPLE-0001", BillTotal: &amount, DueOn: "2027-01-01", AmountDue: &amount, CurrencyCode: "USD", SuspendOn: "2027-01-08", CancelOn: "2027-01-31"}
+	return Facts{InvoiceNumber: "EXAMPLE-0001", BillTotal: &amount, DueOn: "2027-01-01", AmountDue: &amount, CurrencyCode: "USD", SuspendOn: "2027-01-08", CancelOn: "2027-01-31",
+		TicketNumber: "T-1001", Reply: "This is an example of an answer from your support team."}
 }
 
 // Values writes the kind's facts as the customer reads them. A missing one is an
@@ -113,6 +122,10 @@ func (f Facts) Values(k Kind, locale, brand string) (map[string]string, error) {
 			v = brand
 		case "invoice_number":
 			v = strings.TrimSpace(f.InvoiceNumber)
+		case "ticket_number":
+			v = f.TicketNumber
+		case replyField:
+			v = f.Reply
 		case "amount_due":
 			v, err = f.money(f.AmountDue)
 		case "bill_total":
@@ -272,6 +285,11 @@ func (t *Template) Check() error {
 	}
 	if n := len([]rune(t.Body)); n == 0 || n > 5000 {
 		return Invalid("body must be 1 to 5000 characters")
+	}
+	for _, m := range fieldRe.FindAllStringSubmatch(t.Subject, -1) {
+		if m[1] == replyField {
+			return Invalid("{{%s}} may stand in the body only", replyField)
+		}
 	}
 	used := map[string]bool{}
 	for _, m := range fieldRe.FindAllStringSubmatch(t.Subject+"\n"+t.Body, -1) {

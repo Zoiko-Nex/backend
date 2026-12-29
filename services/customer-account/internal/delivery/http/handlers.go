@@ -18,6 +18,7 @@ import (
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	messageUC "zoikonex/customer-account/internal/usecase/message"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
+	ticketUC "zoikonex/customer-account/internal/usecase/ticket"
 )
 
 // HTTPHandler identifies the REST gateway...
@@ -38,8 +39,9 @@ type HTTPHandler struct {
 	safeConnections  *scUC.Usecase      // nil: the case routes answer 503
 	contacts         *contactUC.Usecase // nil: the contact routes answer 503
 	messages         *messageUC.Usecase
+	tickets          *ticketUC.Usecase
 	identity         *contactUC.Identity // nil: the customer page answers 503
-	search           *searchUC.Usecase // nil: the search answers 503
+	search           *searchUC.Usecase   // nil: the search answers 503
 }
 
 // SetSafeConnections turns on the Safe Connections case routes.

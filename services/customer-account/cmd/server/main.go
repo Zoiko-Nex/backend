@@ -10,9 +10,11 @@ import (
 	"strings"
 	"syscall"
 	"zoikonex/customer-account/internal/repository/holders"
+	"zoikonex/customer-account/internal/usecase/facts"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 	searchUC "zoikonex/customer-account/internal/usecase/search"
+	ticketUC "zoikonex/customer-account/internal/usecase/ticket"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -179,6 +181,9 @@ func main() {
 	identity := contactUC.NewIdentity(contacts, pgstore.NewRecordRepository(pool), elsewhere)
 	identity.SetLines(lines)
 	httpHandler.SetIdentity(identity)
+	tickets := ticketUC.New(ticketUC.Deps{Repo: pgstore.NewTicketRepository(pool), Checks: pgstore.NewRecordRepository(pool), Messages: messages,
+		Elsewhere: elsewhere, Facts: facts.Recorder{Evidence: lineEvidence, Outbox: outboxRepo, Now: time.Now}, Tx: txManager})
+	httpHandler.SetTickets(tickets)
 	httpHandler.SetSearch(searchUC.New(pgstore.NewSearchRepository(pool), finder, held))
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
@@ -233,6 +238,7 @@ func main() {
 	if messages.Ready() {
 		go messages.Start(outboxCtx, 15*time.Second, logger)
 	}
+	go tickets.Start(outboxCtx, time.Minute, logger)
 	// 64.6401(d): submitted detail is disposed of within 90 days of receipt.
 	go func() {
 		t := time.NewTicker(time.Hour)

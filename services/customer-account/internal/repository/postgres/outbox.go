@@ -58,6 +58,16 @@ func mapEventName(eventType string) string {
 		"MessageFailed":            "customer.message.failed.v1",
 		"MessageOutcomeUnknown":    "customer.message.outcome_unknown.v1",
 		"MessageResent":            "customer.message.resent.v1",
+
+		"TicketSettingsSaved": "customer.ticket_settings.saved.v1",
+		"TicketOpened":        "customer.ticket.opened.v1",
+		"TicketChanged":       "customer.ticket.changed.v1",
+		"TicketEntryAdded":    "customer.ticket.entry_added.v1",
+		"TicketWordsRemoved":  "customer.ticket.words_removed.v1",
+		"TicketEscalated":     "customer.ticket.escalated.v1",
+		"TicketSolved":        "customer.ticket.solved.v1",
+		"TicketReopened":      "customer.ticket.reopened.v1",
+		"TicketClosed":        "customer.ticket.closed.v1",
 	}
 	if name, ok := m[eventType]; ok {
 		return name

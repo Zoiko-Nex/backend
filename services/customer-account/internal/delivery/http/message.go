@@ -11,8 +11,10 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/authz"
 
 	dom "zoikonex/customer-account/internal/domain/message"
+	"zoikonex/customer-account/internal/domain/record"
 	"zoikonex/customer-account/internal/repository/postgres"
 	messageUC "zoikonex/customer-account/internal/usecase/message"
+	ticketUC "zoikonex/customer-account/internal/usecase/ticket"
 )
 
 // Message permissions. Settings hold the second-person rule, so whoever writes
@@ -268,6 +270,9 @@ func (h *HTTPHandler) messageError(w http.ResponseWriter, err error) {
 		status int
 		code   string
 	}{
+		{ticketUC.ErrManager, http.StatusForbidden, "FORBIDDEN"},
+		{record.ErrNotOpen, http.StatusConflict, "CHECK_ENDED"},
+		{record.ErrLineService, http.StatusServiceUnavailable, "LINES_UNAVAILABLE"},
 		{dom.ErrInvalid, http.StatusBadRequest, "INVALID_INPUT"},
 		{dom.ErrNotFound, http.StatusNotFound, "NOT_FOUND"},
 		{dom.ErrSecondPerson, http.StatusForbidden, "SECOND_PERSON_REQUIRED"},
@@ -280,7 +285,7 @@ func (h *HTTPHandler) messageError(w http.ResponseWriter, err error) {
 	} {
 		if errors.Is(err, m.err) {
 			if m.status == http.StatusServiceUnavailable {
-				h.logger.Error("customer messages", "error", err.Error())
+				h.logger.Error("messages and tickets", "error", err.Error())
 			}
 			h.respondError(w, m.status, m.code, err.Error())
 			return

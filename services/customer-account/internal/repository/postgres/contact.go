@@ -12,6 +12,7 @@ import (
 
 	"zoikonex/customer-account/internal/domain/contact"
 	"zoikonex/customer-account/internal/domain/emailcode"
+	"zoikonex/customer-account/internal/domain/ticket"
 )
 
 type contactRepository struct{ pool *pgxpool.Pool }
@@ -169,6 +170,19 @@ func (r *contactRepository) Clear(ctx context.Context, h *contact.Holder, actor 
 		UPDATE customer.message_attempts a SET masked_recipient = '' FROM mine WHERE a.message_id = mine.message_id AND a.tenant_id = $2::uuid`,
 		h.PartyID, h.TenantID); err != nil {
 		return fmt.Errorf("clear message recipients: %w", err)
+	}
+	for what, query := range map[string]string{
+		"ticket subjects": `UPDATE customer.tickets x SET subject = $3, line_label = '', updated_at = NOW(), version = x.version + 1 FROM customer.customers c
+			WHERE c.customer_id = x.customer_id AND c.party_id = $1::uuid AND x.tenant_id = $2::uuid`,
+		"ticket entries": `UPDATE customer.ticket_entries e SET body = $3, removed_by = 'erasure', removed_at = NOW() FROM customer.tickets x
+			JOIN customer.customers c ON c.customer_id = x.customer_id
+			WHERE e.ticket_id = x.ticket_id AND e.body <> '' AND c.party_id = $1::uuid AND x.tenant_id = $2::uuid`,
+		"ticket replies": `UPDATE customer.messages m SET facts = jsonb_set(m.facts, '{reply}', to_jsonb($3::text)), updated_at = NOW() FROM customer.customers c
+			WHERE c.customer_id = m.customer_id AND m.facts ? 'reply' AND c.party_id = $1::uuid AND m.tenant_id = $2::uuid`,
+	} {
+		if _, err := db.Exec(ctx, query, h.PartyID, h.TenantID, ticket.Erased); err != nil {
+			return fmt.Errorf("clear %s: %w", what, err)
+		}
 	}
 	return nil
 }

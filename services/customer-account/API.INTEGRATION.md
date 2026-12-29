@@ -446,7 +446,7 @@ SIM-change record.
 ## Messages to customers
 
 Each brand has its own sender and wording, and every message is logged. billing-invoice
-asks for `BILL_READY`, dunning-collections-disputes for the others:
+asks for `BILL_READY`, support tickets for `TICKET_REPLY`, dunning-collections-disputes for the others:
 
 | Kind | When | Fields the wording must use |
 |---|---|---|
@@ -455,6 +455,7 @@ asks for `BILL_READY`, dunning-collections-disputes for the others:
 | `LINE_SUSPENDED` | the line was suspended | `brand_name`, `invoice_number`, `amount_due`, `cancel_on` |
 | `LINE_RESTORED` | the line works again | `brand_name`, `invoice_number` |
 | `LINE_CANCELLED` | the line was cancelled | `brand_name`, `invoice_number`, `amount_due` |
+| `TICKET_REPLY` | staff answered a support ticket | `brand_name`, `ticket_number`, `reply` (in the body only) |
 
 Set up once per brand, in this order. The platform ships no wording: until these are
 done, messages are logged as `NOT_SENT` with the reason, and no line is suspended.
@@ -522,3 +523,50 @@ check: `go test ./mailer` in `packages/platform`.
 **Lesson (2026-12-29), tests that work a queue must not share a database:** two running at
 once took each other's messages. CI runs them one by one (`-p 1`); locally use one scratch
 database each.
+
+## Support tickets
+
+Closure item 16, TMF621. One place for what customers ask, with who works on it and by when.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /v1/trouble-tickets?brand_id=&customer_id=&status=&queue=&assignee=&unassigned=&escalated=&ticket_number=&limit=&offset=` | | `{trouble_tickets, count}`. Unsolved first, then escalated, priority, newest. `status=OPEN_ONLY` leaves out solved and closed; `assignee=me` is the caller. |
+| `POST /v1/trouble-tickets` | `{brand_id or customer_id, subject, body, channel, category, priority, queue?, protected?}` | 201 the ticket. `Idempotency-Key` required; the same key answers the first ticket. |
+| `GET /v1/trouble-tickets/{id}` | | The ticket with its `entries`, `checked_until`, `mine`, `can_manage`. |
+| `POST /v1/trouble-tickets/{id}/entries` | `{kind, channel?, body, protected?}` | 201 the ticket. `kind`: CUSTOMER (what they said), NOTE (staff only), ANSWER (told another way), REPLY (emailed). `Idempotency-Key` required. |
+| `PATCH /v1/trouble-tickets/{id}` | `{action, ...}` | 200 the ticket / 409 `CONFLICT`, `CHECK_ENDED`. Actions below. |
+| `GET`, `POST /v1/trouble-ticket-settings` | `{brand_id, queues, targets, reason, version}` | The brand's queues, and per priority `{answer_minutes, solve_minutes}`, 0 for none. |
+
+| Action | Fields | |
+|---|---|---|
+| `TAKE`, `RELEASE` | | Taking an open ticket starts it. Someone else's: managers only. |
+| `ASSIGN` | `assignee`, their sign-in email | Managers. |
+| `SET_STATUS` | `status`, `reason` | OPEN to IN_PROGRESS, WAITING_CUSTOMER, SOLVED; SOLVED to IN_PROGRESS (opened again) or CLOSED, which is final. SOLVED needs a reason. |
+| `PLACE` | `category?`, `priority?`, `queue?` | A new priority sets the targets again, counted from the opening. |
+| `ESCALATE` | `reason` | |
+| `LINK` | `customer_id`, or `order_id`, `line_id` | The customer once only. A line or order needs the open identity check and must be the customer's. |
+| `REMOVE_WORDS` | `entry_id`, `reason` | Managers. The words are gone for good; who, when and why stay. An email that was sent cannot be taken back. |
+
+Permissions: `customer:ticket:read`, `customer:ticket:write`, and `customer:ticket:manage`
+(give to others, take words out, settings). The last does not include the first two.
+
+- **Protected words.** A ticket is shown without the customer's identity check, so words with
+  bill, call, usage or account details are sent with `protected: true`. They come back only
+  while the reader's own check of that customer is open (`hidden: true` otherwise), and each
+  such view is logged in `customer.record_views`. The subject is always shown: keep details out.
+- **Safe Connections requests are never tickets.** There is no category for them on purpose.
+  Use the restricted cases (3c), and never write about one in a ticket.
+- **Card numbers** are refused in every text.
+- **A reply** goes through the message sender above. If it cannot leave, the answer is
+  `409 ... it cannot be sent now: REASON` and nothing is kept. `answered_at` counts an ANSWER,
+  or a REPLY that did not fail. Email from customers does not come in by itself: their reply
+  goes to the brand's reply address, and staff add it as CUSTOMER. That opens a waiting or
+  solved ticket again.
+- **Targets** are each brand's own; the platform ships none. They count every hour of the day.
+  The time to solve stands still in WAITING_CUSTOMER and starts anew when a ticket is opened
+  again. Every minute the service escalates tickets that missed one and logs
+  `TICKET_TARGET_MISSED`. Nobody is notified yet: the console's bell is closure item 42.
+- Entries never change. Erasing a customer takes the words out of their tickets and emailed
+  replies. Events and the Evidence Ledger never carry the words.
+- Screens: tenant console, Support Tickets, and a section on the customer page. Not built:
+  files, incoming email and chat, a satisfaction score.

@@ -4,7 +4,6 @@ package message
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,12 +18,11 @@ import (
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
+	"zoikonex/customer-account/internal/usecase/facts"
 )
 
-const producer = "customer-account"
-
 var (
-	ErrEvidenceUnavailable = errors.New("the evidence ledger could not record this change")
+	ErrEvidenceUnavailable = facts.ErrEvidenceUnavailable
 	// ErrMailNotSent: the test email or the code did not leave.
 	ErrMailNotSent = errors.New("the email could not be sent")
 )
@@ -71,32 +69,16 @@ type Who struct {
 	SuperAdmin      bool
 }
 
-// event queues an event in the caller's transaction.
-func (u *Usecase) event(ctx context.Context, aggregate, id, name, tenantID, brandID string, more map[string]any) error {
-	more["tenant_id"], more["brand_id"], more["occurred_at"] = tenantID, brandID, u.Now().UTC().Format(time.RFC3339Nano)
-	body, err := json.Marshal(more)
-	if err != nil {
-		return err
-	}
-	// The outbox takes the tenant from the context; the sender has none in it.
-	ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
-	return u.Outbox.Create(ctx, &outbox.Outbox{AggregateType: aggregate, AggregateID: id, EventType: name, PayloadJSON: string(body), Status: "PENDING"})
+func (u *Usecase) facts() facts.Recorder {
+	return facts.Recorder{Evidence: u.Evidence, Outbox: u.Outbox, Now: u.Now}
 }
 
-// record writes the fact to the Evidence Ledger, then queues its event. Without
-// the ledger the change does not happen.
+func (u *Usecase) event(ctx context.Context, aggregate, id, name, tenantID, brandID string, more map[string]any) error {
+	return u.facts().Event(ctx, aggregate, id, name, tenantID, brandID, more)
+}
+
 func (u *Usecase) record(ctx context.Context, aggregate, id, name, tenantID, brandID string, more map[string]any) (string, error) {
-	fact := map[string]any{"event_type": name}
-	for k, v := range more {
-		fact[k] = v
-	}
-	evidenceID, err := evidenceclient.Record(ctx, u.Evidence, &evidenceclient.AppendRequest{AggregateType: aggregate, AggregateID: id,
-		ProducerService: producer, OccurredAt: u.Now().UTC(), Payload: fact, CorrelationID: postgres.GetCorrelationID(ctx), TenantID: tenantID, BrandID: brandID})
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrEvidenceUnavailable, err)
-	}
-	more["evidence_id"] = evidenceID
-	return evidenceID, u.event(ctx, aggregate, id, name, tenantID, brandID, more)
+	return u.facts().Record(ctx, aggregate, id, name, tenantID, brandID, more)
 }
 
 // ─── Sender ──────────────────────────────────────────────────────────────────
