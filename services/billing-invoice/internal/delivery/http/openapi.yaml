@@ -640,6 +640,28 @@ paths:
       responses:
         "201": { description: "Published" }
         "400": { description: "Something is missing or cannot be printed" }
+  /v1/invoices/{id}/email:
+    post:
+      summary: "Email an issued bill to its customer"
+      operationId: emailBill
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: "How the email stands" }
+        "409": { description: "The bill is not issued" }
+        "503": { description: "EMAIL_UNAVAILABLE" }
+  /v1/issued-bills/{id}/pdf:
+    get:
+      summary: "The PDF of an issued bill (platform service only, scope platform:billing:issued-bill)"
+      operationId: getIssuedBillPDF
+      tags: [Monthly billing]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        "403": { description: "Not a platform service with the scope" }
+        "404": { description: "Not issued, or cancelled" }
   /v1/invoices/{id}/pdf:
     get:
       summary: "The bill as a PDF. An issued bill's is made once and never changes; others are marked copies"

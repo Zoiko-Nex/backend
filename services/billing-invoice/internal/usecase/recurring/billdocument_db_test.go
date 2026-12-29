@@ -2,6 +2,8 @@ package recurring
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -99,6 +101,97 @@ func noBillWithoutDetails(t *testing.T, auto bool) {
 	b.must(b.BillBrand(b.ctx, s))
 	if inv := b.bill1(account, 2); inv.Status != billing.StatusIssued {
 		t.Fatalf("status %s", inv.Status)
+	}
+}
+
+type mailbox struct {
+	asked  []string
+	answer dom.BillEmail
+	err    error
+}
+
+func (m *mailbox) SendBill(_ context.Context, inv *billing.Invoice) (dom.BillEmail, error) {
+	m.asked = append(m.asked, inv.InvoiceID)
+	return m.answer, m.err
+}
+
+// Every issued bill is asked about until its email has left, for a week.
+func TestDBBillsAreEmailed(t *testing.T) {
+	b := newBench(t, true)
+	box := &mailbox{answer: dom.BillEmail{MessageID: uuid.NewString(), Status: "NOT_SENT", Reason: "NO_APPROVED_WORDING"}}
+	b.Emails = box
+	first, second := uuid.NewString(), uuid.NewString()
+	product := b.product(2000)
+	b.plan(product, first, uuid.NewString())
+	b.plan(product, second, uuid.NewString())
+	b.bill(2)
+	b.now = time.Now().UTC() // bills are stamped with the real time they are issued
+	send := func(want int, moving bool) {
+		t.Helper()
+		box.asked = nil
+		got, err := b.EmailBills(b.ctx, b.tenant, b.brand)
+		if !errors.Is(err, box.err) || got != moving || len(box.asked) != want {
+			t.Fatalf("asked %d, moving %v, %v", len(box.asked), got, err)
+		}
+	}
+	status := func(want string) {
+		t.Helper()
+		runs, err := b.Runs(b.ctx, b.tenant, b.brand)
+		b.must(err)
+		run, err := b.Run(b.ctx, b.tenant, runs[0].ID)
+		b.must(err)
+		for _, it := range run.Items {
+			if it.EmailStatus+" "+it.EmailReason != want {
+				t.Fatalf("%q %q, want %q", it.EmailStatus, it.EmailReason, want)
+			}
+		}
+	}
+	send(1, false) // no wording: asking for the second is pointless
+	box.answer.Reason = "NO_VERIFIED_EMAIL"
+	send(2, false)
+	status("NOT_SENT NO_VERIFIED_EMAIL")
+	box.err = dom.ErrConflict // about one bill only
+	send(2, false)
+	box.err = dom.ErrEmailUnavailable
+	send(1, false)
+	box.err, box.answer.Status, box.answer.Reason = nil, "QUEUED", ""
+	send(2, true)
+	send(2, false)
+	now := time.Now().UTC()
+	box.answer.Status, box.answer.AcceptedAt = dom.EmailAccepted, &now
+	b.now = now.Add(dom.EmailPeriod + time.Hour)
+	send(0, false) // too old to go by itself
+	_, err := b.EmailBill(b.ctx, b.tenant, b.bill1(first, 2).InvoiceID, "")
+	b.wants("nobody asks", err, dom.ErrIdentityRequired)
+	_, err = b.EmailBill(b.ctx, uuid.NewString(), b.bill1(first, 2).InvoiceID, "agent")
+	b.wants("another tenant", err, dom.ErrNotFound)
+	_, err = b.EmailBill(b.ctx, b.tenant, b.bill1(first, 2).InvoiceID, "agent")
+	b.must(err)
+	b.now = now
+	send(1, false) // the other one
+	send(0, false)
+	status("ACCEPTED ")
+}
+
+func TestDBOnlyAnIssuedBillIsAttached(t *testing.T) {
+	b := newBench(t, false)
+	account := uuid.NewString()
+	b.plan(b.product(2000), account, uuid.NewString())
+	b.bill(2)
+	b.Emails = &mailbox{}
+	inv := b.bill1(account, 2)
+	_, _, err := b.IssuedBillPDF(b.ctx, b.tenant, inv.InvoiceID)
+	b.wants("a draft's PDF", err, dom.ErrNotFound)
+	_, err = b.EmailBill(b.ctx, b.tenant, inv.InvoiceID, "agent")
+	b.wants("email a draft", err, dom.ErrConflict)
+	runs, err := b.Runs(b.ctx, b.tenant, b.brand)
+	b.must(err)
+	_, err = b.ApproveRun(b.ctx, b.tenant, runs[0].ID, "boss")
+	b.must(err)
+	b.bill(2)
+	pdf, _, err := b.IssuedBillPDF(b.ctx, b.tenant, inv.InvoiceID)
+	if b.must(err); !bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		t.Fatal("no PDF")
 	}
 }
 

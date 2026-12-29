@@ -46,6 +46,13 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("the service answered HTTP %d %s", e.Status, e.Code)
 }
 
+// File is an answer that is not JSON. Pass one as out to Do; a larger answer
+// than Max is an error, never a cut file.
+type File struct {
+	Max  int64
+	Body []byte
+}
+
 type Client struct {
 	cfg    Config
 	client *http.Client
@@ -114,6 +121,12 @@ func (c *Client) once(ctx context.Context, method, tenantID, path string, body, 
 	}
 	if out == nil {
 		return nil
+	}
+	if f, ok := out.(*File); ok {
+		if f.Body, err = io.ReadAll(io.LimitReader(resp.Body, f.Max+1)); err == nil && int64(len(f.Body)) > f.Max {
+			err = fmt.Errorf("the file is larger than %d bytes", f.Max)
+		}
+		return err
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out); err != nil {
 		return fmt.Errorf("decode: %w", err)

@@ -31,7 +31,8 @@ func (u *Usecase) Start(ctx context.Context, every time.Duration, logger *slog.L
 	}
 }
 
-// Pass bills every switched-on brand that has something due.
+// Pass bills every switched-on brand that has something due, then emails what
+// was issued.
 func (u *Usecase) Pass(ctx context.Context, logger *slog.Logger) {
 	brands, err := u.Repo.EnabledSettings(ctx)
 	if err != nil {
@@ -44,6 +45,7 @@ func (u *Usecase) Pass(ctx context.Context, logger *slog.Logger) {
 				slog.String("brand_id", s.BrandID), slog.String("error", err.Error()))
 		}
 	}
+	u.emailAll(ctx, brands, logger)
 }
 
 // Request asks for a pass now, for a brand that is switched on.

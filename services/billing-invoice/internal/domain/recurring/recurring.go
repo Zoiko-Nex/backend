@@ -14,9 +14,11 @@ import (
 )
 
 var (
-	ErrNotFound         = errors.New("not found")
-	ErrInvalid          = errors.New("invalid request")
-	ErrConflict         = errors.New("conflict with the current state")
+	ErrNotFound = errors.New("not found")
+	ErrInvalid  = errors.New("invalid request")
+	ErrConflict = errors.New("conflict with the current state")
+	// ErrEmailUnavailable: customer-account is not set or did not answer.
+	ErrEmailUnavailable = errors.New("the email service cannot be asked now")
 	ErrNoBillDetails    = errors.New("the brand has no bill details: add who its bills come from first")
 	ErrVersionConflict  = errors.New("changed by someone else at the same time; read it again")
 	ErrAlreadyBilled    = errors.New("this plan is already billed for the month")
@@ -302,6 +304,8 @@ type RunItem struct {
 	InvoiceStatus   string `json:"invoice_status,omitempty"`
 	TotalMinorUnits int64  `json:"total_minor_units"`
 	Error           string `json:"error,omitempty"`
+	EmailStatus     string `json:"email_status,omitempty"` // see BillEmail
+	EmailReason     string `json:"email_reason,omitempty"`
 }
 
 // Settings say whether and how a brand is billed monthly, and who allowed it.

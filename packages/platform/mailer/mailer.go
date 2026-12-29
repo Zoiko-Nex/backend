@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"slices"
 	"strings"
 	"time"
 )
@@ -66,6 +68,13 @@ type Message struct {
 	FromAddress             string // empty: the server's own address
 	ReplyTo                 string
 	MessageID               string // the Message-ID header, without the angle brackets
+	Attachment              *Attachment
+}
+
+// Attachment is one file sent with a message.
+type Attachment struct {
+	Name, ContentType string
+	Body              []byte
 }
 
 // Sender sends with a sender name per message, as a brand's email needs.
@@ -178,10 +187,10 @@ func (m *smtpMailer) connect(deadline time.Time) (*smtp.Client, error) {
 }
 
 // buildMIME assembles a multipart/alternative message with plain-text and HTML
-// parts. Names and subjects outside ASCII are encoded (RFC 2047), and so is the
+// parts, inside a multipart/mixed one when a file goes with it. Names and subjects outside ASCII are encoded (RFC 2047), and so is the
 // body, because a mail server may cut or refuse a line over 998 bytes.
 func buildMIME(m Message) []byte {
-	const boundary = "zoikonex_alt_boundary_9f2c"
+	const boundary, outer = "zoikonex_alt_boundary_9f2c", "zoikonex_mixed_boundary_9f2c"
 	var b bytes.Buffer
 	from := m.FromAddress
 	if m.FromName != "" {
@@ -201,6 +210,10 @@ func buildMIME(m Message) []byte {
 		header("Message-ID", "<"+m.MessageID+">")
 	}
 	header("MIME-Version", "1.0")
+	if m.Attachment != nil {
+		header("Content-Type", `multipart/mixed; boundary="`+outer+`"`)
+		b.WriteString("\r\n--" + outer + "\r\n")
+	}
 	header("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
 	b.WriteString("\r\n")
 	for _, part := range []struct{ kind, body string }{{"text/plain", m.Text}, {"text/html", m.HTML}} {
@@ -214,6 +227,18 @@ func buildMIME(m Message) []byte {
 		b.WriteString("\r\n\r\n")
 	}
 	b.WriteString("--" + boundary + "--\r\n")
+	if a := m.Attachment; a != nil {
+		b.WriteString("--" + outer + "\r\n")
+		header("Content-Type", a.ContentType)
+		header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.Name}))
+		header("Content-Transfer-Encoding", "base64")
+		b.WriteString("\r\n")
+		for line := range slices.Chunk([]byte(base64.StdEncoding.EncodeToString(a.Body)), 76) {
+			b.Write(line)
+			b.WriteString("\r\n")
+		}
+		b.WriteString("--" + outer + "--\r\n")
+	}
 	return b.Bytes()
 }
 

@@ -432,6 +432,8 @@ services:
       IDENTITY_TOKEN_URL: http://identity-tenancy:8080/oauth/v1/token
       PII_CLIENT_ID:      ${PII_CLIENT_ID:-}
       PII_CLIENT_SECRET:  ${PII_CLIENT_SECRET:-}
+      # Where the PDF of an emailed bill comes from, with the same account.
+      BILLING_URL:        http://billing-invoice:8092
       # Verification codes and customer messages. Empty SMTP_HOST: none is sent.
       SMTP_HOST:         "${SMTP_HOST:-}"
       SMTP_PORT:         "${SMTP_PORT:-465}"

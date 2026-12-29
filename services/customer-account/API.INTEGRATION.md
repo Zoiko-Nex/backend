@@ -48,6 +48,7 @@ these, but they explain the auth/CORS behaviour described below.
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | If set, incoming JWTs must match this `aud` claim. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | For writes | *(empty)* | Evidence Ledger. Without it line protection, contact changes and erasure are refused. |
 | `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert`, `platform:pii:read:service_message` and `platform:pii:erase`. Any unset: contact details, alert emails and erasure are refused, and no customer message is sent. |
+| `BILLING_URL` | For emailing bills | `http://billing-invoice:8092` | Where the bill's PDF is read, with the service account above, which also needs scope `platform:billing:issued-bill`. |
 | `SMTP_HOST`, `SMTP_FROM_ADDRESS` (and `SMTP_*`) | For email | *(empty)* | Mail server for verification codes and customer messages. Unset: none is sent. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated brokers for the transactional outbox relay. Empty disables publishing. |
 
@@ -428,11 +429,12 @@ SIM-change record.
 
 ## Messages to customers
 
-Each brand has its own sender and wording, and every message is logged. The kinds so
-far are about an unpaid bill, and dunning-collections-disputes asks for them:
+Each brand has its own sender and wording, and every message is logged. billing-invoice
+asks for `BILL_READY`, dunning-collections-disputes for the others:
 
 | Kind | When | Fields the wording must use |
 |---|---|---|
+| `BILL_READY` | a bill was issued; its PDF is attached | `brand_name`, `invoice_number`, `bill_total`, `due_on` |
 | `PAYMENT_WARNING` | before a line may be suspended | `brand_name`, `invoice_number`, `amount_due`, `suspend_on` |
 | `LINE_SUSPENDED` | the line was suspended | `brand_name`, `invoice_number`, `amount_due`, `cancel_on` |
 | `LINE_RESTORED` | the line works again | `brand_name`, `invoice_number` |
@@ -475,10 +477,14 @@ wording. Every change needs a signed-in person. A super admin names the tenant i
 |---|---|
 | `QUEUED`, `SENDING` | Waiting, or being sent now. |
 | `ACCEPTED` | The mail server took it. Show it as "sent", **never as "delivered"**: nothing tells us it arrived. |
-| `NOT_SENT` | Something stands in the way: `SENDER_NOT_READY`, `NO_APPROVED_WORDING`, `NO_VERIFIED_EMAIL`, `CUSTOMER_ERASED`, `UNDER_REVIEW`, `MAIL_SERVER_NOT_SET`. It goes when the service asks again and the cause is gone. |
+| `NOT_SENT` | Something stands in the way: `SENDER_NOT_READY`, `NO_APPROVED_WORDING`, `NO_VERIFIED_EMAIL`, `CUSTOMER_ERASED`, `UNDER_REVIEW`, `MAIL_SERVER_NOT_SET`, `BILL_NOT_AVAILABLE`. It goes when the service asks again and the cause is gone. |
 | `FAILED` | Refused by the mail server, or five tries over about nine hours failed. A person resends it. |
 | `UNKNOWN` | The connection broke at the end, so it may have been sent. It is not sent again by itself. |
 
+- `BILL_READY` needs `facts.bill_id`. The PDF is read from billing-invoice
+  (`GET /v1/issued-bills/{id}/pdf`) at each try and is not kept here. The message never
+  leaves without it: `BILL_PDF_UNAVAILABLE` is tried again, `BILL_NOT_AVAILABLE` means the
+  bill was cancelled. The test email of this wording has no PDF.
 - Alert `CUSTOMER_MESSAGE_NOT_SENT` in the log means a message is `FAILED` or `UNKNOWN`.
 - `UNDER_REVIEW` is all that is ever shown for a Safe Connections case or hold. Do not add
   an explanation in the console.

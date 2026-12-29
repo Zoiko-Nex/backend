@@ -2,10 +2,14 @@ package mailer
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/mail"
 	"strings"
@@ -93,6 +97,35 @@ func TestSendMessageCarriesTheBrand(t *testing.T) {
 	}
 	if m.Header.Get("Reply-To") != "help@example.test" || m.Header.Get("Message-ID") != "<1@example.test>" || m.Header.Get("Bcc") != "" {
 		t.Errorf("headers %v", m.Header)
+	}
+}
+
+func TestSendMessageAttachesAFile(t *testing.T) {
+	s, got := server(t, nil)
+	file := bytes.Repeat([]byte{0, 255, '\n', '.'}, 500)
+	if err := s.SendMessage(context.Background(), Message{To: "c@example.test", Subject: "s", Text: "plain", HTML: "<p>rich</p>",
+		Attachment: &Attachment{Name: "INV-1.pdf", ContentType: "application/pdf", Body: file}}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := mail.ReadMessage(strings.NewReader(<-got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind, params, err := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	if err != nil || kind != "multipart/mixed" {
+		t.Fatalf("%s, %v", kind, err)
+	}
+	parts := multipart.NewReader(m.Body, params["boundary"])
+	text, err := parts.NextPart()
+	if err != nil || !strings.HasPrefix(text.Header.Get("Content-Type"), "multipart/alternative") {
+		t.Fatalf("%v, %v", text, err)
+	}
+	pdf, err := parts.NextPart()
+	if err != nil || pdf.FileName() != "INV-1.pdf" || pdf.Header.Get("Content-Type") != "application/pdf" {
+		t.Fatalf("%v, %v", pdf, err)
+	}
+	if body, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, pdf)); err != nil || !bytes.Equal(body, file) {
+		t.Fatalf("the file changed on the way: %d bytes, %v", len(body), err)
 	}
 }
 

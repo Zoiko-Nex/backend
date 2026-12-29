@@ -49,6 +49,7 @@ type Deps struct {
 	Tax       Tax
 	Evidence  evidenceclient.Client
 	Refunds   Refunds // nil until the payments connection is set
+	Emails    Emails  // nil: no bill is emailed
 	Disputes  Disputes
 	Periods   Periods
 	Now       func() time.Time

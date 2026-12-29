@@ -41,6 +41,7 @@ const Operational = "OPERATIONAL"
 
 // Kinds.
 const (
+	BillReady      = "BILL_READY"
 	PaymentWarning = "PAYMENT_WARNING"
 	LineSuspended  = "LINE_SUSPENDED"
 	LineRestored   = "LINE_RESTORED"
@@ -58,13 +59,19 @@ type Kind struct {
 	Category string   `json:"category"`
 	When     string   `json:"when"`
 	Fields   []string `json:"fields"`
+	// Attachment is the file that goes with the message, or "".
+	Attachment string `json:"attachment,omitempty"`
 }
 
+// BillPDF attaches the bill named by the message's bill_id.
+const BillPDF = "BILL_PDF"
+
 var Kinds = []Kind{
-	{PaymentWarning, Operational, "A bill is unpaid. Sent before the line may be suspended.", []string{BrandName, "invoice_number", "amount_due", "suspend_on"}},
-	{LineSuspended, Operational, "The line was suspended for the unpaid bill.", []string{BrandName, "invoice_number", "amount_due", "cancel_on"}},
-	{LineRestored, Operational, "The bill was paid and the line works again.", []string{BrandName, "invoice_number"}},
-	{LineCancelled, Operational, "The line was cancelled for the unpaid bill.", []string{BrandName, "invoice_number", "amount_due"}},
+	{BillReady, Operational, "A bill was issued.", []string{BrandName, "invoice_number", "bill_total", "due_on"}, BillPDF},
+	{PaymentWarning, Operational, "A bill is unpaid. Sent before the line may be suspended.", []string{BrandName, "invoice_number", "amount_due", "suspend_on"}, ""},
+	{LineSuspended, Operational, "The line was suspended for the unpaid bill.", []string{BrandName, "invoice_number", "amount_due", "cancel_on"}, ""},
+	{LineRestored, Operational, "The bill was paid and the line works again.", []string{BrandName, "invoice_number"}, ""},
+	{LineCancelled, Operational, "The line was cancelled for the unpaid bill.", []string{BrandName, "invoice_number", "amount_due"}, ""},
 }
 
 func KindOf(code string) (Kind, error) {
@@ -78,7 +85,10 @@ func KindOf(code string) (Kind, error) {
 
 // Facts are what a message is about. Dates are YYYY-MM-DD.
 type Facts struct {
+	BillID        string `json:"bill_id,omitempty"` // whose PDF is attached
 	InvoiceNumber string `json:"invoice_number,omitempty"`
+	BillTotal     *int64 `json:"bill_total_minor_units,omitempty"`
+	DueOn         string `json:"due_on,omitempty"`
 	AmountDue     *int64 `json:"amount_due_minor_units,omitempty"`
 	CurrencyCode  string `json:"currency_code,omitempty"`
 	SuspendOn     string `json:"suspend_on,omitempty"`
@@ -88,7 +98,7 @@ type Facts struct {
 // Example facts for the preview and the test email of a wording.
 func Example() Facts {
 	amount := int64(2500)
-	return Facts{InvoiceNumber: "EXAMPLE-0001", AmountDue: &amount, CurrencyCode: "USD", SuspendOn: "2027-01-08", CancelOn: "2027-01-31"}
+	return Facts{InvoiceNumber: "EXAMPLE-0001", BillTotal: &amount, DueOn: "2027-01-01", AmountDue: &amount, CurrencyCode: "USD", SuspendOn: "2027-01-08", CancelOn: "2027-01-31"}
 }
 
 // Values writes the kind's facts as the customer reads them. A missing one is an
@@ -104,12 +114,11 @@ func (f Facts) Values(k Kind, locale, brand string) (map[string]string, error) {
 		case "invoice_number":
 			v = strings.TrimSpace(f.InvoiceNumber)
 		case "amount_due":
-			if f.AmountDue != nil {
-				var m money.Money
-				if m, err = money.New(*f.AmountDue, f.CurrencyCode); err == nil {
-					v = m.String()
-				}
-			}
+			v, err = f.money(f.AmountDue)
+		case "bill_total":
+			v, err = f.money(f.BillTotal)
+		case "due_on":
+			v, err = day(f.DueOn, locale)
 		case "suspend_on":
 			v, err = day(f.SuspendOn, locale)
 		case "cancel_on":
@@ -124,6 +133,17 @@ func (f Facts) Values(k Kind, locale, brand string) (map[string]string, error) {
 		out[name] = v
 	}
 	return out, nil
+}
+
+func (f Facts) money(n *int64) (string, error) {
+	if n == nil {
+		return "", nil
+	}
+	m, err := money.New(*n, f.CurrencyCode)
+	if err != nil {
+		return "", err
+	}
+	return m.String(), nil
 }
 
 // day writes a date in words for English and as YYYY-MM-DD elsewhere, which no
@@ -326,6 +346,9 @@ const (
 	VaultDown    = "CONTACT_DETAILS_UNAVAILABLE"
 	Unreachable  = "MAIL_SERVER_UNREACHABLE"
 	MailNotSetUp = "MAIL_SERVER_NOT_SET"
+	// BillGone: the bill was cancelled, or is not one that can be sent.
+	BillGone        = "BILL_NOT_AVAILABLE"
+	BillUnreachable = "BILL_PDF_UNAVAILABLE"
 )
 
 // waits are the pauses after each failed try; after the last one it has failed.

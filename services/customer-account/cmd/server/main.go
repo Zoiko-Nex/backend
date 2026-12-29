@@ -23,6 +23,7 @@ import (
 	httpDelivery "zoikonex/customer-account/internal/delivery/http"
 	"zoikonex/customer-account/internal/domain/outbox"
 	kycClient "zoikonex/customer-account/internal/repository/kyc"
+	"zoikonex/customer-account/internal/repository/bills"
 	"zoikonex/customer-account/internal/repository/piivault"
 	pgstore "zoikonex/customer-account/internal/repository/postgres"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
@@ -34,6 +35,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
 )
@@ -128,6 +130,9 @@ func main() {
 	if cfg.Vault.Complete() {
 		c := piivault.New(cfg.Vault, nil)
 		vault, details, messageDeps.Vault = c, c, c
+		billing := cfg.Vault
+		billing.BaseURL = cfg.BillingURL
+		messageDeps.Bills = bills.Client{Service: serviceclient.New(billing, nil)}
 	} else {
 		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found and erasure is REFUSED")
 	}

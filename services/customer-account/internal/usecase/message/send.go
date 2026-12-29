@@ -32,6 +32,9 @@ func (u *Usecase) Request(ctx context.Context, m dom.Message) (*dom.Message, err
 	if _, err := m.Facts.Values(k, "en-US", "-"); err != nil {
 		return nil, err
 	}
+	if k.Attachment == dom.BillPDF && uuid.Validate(m.Facts.BillID) != nil {
+		return nil, dom.Invalid("bill_id must be a UUID for %s", k.Code)
+	}
 	m.Channel = dom.ChannelEmail
 	out := &m
 	err = u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
@@ -278,8 +281,17 @@ func (u *Usecase) send(ctx context.Context, m *dom.Message) (outcome, reason str
 	if err != nil {
 		return dom.Failed, internal
 	}
+	file, err := u.attachment(ctx, m)
+	switch {
+	case errors.Is(err, dom.ErrNotFound):
+		return dom.NotSent, dom.BillGone
+	case err != nil:
+		return dom.Retry, dom.BillUnreachable // it never leaves without its file
+	}
 	m.ProviderRef = messageID(uuid.NewString(), s)
-	err = u.Mail.SendMessage(ctx, u.mail(s, fields["email"], m.ProviderRef, *x))
+	letter := u.mail(s, fields["email"], m.ProviderRef, *x)
+	letter.Attachment = file
+	err = u.Mail.SendMessage(ctx, letter)
 	switch {
 	case err == nil:
 		return dom.Accepted, ""
@@ -289,6 +301,22 @@ func (u *Usecase) send(ctx context.Context, m *dom.Message) (outcome, reason str
 		return dom.Unknown, mailReason(err)
 	}
 	return dom.Retry, mailReason(err)
+}
+
+// attachment is the file that goes with the message, or nil when its kind has none.
+func (u *Usecase) attachment(ctx context.Context, m *dom.Message) (*mailer.Attachment, error) {
+	k, err := dom.KindOf(m.Kind)
+	if err != nil || k.Attachment == "" {
+		return nil, err
+	}
+	if u.Bills == nil {
+		return nil, errors.New("the billing service is not set")
+	}
+	pdf, err := u.Bills.PDF(ctx, m.TenantID, m.Facts.BillID)
+	if err != nil {
+		return nil, err
+	}
+	return &mailer.Attachment{Name: m.Facts.InvoiceNumber + ".pdf", ContentType: "application/pdf", Body: pdf}, nil
 }
 
 // settle saves how a try ended, with its line in the log and its event.

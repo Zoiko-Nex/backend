@@ -173,6 +173,8 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/bill-details` | `?brand_id` | `200 {data}`, newest version first |
 | `POST /v1/bill-details` | `{brand_id, brand_name, legal_name, address, support_phone?, support_email?, website?, note?, reason}` | `201`. Who bills issued from now on come from. A phone or an email is required. Needs a tenant admin or `billing:bill-details:manage` |
 | `GET /v1/invoices/{id}/pdf` | — | `200 application/pdf` · `409 BILL_DETAILS_MISSING` the brand has none yet · `409 CONFLICT` the lines do not add up, or a character cannot be printed |
+| `POST /v1/invoices/{id}/email` | — | `200 {message_id, status, reason?, accepted_at?}`: emails an issued bill now, however old. One already sent is not sent again: resend it in customer-account · `409` not issued · `503 EMAIL_UNAVAILABLE` |
+| `GET /v1/issued-bills/{id}/pdf` | — | **Service only**, scope `platform:billing:issued-bill`: the PDF for the email. `404` when it is not issued or was cancelled |
 | `GET /v1/refund-policies` | `?brand_id` | `200 {data}`, newest version first, withdrawn ones too |
 | `POST /v1/refund-policies` | `{brand_id, effective_from, rules, disclosure, terms_reference, second_person_required?, reason}` | `201`. Needs a tenant admin or `billing:refund-policy:manage`; `billing:write` is not enough · `400` when `effective_from` is today or earlier · `409` when a scheduled version starts later |
 | `POST /v1/refund-policies/{id}/withdraw` | `{brand_id, reason}` | `200`. Only before it starts · `409` afterwards |
@@ -382,6 +384,14 @@ legal seller is what the tenant states from its signed terms; it is never guesse
 from the brand. The PDF holds no customer name or address: the kept file could not
 be erased with the rest of the customer's data. Taxes are listed by name when
 tax-jurisdiction gave them, otherwise as one amount.
+
+**Emailing bills.** After each pass billing asks customer-account to email every bill
+issued in the last 7 days whose email has not left, in the brand's own approved
+`BILL_READY` wording. No wording, no confirmed sender or no mail server: nothing is sent
+and nothing fails. A bill older than 7 days goes only when a person asks, so a brand that
+sets up its email late does not send old bills all at once. `email_status` on a bill run's
+items is customer-account's last answer; `ACCEPTED` means the mail server took it, not that
+it arrived. Billing's service account needs scope `platform:message:send`.
 
 **Lesson (2026-12-29), a small credit lost its minus sign:** `money.ToDisplayString`
 wrote -50 as `0.50`, so a 50 cent discount looked like a charge. Quick check:

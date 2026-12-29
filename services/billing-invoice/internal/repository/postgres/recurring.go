@@ -335,12 +335,15 @@ func (r *recurringRepository) GetRun(ctx context.Context, tenantID, id string) (
 	}
 	rows, err := r.q(ctx).Query(ctx, `
 		SELECT b.account_id, b.currency_code, COALESCE(b.invoice_id::text, ''), COALESCE(i.invoice_number, ''),
-			COALESCE(i.status, ''), COALESCE(i.total_minor_units, 0), b.error
+			COALESCE(i.status, ''), COALESCE(i.total_minor_units, 0), b.error,
+			COALESCE(e.status, ''), COALESCE(e.reason, '')
 		FROM billing.bill_run_items b LEFT JOIN billing.invoices i ON i.tenant_id = b.tenant_id AND i.invoice_id = b.invoice_id
+			LEFT JOIN billing.bill_emails e ON e.tenant_id = i.tenant_id AND e.invoice_id = i.invoice_id
 		WHERE b.tenant_id = $1 AND b.bill_run_id = $2 ORDER BY b.invoice_id IS NOT NULL, i.invoice_number, b.account_id`, tenantID, id)
 	x.Items, err = collect(rows, err, func(row rowScanner) (dom.RunItem, error) {
 		var it dom.RunItem
-		return it, row.Scan(&it.AccountID, &it.CurrencyCode, &it.InvoiceID, &it.InvoiceNumber, &it.InvoiceStatus, &it.TotalMinorUnits, &it.Error)
+		return it, row.Scan(&it.AccountID, &it.CurrencyCode, &it.InvoiceID, &it.InvoiceNumber, &it.InvoiceStatus, &it.TotalMinorUnits, &it.Error,
+			&it.EmailStatus, &it.EmailReason)
 	})
 	return &x, err
 }

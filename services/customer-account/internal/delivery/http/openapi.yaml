@@ -820,7 +820,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object, required: [brand_id, account_id, kind, reference, facts], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, kind: { type: string }, reference: { type: string }, facts: { type: object, properties: { invoice_number: { type: string }, amount_due_minor_units: { type: integer, format: int64 }, currency_code: { type: string }, suspend_on: { type: string, format: date }, cancel_on: { type: string, format: date } } } } }
+            schema: { type: object, required: [brand_id, account_id, kind, reference, facts], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, kind: { type: string }, reference: { type: string }, facts: { type: object, properties: { invoice_number: { type: string }, bill_id: { type: string, format: uuid }, bill_total_minor_units: { type: integer, format: int64 }, due_on: { type: string, format: date }, amount_due_minor_units: { type: integer, format: int64 }, currency_code: { type: string }, suspend_on: { type: string, format: date }, cancel_on: { type: string, format: date } } } } }
       responses:
         "200": { description: OK }
         "403": { description: "Not allowed, or another person must approve" }

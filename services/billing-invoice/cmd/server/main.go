@@ -16,6 +16,7 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/catalogue"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/checks"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/emails"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/payments"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
@@ -213,6 +214,11 @@ func recurringDeps(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool, r
 		d.Refunds = payments.Refunds{Client: serviceclient.New(sc, nil)}
 	} else {
 		logger.Error("approved refunds wait: set PAYMENTS_URL, IDENTITY_TOKEN_URL, BILLING_CLIENT_ID and BILLING_CLIENT_SECRET")
+	}
+	if sc.BaseURL = cfg.CustomerAccountURL; sc.Complete() {
+		d.Emails = emails.Client{Service: serviceclient.New(sc, nil)}
+	} else {
+		logger.Error("no bill is emailed: set CUSTOMER_ACCOUNT_URL, IDENTITY_TOKEN_URL, BILLING_CLIENT_ID and BILLING_CLIENT_SECRET")
 	}
 	if sc.BaseURL = cfg.DunningURL; sc.Complete() {
 		d.Disputes = checks.Disputes{Client: serviceclient.New(sc, nil)}

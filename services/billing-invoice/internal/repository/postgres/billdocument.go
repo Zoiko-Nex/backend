@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
@@ -46,4 +47,26 @@ func (r *recurringRepository) KeepBillPDF(ctx context.Context, tenantID, region,
 	tag, err := r.q(ctx).Exec(ctx, `INSERT INTO billing.invoice_documents (tenant_id, data_residency_region, invoice_id, details_id, sha256, pdf)
 		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (invoice_id) DO NOTHING`, tenantID, region, invoiceID, detailsID, sum, pdf)
 	return tag.RowsAffected() == 1, err
+}
+
+func (r *recurringRepository) BillsToEmail(ctx context.Context, tenantID, brandID string, since time.Time, after string, limit int) ([]dom.EmailDue, error) {
+	rows, err := r.q(ctx).Query(ctx, `SELECT i.invoice_id::text, COALESCE(e.status, '')
+		FROM billing.invoices i LEFT JOIN billing.bill_emails e ON e.tenant_id = i.tenant_id AND e.invoice_id = i.invoice_id
+		WHERE i.tenant_id = $1 AND i.brand_id = $2 AND i.status = 'ISSUED' AND i.issued_at >= $3
+			AND i.invoice_id > COALESCE(NULLIF($4, '')::uuid, '00000000-0000-0000-0000-000000000000')
+			AND e.status IS DISTINCT FROM 'ACCEPTED'
+		ORDER BY i.invoice_id LIMIT $5`, tenantID, brandID, since, after, limit)
+	return collect(rows, err, func(row rowScanner) (dom.EmailDue, error) {
+		var d dom.EmailDue
+		return d, row.Scan(&d.InvoiceID, &d.Status)
+	})
+}
+
+func (r *recurringRepository) SaveBillEmail(ctx context.Context, tenantID, region, invoiceID, askedBy string, e dom.BillEmail) error {
+	_, err := r.q(ctx).Exec(ctx, `INSERT INTO billing.bill_emails (invoice_id, tenant_id, data_residency_region, message_id, status, reason, accepted_at, asked_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (invoice_id) DO UPDATE
+		SET message_id = EXCLUDED.message_id, status = EXCLUDED.status, reason = EXCLUDED.reason, accepted_at = EXCLUDED.accepted_at, updated_at = NOW()
+		WHERE billing.bill_emails.tenant_id = EXCLUDED.tenant_id`,
+		invoiceID, tenantID, region, e.MessageID, e.Status, e.Reason, e.AcceptedAt, askedBy)
+	return err
 }

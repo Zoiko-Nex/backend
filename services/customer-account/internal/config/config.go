@@ -25,6 +25,8 @@ type Config struct {
 	// Any of the four unset: contact details cannot be stored, verified, used
 	// for an alert or erased.
 	Vault serviceclient.Config
+	// BillingURL gives the PDF of a bill that is emailed, to the same account.
+	BillingURL string
 
 	KafkaBrokers            []string
 	OutboxPollInterval      time.Duration
@@ -53,6 +55,7 @@ func Load() Config {
 		EvidenceLedgerGRPCAddr: os.Getenv("EVIDENCE_LEDGER_GRPC_ADDR"),
 		Vault: serviceclient.Config{BaseURL: os.Getenv("IDENTITY_URL"), TokenURL: os.Getenv("IDENTITY_TOKEN_URL"),
 			ClientID: os.Getenv("PII_CLIENT_ID"), ClientSecret: os.Getenv("PII_CLIENT_SECRET")},
+		BillingURL:              envOrDefault("BILLING_URL", "http://billing-invoice:8092"),
 		KafkaBrokers:            brokers,
 		OutboxPollInterval:      5 * time.Second,
 		OutboxBatchSize:         100,

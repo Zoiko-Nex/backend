@@ -34,10 +34,17 @@ type Vault interface {
 	Read(ctx context.Context, tenantID, token, purpose string) (map[string]string, error)
 }
 
+// Bills reads the PDF of an issued bill. It answers domain ErrNotFound when the
+// bill cannot be sent, for example because it was cancelled.
+type Bills interface {
+	PDF(ctx context.Context, tenantID, billID string) ([]byte, error)
+}
+
 type Deps struct {
 	Repo     dom.Repository
 	Vault    Vault                 // nil: no message can be sent
 	Mail     mailer.Sender         // nil: no message can be sent
+	Bills    Bills                 // nil: no bill can be sent
 	Evidence evidenceclient.Client // nil: no sender or wording can be changed
 	Outbox   outbox.OutboxRepository
 	Tx       postgres.TxManager

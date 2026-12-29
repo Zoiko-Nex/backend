@@ -96,6 +96,10 @@ type Repository interface {
 	BillPDF(ctx context.Context, tenantID, invoiceID string) ([]byte, error)
 	// KeepBillPDF keeps a bill's PDF. It answers false if one is kept already.
 	KeepBillPDF(ctx context.Context, tenantID, region, invoiceID, detailsID, sum string, pdf []byte) (bool, error)
+	// BillsToEmail lists issued bills since a time whose email has not left, by
+	// id after the one given.
+	BillsToEmail(ctx context.Context, tenantID, brandID string, since time.Time, after string, limit int) ([]EmailDue, error)
+	SaveBillEmail(ctx context.Context, tenantID, region, invoiceID, askedBy string, e BillEmail) error
 
 	AddRefundPolicy(ctx context.Context, p *RefundPolicy) error
 	// RefundPolicies lists a brand's versions, newest first.

@@ -11,6 +11,9 @@ import (
 // it; billing:write does not give it.
 const actionBillDetails = "billing:bill-details:manage"
 
+// ScopeIssuedBill lets a platform service read the PDF of an issued bill.
+const ScopeIssuedBill = "platform:billing:issued-bill"
+
 func (h *RecurringHandler) ListBillDetails(w http.ResponseWriter, r *http.Request) {
 	brand := orOwnBrand(r.URL.Query().Get("brand_id"), r)
 	if !ids(w, map[string]string{"brand_id": brand}) {
@@ -55,6 +58,31 @@ func (h *RecurringHandler) BillPDF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pdf, number, err := h.uc.BillPDF(r.Context(), tenantID(r), id)
+	writePDF(w, pdf, number, err)
+}
+
+// IssuedBillPDF answers GET /v1/issued-bills/{id}/pdf, for the service that
+// emails the bill. A bill that is not issued, or was cancelled, is 404.
+func (h *RecurringHandler) IssuedBillPDF(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	pdf, number, err := h.uc.IssuedBillPDF(r.Context(), tenantID(r), id)
+	writePDF(w, pdf, number, err)
+}
+
+// EmailBill answers POST /v1/invoices/{id}/email.
+func (h *RecurringHandler) EmailBill(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	e, err := h.uc.EmailBill(r.Context(), tenantID(r), id, person(r))
+	reply(w, http.StatusOK, e, err)
+}
+
+func writePDF(w http.ResponseWriter, pdf []byte, number string, err error) {
 	if err != nil {
 		writeRecurringError(w, err)
 		return

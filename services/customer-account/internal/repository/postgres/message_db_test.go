@@ -34,6 +34,7 @@ type post struct {
 	sent                   []mailer.Message
 	answer                 error
 	erased, noVault        bool
+	bill                   error // what billing answers
 }
 
 func (p *post) SendMessage(_ context.Context, m mailer.Message) error {
@@ -51,6 +52,10 @@ func (p *post) Read(_ context.Context, _, _, purpose string) (map[string]string,
 		return nil, piivault.ErrUnavailable
 	}
 	return map[string]string{"email": "customer@example.test"}, nil
+}
+
+func (p *post) PDF(_ context.Context, tenant, id string) ([]byte, error) {
+	return []byte("%PDF- " + tenant + id), p.bill
 }
 
 func (p *post) must(err error) {
@@ -87,7 +92,7 @@ func newPost(t *testing.T) *post {
 		WHERE a.account_id = $1`, p.account).Scan(&p.customer, &p.party))
 	p.exec(`INSERT INTO customer.contact_methods (party_id, tenant_id, contact_type, pii_token, masked_value, is_verified)
 		VALUES ($1, $2, 'EMAIL', gen_random_uuid(), 'c***@example.test', TRUE)`, p.party, p.tenant)
-	p.Usecase = uc.New(uc.Deps{Repo: postgres.NewMessageRepository(pool), Vault: p, Mail: p, Evidence: &memLedger{},
+	p.Usecase = uc.New(uc.Deps{Repo: postgres.NewMessageRepository(pool), Vault: p, Mail: p, Bills: p, Evidence: &memLedger{},
 		Outbox: postgres.NewOutboxRepository(pool), Tx: postgres.NewTxManager(pool), Now: func() time.Time { return p.now }})
 	return p
 }
@@ -345,6 +350,53 @@ func TestMessageFailures(t *testing.T) {
 	if len(p.sent) != n {
 		t.Error("an interrupted message was sent again by itself")
 	}
+}
+
+// A bill's email carries its PDF or does not leave.
+func TestBillIsEmailedWithItsPDF(t *testing.T) {
+	p := newPost(t)
+	p.settings(0, "help@brand.test", false)
+	p.confirm()
+	w, err := p.AddTemplate(p.ctx, dom.Template{TenantID: p.tenant, BrandID: p.brand, Kind: dom.BillReady, Locale: "en-US",
+		Subject: "{{brand_name}}: bill {{invoice_number}}", Body: "{{bill_total}} is due on {{due_on}}.", CreatedBy: "writer"})
+	p.must(err)
+	_, err = p.Test(p.ctx, p.who("writer"), w.ID)
+	p.must(err)
+	_, err = p.Approve(p.ctx, p.who("writer"), w.ID, "")
+	p.must(err)
+	p.sent = nil
+
+	ask := func(ref, bill string) (*dom.Message, error) {
+		f := dom.Example()
+		f.BillID = bill
+		return p.Request(p.ctx, dom.Message{TenantID: p.tenant, BrandID: p.brand, AccountID: p.account, Kind: dom.BillReady, Reference: ref, Facts: f, RequestedBy: "billing"})
+	}
+	_, err = ask("no bill", "")
+	p.refused(err, dom.ErrInvalid)
+
+	id := uuid.NewString()
+	p.bill = errors.New("billing is down")
+	m, err := ask("a", id)
+	p.must(err)
+	p.work()
+	p.want(m.ID, "QUEUED BILL_PDF_UNAVAILABLE RETRY")
+	if len(p.sent) != 0 {
+		t.Fatal("sent without the bill")
+	}
+	p.bill, p.now = nil, p.now.Add(time.Hour)
+	p.work()
+	if d := p.want(m.ID, "ACCEPTED  RETRY ACCEPTED"); d.Text.Body != "USD 25.00 is due on January 1, 2027." {
+		t.Errorf("%q", d.Text.Body)
+	}
+	if a := p.sent[0].Attachment; a == nil || a.Name != "EXAMPLE-0001.pdf" || string(a.Body) != "%PDF- "+p.tenant+id {
+		t.Errorf("attachment %+v", a)
+	}
+
+	p.bill = dom.ErrNotFound // cancelled since
+	m, err = ask("b", uuid.NewString())
+	p.must(err)
+	p.work()
+	p.want(m.ID, "NOT_SENT BILL_NOT_AVAILABLE NOT_SENT")
 }
 
 func TestMessageIsWithheld(t *testing.T) {
