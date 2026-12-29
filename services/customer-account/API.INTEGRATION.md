@@ -488,7 +488,7 @@ wording. Every change needs a signed-in person. A super admin names the tenant i
 - `send_from_reply_address`: false sends from the platform's address under the brand's
   name, with replies going to the brand. Set it to true only when the mail server may send
   for the brand's domain; the code email goes the same way, so it shows whether that works.
-- Not built: text messages, a language per customer, and a screen. The SIM-change and
+- Screen: tenant console, Customer Messages. Not built: text messages and a language per customer. The SIM-change and
   port-out alerts are sent and logged by integration-ecosystem, not here.
 
 **Lesson (2026-12-29), a message accepted by the mail server could be reported as failed:**
