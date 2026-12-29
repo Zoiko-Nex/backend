@@ -209,8 +209,9 @@ services:
     # 000008 adds each tenant's fees, all off.
     # 000009 adds payments a customer's bank took back.
     # 000010 lets a wrong write-off be undone.
-    requires_schema: 10
-    ships_schema: 10
+    # 000011 adds who a brand's bills come from and the kept PDF of each bill.
+    requires_schema: 11
+    ships_schema: 11
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

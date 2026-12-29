@@ -89,6 +89,14 @@ type Repository interface {
 	LockReversal(ctx context.Context, tenantID, id string) (*Reversal, error)
 	DecideReversal(ctx context.Context, v *Reversal) error
 	ListReversals(ctx context.Context, tenantID, invoiceID, status string, limit, offset int) ([]Reversal, error)
+	AddBillDetails(ctx context.Context, d *BillDetails) error
+	// BillDetails lists a brand's versions, newest first.
+	BillDetails(ctx context.Context, tenantID, brandID string) ([]BillDetails, error)
+	// BillPDF is the kept PDF of a bill, or nil.
+	BillPDF(ctx context.Context, tenantID, invoiceID string) ([]byte, error)
+	// KeepBillPDF keeps a bill's PDF. It answers false if one is kept already.
+	KeepBillPDF(ctx context.Context, tenantID, region, invoiceID, detailsID, sum string, pdf []byte) (bool, error)
+
 	AddRefundPolicy(ctx context.Context, p *RefundPolicy) error
 	// RefundPolicies lists a brand's versions, newest first.
 	RefundPolicies(ctx context.Context, tenantID, brandID string) ([]RefundPolicy, error)

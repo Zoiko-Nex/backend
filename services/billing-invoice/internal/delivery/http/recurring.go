@@ -159,6 +159,7 @@ func writeRecurringError(w http.ResponseWriter, err error) {
 		{dom.ErrPeriodClosed, http.StatusConflict, "PERIOD_CLOSED"},
 		{dom.ErrRefundBlocked, http.StatusConflict, "REFUND_BLOCKED"},
 		{dom.ErrUnchecked, http.StatusServiceUnavailable, "CHECK_UNAVAILABLE"},
+		{dom.ErrNoBillDetails, http.StatusConflict, "BILL_DETAILS_MISSING"},
 		{dom.ErrVersionConflict, http.StatusConflict, "VERSION_CONFLICT"},
 		{dom.ErrConflict, http.StatusConflict, "CONFLICT"},
 		{dom.ErrRunNotReady, http.StatusConflict, "RUN_NOT_READY"},

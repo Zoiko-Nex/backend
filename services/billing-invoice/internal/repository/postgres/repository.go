@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -31,6 +32,7 @@ type InvoiceLineItem struct {
 	CurrencyCode          string
 	TaxCategory           string
 	TaxDecisionID         string
+	TaxBreakdown          []billing.TaxPart // nil when not known
 	SortOrder             int
 	CreatedAt             time.Time
 
@@ -301,6 +303,13 @@ func (r *invoiceRepository) ListInvoices(ctx context.Context, tenantID, accountI
 
 func (r *invoiceRepository) CreateInvoiceLineItem(ctx context.Context, item *InvoiceLineItem) error {
 	queryer := GetQueryer(ctx, r.pool)
+	var breakdown []byte
+	if len(item.TaxBreakdown) > 0 {
+		var err error
+		if breakdown, err = json.Marshal(item.TaxBreakdown); err != nil {
+			return fmt.Errorf("postgres.CreateInvoiceLineItem: %w", err)
+		}
+	}
 	_, err := queryer.Exec(ctx, `
 		INSERT INTO billing.invoice_line_items (
 			line_item_id, invoice_id, tenant_id, data_residency_region,
@@ -308,10 +317,10 @@ func (r *invoiceRepository) CreateInvoiceLineItem(ctx context.Context, item *Inv
 			usage_type, quantity, quantity_unit,
 			unit_amount_minor_units, line_amount_minor_units, tax_amount_minor_units, total_amount_minor_units,
 			currency_code, tax_category, tax_decision_id, sort_order,
-			line_kind, subscription_id, period_start, period_end, created_at
+			line_kind, subscription_id, period_start, period_end, tax_breakdown, created_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
-			COALESCE(NULLIF($20, ''), 'CHARGE'), $21, $22, $23, NOW()
+			COALESCE(NULLIF($20, ''), 'CHARGE'), $21, $22, $23, $24, NOW()
 		)
 	`,
 		item.LineItemID, item.InvoiceID, item.TenantID, item.DataResidencyRegion,
@@ -319,7 +328,7 @@ func (r *invoiceRepository) CreateInvoiceLineItem(ctx context.Context, item *Inv
 		nullString(item.UsageType), item.Quantity, item.QuantityUnit,
 		item.UnitAmountMinorUnits, item.LineAmountMinorUnits, item.TaxAmountMinorUnits, item.TotalAmountMinorUnits,
 		item.CurrencyCode, nullString(item.TaxCategory), nullString(item.TaxDecisionID), item.SortOrder,
-		item.LineKind, nullUUID(item.SubscriptionID), item.PeriodStart, item.PeriodEnd,
+		item.LineKind, nullUUID(item.SubscriptionID), item.PeriodStart, item.PeriodEnd, breakdown,
 	)
 	if err != nil {
 		return fmt.Errorf("postgres.CreateInvoiceLineItem: %w", err)
@@ -336,7 +345,7 @@ func (r *invoiceRepository) GetInvoiceLineItems(ctx context.Context, invoiceID s
 			usage_type, quantity, quantity_unit,
 			unit_amount_minor_units, line_amount_minor_units, tax_amount_minor_units, total_amount_minor_units,
 			currency_code, tax_category, tax_decision_id, sort_order, created_at,
-			line_kind, subscription_id, period_start, period_end
+			line_kind, subscription_id, period_start, period_end, tax_breakdown
 		FROM billing.invoice_line_items
 		WHERE invoice_id = $1
 		ORDER BY sort_order ASC
@@ -349,6 +358,7 @@ func (r *invoiceRepository) GetInvoiceLineItems(ctx context.Context, invoiceID s
 	var items []*InvoiceLineItem
 	for rows.Next() {
 		var item InvoiceLineItem
+		var breakdown []byte
 		var rcID, pID, uType, tCat, tDecID, subID sql.NullString
 		err := rows.Scan(
 			&item.LineItemID, &item.InvoiceID, &item.TenantID, &item.DataResidencyRegion,
@@ -356,10 +366,15 @@ func (r *invoiceRepository) GetInvoiceLineItems(ctx context.Context, invoiceID s
 			&uType, &item.Quantity, &item.QuantityUnit,
 			&item.UnitAmountMinorUnits, &item.LineAmountMinorUnits, &item.TaxAmountMinorUnits, &item.TotalAmountMinorUnits,
 			&item.CurrencyCode, &tCat, &tDecID, &item.SortOrder, &item.CreatedAt,
-			&item.LineKind, &subID, &item.PeriodStart, &item.PeriodEnd,
+			&item.LineKind, &subID, &item.PeriodStart, &item.PeriodEnd, &breakdown,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("postgres.scanLineItem: %w", err)
+		}
+		if len(breakdown) > 0 {
+			if err := json.Unmarshal(breakdown, &item.TaxBreakdown); err != nil {
+				return nil, fmt.Errorf("postgres.scanLineItem: %w", err)
+			}
 		}
 		item.RatedChargeID = rcID.String
 		item.SubscriptionID = subID.String

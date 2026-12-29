@@ -234,8 +234,11 @@ func (m Money) ToDisplayString() string {
 	if minor < 0 {
 		minor = -minor
 	}
-	format := fmt.Sprintf("%%d.%%0%dd", exp)
-	return fmt.Sprintf(format, major, minor)
+	sign := ""
+	if m.MinorUnits < 0 && major == 0 {
+		sign = "-" // -50 is "-0.50": the whole part alone has no sign
+	}
+	return fmt.Sprintf("%s%d.%0*d", sign, major, exp, minor)
 }
 
 // String returns "CURRENCY DISPLAY" for logging and debugging.

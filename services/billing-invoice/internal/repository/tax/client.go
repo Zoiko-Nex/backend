@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
 )
 
 type DecisionRequest struct {
@@ -23,13 +24,14 @@ type DecisionRequest struct {
 }
 
 type DecisionResponse struct {
-	TaxDecisionID           string `json:"tax_decision_id"`
-	TaxableAmountMinorUnits int64  `json:"taxable_amount_minor_units"`
-	TaxAmountMinorUnits     int64  `json:"tax_amount_minor_units"`
-	CurrencyCode            string `json:"currency_code"`
-	IsFallback              bool   `json:"is_fallback"`
-	ProviderName            string `json:"provider_name"`
-	PolicyVersionID         string `json:"policy_version_id"`
+	TaxDecisionID           string            `json:"tax_decision_id"`
+	TaxableAmountMinorUnits int64             `json:"taxable_amount_minor_units"`
+	TaxAmountMinorUnits     int64             `json:"tax_amount_minor_units"`
+	CurrencyCode            string            `json:"currency_code"`
+	Breakdown               []billing.TaxPart `json:"tax_breakdown"`
+	IsFallback              bool              `json:"is_fallback"`
+	ProviderName            string            `json:"provider_name"`
+	PolicyVersionID         string            `json:"policy_version_id"`
 }
 
 type Client interface {

@@ -70,7 +70,8 @@ func (b *bench) DetermineTaxFor(_ context.Context, tenant string, r *tax.Decisio
 		return nil, err
 	}
 	return &tax.DecisionResponse{TaxDecisionID: uuid.NewString(), TaxableAmountMinorUnits: r.TaxableAmountMinorUnits,
-		TaxAmountMinorUnits: r.TaxableAmountMinorUnits / 10, CurrencyCode: r.CurrencyCode, IsFallback: b.fallback}, nil
+		TaxAmountMinorUnits: r.TaxableAmountMinorUnits / 10, CurrencyCode: r.CurrencyCode, IsFallback: b.fallback,
+		Breakdown: []billing.TaxPart{{Name: "Test tax", RateBps: 1000, AmountMinorUnits: r.TaxableAmountMinorUnits / 10}}}, nil
 }
 
 func (b *bench) Append(context.Context, *evidenceclient.AppendRequest) (*evidenceclient.AppendResponse, error) {

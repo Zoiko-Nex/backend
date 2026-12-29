@@ -339,7 +339,7 @@ func (u *Usecase) write(ctx context.Context, run dom.Run, invoiceID string, char
 		s := c.plan
 		if err := add(postgres.InvoiceLineItem{LineKind: "PLAN", SubscriptionID: s.ID, ProductID: s.ProductID, CatalogVersionID: s.PriceRuleID,
 			LineDescription: s.PlanName, LineAmountMinorUnits: s.AmountMinorUnits, TaxAmountMinorUnits: c.tax.TaxAmountMinorUnits,
-			TaxCategory: s.TaxCategory, TaxDecisionID: c.tax.TaxDecisionID}); err != nil {
+			TaxCategory: s.TaxCategory, TaxDecisionID: c.tax.TaxDecisionID, TaxBreakdown: c.tax.Breakdown}); err != nil {
 			return err
 		}
 		for _, d := range c.discounts {
@@ -367,7 +367,7 @@ func (u *Usecase) write(ctx context.Context, run dom.Run, invoiceID string, char
 		}
 		if err := add(postgres.InvoiceLineItem{LineKind: dom.LineFee, SubscriptionID: f.fee.SubscriptionID, LineDescription: f.fee.Label,
 			LineAmountMinorUnits: f.fee.Amount, TaxAmountMinorUnits: f.fee.Tax, TaxCategory: f.fee.TaxCategory,
-			TaxDecisionID: f.tax.TaxDecisionID}); err != nil {
+			TaxDecisionID: f.tax.TaxDecisionID, TaxBreakdown: f.tax.Breakdown}); err != nil {
 			return err
 		}
 	}

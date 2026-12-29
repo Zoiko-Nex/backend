@@ -618,6 +618,35 @@ paths:
             schema: { type: object, properties: { note: { type: string } } }
       responses:
         "200": { description: Rejected }
+  /v1/bill-details:
+    get:
+      summary: "Who a brand's bills come from, newest first"
+      operationId: listBillDetails
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "OK" }
+    post:
+      summary: "Change who bills come from, for bills issued from now on"
+      operationId: publishBillDetails
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_name, legal_name, address, reason], properties: { brand_id: { type: string, format: uuid }, brand_name: { type: string }, legal_name: { type: string, description: "The company that sells the service" }, address: { type: string }, support_phone: { type: string, description: "This or support_email is required" }, support_email: { type: string, format: email }, website: { type: string }, note: { type: string }, reason: { type: string } } }
+      responses:
+        "201": { description: "Published" }
+        "400": { description: "Something is missing or cannot be printed" }
+  /v1/invoices/{id}/pdf:
+    get:
+      summary: "The bill as a PDF. An issued bill's is made once and never changes; others are marked copies"
+      operationId: billPDF
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: "OK", content: { application/pdf: { schema: { type: string, format: binary } } } }
+        "409": { description: "BILL_DETAILS_MISSING, or the lines do not add up" }
   /v1/refund-policies:
     get:
       summary: "Refund terms of a brand, newest first"

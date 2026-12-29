@@ -1,0 +1,67 @@
+package http
+
+import (
+	"net/http"
+	"strconv"
+
+	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
+)
+
+// actionBillDetails changes who a tenant's bills come from. Tenant admins have
+// it; billing:write does not give it.
+const actionBillDetails = "billing:bill-details:manage"
+
+func (h *RecurringHandler) ListBillDetails(w http.ResponseWriter, r *http.Request) {
+	brand := orOwnBrand(r.URL.Query().Get("brand_id"), r)
+	if !ids(w, map[string]string{"brand_id": brand}) {
+		return
+	}
+	list, err := h.uc.BillDetails(r.Context(), tenantID(r), brand)
+	if list == nil {
+		list = []dom.BillDetails{}
+	}
+	reply(w, http.StatusOK, map[string]any{"data": list}, err)
+}
+
+func (h *RecurringHandler) PublishBillDetails(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		BrandID      string `json:"brand_id"`
+		BrandName    string `json:"brand_name"`
+		LegalName    string `json:"legal_name"`
+		Address      string `json:"address"`
+		SupportPhone string `json:"support_phone"`
+		SupportEmail string `json:"support_email"`
+		Website      string `json:"website"`
+		Note         string `json:"note"`
+		Reason       string `json:"reason"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	brand := orOwnBrand(b.BrandID, r)
+	if !ids(w, map[string]string{"brand_id": brand}) {
+		return
+	}
+	d, err := h.uc.PublishBillDetails(r.Context(), dom.BillDetails{TenantID: tenantID(r), BrandID: brand, BrandName: b.BrandName,
+		LegalName: b.LegalName, Address: b.Address, SupportPhone: b.SupportPhone, SupportEmail: b.SupportEmail, Website: b.Website,
+		Note: b.Note, Reason: b.Reason, PublishedBy: person(r)})
+	reply(w, http.StatusCreated, d, err)
+}
+
+// BillPDF answers GET /v1/invoices/{id}/pdf.
+func (h *RecurringHandler) BillPDF(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	pdf, number, err := h.uc.BillPDF(r.Context(), tenantID(r), id)
+	if err != nil {
+		writeRecurringError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", "inline; filename="+strconv.Quote(number+".pdf"))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pdf)
+}

@@ -17,6 +17,7 @@ var (
 	ErrNotFound         = errors.New("not found")
 	ErrInvalid          = errors.New("invalid request")
 	ErrConflict         = errors.New("conflict with the current state")
+	ErrNoBillDetails    = errors.New("the brand has no bill details: add who its bills come from first")
 	ErrVersionConflict  = errors.New("changed by someone else at the same time; read it again")
 	ErrAlreadyBilled    = errors.New("this plan is already billed for the month")
 	ErrNotEligible      = errors.New("the plan is not eligible for this offer")
