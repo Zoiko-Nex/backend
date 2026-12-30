@@ -37,9 +37,9 @@ func (r *notificationRepository) Mark(ctx context.Context, tenantID, userID stri
 			return err
 		}
 		_, err := db.Exec(ctx, `
-			INSERT INTO identity.notification_reads (tenant_id, user_id, item_key, read_at)
-			SELECT DISTINCT $1::uuid, $2::uuid, k, $4::timestamptz FROM unnest($3::text[]) AS k
-			ON CONFLICT (user_id, item_key) DO NOTHING`, tenantID, userID, keys, now)
+			INSERT INTO identity.notification_reads (tenant_id, user_id, item_key, read_at, created_by, updated_by, correlation_id)
+			SELECT DISTINCT $1::uuid, $2::uuid, k, $4::timestamptz, $2::uuid::text, $2::uuid::text, NULLIF($5, '') FROM unnest($3::text[]) AS k
+			ON CONFLICT (user_id, item_key) DO NOTHING`, tenantID, userID, keys, now, GetCorrelationID(ctx))
 		return err
 	})
 }
