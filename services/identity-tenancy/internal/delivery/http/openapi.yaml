@@ -423,6 +423,21 @@ paths:
                           type: boolean
                           example: true
 
+  /v1/me/notification-reads:
+    get:
+      summary: The notifications the signed-in person has read
+      responses:
+        "200": { description: keys }
+    post:
+      summary: Mark notifications as read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [keys], properties: { keys: { type: array, minItems: 1, maxItems: 200, items: { type: string, example: "ticket:525b678e-4930-46aa-ad31-fbb0863402a6:late" } } } }
+      responses:
+        "204": { description: Marked }
+        "400": { description: A key is not of the form kind:id or kind:id:state }
   /v1/users/{id}/suspend:
     post:
       summary: Suspend a staff member and end their sessions

@@ -24,6 +24,7 @@ import (
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/domain/mfa"
+	"zoikonex/identity-tenancy/internal/domain/notification"
 	"zoikonex/identity-tenancy/internal/domain/passwordreset"
 	"zoikonex/identity-tenancy/internal/domain/session"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
@@ -65,10 +66,11 @@ type HTTPHandler struct {
 	// appBaseURL is the frontend origin used to build invite-acceptance links.
 	appBaseURL string
 	// inviteTTL is how long a freshly issued invite stays valid.
-	inviteTTL  time.Duration
-	resets     passwordResets // nil: no password links
-	staff      *staffUC.Usecase
-	brandSetup *setupUC.Usecase
+	inviteTTL     time.Duration
+	resets        passwordResets // nil: no password links
+	staff         *staffUC.Usecase
+	notifications notification.Repository
+	brandSetup    *setupUC.Usecase
 	// orgName is the display name used in outbound email (SMTP "from" name).
 	orgName string
 	// policyHMACKey signs and verifies AccessPolicy records (ZN-ADR policy

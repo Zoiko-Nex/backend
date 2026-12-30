@@ -243,6 +243,8 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/sessions` | – | ✅ | `{email, password, device_fingerprint?}` | 200 tokens |
 | `POST /v1/sessions/mfa` | – | – | `{step_up_token, mfa_code}` | 200 tokens |
 | `POST /v1/me/step-up` | ✅ | – | `{code, purpose}` | 200 `{step_up_token, expires_in}` · 403 `MFA_INVALID_CODE` · 409 `MFA_NOT_ENROLLED` · 429 after five wrong codes in 15 minutes. Confirms one kind of action (`billing.write-off`, `identity.staff-second-factor`) for five minutes: send the token as `X-Step-Up-Token` to that service. It is not a session |
+| `GET /v1/me/notification-reads` | yes | – | – | 200 `{keys: [...]}`: the notifications the person has read in the last 180 days. The notifications are the open tasks of each domain, read there by the console; this service only keeps their keys |
+| `POST /v1/me/notification-reads` | yes | – | `{keys: [...]}` | 204. 1 to 200 keys of the form `kind:id` or `kind:id:state`. Never put text or personal details in a key: it is refused with 400 |
 | `POST /v1/sessions/refresh` | – | – | `{refresh_token}` | 200 tokens |
 | `GET /v1/sessions` | ✅ | – | – | 200 `{sessions:[…]}` |
 | `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |

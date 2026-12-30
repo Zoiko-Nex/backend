@@ -142,6 +142,7 @@ func newResetWorld(t *testing.T) *resetWorld {
 	w.resets = resetUC.New(resetUC.Deps{Repo: postgres.NewPasswordResetRepository(pool), Users: users, Creds: credUC, MFA: second, Sessions: sessUC,
 		Outbox: out, Audit: audits, Tx: tx, Mail: w.mail, MailReady: true, BaseURL: "https://site.test/", SetupTTL: 72 * time.Hour, Logger: log})
 	w.h.SetPasswordResets(w.resets)
+	w.h.SetNotifications(postgres.NewNotificationRepository(pool))
 	w.h.SetStaff(staffUC.New(staffUC.Deps{Users: users, Accounts: identityUC.NewUserUsecase(users, out, tx), Creds: credUC, MFA: second,
 		Sessions: sessUC, Access: authz, Audit: audits, Tx: tx, Logger: log}))
 	w.srv = NewHTTPServer(config.Config{}, log, w.h, w.jwt, healthcheck.New("test")).server.Handler

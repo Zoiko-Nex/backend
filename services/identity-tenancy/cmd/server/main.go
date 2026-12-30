@@ -222,6 +222,7 @@ func main() {
 	defer resets.Wait()
 	httpHandler.SetPasswordResets(resets)
 
+	httpHandler.SetNotifications(pgstore.NewNotificationRepository(pool))
 	httpHandler.SetStaff(staffUC.New(staffUC.Deps{Users: userRepo, Accounts: userUsecase, Creds: credUsecase, MFA: mfaUsecase,
 		Sessions: sessionUsecase, Access: authzUsecase, Audit: auditUsecase, Tx: txManager, Logger: logger}))
 

@@ -88,8 +88,10 @@ services:
     # 24 adds the brand setup tables, which its routes read and write.
     #
     # 25 and 26 add catalog entries only, so requires_schema stays.
-    requires_schema: 24
-    ships_schema: 26
+    #
+    # 27 adds notification_reads, which the console bell reads on every page.
+    requires_schema: 27
+    ships_schema: 27
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:

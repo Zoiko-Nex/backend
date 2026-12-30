@@ -135,6 +135,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// 4. Session management
 	mux.Handle("GET /v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
 	mux.Handle("GET /v1/me", selfChain(http.HandlerFunc(handler.GetMe)))
+	mux.Handle("GET /v1/me/notification-reads", selfChain(http.HandlerFunc(handler.GetNotificationReads)))
+	mux.Handle("POST /v1/me/notification-reads", selfChain(http.HandlerFunc(handler.MarkNotificationsRead)))
 
 	// 4a. Second factor (TOTP / Google Authenticator).
 	//
