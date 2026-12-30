@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"sync"
 	"time"
@@ -298,6 +299,7 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			tenantID := normalizeID(claims.TenantID)
 			ctx := context.WithValue(r.Context(), tenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, rolesKey{}, claims.Roles)
+			ctx = context.WithValue(ctx, recordReader{}, authz.Reader{Subject: claims.Sub, IdentityType: claims.IdentityType, TenantID: tenantID, Roles: claims.Roles})
 			// Postpaid rating reads the catalogue and customer-account as the caller.
 			ctx = contextkeys.WithBearerToken(ctx, strings.TrimPrefix(authHeader, "Bearer "))
 			// Legacy plain-string key kept for any code reading it directly.

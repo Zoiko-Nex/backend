@@ -83,6 +83,8 @@ curl -s -X POST http://localhost:8080/oauth/v1/token \
 
 ---
 
+**Customers' records (closure item 12).** Reading bills and their notes, balances and PDFs, refund quotes, subscriptions, one bill run (`GET /v1/bill-runs/{id}`), write-offs, fees, refunds and payment reversals also needs the permission `customer:record:back-office`; tenant admins have it, and a service's own token passes. Everyone else gets 403 `IDENTITY_CHECK_NEEDED`: support staff check the customer's identity and use the customer page (customer-account). Every view by a person is logged as `customer.records.viewed`.
+
 ## 4. State machines
 
 ```

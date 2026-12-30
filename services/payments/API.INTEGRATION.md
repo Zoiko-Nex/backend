@@ -100,6 +100,8 @@ Tenant is bound to the token. **No `X-Tenant-Id` header.** Authenticated routes
 also require the `payments` scope (or a tenant/platform admin role) — enforced by
 `RequireScope("payments")`, consistent with the other ZoikoNex services.
 
+**Customers' records (closure item 12).** Reading payment intents with their events, refunds and settlements (not the dashboard totals) also needs the permission `customer:record:back-office`; tenant admins have it, and a service's own token passes. Everyone else gets 403 `IDENTITY_CHECK_NEEDED`: support staff check the customer's identity and use the customer page (customer-account). Every view by a person is logged as `customer.records.viewed`.
+
 ## 3. Error envelope
 
 ```json

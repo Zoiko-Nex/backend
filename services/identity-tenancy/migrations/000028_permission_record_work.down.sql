@@ -1,0 +1,1 @@
+DELETE FROM "authorization".permissions WHERE id = 'e2800000-0000-4028-8028-000000000001';

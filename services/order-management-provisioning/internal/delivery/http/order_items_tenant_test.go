@@ -3,11 +3,16 @@ package http
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zoiko/zoikonex/packages/platform/authz"
+	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 
 	"zoikonex/order-management-provisioning/internal/domain/orderitem"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
@@ -117,10 +122,34 @@ func sign(t *testing.T, v *JWTVerifier, tenant string, roles ...string) string {
 	return tok
 }
 
+// Orders and lines are customers' records: support staff see them on the
+// customer page only, over gRPC as over HTTP.
+func TestRecordsNeedTheBackOfficePermission(t *testing.T) {
+	v := devVerifier(t)
+	router := NewRouter(slog.New(slog.NewTextHandler(io.Discard, nil)), NewHTTPHandler(nil, nil), v, http.NotFoundHandler(), idempotency.NewMemoryStore(time.Hour))
+	const id = "525b678e-4930-46aa-ad31-fbb0863402a6"
+	token := sign(t, v, "ten_"+id, "order:*", "customer:record:read")
+	for _, path := range []string{"/v1/orders", "/v1/orders/" + id, "/v1/customers/" + id + "/sims", "/v1/order-activations/active", "/v1/provisioning/" + id} {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), authz.RecordRefused) {
+			t.Errorf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if _, _, err := AuthenticateBearer(v, token, "order:read", "", ""); !errors.Is(err, ErrMissingScope) {
+		t.Errorf("gRPC read: %v", err)
+	}
+	if _, _, err := AuthenticateBearer(v, token, "order:write", "", ""); err != nil {
+		t.Errorf("gRPC write: %v", err)
+	}
+}
+
 func TestAuthenticateBearerResolvesTheTenantFromTheVerifiedClaim(t *testing.T) {
 	v := devVerifier(t)
 
-	tenant, brand, err := AuthenticateBearer(v, sign(t, v, "ten_a", "order:*"), "order:read", "tn_b", "br_b")
+	tenant, brand, err := AuthenticateBearer(v, sign(t, v, "ten_a", "order:*", authz.RecordWork), "order:read", "tn_b", "br_b")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

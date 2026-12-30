@@ -90,8 +90,9 @@ services:
     # 25 and 26 add catalog entries only, so requires_schema stays.
     #
     # 27 adds notification_reads, which the console bell reads on every page.
+    # 28 adds a permission to the catalog only.
     requires_schema: 27
-    ships_schema: 27
+    ships_schema: 28
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:

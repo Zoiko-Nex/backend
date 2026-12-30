@@ -23,6 +23,10 @@ type HTTPServer struct {
 func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, health http.Handler, verifier *JWTVerifier) *HTTPServer {
 	mux := http.NewServeMux()
 
+	// records guards reads that show a customer's balance.
+	seesRecords := customerRecords(logger)
+	records := func(h http.HandlerFunc) http.Handler { return requireAction("rating:read", seesRecords(h).ServeHTTP) }
+
 	// ─── Health ───────────────────────────────────────────────────────────────
 	mux.Handle("GET /health", health)
 
@@ -34,8 +38,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// Reads. Until these existed the service was write-only over HTTP: a
 	// balance could be created and debited with no way to observe the result.
-	mux.Handle("GET /v1/balance-accounts/{subscriberID}", requireAction("rating:read", handler.GetBalanceAccount))
-	mux.Handle("GET /v1/prepaid/reservations/{id}", requireAction("rating:read", handler.GetReservation))
+	mux.Handle("GET /v1/balance-accounts/{subscriberID}", records(handler.GetBalanceAccount))
+	mux.Handle("GET /v1/prepaid/reservations/{id}", records(handler.GetReservation))
 
 	// ─── GATED PRODUCTION DELIVERY CHAIN (ZN-ADR-015) ─────────────
 	// Order: Recovery -> Logging -> Security -> CorrelationID -> Auth -> TenantGuard -> Gzip -> Handler.

@@ -239,3 +239,17 @@ func getCorrelationIDFromCtx(ctx context.Context) string {
 	v, _ := ctx.Value(correlationIDCtxKey).(string)
 	return v
 }
+
+// customerRecords guards a route that shows customers' bills, payments, orders
+// or usage: only for staff who work on them without the customer, and services.
+func customerRecords(logger *slog.Logger) func(http.Handler) http.Handler {
+	return authz.RequireRecords(logger, func(r *http.Request) authz.Reader {
+		c := GetClaims(r.Context())
+		if c == nil {
+			return authz.Reader{}
+		}
+		return authz.Reader{Subject: c.Sub, IdentityType: c.IdentityType, TenantID: c.TenantID, Roles: c.Roles}
+	}, func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusForbidden, authz.RecordRefused, authz.RecordRefusedMessage, false)
+	})
+}
