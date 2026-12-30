@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"zoikonex/customer-account/internal/domain/contact"
 	"zoikonex/customer-account/internal/domain/lineprotection"
 )
 
@@ -95,7 +96,7 @@ func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msi
 		a.account_number, a.account_status,
 		COALESCE((SELECT ad.postal_code
 		            FROM customer.addresses ad
-		           WHERE ad.party_id = c.party_id AND ad.deleted_at IS NULL AND ad.is_primary
+		           WHERE ad.party_id = c.party_id AND ad.deleted_at IS NULL AND ad.is_primary AND ad.status = 'ACTIVE'
 		           ORDER BY (ad.address_type = 'BILLING') DESC, ad.updated_at DESC
 		           LIMIT 1), ''),
 		` + accountLocked("p.tenant_id", "p.account_id") + `,
@@ -126,27 +127,28 @@ func (r *lineProtectionRepository) ActiveLine(ctx context.Context, tenantID, msi
 	return &l, nil
 }
 
-func (r *lineProtectionRepository) AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error) {
-	var email string
-	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT cm.contact_value
+func (r *lineProtectionRepository) AlertEmailToken(ctx context.Context, tenantID, msisdn string) (string, error) {
+	var token string
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT cm.pii_token::text
 		FROM customer.line_protections p
 		JOIN customer.accounts  a ON a.account_id = p.account_id AND a.tenant_id = p.tenant_id
 		JOIN customer.customers c ON c.customer_id = a.customer_id AND c.tenant_id = a.tenant_id
 		JOIN customer.contact_methods cm ON cm.party_id = c.party_id
 		WHERE p.tenant_id = $1::uuid AND p.msisdn = $2
 		  AND p.status = 'ACTIVE' AND p.deleted_at IS NULL AND c.erased_at IS NULL
-		  AND cm.contact_type = 'EMAIL' AND cm.is_verified
+		  AND cm.contact_type = 'EMAIL' AND cm.is_verified AND cm.pii_token IS NOT NULL
+		  AND (cm.status = 'ACTIVE' OR (cm.status = 'REPLACED' AND cm.ended_at > NOW() - make_interval(secs => $3)))
 		  AND NOT EXISTS (SELECT 1 FROM customer.line_alert_holds h
 		      WHERE h.protection_id = p.protection_id AND h.status = 'ACTIVE' AND h.deleted_at IS NULL)
-		ORDER BY cm.is_primary DESC, cm.verification_timestamp DESC NULLS LAST
-		LIMIT 1`, tenantID, msisdn).Scan(&email)
+		ORDER BY cm.status = 'REPLACED' DESC, cm.ended_at
+		LIMIT 1`, tenantID, msisdn, contact.EarlierContactPeriod.Seconds()).Scan(&token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("line alert email: %w", err)
 	}
-	return email, nil
+	return token, nil
 }
 
 func (r *lineProtectionRepository) CountFailures(ctx context.Context, tenantID, msisdn string, since time.Time) (int, error) {
@@ -256,11 +258,11 @@ func (r *lineProtectionRepository) ResolveRequest(ctx context.Context, v *linepr
 func (r *lineProtectionRepository) CreateProtection(ctx context.Context, p *lineprotection.Protection) error {
 	db := GetQueryer(ctx, r.pool)
 	err := db.QueryRow(ctx, `INSERT INTO customer.line_protections
-		(tenant_id, brand_id, account_id, msisdn, pin_hash, pin_set_at,
+		(tenant_id, brand_id, account_id, msisdn, pin_hash, pin_set_at, pin_set_by,
 		 port_out_locked, port_lock_changed_at, port_lock_changed_by, port_lock_reason,
 		 sim_change_locked, sim_lock_changed_at, sim_lock_changed_by, sim_lock_reason,
 		 created_by, updated_by, correlation_id, source_system)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15, $16, 'customer-account')
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $15, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15, $16, 'customer-account')
 		RETURNING protection_id, status, version, created_at, updated_at`,
 		p.TenantID, p.BrandID, p.AccountID, p.MSISDN, nullStr(p.PINHash), p.PINSetAt,
 		p.PortOutLocked, p.PortLockChangedAt, nullStr(p.PortLockChangedBy), nullStr(p.PortLockReason),
@@ -316,6 +318,7 @@ func (r *lineProtectionRepository) UpdateProtection(ctx context.Context, p *line
 	db := GetQueryer(ctx, r.pool)
 	err := db.QueryRow(ctx, `UPDATE customer.line_protections
 		SET pin_hash = $4, pin_set_at = $5,
+		    pin_set_by = CASE WHEN pin_set_at IS DISTINCT FROM $5 THEN $14 ELSE pin_set_by END,
 		    port_out_locked = $6, port_lock_changed_at = $7, port_lock_changed_by = $8, port_lock_reason = $9,
 		    sim_change_locked = $10, sim_lock_changed_at = $11, sim_lock_changed_by = $12, sim_lock_reason = $13,
 		    updated_by = $14, updated_at = NOW(), version = version + 1

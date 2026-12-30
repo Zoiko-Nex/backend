@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -64,6 +65,10 @@ func (f *fakeCredentials) VerifyPassword(_ context.Context, _, password string, 
 func (f *fakeCredentials) UpdatePassword(_ context.Context, _, newHash string) error {
 	f.updated = newHash
 	return nil
+}
+func (f *fakeCredentials) CheckReuse(context.Context, string, string) error { return nil }
+func (f *fakeCredentials) SessionValid(context.Context, string, time.Time) (bool, error) {
+	return true, nil
 }
 func (f *fakeCredentials) AddWebAuthn(context.Context, string, string, string, string) error {
 	return nil

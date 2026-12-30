@@ -19,6 +19,8 @@ type InvoiceResponse struct {
 	IssueDate             *time.Time `json:"issue_date,omitempty"`
 	DueDate               *time.Time `json:"due_date,omitempty"`
 	IssuedAt              *time.Time `json:"issued_at,omitempty"`
+	PaymentStatus         string     `json:"payment_status,omitempty"`
+	ClosedAt              *time.Time `json:"closed_at,omitempty"`
 
 	// FX data - omitted if domestic
 	FXBaseCurrency        *string   `json:"fx_base_currency,omitempty"`
@@ -40,6 +42,10 @@ type LineItemResponse struct {
 	LineAmountMinorUnits  int64   `json:"line_amount_minor_units"`
 	TaxAmountMinorUnits   int64   `json:"tax_amount_minor_units"`
 	TotalAmountMinorUnits int64   `json:"total_amount_minor_units"`
+	LineKind              string  `json:"line_kind,omitempty"`
+	SubscriptionID        string  `json:"subscription_id,omitempty"`
+	PeriodStart           *time.Time `json:"period_start,omitempty"`
+	PeriodEnd             *time.Time `json:"period_end,omitempty"`
 }
 
 // BillCycleResponse represents a billing period lifecycle.

@@ -88,6 +88,8 @@ type Customer struct {
 	ErasedAt        *time.Time
 	ErasedBy        string
 
+	MaskedName string // read from the party, never written here
+
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

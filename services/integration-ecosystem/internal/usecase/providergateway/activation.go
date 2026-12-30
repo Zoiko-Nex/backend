@@ -13,7 +13,8 @@ import (
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 )
 
-// SIM activation: the one provisioning write the canonical gateway exposes.
+// SIM activation, and the status read it shares with line changes
+// (linechange.go).
 //
 // The write itself is sent at most once per Idempotency-Key (the invocation
 // layer claims the key before anything leaves). Its answer is never taken as
@@ -40,26 +41,24 @@ func (u *usecase) ActivateSIM(ctx context.Context, req *pc.SIMActivateRequest) (
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	result, err := u.dispatch(ctx, pc.OpSIMActivate, req, func(resp any) error {
+	return u.sendProvisioningWrite(ctx, pc.OpSIMActivate, req)
+}
+
+// sendProvisioningWrite sends a write whose answer is only ever acceptance: a
+// synchronous "ACTIVE" has been seen before the line worked.
+func (u *usecase) sendProvisioningWrite(ctx context.Context, op pc.Operation, req any) (*Result, error) {
+	result, err := u.dispatch(ctx, op, req, func(resp any) error {
 		if _, ok := resp.(*pc.ProvisioningResult); !ok {
-			return pc.NewError(pc.ErrCodeUnmapped,
-				fmt.Sprintf("adapter returned %T for a SIM activation", resp), "", "")
+			return pc.NewError(pc.ErrCodeUnmapped, fmt.Sprintf("adapter returned %T for %s", resp, op), "", "")
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if typed, ok := result.Response.(*pc.ProvisioningResult); ok {
-		// The write's own answer is acceptance, never confirmation, however it
-		// reads: a synchronous "ACTIVE" has been seen before the line worked.
-		accepted := *typed
-		accepted.Confirmed = false
-		if accepted.State != pc.ServicePending {
-			accepted.State = pc.ServicePending
-		}
-		result.Response = &accepted
-	}
+	accepted := *result.Response.(*pc.ProvisioningResult)
+	accepted.Confirmed, accepted.State = false, pc.ServicePending
+	result.Response = &accepted
 	return result, nil
 }
 
@@ -72,15 +71,33 @@ func (u *usecase) ActivationStatus(ctx context.Context, req *pc.ActivationStatus
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	return u.writeStatus(ctx, sentWrite{op: pc.OpSIMActivate, noun: "activation", key: req.IdempotencyKey, iccid: req.Subscriber.ICCID,
+		shows:    func(line *pc.SubscriberGetResponse) bool { return line.State == pc.ServiceActive },
+		notified: func(op *invocation.Operation) bool { return u.callbackNamesICCID(op, req.Subscriber.ICCID) }})
+}
+
+// sentWrite is a provisioning write asked about by its key.
+type sentWrite struct {
+	op         pc.Operation
+	noun       string
+	key, iccid string
+	// shows reports whether a read of the line on iccid proves the write.
+	shows func(*pc.SubscriberGetResponse) bool
+	// notified reports whether the provider's own notification proves it. Nil
+	// where only a read can.
+	notified func(*invocation.Operation) bool
+}
+
+func (u *usecase) writeStatus(ctx context.Context, w sentWrite) (*pc.ActivationStatus, error) {
 	if u.operations == nil {
-		return nil, pc.NewError(pc.ErrCodeUnsupported, "activation tracking is not configured on this deployment", "", "")
+		return nil, pc.NewError(pc.ErrCodeUnsupported, w.noun+" tracking is not configured on this deployment", "", "")
 	}
-	// The same resolution the activation used: same tenant, brand and rules.
-	conn, err := u.resolveConnector(ctx, pc.CapabilityProvisioning, pc.OpSIMActivate)
+	// The same resolution the write used: same tenant, brand and rules.
+	conn, err := u.resolveConnector(ctx, pc.CapabilityProvisioning, w.op)
 	if err != nil {
 		return nil, err
 	}
-	op, err := u.operations.OperationByKey(ctx, conn.ConnectorID, req.IdempotencyKey)
+	op, err := u.operations.OperationByKey(ctx, conn.ConnectorID, w.key)
 	if err != nil {
 		return nil, err
 	}
@@ -96,10 +113,10 @@ func (u *usecase) ActivationStatus(ctx context.Context, req *pc.ActivationStatus
 		// Sent through a connection that no longer resolves for this brand.
 		// Its record cannot be read as this connection's, and it must never
 		// read as unsent: only the subscriber's state can settle it.
-		u.logger.WarnContext(ctx, "activation was sent through another connection of the tenant",
+		u.logger.WarnContext(ctx, w.noun+" was sent through another connection of the tenant",
 			slog.String("sent_connector_id", op.ConnectorID), slog.String("current_connector_id", conn.ConnectorID))
-		return u.withLookupEvidence(ctx, req, out, pc.ActivationOutcomeUnknown,
-			"the activation was sent through a connection that has since changed; its outcome is unknown")
+		return u.withLookupEvidence(ctx, w, out, pc.ActivationOutcomeUnknown,
+			"the "+w.noun+" was sent through a connection that has since changed; its outcome is unknown")
 	}
 	out.ProviderResultCode = op.ProviderResultCode
 	if op.CompletedResultCode != "" {
@@ -109,42 +126,42 @@ func (u *usecase) ActivationStatus(ctx context.Context, req *pc.ActivationStatus
 	if op.ClaimState != invocation.KeyCompleted {
 		if u.now().Sub(op.ClaimedAt) <= invocationUC.StaleClaimAfter {
 			out.Status = pc.ActivationInProgress
-			out.Detail = "the activation request is still running"
+			out.Detail = "the " + w.noun + " request is still running"
 			return out, nil
 		}
 		// Interrupted after claiming: it may have reached the provider. Only the
 		// provider's state can say.
-		return u.withLookupEvidence(ctx, req, out, pc.ActivationOutcomeUnknown,
-			"the activation request was interrupted; its outcome is unknown")
+		return u.withLookupEvidence(ctx, w, out, pc.ActivationOutcomeUnknown,
+			"the "+w.noun+" request was interrupted; its outcome is unknown")
 	}
 
 	// A refusal is definite: the provider answered that it did not apply it.
 	if refused(op) {
 		out.Status = pc.ActivationRejected
-		out.Detail = "the provider refused the activation"
+		out.Detail = "the provider refused the " + w.noun
 		return out, nil
 	}
 
-	if op.CompletionFinal && op.CompletedOutcome == invocation.OutcomeSuccess {
-		if u.callbackNamesICCID(op, req.Subscriber.ICCID) {
+	if op.CompletionFinal && op.CompletedOutcome == invocation.OutcomeSuccess && w.notified != nil {
+		if w.notified(op) {
 			out.Status, out.ConfirmedBy = pc.ActivationConfirmed, pc.ConfirmedByCallback
 			// The notification carries no number in clear; the read supplies it.
-			u.readSubscriber(ctx, req, out)
+			u.readSubscriber(ctx, w, out)
 			return out, nil
 		}
 		u.logger.WarnContext(ctx, "activation notification does not name the activated ICCID; not taken as confirmation",
 			slog.String("invocation_id", op.InvocationID))
 	}
 
-	base, detail := pc.ActivationPending, "the provider accepted the activation and has not yet confirmed it"
+	base, detail := pc.ActivationPending, "the provider accepted the "+w.noun+" and has not yet confirmed it"
 	switch op.Outcome {
 	case invocation.OutcomeSuccess, invocation.OutcomePending:
 	default:
 		// TIMEOUT, OUTCOME_UNKNOWN, PROVIDER_ERROR, TRANSPORT_ERROR after
 		// dispatch: it may have been applied.
-		base, detail = pc.ActivationOutcomeUnknown, "the activation reached the provider and its outcome is unknown"
+		base, detail = pc.ActivationOutcomeUnknown, "the "+w.noun+" reached the provider and its outcome is unknown"
 	}
-	return u.withLookupEvidence(ctx, req, out, base, detail)
+	return u.withLookupEvidence(ctx, w, out, base, detail)
 }
 
 // refused reports a definite refusal: a final notification saying so, or a
@@ -176,25 +193,25 @@ func (u *usecase) callbackNamesICCID(op *invocation.Operation, iccid string) boo
 	return subtle.ConstantTimeCompare([]byte(key.HMAC), []byte(op.CallbackICCIDHMAC)) == 1
 }
 
-// withLookupEvidence reads the subscriber by ICCID. ACTIVE for the same ICCID
-// confirms; anything else leaves base standing. A failed read is not evidence
+// withLookupEvidence reads the subscriber by ICCID. The result asked for, on the
+// same ICCID, confirms; anything else leaves base standing. A failed read is not evidence
 // either way.
-func (u *usecase) withLookupEvidence(ctx context.Context, req *pc.ActivationStatusRequest, out *pc.ActivationStatus,
+func (u *usecase) withLookupEvidence(ctx context.Context, w sentWrite, out *pc.ActivationStatus,
 	base pc.ActivationStatusCode, detail string) (*pc.ActivationStatus, error) {
 	out.Status, out.Detail = base, detail
-	if u.readSubscriber(ctx, req, out) {
+	if u.readSubscriber(ctx, w, out) {
 		out.Status, out.ConfirmedBy, out.Detail = pc.ActivationConfirmed, pc.ConfirmedBySubscriberLookup, ""
 	}
 	return out, nil
 }
 
-// readSubscriber reads the subscriber by the activated ICCID and records its
-// state and number on out. It reports whether the read showed that SIM ACTIVE.
-func (u *usecase) readSubscriber(ctx context.Context, req *pc.ActivationStatusRequest, out *pc.ActivationStatus) bool {
-	iccid := guardrail.Normalize(guardrail.IdentifierICCID, req.Subscriber.ICCID)
-	res, err := u.GetSubscriber(ctx, &pc.SubscriberGetRequest{Subscriber: pc.SubscriberRef{ICCID: req.Subscriber.ICCID}})
+// readSubscriber reads the subscriber by the write's ICCID and records its state
+// and number on out. It reports whether the read proves the write.
+func (u *usecase) readSubscriber(ctx context.Context, w sentWrite, out *pc.ActivationStatus) bool {
+	iccid := guardrail.Normalize(guardrail.IdentifierICCID, w.iccid)
+	res, err := u.GetSubscriber(ctx, &pc.SubscriberGetRequest{Subscriber: pc.SubscriberRef{ICCID: w.iccid}})
 	if err != nil {
-		u.logger.InfoContext(ctx, "subscriber read for activation evidence failed",
+		u.logger.InfoContext(ctx, "subscriber read for "+w.noun+" evidence failed",
 			slog.String("error", invocationUC.MaskIdentifiers(err.Error())))
 		return false
 	}
@@ -207,7 +224,7 @@ func (u *usecase) readSubscriber(ctx context.Context, req *pc.ActivationStatusRe
 	if got := guardrail.Normalize(guardrail.IdentifierICCID, resp.Subscriber.ICCID); got != "" && got != iccid {
 		return false
 	}
-	if resp.State != pc.ServiceActive {
+	if !w.shows(resp) {
 		return false
 	}
 	out.MSISDN = resp.Subscriber.MSISDN

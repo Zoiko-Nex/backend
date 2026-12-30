@@ -17,6 +17,15 @@ servers:
     description: Local development
 
 paths:
+  /v1/customer-records/{id}/fraud-cases:
+    get:
+      summary: "A customer's fraud cases (platform service only, scope platform:fraud:customer-record)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "403": { description: Not the platform service identity }
   /health:
     get:
       summary: Health check
@@ -91,6 +100,19 @@ paths:
                       $ref: "#/components/schemas/FraudCase"
                   next_cursor: { type: string }
 
+  /v1/open-case-checks:
+    post:
+      summary: "Does the account or customer have an open case? (platform service only)"
+      operationId: checkOpenCase
+      parameters: [{ name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [account_id, customer_id], properties: { account_id: { type: string, format: uuid }, customer_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "held is true or false" }
+        "403": { description: "Not a platform service with scope platform:fraud:case-check" }
   /v1/fraud-cases/{id}:
     get:
       summary: Get a fraud case by ID

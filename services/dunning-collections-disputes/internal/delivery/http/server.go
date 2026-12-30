@@ -16,7 +16,7 @@ type Server struct {
 	srv *http.Server
 }
 
-func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedOrigins []string, dUC dcUC.Usecase, disUC dispUC.Usecase, evU evUC.Usecase, health http.Handler) *Server {
+func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedOrigins []string, dUC dcUC.Usecase, disUC dispUC.Usecase, evU evUC.Usecase, missed *MissedPaymentHandler, health http.Handler) *Server {
 	h := NewHandler(logger, dUC, disUC, evU)
 
 	tenantMux := http.NewServeMux()
@@ -46,6 +46,9 @@ func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedO
 	tenantMux.HandleFunc("POST /v1/disputes/{id}/write-off", h.WriteOffDispute)
 	tenantMux.HandleFunc("POST /v1/disputes/{id}/close", h.CloseDispute)
 
+	// ── Missed payments (backend #227) ─────────────────────────────────────────
+	missed.routes(tenantMux)
+
 	// ── Evidence Pack ──────────────────────────────────────────────────────────
 	tenantMux.HandleFunc("POST /v1/disputes/{id}/evidence", h.AddEvidence)
 	tenantMux.HandleFunc("GET /v1/disputes/{id}/evidence", h.ListEvidence)
@@ -64,6 +67,7 @@ func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedO
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(verifier.GetJWKS())
 	})
+	root.Handle("POST /v1/open-dispute-checks", auth(http.HandlerFunc(missed.checkDispute)))
 	root.Handle("/", tenantChain)
 
 	chain := RecoveryMiddleware(logger)(

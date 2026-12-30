@@ -43,6 +43,9 @@ type JWTClaims struct {
 	// PlatformTenant is true only when the subject belongs to the platform
 	// tenant. Consumers require it in addition to a platform role name.
 	PlatformTenant bool `json:"platform_tenant,omitempty"`
+	// StepUpSub is who confirmed an action. Only a step-up token has it, and such
+	// a token has no Sub, so it is not a session (packages/platform/stepup).
+	StepUpSub string `json:"step_up_sub,omitempty"`
 }
 
 // JWKSKey defines a single JSON Web Key for OIDC discovery.

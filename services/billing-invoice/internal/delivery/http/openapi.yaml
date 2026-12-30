@@ -53,6 +53,36 @@ security:
   - BearerAuth: []
 
 paths:
+  /v1/line-plans:
+    post:
+      summary: "The running plan of a line, and what another plan would cost before tax (platform service only, scope platform:billing:line-plan)"
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_id, line_references]
+              properties:
+                customer_id: { type: string, format: uuid }
+                line_references: { type: array, items: { type: string } }
+                product_id: { type: string }
+                price_rule_id: { type: string }
+      responses:
+        "200": { description: "{plan, new_plan, suspended_for_missed_payment}; plan is null when billing has none" }
+        "409": { description: More than one running plan for the line }
+        "422": { description: PRICE_UNUSABLE }
+  /v1/customer-records/{id}:
+    get:
+      summary: "A customer's bills with what is owed, and their line plans (platform service only, scope platform:billing:customer-record)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "403": { description: Not the platform service identity }
   /health:
     get:
       summary: Health check
@@ -97,6 +127,7 @@ paths:
       tags: [Invoices]
       parameters:
         - { $ref: "#/components/parameters/AccountIDQuery" }
+        - { name: invoice_number, in: query, required: false, schema: { type: string } }
         - { $ref: "#/components/parameters/Limit" }
         - { $ref: "#/components/parameters/Offset" }
       responses:
@@ -193,6 +224,7 @@ paths:
               schema: { $ref: "#/components/schemas/Invoice" }
         "401": { description: No authenticated caller identity }
         "403": { description: "SELF_APPROVAL: the caller submitted this invoice" }
+        "409": { description: "BILL_DETAILS_MISSING: the brand has not said who its bills come from" }
         "422": { $ref: "#/components/responses/BusinessError" }
 
   /v1/invoices/{id}/cancel:
@@ -219,6 +251,30 @@ paths:
         "422": { $ref: "#/components/responses/BusinessError" }
 
   # ── Credit / Debit notes ──────────────────────────────────────────────────────
+  /v1/invoices/{id}/credit-notes/{note_id}/pdf:
+    get:
+      summary: The PDF of a credit note
+      operationId: getCreditNotePDF
+      tags: [Credit & Debit Notes]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { name: note_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        "404": { description: Not a credit note of this invoice }
+        "409": { description: BILL_DETAILS_MISSING }
+  /v1/invoices/{id}/debit-notes/{note_id}/pdf:
+    get:
+      summary: The PDF of a debit note
+      operationId: getDebitNotePDF
+      tags: [Credit & Debit Notes]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { name: note_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        "404": { description: Not a debit note of this invoice }
+        "409": { description: BILL_DETAILS_MISSING }
   /v1/invoices/{id}/credit-notes:
     post:
       summary: Raise a credit note against an ISSUED invoice
@@ -235,7 +291,7 @@ paths:
           description: Credit note issued
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/CreditNote" }
+              schema: { $ref: "#/components/schemas/CorrectionNote" }
         "422": { $ref: "#/components/responses/BusinessError" }
     get:
       summary: List credit notes for an invoice
@@ -252,7 +308,7 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { $ref: "#/components/schemas/CreditNote" }
+                    items: { $ref: "#/components/schemas/CorrectionNote" }
 
   /v1/invoices/{id}/debit-notes:
     post:
@@ -270,7 +326,7 @@ paths:
           description: Debit note issued
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/DebitNote" }
+              schema: { $ref: "#/components/schemas/CorrectionNote" }
         "422": { $ref: "#/components/responses/BusinessError" }
     get:
       summary: List debit notes for an invoice
@@ -287,7 +343,7 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { $ref: "#/components/schemas/DebitNote" }
+                    items: { $ref: "#/components/schemas/CorrectionNote" }
 
   # ── Bill cycles ─────────────────────────────────────────────────────────────
   /v1/bill-cycles:
@@ -354,6 +410,603 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/BillCycle" }
         "422": { $ref: "#/components/responses/BusinessError" }
+
+  # ── Monthly billing ──────────────────────────────────────────────────────────
+  /v1/billing-settings:
+    get:
+      summary: "Monthly billing settings of a brand"
+      operationId: getBillingSettings
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Switch monthly billing on or off for a brand"
+      operationId: saveBillingSettings
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [timezone, reason], properties: { brand_id: { type: string, format: uuid }, timezone: { type: string }, enabled: { type: boolean }, auto_issue: { type: boolean }, reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+  /v1/unpaid-bills:
+    get:
+      summary: "Unpaid bills for the missed-payment schedule (platform service only)"
+      operationId: listUnpaidBills
+      tags: [Monthly billing]
+      parameters: [{ name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }, { name: brand_id, in: query, required: true, schema: { type: string, format: uuid } }, { name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: after, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: OK }
+        "403": { description: Not a platform service with scope platform:billing:unpaid }
+  /v1/signup-quotes:
+    get:
+      summary: "Price of the rest of the month for a customer joining today"
+      operationId: signupQuote
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string } }, { name: product_id, in: query, required: true, schema: { type: string } }, { name: price_rule_id, in: query, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+  /v1/subscriptions:
+    get:
+      summary: "List running plans"
+      operationId: listSubscriptions
+      tags: [Monthly billing]
+      parameters: [{ name: account_id, in: query, required: false, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Start a plan on a line"
+      operationId: startSubscription
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [account_id, customer_id, line_reference, product_id, price_rule_id], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, customer_id: { type: string, format: uuid }, line_reference: { type: string }, product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid } } }
+      responses:
+        "201": { description: OK }
+  /v1/subscriptions/{id}:
+    get:
+      summary: "A running plan with its offers"
+      operationId: getSubscription
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: OK }
+  /v1/subscriptions/{id}/change-plan:
+    post:
+      summary: "Change the plan from the next bill on"
+      operationId: changePlan
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [product_id, price_rule_id], properties: { product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: OK }
+  /v1/subscriptions/{id}/suspend:
+    post:
+      summary: "Suspend a plan"
+      operationId: suspendSubscription
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+  /v1/subscriptions/{id}/resume:
+    post:
+      summary: "Resume a plan"
+      operationId: resumeSubscription
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+  /v1/subscriptions/{id}/cancel:
+    post:
+      summary: "Cancel a plan"
+      operationId: cancelSubscription
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+  /v1/subscriptions/{id}/promotions:
+    post:
+      summary: "Put a plan in an offer"
+      operationId: enrolPromotion
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [promotion_id], properties: { promotion_id: { type: string, format: uuid } } }
+      responses:
+        "201": { description: OK }
+  /v1/promotions:
+    get:
+      summary: "List offers"
+      operationId: listPromotions
+      tags: [Monthly billing]
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Write an offer, as a draft"
+      operationId: createPromotion
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [code, name, percent_bps, max_paid_cycles, product_ids, enrol_from, enrol_until, terms_reference], properties: { brand_id: { type: string, format: uuid }, code: { type: string }, name: { type: string }, percent_bps: { type: integer }, max_paid_cycles: { type: integer }, product_ids: { type: array, items: { type: string, format: uuid } }, combinable: { type: boolean }, enrol_from: { type: string, format: date-time }, enrol_until: { type: string, format: date-time }, terms_reference: { type: string } } }
+      responses:
+        "201": { description: OK }
+  /v1/promotions/{id}/approve:
+    post:
+      summary: "Approve an offer"
+      operationId: approvePromotion
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: OK }
+  /v1/promotions/{id}/close:
+    post:
+      summary: "Close an offer to new customers"
+      operationId: closePromotion
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: OK }
+  /v1/bill-runs:
+    get:
+      summary: "List bill runs"
+      operationId: listBillRuns
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string } }]
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Ask for a bill run now"
+      operationId: requestBillRun
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { brand_id: { type: string, format: uuid } } }
+      responses:
+        "202": { description: OK }
+  /v1/bill-runs/{id}:
+    get:
+      summary: "A bill run with each account"
+      operationId: getBillRun
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: OK }
+  /v1/bill-runs/{id}/approve:
+    post:
+      summary: "Approve the prepared invoices"
+      operationId: approveBillRun
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: OK }
+        "409": { description: "BILL_DETAILS_MISSING, or the run is not ready" }
+  /v1/invoices/{id}/write-offs:
+    post:
+      summary: "Write off a bill, or ask for it"
+      operationId: writeOffInvoice
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }, { name: X-Step-Up-Token, in: header, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string }, amount_minor_units: { type: integer, format: int64 }, accounting_date: { type: string, format: date } } }
+      responses:
+        "201": { description: Posted }
+        "202": { description: Waiting for a second person }
+  /v1/write-offs:
+    get:
+      summary: "Write-offs, newest first"
+      operationId: listWriteOffs
+      tags: [Monthly billing]
+      parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, POSTED, REJECTED] } }, { name: from, in: query, required: false, schema: { type: string, format: date } }, { name: to, in: query, required: false, schema: { type: string, format: date } }]
+      responses:
+        "200": { description: OK }
+  /v1/write-offs/{id}/correct:
+    post:
+      summary: "Undo a posted write-off by a linked entry"
+      operationId: correctWriteOff
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }, { name: X-Step-Up-Token, in: header, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string }, accounting_date: { type: string, format: date } } }
+      responses:
+        "201": { description: Posted }
+        "202": { description: Waiting for a second person }
+        "409": { description: Not posted, already corrected, or the month is closed }
+  /v1/write-offs/{id}/approve:
+    post:
+      summary: "Approve a waiting write-off"
+      operationId: approveWriteOff
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }, { name: X-Step-Up-Token, in: header, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: Posted }
+        "403": { description: The same person asked for it }
+  /v1/write-offs/{id}/reject:
+    post:
+      summary: "Reject a waiting write-off"
+      operationId: rejectWriteOff
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: Rejected }
+  /v1/bill-details:
+    get:
+      summary: "Who a brand's bills come from, newest first"
+      operationId: listBillDetails
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "OK" }
+    post:
+      summary: "Change who bills come from, for bills issued from now on"
+      operationId: publishBillDetails
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_name, legal_name, address, reason], properties: { brand_id: { type: string, format: uuid }, brand_name: { type: string }, legal_name: { type: string, description: "The company that sells the service" }, address: { type: string }, support_phone: { type: string, description: "This or support_email is required" }, support_email: { type: string, format: email }, website: { type: string }, note: { type: string }, reason: { type: string } } }
+      responses:
+        "201": { description: "Published" }
+        "400": { description: "Something is missing or cannot be printed" }
+  /v1/invoices/{id}/email:
+    post:
+      summary: "Email an issued bill to its customer"
+      operationId: emailBill
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: "How the email stands" }
+        "409": { description: "The bill is not issued" }
+        "503": { description: "EMAIL_UNAVAILABLE" }
+  /v1/holder-lookups:
+    post:
+      summary: "Whose bill has this number (platform service only, scope platform:billing:holder)"
+      operationId: billHolder
+      tags: [Monthly billing]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [by, value]
+              properties:
+                by: { type: string, enum: [BILL] }
+                value: { type: string }
+      responses:
+        "200": { description: "{customer_ids}" }
+        "400": { description: "No bill number" }
+        "403": { description: "Not a platform service with the scope" }
+  /v1/issued-bills/{id}/pdf:
+    get:
+      summary: "The PDF of an issued bill (platform service only, scope platform:billing:issued-bill)"
+      operationId: getIssuedBillPDF
+      tags: [Monthly billing]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        "403": { description: "Not a platform service with the scope" }
+        "404": { description: "Not issued, or cancelled" }
+  /v1/invoices/{id}/pdf:
+    get:
+      summary: "The bill as a PDF. An issued bill's is made once and never changes; others are marked copies"
+      operationId: billPDF
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: "OK", content: { application/pdf: { schema: { type: string, format: binary } } } }
+        "409": { description: "BILL_DETAILS_MISSING, or the lines do not add up" }
+  /v1/refund-policies:
+    get:
+      summary: "Refund terms of a brand, newest first"
+      operationId: listRefundPolicies
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "OK" }
+    post:
+      summary: "Publish new refund terms from a later day"
+      operationId: publishRefundPolicy
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [effective_from, rules, disclosure, terms_reference, reason], properties: { brand_id: { type: string, format: uuid }, effective_from: { type: string, format: date }, rules: { type: array, items: { type: object, required: [case, pays], properties: { case: { type: string, enum: [NO_SERVICE, PART_SERVICE, ACTIVATION_FAILED, CANCELLED, GUARANTEE, OTHER] }, pays: { type: string, enum: [FULL, UNUSED_DAYS, PERCENT, NONE] }, product_ids: { type: array, items: { type: string, format: uuid } }, percent_bps: { type: integer }, within_days: { type: integer }, proof_required: { type: boolean } } } }, disclosure: { type: string }, terms_reference: { type: string }, second_person_required: { type: boolean }, reason: { type: string } } }
+      responses:
+        "201": { description: "Published" }
+        "409": { description: "A scheduled version starts later" }
+  /v1/refund-policies/{id}/withdraw:
+    post:
+      summary: "Withdraw terms that have not started"
+      operationId: withdrawRefundPolicy
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { brand_id: { type: string, format: uuid }, reason: { type: string } } }
+      responses:
+        "200": { description: "Withdrawn" }
+        "409": { description: "Already in force" }
+  /v1/invoices/{id}/balance:
+    get:
+      summary: "What an issued bill still owes"
+      operationId: billBalance
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: "OK" }
+        "409": { description: "The bill is not issued" }
+  /v1/invoices/{id}/refund-quote:
+    get:
+      summary: "What the policy gives back"
+      operationId: quoteRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }, { name: case, in: query, required: true, schema: { type: string, enum: [NO_SERVICE, PART_SERVICE, ACTIVATION_FAILED, CANCELLED, GUARANTEE, OTHER] } }, { name: payment_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: subscription_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: service_ended_on, in: query, required: false, schema: { type: string, format: date } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/invoices/{id}/refunds:
+    post:
+      summary: "Refund a paid bill, or ask for it"
+      operationId: requestRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [case, reason], properties: { case: { type: string, enum: [NO_SERVICE, PART_SERVICE, ACTIVATION_FAILED, CANCELLED, GUARANTEE, OTHER] }, reason: { type: string }, amount_minor_units: { type: integer, format: int64 }, payment_id: { type: string, format: uuid }, subscription_id: { type: string, format: uuid }, service_ended_on: { type: string, format: date }, service_not_available: { type: boolean }, proof: { type: string }, exception_reason: { type: string } } }
+      responses:
+        "201": { description: "Decided" }
+        "202": { description: "Waiting for a second person" }
+        "409": { description: "More than is allowed or left" }
+  /v1/bill-refunds:
+    get:
+      summary: "Refunds, newest first"
+      operationId: listBillRefunds
+      tags: [Monthly billing]
+      parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string, enum: [PENDING, APPROVED, PAID, FAILED, REJECTED] } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/bill-refunds/{id}/approve:
+    post:
+      summary: "Approve a waiting refund"
+      operationId: approveBillRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: "Approved" }
+        "403": { description: "The same person asked for it" }
+  /v1/bill-refunds/{id}/reject:
+    post:
+      summary: "Reject a waiting refund"
+      operationId: rejectBillRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        "200": { description: "Rejected" }
+  /v1/bill-refunds/{id}/send:
+    post:
+      summary: "Send an approved refund again"
+      operationId: sendBillRefund
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      responses:
+        "200": { description: "OK" }
+  /v1/payment-reversals:
+    get:
+      summary: "Bill payments a customer's bank took back, newest first"
+      operationId: listPaymentReversals
+      tags: [Monthly billing]
+      parameters: [{ name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string } }, { name: limit, in: query, required: false, schema: { type: integer } }, { name: offset, in: query, required: false, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/payment-reversals/{id}/decide:
+    post:
+      summary: "Record how a bank reversal ended"
+      operationId: decidePaymentReversal
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [outcome, reason], properties: { outcome: { type: string, enum: [CUSTOMER_WON, TENANT_WON] }, bill: { type: string, enum: [OWED, CLOSED] }, discount_month: { type: string, enum: [KEEP, GIVE_BACK] }, reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+        "409": { description: "Already decided" }
+  /v1/fee-rules:
+    get:
+      summary: "A brand's fee rules, newest first"
+      operationId: listFeeRules
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }]
+      responses:
+        "200": { description: "OK" }
+    post:
+      summary: "Write a fee rule. It charges nothing until published"
+      operationId: draftFeeRule
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [fee_type, kind, effective_from], properties: { brand_id: { type: string, format: uuid }, fee_type: { type: string, enum: [ACTIVATION, SIM_CARD, STANDARD_DELIVERY, EXPRESS_DELIVERY, LATE_PAYMENT, REACTIVATION, SIM_REPLACEMENT, RESTOCKING] }, kind: { type: string, enum: [CHARGE, PROMISED_FREE] }, effective_from: { type: string, format: date }, product_ids: { type: array, items: { type: string, format: uuid } }, amount_minor_units: { type: integer, format: int64 }, percent_bps: { type: integer }, max_minor_units: { type: integer, format: int64 }, currency_code: { type: string }, grace_days: { type: integer }, refundable: { type: boolean }, label: { type: string }, disclosure: { type: string }, terms_reference: { type: string }, seller_legal_name: { type: string }, tax_category: { type: string }, commercial_sign_off: { type: object, properties: { by: { type: string }, on: { type: string, format: date }, reference: { type: string } } }, finance_sign_off: { type: object, properties: { by: { type: string }, on: { type: string, format: date }, reference: { type: string } } }, legal_reviews: { type: array, items: { type: object, properties: { jurisdiction_code: { type: string }, by: { type: string }, on: { type: string, format: date }, source: { type: string }, valid_until: { type: string, format: date }, max_minor_units: { type: integer, format: int64 } } } } } }
+      responses:
+        "201": { description: "Draft" }
+  /v1/fee-rules/{id}/submit:
+    post:
+      summary: "Send a draft for review"
+      operationId: submitFeeRule
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-rules/{id}/publish:
+    post:
+      summary: "Publish a rule, or switch a suspended one on again"
+      operationId: publishFeeRule
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-rules/{id}/suspend:
+    post:
+      summary: "Stop a fee at once"
+      operationId: suspendFeeRule
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-rules/{id}/retire:
+    post:
+      summary: "End a rule for good"
+      operationId: retireFeeRule
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-quotes:
+    get:
+      summary: "What a new customer would be charged, and what is promised free"
+      operationId: quoteFees
+      tags: [Monthly billing]
+      parameters: [{ name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: product_id, in: query, required: true, schema: { type: string, format: uuid } }, { name: jurisdiction_code, in: query, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/fees:
+    get:
+      summary: "Fees charged, newest first"
+      operationId: listFees
+      tags: [Monthly billing]
+      parameters: [{ name: account_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: invoice_id, in: query, required: false, schema: { type: string, format: uuid } }, { name: status, in: query, required: false, schema: { type: string } }, { name: limit, in: query, required: false, schema: { type: integer } }, { name: offset, in: query, required: false, schema: { type: integer } }]
+      responses:
+        "200": { description: "OK" }
+  /v1/fees/{id}/waive:
+    post:
+      summary: "Drop a fee that is not billed yet"
+      operationId: waiveFee
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/fee-events:
+    post:
+      summary: "Report something that may carry a fee. Services only"
+      operationId: reportFeeEvent
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [fee_type, no_hold], properties: { fee_type: { type: string, enum: [ACTIVATION, SIM_CARD, STANDARD_DELIVERY, EXPRESS_DELIVERY, LATE_PAYMENT, REACTIVATION, SIM_REPLACEMENT, RESTOCKING] }, event_reference: { type: string }, subscription_id: { type: string, format: uuid }, invoice_id: { type: string, format: uuid }, occurred_at: { type: string, format: date-time }, no_hold: { type: boolean } } }
+      responses:
+        "200": { description: "OK" }
+  /v1/write-off-settings:
+    get:
+      summary: "Who may write off this tenant's bills"
+      operationId: getWriteOffSettings
+      tags: [Monthly billing]
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Choose who may write off this tenant's bills. Only the tenant's own admin"
+      operationId: saveWriteOffSettings
+      tags: [Monthly billing]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [approval_mode, reason], properties: { approval_mode: { type: string, enum: [SINGLE_AUTHORIZED, DUAL_CONTROL] }, super_admin_allowed: { type: boolean }, super_admin_until: { type: string, format: date-time }, reason: { type: string } } }
+      responses:
+        "200": { description: OK }
 
 components:
   parameters:
@@ -495,37 +1148,18 @@ components:
         CurrencyCode: { type: string }
         SortOrder: { type: integer }
 
-    CreditNote:
+    CorrectionNote:
       type: object
       properties:
-        CreditNoteID: { type: string, format: uuid }
-        InvoiceID: { type: string, format: uuid }
-        CreditNoteNumber: { type: string }
-        ReasonCode: { type: string }
-        AmountMinorUnits: { type: integer, format: int64 }
-        TaxCreditMinorUnits: { type: integer, format: int64 }
-        TotalCreditMinorUnits: { type: integer, format: int64 }
-        CurrencyCode: { type: string }
-        Status:
-          type: string
-          enum: [ISSUED, APPLIED, REFUNDED, VOIDED]
-        IssuedAt: { type: string, format: date-time }
-
-    DebitNote:
-      type: object
-      properties:
-        DebitNoteID: { type: string, format: uuid }
-        InvoiceID: { type: string, format: uuid }
-        DebitNoteNumber: { type: string }
-        ReasonCode: { type: string }
-        AmountMinorUnits: { type: integer, format: int64 }
-        TaxDebitMinorUnits: { type: integer, format: int64 }
-        TotalDebitMinorUnits: { type: integer, format: int64 }
-        CurrencyCode: { type: string }
-        Status:
-          type: string
-          enum: [ISSUED, APPLIED, DISPUTED, VOIDED]
-        IssuedAt: { type: string, format: date-time }
+        id: { type: string, format: uuid }
+        note_number: { type: string }
+        invoice_id: { type: string, format: uuid }
+        status: { type: string, enum: [ISSUED, APPLIED, REFUNDED, DISPUTED, VOIDED] }
+        reason_code: { type: string }
+        reason_description: { type: string }
+        amount_minor_units: { type: integer, format: int64, description: Tax included }
+        currency_code: { type: string }
+        issued_at: { type: string, format: date-time }
 
     BillCycle:
       type: object

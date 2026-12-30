@@ -3,6 +3,7 @@ package webhook
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	paymentDomain "zoikonex/payments/internal/domain/payment"
@@ -335,6 +336,7 @@ func TestProcess_ChargebackDoesNotChangeStatusButEmitsEvent(t *testing.T) {
 	repo := newFakePaymentRepo()
 	pi := authorisedIntent()
 	pi.Status = paymentDomain.StatusCaptured
+	pi.InvoiceID = "inv_1"
 	repo.put(pi)
 	ob := &fakeOutbox{}
 	uc := newUsecase(repo, ob, &fakeEvidence{})
@@ -364,6 +366,10 @@ func TestProcess_ChargebackDoesNotChangeStatusButEmitsEvent(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected chargeback.recorded integration event to be emitted, got %v", ob.eventTypes())
+	}
+	// Billing finds the bill by this field, and needs it present even when empty.
+	if payload := string(ob.messages[len(ob.messages)-1].PayloadJSON); !strings.Contains(payload, `"invoice_id":"inv_1"`) {
+		t.Errorf("the event does not name the bill: %s", payload)
 	}
 	// Chargeback must still be recorded in the payment_events audit log even
 	// though no state changed — this is the CHARGEBACK event row itself.

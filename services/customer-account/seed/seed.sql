@@ -151,31 +151,20 @@ VALUES (
     'seed-corr-acct-3', 'seed')
 ON CONFLICT (account_number, tenant_id) DO UPDATE SET account_status = EXCLUDED.account_status;
 
--- ── 4. Contact methods (Class B PII, vaulted at app layer — here values are demo) ─
-INSERT INTO customer.contact_methods
-    (contact_method_id, party_id, contact_type, contact_value, is_primary, is_verified,
-     data_residency_region, correlation_id, source_system)
-VALUES
-    ('cd000001-0000-4000-8000-000000000001', 'aa000001-0000-4000-8000-000000000001',
-     'EMAIL', 'subscriber@example.com', TRUE, TRUE, 'us-east-1', 'seed-corr-contact-1', 'seed'),
-    ('cd000002-0000-4000-8000-000000000002', 'aa000001-0000-4000-8000-000000000001',
-     'MOBILE', '+14155550101', FALSE, TRUE, 'us-east-1', 'seed-corr-contact-2', 'seed'),
-    ('cd000003-0000-4000-8000-000000000003', 'aa000002-0000-4000-8000-000000000002',
-     'EMAIL', 'billing@acme-enterprise.example', TRUE, TRUE, 'us-east-1', 'seed-corr-contact-3', 'seed')
-ON CONFLICT (contact_method_id) DO NOTHING;
+-- ── 4. Contact methods ────────────────────────────────────────────────────────
+-- None: the values are in the PII vault (ZN-ADR-013) and SQL cannot put them
+-- there. Add them with POST /v1/customers/{id}/contact-methods.
 
 -- ── 5. Addresses ──────────────────────────────────────────────────────────────
+-- State and postal code only: the street address is in the vault.
 INSERT INTO customer.addresses
-    (address_id, party_id, address_type, country_code, state, city, postal_code,
-     address_line_1, address_line_2, is_primary,
+    (address_id, party_id, tenant_id, address_type, country_code, state, postal_code, is_primary,
      data_residency_region, jurisdiction_code, correlation_id)
 VALUES
-    ('ad000001-0000-4000-8000-000000000001', 'aa000001-0000-4000-8000-000000000001',
-     'BILLING', 'US', 'California', 'San Francisco', '94105',
-     '1 Market Street', 'Suite 300', TRUE, 'us-east-1', 'US-CA', 'seed-corr-addr-1'),
-    ('ad000002-0000-4000-8000-000000000002', 'aa000002-0000-4000-8000-000000000002',
-     'BUSINESS', 'US', 'New York', 'New York', '10010',
-     '200 Park Avenue', NULL, TRUE, 'us-east-1', 'US-NY', 'seed-corr-addr-2')
+    ('ad000001-0000-4000-8000-000000000001', 'aa000001-0000-4000-8000-000000000001', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
+     'BILLING', 'US', 'CA', '94105', TRUE, 'us-east-1', 'US-CA', 'seed-corr-addr-1'),
+    ('ad000002-0000-4000-8000-000000000002', 'aa000002-0000-4000-8000-000000000002', '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
+     'BUSINESS', 'US', 'NY', '10010', TRUE, 'us-east-1', 'US-NY', 'seed-corr-addr-2')
 ON CONFLICT (address_id) DO NOTHING;
 
 -- ── 6. Customer relationship (enterprise parent ──▶ retail employee) ──────────
@@ -208,7 +197,6 @@ COMMIT;
 SELECT 'parties'         AS entity, count(*) FROM customer.parties                 WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'customers',      count(*) FROM customer.customers                WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
 UNION ALL SELECT 'accounts',       count(*) FROM customer.accounts                 WHERE tenant_id = '1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d'
-UNION ALL SELECT 'contact_methods',count(*) FROM customer.contact_methods          WHERE party_id IN ('aa000001-0000-4000-8000-000000000001','aa000002-0000-4000-8000-000000000002')
 UNION ALL SELECT 'addresses',      count(*) FROM customer.addresses                WHERE party_id IN ('aa000001-0000-4000-8000-000000000001','aa000002-0000-4000-8000-000000000002')
 UNION ALL SELECT 'relationships',  count(*) FROM customer.customer_relationships   WHERE source_customer_id = 'cc000002-0000-4000-8000-000000000002'
 UNION ALL SELECT 'preferences',    count(*) FROM customer.customer_preferences     WHERE customer_id IN ('cc000001-0000-4000-8000-000000000001','cc000002-0000-4000-8000-000000000002');

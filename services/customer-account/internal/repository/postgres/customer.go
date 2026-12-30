@@ -27,7 +27,8 @@ const customerColumns = `
 	data_residency_region, COALESCE(jurisdiction_code,''), version, COALESCE(source_system,''),
 	COALESCE(causation_id,''), COALESCE(created_by,''), COALESCE(updated_by,''), deleted_at, COALESCE(deleted_by,''),
 	COALESCE(trace_id,''), COALESCE(correlation_id,''), COALESCE(evidence_id,''), created_at, updated_at,
-	COALESCE(pii_erasure_key_id,''), erased_at, COALESCE(erased_by,'')`
+	COALESCE(pii_erasure_key_id,''), erased_at, COALESCE(erased_by,''),
+	COALESCE((SELECT p.masked_name FROM customer.parties p WHERE p.party_id = customers.party_id AND p.tenant_id = customers.tenant_id), '')`
 
 func (r *customerRepository) Create(ctx context.Context, c *customer.Customer) error {
 	db := GetQueryer(ctx, r.pool)
@@ -144,7 +145,7 @@ func scanCustomer(row pgx.Row) (*customer.Customer, error) {
 		&c.DataResidencyRegion, &c.JurisdictionCode, &c.Version, &c.SourceSystem,
 		&c.CausationID, &c.CreatedBy, &c.UpdatedBy, &c.DeletedAt, &c.DeletedBy,
 		&c.TraceID, &c.CorrelationID, &c.EvidenceID, &c.CreatedAt, &c.UpdatedAt,
-		&c.PIIErasureKeyID, &c.ErasedAt, &c.ErasedBy,
+		&c.PIIErasureKeyID, &c.ErasedAt, &c.ErasedBy, &c.MaskedName,
 	)
 	if err != nil {
 		return nil, err

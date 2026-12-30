@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	dom "zoikonex/integration-ecosystem/internal/domain/linealert"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
+	dom "zoikonex/integration-ecosystem/internal/domain/linealert"
 	"zoikonex/integration-ecosystem/internal/repository/postgres"
 	invocationUC "zoikonex/integration-ecosystem/internal/usecase/invocation"
 )
@@ -291,11 +291,26 @@ func (s *Sender) dispatch(ctx context.Context, a dom.Alert) (status, invocationI
 	if err != nil {
 		return dom.StatusFailed, "", err.Error()
 	}
-	body, _ := json.Marshal(map[string]string{
-		"msisdn": a.MSISDN, "iccid": a.ICCID, "language": settings.Language,
-		"message": msg, "serviceGrade": settings.ServiceGrade,
-	})
-	res, err := s.gateway.Invoke(ctx, invocationUC.Request{ConnectorID: a.ConnectorID, Operation: SMSOperation, Body: body})
+	return SendSMS(ctx, s.gateway, a.ConnectorID, SMS{MSISDN: a.MSISDN, ICCID: a.ICCID,
+		Language: settings.Language, Message: msg, ServiceGrade: settings.ServiceGrade})
+}
+
+// SMS is one admin SMS, as the carrier takes it.
+type SMS struct {
+	MSISDN       string `json:"msisdn"`
+	ICCID        string `json:"iccid"`
+	Language     string `json:"language"`
+	Message      string `json:"message"`
+	ServiceGrade string `json:"serviceGrade"`
+}
+
+// SendSMS sends one admin SMS and says what is known of it.
+func SendSMS(ctx context.Context, gateway Invoker, connectorID string, sms SMS) (status, invocationID, detail string) {
+	body, err := json.Marshal(sms)
+	if err != nil {
+		return dom.StatusFailed, "", err.Error()
+	}
+	res, err := gateway.Invoke(ctx, invocationUC.Request{ConnectorID: connectorID, Operation: SMSOperation, Body: body})
 	if res != nil {
 		invocationID = res.InvocationID
 	}

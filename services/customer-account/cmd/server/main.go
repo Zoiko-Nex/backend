@@ -9,27 +9,37 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"zoikonex/customer-account/internal/repository/holders"
+	"zoikonex/customer-account/internal/usecase/facts"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
+	searchUC "zoikonex/customer-account/internal/usecase/search"
+	ticketUC "zoikonex/customer-account/internal/usecase/ticket"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
 
+	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"zoikonex/customer-account/internal/config"
 	grpcDelivery "zoikonex/customer-account/internal/delivery/grpc"
 	"zoikonex/customer-account/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/customer-account/internal/delivery/http"
 	"zoikonex/customer-account/internal/domain/outbox"
+	"zoikonex/customer-account/internal/repository/bills"
 	kycClient "zoikonex/customer-account/internal/repository/kyc"
+	"zoikonex/customer-account/internal/repository/piivault"
 	pgstore "zoikonex/customer-account/internal/repository/postgres"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
+	contactUC "zoikonex/customer-account/internal/usecase/contact"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
+	messageUC "zoikonex/customer-account/internal/usecase/message"
 	partyUC "zoikonex/customer-account/internal/usecase/party"
 
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/outboxrelay"
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
 )
@@ -89,13 +99,10 @@ func main() {
 	outboxRepo := pgstore.NewOutboxRepository(pool)
 
 	// Secondary aggregate repos — wired for future usecase expansion
-	_ = pgstore.NewContactRepository(pool)
-	_ = pgstore.NewAddressRepository(pool)
 	_ = pgstore.NewRelationshipRepository(pool)
 	_ = pgstore.NewPreferenceRepository(pool)
 
 	// ─── Use Cases ───────────────────────────────────────────────────────────
-	partyUsecase := partyUC.NewPartyUsecase(partyRepo, outboxRepo, txManager)
 	// Activation is gated on an approved KYC case (audit B9). Without KYC_URL
 	// the service still runs, but every activation is refused with 503.
 	var customerOpts []customerUC.Option
@@ -104,9 +111,6 @@ func main() {
 	} else {
 		logger.Warn("KYC_URL not set: customer activation will be refused until it is configured")
 	}
-	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
-	lineProtectionRepo := pgstore.NewLineProtectionRepository(pool)
-	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo, lineProtectionRepo)
 	// Line protection writes go to the Evidence Ledger (D08 A6). Not fatal when
 	// unset, because the VM keeps its own compose copy (backend #116); every
 	// port-out is then held and every SIM change and lock change refused.
@@ -122,7 +126,42 @@ func main() {
 	} else {
 		logger.Error("EVIDENCE_LEDGER_GRPC_ADDR not set: line protection writes are REFUSED (every port-out held, every SIM change refused); set it to evidence-ledger:50056")
 	}
-	lineProtectionUsecase := lpUC.New(lineProtectionRepo, accountRepo, outboxRepo, txManager, lineEvidence)
+	// Personal details are in identity-tenancy's vault (ZN-ADR-013).
+	var vault contactUC.Vault
+	var details lpUC.DetailReader
+	var finder searchUC.Vault
+	var held searchUC.Holders
+	var elsewhere contactUC.Elsewhere
+	var lines contactUC.Lines
+	messageDeps := messageUC.Deps{Repo: pgstore.NewMessageRepository(pool), Evidence: lineEvidence, Outbox: outboxRepo, Tx: txManager}
+	if cfg.Vault.Complete() {
+		c := piivault.New(cfg.Vault, nil)
+		vault, details, finder, messageDeps.Vault = c, c, c, c
+		at := func(url string) *serviceclient.Client {
+			account := cfg.Vault
+			account.BaseURL = url
+			return serviceclient.New(account, nil)
+		}
+		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL)}
+		messageDeps.Bills = bills.Client{Service: others.Billing}
+		held, elsewhere, lines = others, others, others
+	} else {
+		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found, customers are found by account only and erasure is REFUSED")
+	}
+	var mail mailer.Mailer
+	if mailCfg, ok := mailer.ConfigFromEnv(); ok {
+		mail, messageDeps.Mail = mailer.New(mailCfg, logger), mailer.NewSender(mailCfg, logger)
+	} else {
+		logger.Warn("email OFF: set SMTP_HOST and SMTP_FROM_ADDRESS; until then no code and no customer message is sent")
+	}
+	messages := messageUC.New(messageDeps)
+	partyUsecase := partyUC.NewPartyUsecase(partyRepo, outboxRepo, txManager, partyUC.WithVault(vault))
+	contacts := contactUC.New(pgstore.NewContactRepository(pool), vault, lineEvidence, mail, outboxRepo, txManager)
+	customerOpts = append(customerOpts, customerUC.WithDetailsEraser(contacts))
+	customerUsecase := customerUC.NewCustomerUsecase(customerRepo, outboxRepo, txManager, customerOpts...)
+	lineProtectionRepo := pgstore.NewLineProtectionRepository(pool)
+	accountUsecase := accountUC.NewAccountUsecase(accountRepo, outboxRepo, txManager, customerRepo, partyRepo, lineProtectionRepo)
+	lineProtectionUsecase := lpUC.New(lineProtectionRepo, accountRepo, outboxRepo, txManager, lineEvidence, details)
 
 	// ─── HTTP REST Gateway ───────────────────────────────────────────────────
 	jwtVerifier, err := httpDelivery.NewJWTVerifier(cfg.IdentityJWKSURL)
@@ -137,6 +176,15 @@ func main() {
 	// 90 days after receipt by the hourly sweep below.
 	safeConnections := scUC.New(pgstore.NewSafeConnectionsRepository(pool), lineProtectionUsecase, txManager, lineEvidence)
 	httpHandler.SetSafeConnections(safeConnections)
+	httpHandler.SetContacts(contacts)
+	httpHandler.SetMessages(messages)
+	identity := contactUC.NewIdentity(contacts, pgstore.NewRecordRepository(pool), elsewhere)
+	identity.SetLines(lines)
+	httpHandler.SetIdentity(identity)
+	tickets := ticketUC.New(ticketUC.Deps{Repo: pgstore.NewTicketRepository(pool), Checks: pgstore.NewRecordRepository(pool), Messages: messages,
+		Elsewhere: elsewhere, Facts: facts.Recorder{Evidence: lineEvidence, Outbox: outboxRepo, Now: time.Now}, Tx: txManager})
+	httpHandler.SetTickets(tickets)
+	httpHandler.SetSearch(searchUC.New(pgstore.NewSearchRepository(pool), finder, held))
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("customer-account").
@@ -187,6 +235,10 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+	if messages.Ready() {
+		go messages.Start(outboxCtx, 15*time.Second, logger)
+	}
+	go tickets.Start(outboxCtx, time.Minute, logger)
 	// 64.6401(d): submitted detail is disposed of within 90 days of receipt.
 	go func() {
 		t := time.NewTicker(time.Hour)

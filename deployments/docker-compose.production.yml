@@ -363,7 +363,7 @@ services:
     container_name: zoikonex-prod-identity-tenancy
     environment:
       # Tenant sign-in origin (not app.zoikonex.com, which serves only the
-      # super-admin console); invite emails link to {APP_BASE_URL}/accept-invite (backend #206).
+      # super-admin console); invite and password emails link to it (backend #206).
       APP_BASE_URL: https://zoikonex.com
       POSTGRES_DSN: ${IDENTITY_DSN:?required}
       ALLOW_INSECURE_DB: "true"
@@ -378,13 +378,17 @@ services:
       POLICY_HMAC_KEY: ${POLICY_HMAC_KEY:?required}
       KAFKA_BROKERS:   kafka:29092
       JWT_SIGNING_KEY_FILE: /run/secrets/jwt_signing_key
+      # Personal data vault (ZN-ADR-013). Its own Vault token, limited to the
+      # transit keys pii-*: never the connector token. Unset: the vault is off.
+      VAULT_ADDR:      ${VAULT_ADDR:-}
+      PII_VAULT_TOKEN: ${PII_VAULT_TOKEN:-}
       BOOTSTRAP_SUPERADMIN_ENABLED: "${BOOTSTRAP_SUPERADMIN_ENABLED}"
       BOOTSTRAP_SUPERADMIN_EMAIL: "${BOOTSTRAP_SUPERADMIN_EMAIL}"
       BOOTSTRAP_SUPERADMIN_PASSWORD: "${BOOTSTRAP_SUPERADMIN_PASSWORD}"
       BOOTSTRAP_SUPERADMIN_FULL_NAME: "${BOOTSTRAP_SUPERADMIN_FULL_NAME}"
       BOOTSTRAP_PLATFORM_DOMAIN_SUFFIX: "${BOOTSTRAP_PLATFORM_DOMAIN_SUFFIX}"
       BOOTSTRAP_PLATFORM_BRAND_CODE: "${BOOTSTRAP_PLATFORM_BRAND_CODE}"
-      # Outbound mail (invites, credentials). Empty SMTP_HOST => log-only mailer.
+      # Outbound mail (invites, password links). Empty SMTP_HOST: none is sent.
       SMTP_HOST:         "${SMTP_HOST}"
       SMTP_PORT:         "${SMTP_PORT:-465}"
       SMTP_USE_TLS:      "${SMTP_USE_TLS:-true}"
@@ -424,6 +428,23 @@ services:
       # Line protection writes need the evidence ledger (D08 A6); without it
       # every port-out is held and every SIM change and lock change refused.
       EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
+      # The PII vault in identity-tenancy (ZN-ADR-013) and this service's account
+      # there. Unset: contact details, alert emails and erasure are refused,
+      # and no customer message is sent.
+      IDENTITY_URL:       http://identity-tenancy:8080
+      IDENTITY_TOKEN_URL: http://identity-tenancy:8080/oauth/v1/token
+      PII_CLIENT_ID:      ${PII_CLIENT_ID:-}
+      PII_CLIENT_SECRET:  ${PII_CLIENT_SECRET:-}
+      # Where the PDF of an emailed bill comes from, with the same account.
+      BILLING_URL:        http://billing-invoice:8092
+      # Verification codes and customer messages. Empty SMTP_HOST: none is sent.
+      SMTP_HOST:         "${SMTP_HOST:-}"
+      SMTP_PORT:         "${SMTP_PORT:-465}"
+      SMTP_USE_TLS:      "${SMTP_USE_TLS:-true}"
+      SMTP_USERNAME:     "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD:     "${SMTP_PASSWORD:-}"
+      SMTP_FROM_ADDRESS: "${SMTP_FROM_ADDRESS:-}"
+      SMTP_FROM_NAME:    "${SMTP_FROM_NAME:-}"
     ports:
       - "8081:8081"
     depends_on:
@@ -588,6 +609,17 @@ services:
       # determination failed to connect and the line silently kept the
       # caller-supplied tax amount instead.
       TAX_JURISDICTION_URL: http://tax-jurisdiction:8089
+      CUSTOMER_ACCOUNT_URL: http://customer-account:8081
+      CATALOGUE_URL:        http://product-catalogue-commercial:8082
+      PAYMENTS_URL:         http://payments:8096
+      DUNNING_URL:          http://dunning-collections-disputes:8095
+      FINANCE_LEDGER_URL:   http://finance-fabric-ledger:8084
+      # Monthly billing (backend #227). Until the service account is set it is
+      # off: no bill run is made.
+      EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
+      IDENTITY_TOKEN_URL:    http://identity-tenancy:8080/oauth/v1/token
+      BILLING_CLIENT_ID:     ${BILLING_CLIENT_ID:-}
+      BILLING_CLIENT_SECRET: ${BILLING_CLIENT_SECRET:-}
     ports:
       - "8092:8092"
     depends_on:
@@ -784,6 +816,15 @@ services:
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
+      # Missed-payment schedule (backend #227). Until the service account is set
+      # it is off: no bill is followed and nothing is suspended.
+      BILLING_URL:           http://billing-invoice:8092
+      FRAUD_RISK_URL:        http://fraud-risk:8090
+      CUSTOMER_ACCOUNT_URL:  http://customer-account:8081
+      EVIDENCE_LEDGER_GRPC_ADDR: evidence-ledger:50056
+      IDENTITY_TOKEN_URL:    http://identity-tenancy:8080/oauth/v1/token
+      DUNNING_CLIENT_ID:     ${DUNNING_CLIENT_ID:-}
+      DUNNING_CLIENT_SECRET: ${DUNNING_CLIENT_SECRET:-}
     ports:
       - "8095:8095"
     depends_on:
@@ -891,6 +932,17 @@ services:
       # it. Permanent: never regenerate it, or every registered test SIM and
       # stored subscriber hash stops matching.
       SUBSCRIBER_HASH_KEY: ${SUBSCRIBER_HASH_KEY:?set SUBSCRIBER_HASH_KEY in .env.production}
+      # On-call alerts to staff, and the email fallback of customer line alerts.
+      # Empty SMTP_HOST: no email. Texts go through the carrier connector.
+      APP_BASE_URL: https://zoikonex.com
+      SMTP_HOST:         "${SMTP_HOST:-}"
+      SMTP_PORT:         "${SMTP_PORT:-465}"
+      SMTP_USE_TLS:      "${SMTP_USE_TLS:-true}"
+      SMTP_USERNAME:     "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD:     "${SMTP_PASSWORD:-}"
+      SMTP_FROM_ADDRESS: "${SMTP_FROM_ADDRESS:-}"
+      SMTP_FROM_NAME:    "${SMTP_FROM_NAME:-}"
+      ONCALL_HEARTBEAT_URL:         "${ONCALL_HEARTBEAT_URL:-}"
       # Public https base the provider reaches our callback endpoints on.
       # Without it, the console shows only the callback path.
       PUBLIC_CALLBACK_BASE_URL: ${PUBLIC_CALLBACK_BASE_URL:-}

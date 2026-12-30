@@ -75,7 +75,6 @@ func main() {
 		{"parties", `SELECT count(*) FROM customer.parties WHERE tenant_id = '` + tenant + `'`},
 		{"customers", `SELECT count(*) FROM customer.customers WHERE tenant_id = '` + tenant + `'`},
 		{"accounts", `SELECT count(*) FROM customer.accounts WHERE tenant_id = '` + tenant + `'`},
-		{"contact_methods", `SELECT count(*) FROM customer.contact_methods WHERE party_id IN ('aa000001-0000-4000-8000-000000000001','aa000002-0000-4000-8000-000000000002')`},
 		{"addresses", `SELECT count(*) FROM customer.addresses WHERE party_id IN ('aa000001-0000-4000-8000-000000000001','aa000002-0000-4000-8000-000000000002')`},
 		{"relationships", `SELECT count(*) FROM customer.customer_relationships WHERE source_customer_id = 'cc000002-0000-4000-8000-000000000002'`},
 		{"preferences", `SELECT count(*) FROM customer.customer_preferences WHERE customer_id IN ('cc000001-0000-4000-8000-000000000001','cc000002-0000-4000-8000-000000000002')`},

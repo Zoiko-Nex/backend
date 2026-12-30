@@ -92,7 +92,7 @@ func (f *fakeRepo) AlertWithheld(_ context.Context, _, msisdn string) (bool, err
 	return f.heldLines[msisdn], nil
 }
 
-func (f *fakeRepo) AlertEmail(_ context.Context, _, msisdn string) (string, error) {
+func (f *fakeRepo) AlertEmailToken(_ context.Context, _, msisdn string) (string, error) {
 	return f.emails[msisdn], nil
 }
 
@@ -219,7 +219,7 @@ func newUC(repo *fakeRepo, ob *fakeOutbox) *usecase {
 }
 
 func newUCWithLedger(repo *fakeRepo, ob *fakeOutbox, ledger evidenceclient.Client) *usecase {
-	u := New(repo, fakeAccounts{a: &account.Account{AccountID: "a1", BrandID: "b1"}}, ob, fakeTx{}, ledger).(*usecase)
+	u := New(repo, fakeAccounts{a: &account.Account{AccountID: "a1", BrandID: "b1"}}, ob, fakeTx{}, ledger, nil).(*usecase)
 	u.hash = func(pin string) (string, error) { return "hash:" + pin, nil }
 	u.match = func(h, pin string) bool { return h == "hash:"+pin }
 	return u
@@ -522,8 +522,8 @@ func TestUnitOnlyAnAllowedSIMChangeIsConfirmable(t *testing.T) {
 }
 
 func TestUnitAlertEmailIsTheVerifiedEmailOfTheLine(t *testing.T) {
-	repo := &fakeRepo{emails: map[string]string{"6465550100": "owner@example.com"}}
-	uc := New(repo, nil, nil, nil, nil)
+	repo := &fakeRepo{emails: map[string]string{"6465550100": "tok-1"}}
+	uc := New(repo, nil, nil, nil, nil, fakeDetails{"tok-1": "owner@example.com"})
 	if got, err := uc.AlertEmail(context.Background(), "tn", "+1 646 555 0100"); err != nil || got != "owner@example.com" {
 		t.Fatalf("AlertEmail = %q, %v", got, err)
 	}
@@ -642,4 +642,13 @@ func TestUnitCancellationCheckAndRecheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeDetails map[string]string
+
+func (f fakeDetails) Read(_ context.Context, _, token, purpose string) (map[string]string, error) {
+	if purpose != "security_alert" {
+		return nil, errors.New("wrong purpose " + purpose)
+	}
+	return map[string]string{"email": f[token]}, nil
 }

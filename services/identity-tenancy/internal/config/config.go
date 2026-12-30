@@ -52,6 +52,11 @@ type Config struct {
 	// HMAC key used to sign access-policy records
 	PolicyHMACKey string
 
+	// Personal data vault (ZN-ADR-013): Vault's address and a token that may
+	// only use the transit keys named pii-*. Either unset: the vault is off.
+	VaultAddr     string
+	PIIVaultToken string
+
 	// Bootstrap super-admin reconciliation (opt-in per environment). See
 	// internal/bootstrap/superadmin.go and BOOTSTRAP.md.
 	BootstrapSuperAdminEnabled    bool
@@ -110,6 +115,9 @@ func Load() Config {
 		OutboxBatchSize:         100,
 		GracefulShutdownTimeout: 15 * time.Second,
 		PolicyHMACKey:           envOrDefault("POLICY_HMAC_KEY", "change-me-in-production"),
+
+		VaultAddr:     strings.TrimSpace(os.Getenv("VAULT_ADDR")),
+		PIIVaultToken: strings.TrimSpace(os.Getenv("PII_VAULT_TOKEN")),
 
 		// Opt-in: disabled unless explicitly turned on per environment.
 		BootstrapSuperAdminEnabled:    envBool("BOOTSTRAP_SUPERADMIN_ENABLED", false),

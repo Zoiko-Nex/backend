@@ -198,6 +198,47 @@ paths:
   # Carrier mapping and sellability (issue #226). Tenant comes from the bearer
   # token. Bodies refuse unknown fields; "sellable" and "carrier_mapping_state"
   # are computed and refused with 400 SELLABILITY_NOT_SETTABLE.
+  /v1/products/{id}/allowances:
+    get:
+      summary: What a plan includes (catalogue:read)
+      tags: [Products]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{allowances: [{service, unlimited, amount, unit, after_limit}], recorded_by, recorded_at}" }
+        "404": { description: Not found (also another tenant's product) }
+    put:
+      summary: Record what a plan includes (catalogue:write)
+      description: |
+        Replaces the whole list. A service that is not listed is not included.
+        Withdraws an earlier commercial approval. Fixed once the plan is on sale.
+      tags: [Products]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [allowances]
+              properties:
+                allowances:
+                  type: array
+                  items:
+                    type: object
+                    required: [service, unlimited]
+                    properties:
+                      service: { type: string, enum: [DATA, HOTSPOT, CALLS, TEXTS] }
+                      unlimited: { type: boolean }
+                      amount: { type: integer, format: int64 }
+                      unit: { type: string, enum: [GB, MB, MINUTES, MESSAGES] }
+                      after_limit: { type: string, enum: [SLOWED, STOPS] }
+      responses:
+        "200": { description: The recorded allowances }
+        "400": { description: INVALID_INPUT }
+        "409": { description: ALLOWANCES_FIXED }
+
   /v1/products/{id}/carrier-mapping:
     get:
       summary: Get a product's carrier mapping and sellability facts (catalogue:read)

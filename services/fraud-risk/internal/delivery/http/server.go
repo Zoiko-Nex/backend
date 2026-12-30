@@ -37,6 +37,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/fraud-cases/{id}/false-positive", requireAction("fraud:write", handler.MarkFalsePositive))
 	mux.Handle("POST /v1/fraud-cases/{id}/close", requireAction("fraud:write", handler.CloseCase))
 	mux.Handle("PATCH /v1/fraud-cases/{id}/risk-score", requireAction("fraud:write", handler.UpdateRiskScore))
+	mux.Handle("POST /v1/open-case-checks", requirePlatformService(ScopeCaseCheck, handler.CheckOpenCase))
+	mux.Handle("GET /v1/customer-records/{id}/fraud-cases", requirePlatformService(ScopeCustomerRecord, handler.ListCustomerCases))
 	mux.Handle("GET /v1/fraud-cases/{id}/signals", requireAction("fraud:read", handler.ListSignalsByCase))
 
 	// ─── Risk Signal Routes ───────────────────────────────────────────────────

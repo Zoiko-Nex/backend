@@ -21,8 +21,6 @@ import (
 // The canonical SIM activation and its status read (approved 2026-12-18).
 //
 // Properties under test:
-//   - SIM activation is the only provisioning write reachable; suspend,
-//     restore and terminate stay refused before resolution.
 //   - Plan and billing codes come only from the connector's registered
 //     mappings; an unmapped one is refused before anything is sent.
 //   - The write carries the caller's Idempotency-Key to the invocation layer,
@@ -56,6 +54,15 @@ type activationMappings struct {
 
 func (m *activationMappings) ToProviderPlan(_ context.Context, ref string) (string, error) {
 	return m.plans[ref], nil
+}
+
+func (m *activationMappings) ToCanonicalPlan(_ context.Context, code string) (string, error) {
+	for ref, c := range m.plans {
+		if c == code {
+			return ref, nil
+		}
+	}
+	return "", nil
 }
 
 func (m *activationMappings) ToProviderBillingCode(_ context.Context, ref string) (string, error) {
@@ -176,18 +183,6 @@ func (h *activationHarness) hmacOf(t *testing.T, iccid string) string {
 }
 
 // ─── the write ────────────────────────────────────────────────────────────────
-
-func TestSIMActivationIsTheOnlyProvisioningWriteExposed(t *testing.T) {
-	h := newActivationHarness(t, brandConnectors())
-	u := h.gw.(*usecase)
-	for _, op := range []pc.Operation{pc.OpSubscriberSuspend, pc.OpSubscriberRestore, pc.OpSubscriberTerminate} {
-		_, err := u.dispatch(ctxFor(tenantZM), op, &pc.ServiceChangeRequest{}, nil)
-		assertCode(t, err, pc.ErrCodeUnsupported)
-	}
-	if len(h.invoker.gotRequests) != 0 {
-		t.Error("a provisioning write other than activation reached the invocation layer")
-	}
-}
 
 func TestActivateSIMUsesEachBrandsRegisteredMappingsAndItsKey(t *testing.T) {
 	for _, c := range []struct {

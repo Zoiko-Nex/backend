@@ -73,8 +73,19 @@ services:
     # 19 adds the <domain>:read and <domain>:write catalog entries the 11
     # domain services now check exactly (issue #117, A6). Catalog metadata
     # only, like 17 and 18, so requires_schema stays at 16.
-    requires_schema: 16
-    ships_schema: 19
+    #
+    # 20 adds schema pii_vault (ZN-ADR-013, issue #219). Only the /v1/pii routes
+    # use it, and they are off until PII_VAULT_TOKEN is set, so requires_schema
+    # stays at 16.
+    #
+    # 21 adds the vault's search index and catalog entries. Same routes, same reason.
+    #
+    # 22 adds password links and authenticators.sessions_valid_after, which every
+    # sign-in and refresh reads.
+    #
+    # 23 adds catalog entries only, so requires_schema stays.
+    requires_schema: 22
+    ships_schema: 23
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
@@ -91,8 +102,17 @@ services:
     # separation needs; every line check and case route reads the new column.
     # 000012 adds retention for a law enforcement request; the case routes and
     # the disposal sweep read it.
-    requires_schema: 12
-    ships_schema: 12
+    # 000013 moves contact details and addresses to the PII vault; the port-out
+    # check reads addresses.status and the alert email lookup reads pii_token.
+    # 000014 adds each brand's message sender and wording and the message log;
+    # the message sender and customer erasure read them.
+    # 000015 adds the masked name and the search log; every customer and party read
+    # reads the masked name.
+    # 000016 adds the identity checks of the customer page, which reads them.
+    # 000017 adds support tickets; the ticket routes, the worker that escalates
+    # late ones and customer erasure read them.
+    requires_schema: 17
+    ships_schema: 17
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:
@@ -106,8 +126,9 @@ services:
     # and the carrier mapping routes write them, so the new code fails on 3.
     # Code from 3 runs unchanged on 4 (additive columns with defaults; the new
     # triggers fire only on the new columns).
-    requires_schema: 4
-    ships_schema: 4
+    # 5 adds product_allowances (closure item 29), which this code reads.
+    requires_schema: 5
+    ships_schema: 5
 
   # ── Domain 4 ──────────────────────────────────────────────────────────────
   ordering:
@@ -174,8 +195,12 @@ services:
     # product fulfilment route's plan or billing reference (issue #226), added
     # NOT VALID. requires_schema stays 13: the code refuses such routes itself
     # and does not depend on the constraint.
-    requires_schema: 13
-    ships_schema: 14
+    #
+    # 15 adds line_actions, changes to lines asked for on the customer page
+    # (closure item 15). requires_schema moves with it: the line-action routes and
+    # worker read it. Code from 14 runs unchanged on 15.
+    requires_schema: 15
+    ships_schema: 15
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:
@@ -207,8 +232,19 @@ services:
     dir: billing-invoice
     table: billing_schema_migrations
     dsn_var: BILLING_MIGRATE_DSN
-    requires_schema: 4
-    ships_schema: 4
+    # 000005 adds monthly billing: plans, offers, bill runs and what is paid.
+    # 000006 adds write-offs and each tenant's choice of who may make them.
+    # 000007 adds each tenant's refund policies and bill refunds.
+    # 000008 adds each tenant's fees, all off.
+    # 000009 adds payments a customer's bank took back.
+    # 000010 lets a wrong write-off be undone.
+    # 000011 adds who a brand's bills come from and the kept PDF of each bill.
+    # 000012 adds how the email of each bill stands; bill runs read it.
+    # 000013 adds the kept PDF of each credit and debit note.
+    # 000014 adds the line changes taken over from ordering; the event feed
+    # reads it.
+    requires_schema: 14
+    ships_schema: 14
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:
@@ -239,8 +275,9 @@ services:
     dir: finance-fabric-ledger
     table: finance_schema_migrations
     dsn_var: FINANCE_MIGRATE_DSN
-    requires_schema: 2
-    ships_schema: 2
+    # 000003 lets a tenant close a month of its books.
+    requires_schema: 3
+    ships_schema: 3
 
   # ── Domain 13 ─────────────────────────────────────────────────────────────
   evidence:
@@ -270,8 +307,11 @@ services:
     dir: dunning-collections-disputes
     table: dunning_schema_migrations
     dsn_var: DUNNING_MIGRATE_DSN
-    requires_schema: 2
-    ships_schema: 2
+    # 000003 adds the missed-payment schedule: settings, missed bills and steps.
+    # 000004 adds the warning before a suspension; the schedule reads it.
+    # 000005 adds what billing answered about a late fee.
+    requires_schema: 5
+    ships_schema: 5
 
   # ── Domain 16 ─────────────────────────────────────────────────────────────
   fraud:
@@ -426,5 +466,8 @@ services:
     # the fallback columns.
     # 000040 allows the WITHHELD alert status (Safe Connections); the sender
     # writes it, so this build needs it.
-    requires_schema: 40
-    ships_schema: 40
+    #
+    # 000041 adds the on-call tables. The checker writes its heartbeat every ten
+    # seconds, so this build needs it.
+    requires_schema: 41
+    ships_schema: 41

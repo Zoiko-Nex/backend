@@ -24,6 +24,8 @@ func ToInvoiceResponse(inv *billing.Invoice) dto.InvoiceResponse {
 		DueDate:             inv.DueDate,
 		IssuedAt:            inv.IssuedAt,
 		LanguageCode:        inv.InvoiceLanguageCode,
+		PaymentStatus:       inv.PaymentStatus,
+		ClosedAt:            inv.ClosedAt,
 	}
 
 	if inv.FXRateID != "" {
@@ -53,6 +55,10 @@ func ToInvoiceLineItemsResponse(items []*postgres.InvoiceLineItem) []dto.LineIte
 			LineAmountMinorUnits:  item.LineAmountMinorUnits,
 			TaxAmountMinorUnits:   item.TaxAmountMinorUnits,
 			TotalAmountMinorUnits: item.TotalAmountMinorUnits,
+			LineKind:              item.LineKind,
+			SubscriptionID:        item.SubscriptionID,
+			PeriodStart:           item.PeriodStart,
+			PeriodEnd:             item.PeriodEnd,
 		})
 	}
 	return res

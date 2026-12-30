@@ -27,7 +27,7 @@ type BillingUsecase interface {
 	IssueInvoice(ctx context.Context, tenantID, invoiceID, evidenceID string) (*billing.Invoice, error)
 	CancelInvoice(ctx context.Context, tenantID, invoiceID, reason, evidenceID string) (*billing.Invoice, error)
 	GetInvoice(ctx context.Context, tenantID, invoiceID string) (*billing.Invoice, []*postgres.InvoiceLineItem, error)
-	ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error)
+	ListInvoices(ctx context.Context, tenantID, accountID, number string, limit, offset int) ([]*billing.Invoice, error)
 
 	OpenBillCycle(ctx context.Context, tenantID, brandID, accountID, customerID, cycleType, jurisdictionCode string, cycleStartAt, cycleEndAt time.Time) (*billing.BillCycle, error)
 	CloseBillCycle(ctx context.Context, tenantID, billCycleID string) (*billing.BillCycle, error)
@@ -45,6 +45,8 @@ type billingUsecase struct {
 	txManager postgres.TxManager
 	taxClient tax.Client
 	accounts  customeraccount.Client
+	balance   func(ctx context.Context, tenantID, invoiceID string) error
+	mayIssue  func(ctx context.Context, tenantID, brandID string) error
 }
 
 // requestTrail returns the causation, correlation and trace IDs and the acting
@@ -74,26 +76,45 @@ func requestTrail(ctx context.Context) (causationID, correlationID, traceID, act
 	return causationID, correlationID, traceID, actor
 }
 
-func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager, taxClient tax.Client, accounts customeraccount.Client) BillingUsecase {
-	return &billingUsecase{
+func NewBillingUsecase(repo postgres.InvoiceRepository, txManager postgres.TxManager, taxClient tax.Client, accounts customeraccount.Client, opts ...Option) BillingUsecase {
+	u := &billingUsecase{
 		repo:      repo,
 		txManager: txManager,
 		taxClient: taxClient,
 		accounts:  accounts,
+		balance:   func(context.Context, string, string) error { return nil },
+		mayIssue:  func(context.Context, string, string) error { return nil },
 	}
+	for _, o := range opts {
+		o(u)
+	}
+	return u
 }
 
-// accountLocation returns the jurisdiction and residency region of the
+type Option func(*billingUsecase)
+
+// WithBalance is called in a credit or debit note's transaction, to recompute
+// what the invoice still owes.
+func WithBalance(fn func(ctx context.Context, tenantID, invoiceID string) error) Option {
+	return func(u *billingUsecase) { u.balance = fn }
+}
+
+// WithIssueCheck is asked before an invoice is issued; an error stops it.
+func WithIssueCheck(fn func(ctx context.Context, tenantID, brandID string) error) Option {
+	return func(u *billingUsecase) { u.mayIssue = fn }
+}
+
+// AccountLocation returns the jurisdiction and residency region of the
 // account being invoiced. Billing never assumes one: an unknown account, an
 // account of another customer, or an account with no jurisdiction is refused.
-func (u *billingUsecase) accountLocation(ctx context.Context, accountID, customerID string) (string, string, error) {
+func AccountLocation(ctx context.Context, accounts customeraccount.Client, accountID, customerID string) (string, string, error) {
 	if accountID == "" {
 		return "", "", billing.ErrMissingAccountID
 	}
-	if u.accounts == nil {
+	if accounts == nil {
 		return "", "", fmt.Errorf("%w: no customer-account client configured", billing.ErrAccountLookupUnavailable)
 	}
-	a, err := u.accounts.GetAccount(ctx, accountID)
+	a, err := accounts.GetAccount(ctx, accountID)
 	switch {
 	case errors.Is(err, customeraccount.ErrAccountNotFound):
 		return "", "", billing.ErrAccountNotFound
@@ -119,7 +140,7 @@ func (u *billingUsecase) accountLocation(ctx context.Context, accountID, custome
 func (u *billingUsecase) CreateDraftInvoice(ctx context.Context, tenantID, brandID, billCycleID, accountID, customerID, invoiceNumber, currencyCode, roundingPolicyID string, issueDate, dueDate *time.Time) (*billing.Invoice, error) {
 	var invoice *billing.Invoice
 
-	jurisdiction, region, err := u.accountLocation(ctx, accountID, customerID)
+	jurisdiction, region, err := AccountLocation(ctx, u.accounts, accountID, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -334,6 +355,10 @@ func (u *billingUsecase) IssueInvoice(ctx context.Context, tenantID, invoiceID, 
 		}
 		if inv == nil {
 			return errors.New("invoice not found")
+		}
+
+		if err := u.mayIssue(ctx, tenantID, inv.BrandID); err != nil {
+			return err
 		}
 
 		event, err := inv.Issue(uuid.NewString(), actor, evidenceID, causationID, time.Now().UTC())

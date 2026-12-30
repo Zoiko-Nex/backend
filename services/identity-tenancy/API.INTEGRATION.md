@@ -123,6 +123,37 @@ if (res.status === 401) {
 const { access_token, refresh_token } = await res.json();
 ```
 
+### Password links
+
+No email ever carries a password. A person chooses it from an emailed link,
+`{APP_BASE_URL}/set-password#token=...`. The token is after `#`, so it is in no
+server log; only its SHA-256 is stored.
+
+| Link | Sent by | Works for |
+|---|---|---|
+| Reset | `POST /v1/password-resets` (the person) or `POST /v1/users/{id}/password-reset` (an administrator) | 30 minutes |
+| First password | `admin-user` with `send_email`, or `send-credentials` | `INVITE_TTL` |
+
+- **The request always answers 202**, before any work is done, so neither the
+  answer nor its timing says whether the account exists. Show the same words
+  every time. Only `503 EMAIL_NOT_SET_UP` and `429 BUSY` are about the server.
+- **At most 3 links in 30 minutes for one person.** More are dropped silently
+  for the public request, and refused with `429 TOO_MANY_LINKS` for an
+  administrator. The last link still works. An email that failed is not counted.
+- **A link works once.** Using one cancels the person's others.
+- **A person with an authenticator also gives its code**, or a recovery code:
+  `needs_code` in the check says so. Five wrong codes in 15 minutes: `429`.
+- **The new password** has 12 to 72 characters and is not the current one or one of the last five.
+- **Saving ends every session of that person.** Refresh tokens stop at once, even
+  if Redis is away (`credential.authenticators.sessions_valid_after`). An access
+  token already issued runs out within its 15 minutes.
+- The person is emailed that the password changed. Both steps are in the audit
+  trail (`PASSWORD_RESET_REQUESTED`, `PASSWORD_RESET_COMPLETED`) and are published as
+  `identity.password_reset.requested.v1` and `identity.password_reset.completed.v1`.
+- Off until `SMTP_HOST` and `APP_BASE_URL` are both set; the server says so at start.
+- Someone who lost both the password and the authenticator with its recovery
+  codes cannot get back in with a link. There is no route for that yet.
+
 ---
 
 ## 4. Error handling — one consistent envelope
@@ -206,16 +237,22 @@ non-admin users, expect `403` on routes whose scope they lack:
 |---|:---:|:---:|---|---|
 | `POST /v1/sessions` | – | ✅ | `{email, password, device_fingerprint?}` | 200 tokens |
 | `POST /v1/sessions/mfa` | – | – | `{step_up_token, mfa_code}` | 200 tokens |
+| `POST /v1/me/step-up` | ✅ | – | `{code, purpose}` | 200 `{step_up_token, expires_in}` · 403 `MFA_INVALID_CODE` · 409 `MFA_NOT_ENROLLED` · 429 after five wrong codes in 15 minutes. Confirms one kind of action (`billing.write-off`) for five minutes: send the token as `X-Step-Up-Token` to that service. It is not a session |
 | `POST /v1/sessions/refresh` | – | – | `{refresh_token}` | 200 tokens |
 | `GET /v1/sessions` | ✅ | – | – | 200 `{sessions:[…]}` |
 | `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |
 | `GET /v1/tenants` | ✅ | – | – | 200 `{tenants:[…]}` — platform-wide, not tenant-scoped |
 | `PATCH /v1/tenants/{id}` | ✅ | – | `{action: ACTIVATE\|SUSPEND\|REACTIVATE\|ARCHIVE, reason?}` | 200 |
-| `POST /v1/tenants/{id}/admin-user` | ✅ | – | `{email, full_name, password, brand_id}` | 201 `{user_id, email, tenant_id, status}` |
+| `POST /v1/tenants/{id}/admin-user` | ✅ | – | `{email, full_name, brand_id, password?, send_email?}` | 201 `{user_id, email, tenant_id, status, email_sent}`. `send_email` emails a link to choose a password; without it `password` is required |
+| `POST /v1/tenants/{id}/send-credentials` | yes | – | `{email}` | 200 `{status, email, sent_at}`. Emails that person a link to choose a password. A `password` in the body is ignored |
 | `GET /v1/tenants/resolve?domain=` | – | – | – | 200 `{tenant_id, name, status}` — public, used to resolve a tenant slug before login |
 | `POST /v1/users` | ✅ | ✅ | `{email, full_name, brand_id}` | 201 |
 | `POST /v1/users/invite` | ✅ | ✅ | `{email, full_name, brand_id?}` | 201 `{invite_id, status, expires_at}` |
 | `POST /v1/invites/accept` | – | – | `{token, password, full_name?}` | 201 `{user_id, status}` |
+| `POST /v1/users/{id}/password-reset` | yes | yes | – | 200 `{status, email, sent_at}`, never the link · 404 · 409 `ACCOUNT_NOT_ACTIVE` · 429 `TOO_MANY_LINKS` · 502 `MAIL_DELIVERY_FAILED` · 503 `EMAIL_NOT_SET_UP`. Needs `tenant:user:create` |
+| `POST /v1/password-resets` | – | yes | `{email}` | 202 always, see *Password links* in §3 |
+| `POST /v1/password-resets/check` | – | – | `{token}` | 200 `{email, needs_code, platform}` · 410 `LINK_INVALID`. Does not use the link up |
+| `POST /v1/password-resets/confirm` | – | – | `{token, password, mfa_code?}` | 200 `{status, platform}` · 400 `PASSWORD_REFUSED` · 401 `MFA_REQUIRED`, `MFA_INVALID_CODE` · 409 `PASSWORD_USED_BEFORE` · 410 `LINK_INVALID` · 429 |
 | `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
 | `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 `{role_id, name, created_at}` |
 | `GET /v1/roles` | ✅ | ✅ | – | 200 `{roles:[…]}` |
@@ -286,19 +323,82 @@ environment missing the platform tenant).
 | `KAFKA_BROKERS` | No | *(none)* | Comma-separated Kafka brokers for the transactional outbox relay. |
 | `POLICY_HMAC_KEY` | No | `change-me-in-production` | Signs access-policy records. The default is insecure — must be overridden outside local dev. |
 | `BOOTSTRAP_SUPERADMIN_*`, `BOOTSTRAP_PLATFORM_*` | No | see [`BOOTSTRAP.md`](BOOTSTRAP.md) | Opt-in platform super-admin reconciliation on startup. Full details, preconditions and fail-closed behavior are documented in `BOOTSTRAP.md` — not duplicated here. |
-| `SMTP_HOST` | No | *(empty)* | SMTP server host for outbound mail (invites). **Empty ⇒ log-only mailer**: invite links are written to logs, nothing is sent. |
+| `SMTP_HOST` | No | *(empty)* | SMTP server host for outbound mail (invites, password links). **Empty ⇒ nothing is sent**, and password links are off. |
 | `SMTP_PORT` | No | `465` | SMTP port. |
 | `SMTP_USE_TLS` | No | `true` | `true` ⇒ implicit TLS (465); `false` ⇒ STARTTLS (typically 587). |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | No | *(empty)* | SMTP auth credentials. Never commit a real password. |
 | `SMTP_FROM_ADDRESS` | No | `info@zoikonex.com` | Envelope + header `From` address. |
 | `SMTP_FROM_NAME` | No | `ZoikoNex` | Display name on outbound mail; also the org name shown in invite emails. |
-| `APP_BASE_URL` | Yes in deployments | `http://localhost:3000` | Tenant sign-in origin used to build invite links (`{APP_BASE_URL}/accept-invite?token=...`). Production compose sets `https://zoikonex.com`; `app.zoikonex.com` serves only the super-admin console. |
-| `INVITE_TTL` | No | `72h` | How long an issued invite stays valid (Go duration). |
+| `APP_BASE_URL` | Yes in deployments | `http://localhost:3000` | Tenant sign-in origin used to build invite and password links (`/accept-invite`, `/set-password`). Unset, password links are off. Production compose sets `https://zoikonex.com`; `app.zoikonex.com` serves only the super-admin console. |
+| `INVITE_TTL` | No | `72h` | How long an invite, and the link to a first password, stays valid (Go duration). |
 
 A ready-to-copy template with placeholder values lives at
 [`.env.example`](.env.example).
 
 ---
+
+## 7b. Personal data vault (ZN-ADR-013)
+
+Names, email, phone, address and identity numbers live here, encrypted. Other
+services keep the returned `pii_token`. **Services only:** the caller must be a
+service account of the platform tenant (client credentials) holding exactly the
+scope; administrators and browsers get `403`. `X-Tenant-ID` names the customer's tenant.
+
+| Route | Scope | Answer |
+|---|---|---|
+| `POST /v1/pii/store` `{brand_id, subject_id, fields}` | `platform:pii:store` | `201 {pii_token, status}` |
+| `POST /v1/pii/search` `{field, value, requested_by}` | `platform:pii:search` | `200 {pii_tokens}`, 200 at most, never a detail |
+| `GET /v1/pii/{token}?purpose=` | `platform:pii:read:<purpose>` | `200 {pii_token, fields}` |
+| `GET /v1/pii/{token}/status` | `platform:pii:store` | `200 {status}`: `ACTIVE` or `SHREDDED` |
+| `DELETE /v1/pii/{token}?reason=ERASURE_REQUEST&evidence_id=` | `platform:pii:erase` | `200 {status: SHREDDED}` |
+
+- `subject_id` is the UUID of the person or company. Everything stored under it is
+  erased together. A changed detail is stored again and gets a new token; the
+  earlier token keeps the earlier detail.
+- Fields: `first_name`, `middle_name`, `last_name`, `legal_name`, `email`, `phone`,
+  `address_line_1`, `address_line_2`, `city`, `state`, `postal_code`, `country_code`,
+  `date_of_birth`, `nationality`, `place_of_birth`, `tax_id`, `national_id`.
+- A purpose returns only its own fields:
+
+| Purpose | Fields |
+|---|---|
+| `billing` | names, address |
+| `security_alert`, `service_message` | email, phone |
+| `customer_care`, `dispute` | names, email, phone, address |
+| `kyc`, `regulatory` | all |
+
+- Search: `field` is `name`, `email` or `phone`. An email or phone must be whole; a US
+  number may leave out the 1. For a name, every word given must be in the name, whole;
+  capitals and accents do not matter. Earlier details are found too: the caller keeps
+  only the tokens it still uses. The index holds digests keyed by Vault
+  (`pii-index-<tenant>`), is deleted with the subject, and each search is written to the
+  audit trail (`PII_SEARCHED`) without what was searched for. Do not rotate that key.
+- Every read is written to the audit trail (`PII_READ`) before it is answered. If it
+  cannot be written, nothing is returned.
+- Erasing cannot be undone. It publishes `identity.subject.erased.v1`.
+- Errors: `410 SHREDDED`, `404 NOT_FOUND`, `503 KEY_SERVICE_UNAVAILABLE` (Vault is
+  sealed or unreachable: nothing was read or changed), `503 PII_VAULT_NOT_CONFIGURED`.
+
+**Setup per environment** (once, by the holder of Vault's root or admin token):
+
+1. `vault secrets enable transit`
+2. `vault audit enable file file_path=stdout`, so Vault records every key use.
+3. Write this policy as `identity-pii`:
+   ```
+   path "transit/keys/pii-*"    { capabilities = ["create", "read", "update", "delete"] }
+   path "transit/encrypt/pii-*" { capabilities = ["update"] }
+   path "transit/decrypt/pii-*" { capabilities = ["update"] }
+   path "transit/hmac/pii-*"    { capabilities = ["update"] }
+   ```
+4. `vault token create -policy=identity-pii -period=768h` and set the result as
+   `PII_VAULT_TOKEN`, with `VAULT_ADDR`. The service renews it.
+5. Back up Vault's storage. **If Vault's data is lost, every stored detail is lost.**
+   Keep its backups for no longer than the erasure deadline: a restored backup
+   would bring an erased subject's key back.
+
+**Not proven yet:** the calls to Vault are tested against a test double that follows
+the documented API, not against a running Vault. After step 4, store, read and
+erase one made-up subject before any customer's details go in.
 
 ## 8. Gotchas / things that will surprise you
 

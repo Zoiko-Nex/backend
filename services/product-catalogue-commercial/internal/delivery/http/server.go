@@ -56,6 +56,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/products/{id}/carrier-mapping/verification", tenant(http.HandlerFunc(handler.VerifyCarrierMapping)))
 	mux.Handle("POST /v1/products/{id}/carrier-mapping/end-to-end-test", tenant(http.HandlerFunc(handler.RecordEndToEndTest)))
 	mux.Handle("POST /v1/products/{id}/carrier-mapping/commercial-approval", tenant(http.HandlerFunc(handler.RecordCommercialApproval)))
+	mux.Handle("GET /v1/products/{id}/allowances", tenant(http.HandlerFunc(handler.GetAllowances)))
+	mux.Handle("PUT /v1/products/{id}/allowances", tenant(http.HandlerFunc(handler.PutAllowances)))
 	// Order Management asks this, forwarding the caller's token, before it
 	// creates an order item, provisioning record or activation. An order:write
 	// token is enough; it reveals no more than whether the product may be sold.

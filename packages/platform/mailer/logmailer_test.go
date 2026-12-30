@@ -10,7 +10,7 @@ import (
 )
 
 // Without SMTP nothing is delivered, so the mailer must say so, and the
-// body (temporary passwords, invite tokens) must never reach the logs.
+// body (invite and password-link tokens) must never reach the logs.
 func TestLogOnlyMailerReportsNotDeliveredAndNeverLogsTheBody(t *testing.T) {
 	var logs bytes.Buffer
 	m := New(Config{}, slog.New(slog.NewTextHandler(&logs, nil)))

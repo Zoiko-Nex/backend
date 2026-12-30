@@ -13,7 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
+	"github.com/zoiko/zoikonex/packages/platform/stepup"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
 
 //go:embed openapi.yaml
@@ -30,7 +33,7 @@ type HTTPServer struct {
 // NewHTTPServer builds the REST gateway. All /v1 routes are protected: the JWT is
 // verified against identity-tenancy's JWKS and the tenant is taken from its claims
 // (architecture rule — never from the X-Tenant-ID header or request body).
-func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) *HTTPServer {
+func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler, monthly *RecurringHandler, verifier *JWTVerifier, health http.Handler, idemStore idempotency.Store) *HTTPServer {
 	mux := http.NewServeMux()
 
 	recovery := RecoveryMiddleware(logger)
@@ -56,6 +59,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return authed(idemMW(h))
 	}
 
+	// acting = authed, but a super admin may name the tenant they act for. Only
+	// for routes that ask no other service with the caller's token.
+	acting := func(h http.Handler) http.Handler {
+		return standardChain(AuthMiddleware(verifier)(ActForTenant(logger)(RequireDomain("billing")(RequireTenantID(h)))))
+	}
+	actingOnce := func(h http.HandlerFunc) http.Handler { return acting(idemMW(h)) }
+
 	// ─── Docs (public) ──────────────────────────────────────────────────────────
 	mux.Handle("GET /swagger/openapi.yaml", standardChain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-yaml")
@@ -72,8 +82,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// ─── Invoices ───────────────────────────────────────────────────────────────
 	// Financial mutations require an Idempotency-Key (P1-4); reads do not.
 	mux.Handle("POST /v1/invoices", idempotent(handler.CreateInvoice))
-	mux.Handle("GET /v1/invoices", authed(http.HandlerFunc(handler.ListInvoices)))
-	mux.Handle("GET /v1/invoices/{id}", authed(http.HandlerFunc(handler.GetInvoice)))
+	mux.Handle("GET /v1/invoices", acting(http.HandlerFunc(handler.ListInvoices)))
+	mux.Handle("GET /v1/invoices/{id}", acting(http.HandlerFunc(handler.GetInvoice)))
 	mux.Handle("POST /v1/invoices/{id}/line-items", idempotent(handler.AddLineItem))
 	// Maker-checker: one identity submits, a different identity issues.
 	mux.Handle("POST /v1/invoices/{id}/submit", idempotent(handler.SubmitInvoice))
@@ -82,15 +92,81 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// ─── Credit / debit notes ─────────────────────────────────────────────────
 	mux.Handle("POST /v1/invoices/{id}/credit-notes", idempotent(handler.CreateCreditNote))
-	mux.Handle("GET /v1/invoices/{id}/credit-notes", authed(http.HandlerFunc(handler.ListCreditNotes)))
+	mux.Handle("GET /v1/invoices/{id}/credit-notes/{note_id}/pdf", acting(monthly.NotePDF(billing.Credit)))
+	mux.Handle("GET /v1/invoices/{id}/debit-notes/{note_id}/pdf", acting(monthly.NotePDF(billing.Debit)))
+	mux.Handle("GET /v1/invoices/{id}/credit-notes", acting(http.HandlerFunc(handler.ListCreditNotes)))
 	mux.Handle("POST /v1/invoices/{id}/debit-notes", idempotent(handler.CreateDebitNote))
-	mux.Handle("GET /v1/invoices/{id}/debit-notes", authed(http.HandlerFunc(handler.ListDebitNotes)))
+	mux.Handle("GET /v1/invoices/{id}/debit-notes", acting(http.HandlerFunc(handler.ListDebitNotes)))
 
 	// ─── Bill cycles ────────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/bill-cycles", idempotent(handler.OpenBillCycle))
 	mux.Handle("GET /v1/bill-cycles", authed(http.HandlerFunc(handler.ListBillCycles)))
 	mux.Handle("GET /v1/bill-cycles/{id}", authed(http.HandlerFunc(handler.GetBillCycle)))
 	mux.Handle("POST /v1/bill-cycles/{id}/close", idempotent(handler.CloseBillCycle))
+
+	// ─── Monthly billing (backend #227, #224) ─────────────────────────────────
+	mux.Handle("GET /v1/signup-quotes", authed(http.HandlerFunc(monthly.SignupQuote)))
+	mux.Handle("POST /v1/subscriptions", idempotent(monthly.StartPlan))
+	mux.Handle("GET /v1/subscriptions", acting(http.HandlerFunc(monthly.ListPlans)))
+	mux.Handle("GET /v1/subscriptions/{id}", acting(http.HandlerFunc(monthly.GetPlan)))
+	mux.Handle("POST /v1/subscriptions/{id}/change-plan", idempotent(monthly.ChangePlan))
+	for _, to := range []string{"suspend", "resume", "cancel"} {
+		mux.Handle("POST /v1/subscriptions/{id}/"+to, actingOnce(monthly.PlanStatus(to)))
+	}
+	mux.Handle("POST /v1/subscriptions/{id}/promotions", actingOnce(monthly.Enrol))
+	mux.Handle("POST /v1/promotions", actingOnce(monthly.CreatePromotion))
+	mux.Handle("GET /v1/promotions", acting(http.HandlerFunc(monthly.ListPromotions)))
+	mux.Handle("POST /v1/promotions/{id}/approve", actingOnce(monthly.ApprovePromotion))
+	mux.Handle("POST /v1/promotions/{id}/close", actingOnce(monthly.ClosePromotion))
+	mux.Handle("GET /v1/billing-settings", acting(http.HandlerFunc(monthly.GetSettings)))
+	mux.Handle("POST /v1/billing-settings", actingOnce(monthly.SaveSettings))
+	mux.Handle("GET /v1/bill-runs", acting(http.HandlerFunc(monthly.ListRuns)))
+	mux.Handle("POST /v1/bill-runs", actingOnce(monthly.RequestRun))
+	mux.Handle("GET /v1/bill-runs/{id}", acting(http.HandlerFunc(monthly.GetRun)))
+	mux.Handle("POST /v1/bill-runs/{id}/approve", actingOnce(monthly.ApproveRun))
+	confirmed := requireStepUp(verifier, stepup.WriteOff)
+	mux.Handle("POST /v1/invoices/{id}/write-offs", actingOnce(confirmed(monthly.WriteOff)))
+	mux.Handle("GET /v1/invoices/{id}/balance", acting(http.HandlerFunc(monthly.BillBalance)))
+	mux.Handle("GET /v1/write-offs", acting(http.HandlerFunc(monthly.ListWriteOffs)))
+	mux.Handle("POST /v1/write-offs/{id}/approve", actingOnce(confirmed(monthly.DecideWriteOff(true))))
+	mux.Handle("POST /v1/write-offs/{id}/correct", actingOnce(confirmed(monthly.CorrectWriteOff)))
+	mux.Handle("POST /v1/write-offs/{id}/reject", actingOnce(monthly.DecideWriteOff(false)))
+	mux.Handle("GET /v1/write-off-settings", acting(http.HandlerFunc(monthly.GetWriteOffSettings)))
+	mux.Handle("POST /v1/write-off-settings", acting(RequireScope(actionWriteOffPolicy)(idemMW(http.HandlerFunc(monthly.SaveWriteOffSettings)))))
+
+	mux.Handle("GET /v1/fee-rules", acting(http.HandlerFunc(monthly.ListFeeRules)))
+	mux.Handle("POST /v1/fee-rules", acting(RequireScope(actionFeeRule)(idemMW(http.HandlerFunc(monthly.DraftFeeRule)))))
+	for path, to := range map[string]string{"submit": dom.FeeReview, "publish": dom.FeePublished, "suspend": dom.FeeSuspended, "retire": dom.FeeRetired} {
+		mux.Handle("POST /v1/fee-rules/{id}/"+path, acting(RequireScope(actionFeeRule)(idemMW(monthly.MoveFeeRule(to)))))
+	}
+	mux.Handle("GET /v1/fee-quotes", acting(http.HandlerFunc(monthly.FeeQuotes)))
+	mux.Handle("GET /v1/fees", acting(http.HandlerFunc(monthly.ListFees)))
+	mux.Handle("POST /v1/fees/{id}/waive", actingOnce(monthly.WaiveFee()))
+	mux.Handle("POST /v1/fee-events", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeFeeEvent)(http.HandlerFunc(monthly.FeeEvent)))))
+
+	mux.Handle("GET /v1/payment-reversals", acting(http.HandlerFunc(monthly.ListReversals)))
+	mux.Handle("POST /v1/payment-reversals/{id}/decide", actingOnce(monthly.DecideReversal))
+
+	mux.Handle("GET /v1/bill-details", acting(http.HandlerFunc(monthly.ListBillDetails)))
+	mux.Handle("POST /v1/bill-details", acting(RequireScope(actionBillDetails)(idemMW(http.HandlerFunc(monthly.PublishBillDetails)))))
+	mux.Handle("GET /v1/invoices/{id}/pdf", acting(http.HandlerFunc(monthly.BillPDF)))
+	mux.Handle("POST /v1/holder-lookups", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeBillHolder)(http.HandlerFunc(monthly.BillHolder)))))
+	mux.Handle("GET /v1/customer-records/{id}", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeCustomerRecord)(http.HandlerFunc(monthly.CustomerRecord)))))
+	mux.Handle("POST /v1/line-plans", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeLinePlan)(http.HandlerFunc(monthly.LinePlan)))))
+	mux.Handle("GET /v1/issued-bills/{id}/pdf", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeIssuedBill)(http.HandlerFunc(monthly.IssuedBillPDF)))))
+	mux.Handle("POST /v1/invoices/{id}/email", actingOnce(monthly.EmailBill))
+
+	mux.Handle("GET /v1/refund-policies", acting(http.HandlerFunc(monthly.ListRefundPolicies)))
+	mux.Handle("POST /v1/refund-policies", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.PublishRefundPolicy)))))
+	mux.Handle("POST /v1/refund-policies/{id}/withdraw", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.WithdrawRefundPolicy)))))
+	mux.Handle("GET /v1/invoices/{id}/refund-quote", acting(http.HandlerFunc(monthly.QuoteRefund)))
+	mux.Handle("POST /v1/invoices/{id}/refunds", actingOnce(monthly.RequestRefund))
+	mux.Handle("GET /v1/bill-refunds", acting(http.HandlerFunc(monthly.ListRefunds)))
+	mux.Handle("POST /v1/bill-refunds/{id}/approve", actingOnce(monthly.DecideRefund(true)))
+	mux.Handle("POST /v1/bill-refunds/{id}/reject", actingOnce(monthly.DecideRefund(false)))
+	mux.Handle("POST /v1/bill-refunds/{id}/send", actingOnce(monthly.SendRefund))
+
+	mux.Handle("GET /v1/unpaid-bills", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeUnpaidBills)(http.HandlerFunc(monthly.UnpaidBills)))))
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
@@ -188,7 +264,7 @@ func CORSMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Tenant-ID, X-Brand-ID, X-Correlation-ID")
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type, Authorization, X-Tenant-ID, X-Brand-ID, X-Correlation-ID, Idempotency-Key, "+stepup.Header)
 
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

@@ -4,16 +4,13 @@ package customeraccount
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
-	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/upstream"
 )
 
 var (
@@ -45,49 +42,25 @@ type httpClient struct {
 }
 
 func NewHTTPClient(baseURL string) Client {
-	return &httpClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		client: &http.Client{
-			Timeout: 5 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}
+	return &httpClient{baseURL: strings.TrimRight(baseURL, "/"), client: upstream.NewClient()}
 }
 
 // GetAccount reads the account with the caller's own token, so customer-account
 // applies the caller's tenant and permissions; billing gains no access of its own.
 func (c *httpClient) GetAccount(ctx context.Context, accountID string) (*Account, error) {
-	token, ok := contextkeys.BearerToken(ctx)
-	if !ok || token == "" {
-		return nil, fmt.Errorf("%w: no caller token to present", ErrLookupUnavailable)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/accounts/"+url.PathEscape(accountID), nil)
+	var a Account
+	status, err := upstream.Get(ctx, c.client, c.baseURL+"/v1/accounts/"+url.PathEscape(accountID), &a)
 	if err != nil {
-		return nil, fmt.Errorf("%w: build request", ErrLookupUnavailable)
+		return nil, fmt.Errorf("%w: %v", ErrLookupUnavailable, err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if corr, ok := contextkeys.CorrelationID(ctx); ok && corr != "" {
-		req.Header.Set("X-Correlation-Id", corr)
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%w: request failed", ErrLookupUnavailable)
-	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
+	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return nil, ErrAccountNotFound
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, fmt.Errorf("%w: customer-account returned HTTP %d", ErrLookupForbidden, resp.StatusCode)
+		return nil, fmt.Errorf("%w: customer-account returned HTTP %d", ErrLookupForbidden, status)
 	default:
-		return nil, fmt.Errorf("%w: customer-account returned HTTP %d", ErrLookupUnavailable, resp.StatusCode)
-	}
-	var a Account
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&a); err != nil {
-		return nil, fmt.Errorf("%w: invalid response", ErrLookupUnavailable)
+		return nil, fmt.Errorf("%w: customer-account returned HTTP %d", ErrLookupUnavailable, status)
 	}
 	// UUIDs: customer-account matches the path case-insensitively and answers
 	// in lower case, so compare the same way.

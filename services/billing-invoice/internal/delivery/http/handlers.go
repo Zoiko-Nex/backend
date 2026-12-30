@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/dto"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/mapper"
 	billing "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/billing"
+	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	usecase "github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 )
@@ -211,7 +213,7 @@ func (h *HTTPHandler) GetInvoice(w http.ResponseWriter, r *http.Request) {
 // GET /v1/invoices
 func (h *HTTPHandler) ListInvoices(w http.ResponseWriter, r *http.Request) {
 	limit, offset := parsePagination(r)
-	invoices, err := h.usecase.ListInvoices(r.Context(), tenantID(r), r.URL.Query().Get("account_id"), limit, offset)
+	invoices, err := h.usecase.ListInvoices(r.Context(), tenantID(r), r.URL.Query().Get("account_id"), strings.TrimSpace(r.URL.Query().Get("invoice_number")), limit, offset)
 	if err != nil {
 		writeMappedError(w, err)
 		return
@@ -324,7 +326,7 @@ func (h *HTTPHandler) ListCreditNotes(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": notes})
+	writeJSON(w, http.StatusOK, map[string]any{"items": mapped(notes, mapper.ToCreditNoteResponse)})
 }
 
 // POST /v1/invoices/{id}/debit-notes
@@ -350,7 +352,7 @@ func (h *HTTPHandler) ListDebitNotes(w http.ResponseWriter, r *http.Request) {
 		writeMappedError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": notes})
+	writeJSON(w, http.StatusOK, map[string]any{"items": mapped(notes, mapper.ToDebitNoteResponse)})
 }
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -434,6 +436,8 @@ func writeMappedError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "IDENTITY_REQUIRED", err.Error())
 	case errors.Is(err, billing.ErrSelfApproval):
 		writeError(w, http.StatusForbidden, "SELF_APPROVAL", err.Error())
+	case errors.Is(err, dom.ErrNoBillDetails):
+		writeError(w, http.StatusConflict, "BILL_DETAILS_MISSING", err.Error())
 	case errors.Is(err, billing.ErrAccountNotFound):
 		writeError(w, http.StatusNotFound, "ACCOUNT_NOT_FOUND", err.Error())
 	case errors.Is(err, billing.ErrAccountCustomerMismatch):
@@ -451,4 +455,13 @@ func writeMappedError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 	}
+}
+
+// mapped answers a list as its DTOs, and an empty one as [].
+func mapped[T, D any](list []*T, to func(*T) D) []D {
+	out := make([]D, 0, len(list))
+	for _, v := range list {
+		out = append(out, to(v))
+	}
+	return out
 }

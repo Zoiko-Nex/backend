@@ -44,6 +44,11 @@ type JWTClaims struct {
 	Email        string   `json:"email"`
 	Groups       []string `json:"groups"`
 	Roles        []string `json:"roles"`
+	// PlatformTenant is identity-tenancy's assertion that the subject belongs
+	// to the platform tenant.
+	PlatformTenant bool `json:"platform_tenant"`
+	// StepUpSub is set only on a step-up token (packages/platform/stepup).
+	StepUpSub string `json:"step_up_sub,omitempty"`
 }
 
 type JWKSKey struct {
@@ -129,6 +134,10 @@ func NewJWTVerifier(jwksURL string) (*JWTVerifier, error) {
 
 // VerifyToken validates an RS256 JWT and returns its claims.
 func (v *JWTVerifier) VerifyToken(tokenStr string) (*JWTClaims, error) {
+	return v.verify(tokenStr, v.expectedAud)
+}
+
+func (v *JWTVerifier) verify(tokenStr, audience string) (*JWTClaims, error) {
 	parts := strings.Split(tokenStr, ".")
 	if len(parts) != 3 {
 		return nil, ErrMalformed
@@ -181,7 +190,7 @@ func (v *JWTVerifier) VerifyToken(tokenStr string) (*JWTClaims, error) {
 	if v.expectedIss != "" && claims.Iss != v.expectedIss {
 		return nil, ErrInvalidIssuer
 	}
-	if v.expectedAud != "" && claims.Aud != v.expectedAud {
+	if audience != "" && claims.Aud != audience {
 		return nil, ErrInvalidAud
 	}
 

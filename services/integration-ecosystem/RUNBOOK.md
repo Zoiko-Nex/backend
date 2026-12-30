@@ -704,9 +704,10 @@ goes unreported. Reconciliation escalations follow the same rule.
 Every incident opened or moved also publishes `integration.incident.opened.v1`
 / `integration.incident.status_changed.v1` through the outbox (API.INTEGRATION.md).
 
-⛔ **Still open:** nothing consumes those events yet. Until a pager or chat
-integration subscribes to them, someone must poll the list. Ports in flight
-beyond the agreed SLA need the SLA (IDD §13).
+The person on duty is told by text and email once the tenant has switched
+on-call alerts on (§8.12). While they are off, someone must watch the list.
+
+⛔ **Still open:** ports in flight beyond the agreed SLA need the SLA (IDD §13).
 
 ### 8.7 Canonical provisioning reads
 
@@ -1422,3 +1423,94 @@ first, none needs a migration:
 alert on once thresholds exist: token-fetch failures; `AUTHENTICATION_FAILED` rate;
 `OUTCOME_UNKNOWN` on any BT operation (every one needs a human); `501`
 "lacks configuration" (a connection missing its apigw-client-id).
+
+### 8.11 Line changes asked for on the customer page (closure item 15)
+
+Suspend, resume, new SIM, new plan and turn off. Order: the console asks
+customer-account (identity check and permission), which asks
+order-management-provisioning (`ordering.line_actions`), which sends it here once
+under the action's own id. This service asks for the line's locks right before
+sending. The action becomes `DONE` only when a subscriber read shows it; billing
+then follows from the event `ordering.line_action.completed.v1`.
+
+Before it can work for a brand, the operations `provisioning.subscriber.suspend`,
+`.restore`, `.terminate`, `.change_sim` and `.change_plan` must be registered and
+certified on its connector. Otherwise each change ends as refused with
+`UNSUPPORTED_OPERATION`, and nothing is sent.
+
+| Seen | Cause | Do |
+|---|---|---|
+| Alert `LINE_ACTION_UNCLEAR` (ordering) | No proof from the carrier for 30 minutes, or our record of the send is gone | Look at the line in the carrier's portal. If it did change, the action finishes by itself within 30 minutes. If not, close it on the customer page with "It did not happen". Never send it again by hand first |
+| Alert `LINE_ACTION_NOT_APPLIED` (billing) | The carrier did it, but the plan in billing could not follow, for example its price was withdrawn meanwhile | Correct the plan in Billing by hand |
+| Refused, "nothing was sent" | A lock on the line, or an open manual change | Clear that first, then ask again |
+
+Lesson: a refusal before sending releases the idempotency claim, so the status
+then reads `NOT_SENT`. The reason is only in the answer to the change itself;
+ordering keeps it in the action's note.
+
+### 8.12 On-call alerts (closure item 32, test T19)
+
+Every 10 seconds the service looks for `OPEN` incidents of the severities the
+tenant chose (P1 always) and tells the person on duty at level 1 by text and
+email. If nobody takes the incident within the tenant's `ack_minutes`, level 2
+is told, then level 3, then everybody on the list three times, then everybody
+once an hour. A level with nobody on duty, or nobody who can be reached, is
+skipped. If every message of a step failed, the next level is told at once.
+
+Taking the incident (`PATCH /v1/incidents/{id}` to `INVESTIGATING`, or "Take it"
+in the console) stops the messages. There is no separate acknowledgement.
+
+**Switching it on, per tenant** (console, Incidents & On-call, On call tab):
+
+1. Add people. Each confirms their phone and email by reading back a code.
+2. Give them shifts so level 1 is covered day and night. Levels 2 and 3 are advised.
+3. Choose the minutes, the severities and who decides on a rollback or on
+   stopping sales (the recovery authority, named in each email). Switch on.
+
+Incidents opened before the switch are not sent. When level 1 has a gap in the
+next 24 hours, the hourly check opens a P1 incident, "Nobody is on call".
+
+**Texts go through the tenant's own carrier** (Nexus admin SMS, as in §8.8), so:
+
+- The connector needs `nexus_notification_sms` registered and its line alert
+  settings (`service_grade` and `language`, from MVNO-C). Until then the screen
+  says texts cannot be sent.
+- A person's phone must be a line on that brand's carrier account. No other
+  number can be texted: `subscriber/information` gives us the SIM number the
+  carrier requires, read at each send so a SIM change does not matter.
+- While the connector is in UAT, the line must be a registered test subscriber.
+- **When the carrier itself is down, texts fail too.** Email is then the only
+  way, so everybody on the rota needs a confirmed email.
+
+**Server settings**
+
+| Setting | Without it |
+|---|---|
+| `SMTP_HOST`, `SMTP_FROM_ADDRESS` (and the mail login) | no emails |
+| `APP_BASE_URL` | messages have no link |
+| `ONCALL_HEARTBEAT_URL` | nobody is told when this server itself stops |
+
+`ONCALL_HEARTBEAT_URL` belongs to a monitor outside our server. It is called
+once a minute after a run without errors; the monitor alerts when the calls
+stop. This is the only alarm for a full outage, because a stopped server cannot
+send its own.
+
+**When an alert did not arrive.** Open the incident: "Who was told" shows each
+message. `SENT` means the carrier or the mail server took it. Neither tells us
+whether it arrived; an answer to that is the person taking the incident.
+
+| What you see | Do |
+|---|---|
+| "Nobody was told" | On-call was off, or the severity is not chosen |
+| "Nobody could be reached" | No confirmed phone or email, or no channel is set up on the server |
+| Text failed, "the carrier gave no line for this number" | The phone is not a line of this brand, or the carrier did not answer the lookup |
+| Text failed, "carrier refused" | The carrier's result code follows; see §8.8 |
+| "The part that sends alerts is not running" | The checker has had no run without errors for a minute. Look for `on-call:` in this service's log |
+
+**Test after each deployment and each change of the rota** (T19): have somebody
+on duty, cause a P1 on a test connector (a wrong credential), do not take it,
+and check that level 1 and then level 2 are told. Take it, and check that it
+stops. Keep the incident's "Who was told" as evidence.
+
+Not covered: push messages to a phone app, phone calls, and incidents for
+services other than this one. Only this service opens incidents.

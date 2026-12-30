@@ -12,8 +12,11 @@ package authz
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 )
+
+var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // Admin role names identity-tenancy issues for wildcard access. A platform
 // admin passes every check; a tenant admin passes every check except
@@ -85,6 +88,33 @@ func AllowsExplicit(roles []string, action string) bool {
 		}
 	}
 	return false
+}
+
+// IsPlatformAdmin reports whether a verified token is a super admin's: a
+// platform-admin role and identity-tenancy's platform_tenant assertion. The
+// role name alone is not enough, because tenants can name their own roles.
+func IsPlatformAdmin(platformTenant bool, roles []string) bool {
+	return platformTenant && hasRole(roles, PlatformAdminRoles)
+}
+
+// IsPlatformService reports whether a verified token is a machine identity of
+// the platform tenant that was given exactly scope. Admin roles do not pass.
+func IsPlatformService(platformTenant bool, identityType string, roles []string, scope string) bool {
+	return platformTenant && identityType == "Machine" && AllowsExplicit(roles, scope)
+}
+
+// ServiceTenant is the tenant a platform service named in X-Tenant-ID, for the
+// routes only such a service may call. allowed is false for anyone else; tenant
+// is "" when the header is not a UUID (an identity-tenancy prefix is accepted).
+func ServiceTenant(platformTenant bool, identityType string, roles []string, scope, header string) (tenant string, allowed bool) {
+	if !IsPlatformService(platformTenant, identityType, roles, scope) {
+		return "", false
+	}
+	header = strings.TrimPrefix(strings.TrimSpace(header), "ten_")
+	if !uuidPattern.MatchString(header) {
+		return "", true
+	}
+	return header, true
 }
 
 // MethodAction names the action an HTTP route of a domain needs from its

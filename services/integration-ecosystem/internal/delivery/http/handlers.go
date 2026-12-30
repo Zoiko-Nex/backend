@@ -8,6 +8,7 @@ import (
 	"net/http"
 	linealertUC "zoikonex/integration-ecosystem/internal/usecase/linealert"
 	manualchangeUC "zoikonex/integration-ecosystem/internal/usecase/manualchange"
+	oncallUC "zoikonex/integration-ecosystem/internal/usecase/oncall"
 	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
 	"zoikonex/integration-ecosystem/internal/delivery/http/mapper"
@@ -105,6 +106,8 @@ type HTTPHandler struct {
 	manualChanges *manualchangeUC.Usecase
 	// lineAlerts holds the port-out and SIM-change customer alerts (D08, #196).
 	lineAlerts *linealertUC.Settings
+	// oncall holds the on-call rota (closure item 32).
+	oncall *oncallUC.Service
 	// successes finds a connector's newest successful provider call.
 	successes capabilityUC.SuccessFinder
 }

@@ -28,6 +28,7 @@ func MapToCustomerResponse(c *customer.Customer) dto.CustomerResponse {
 	return dto.CustomerResponse{
 		ID:              c.CustomerID,
 		PartyID:         c.PartyID,
+		MaskedName:      c.MaskedName,
 		CustomerType:    c.CustomerType,
 		Segment:         c.Segment,
 		RiskLevel:       c.RiskLevel,

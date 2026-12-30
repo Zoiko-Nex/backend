@@ -65,6 +65,13 @@ var legalInvoiceTransitions = map[string][]string{
 	StatusCancelled:       {},
 }
 
+// TaxPart is one tax inside a line's tax, as tax-jurisdiction decided it.
+type TaxPart struct {
+	Name             string `json:"name"`
+	RateBps          int64  `json:"rate_bps"`
+	AmountMinorUnits int64  `json:"amount_minor_units"`
+}
+
 // Invoice is the aggregate root for a billing invoice.
 //
 // IMMUTABILITY GUARD (ZN-ADR-012):
@@ -132,6 +139,12 @@ type Invoice struct {
 	SubmittedAt *time.Time
 	ApprovedBy  string
 	ApprovedAt  *time.Time
+
+	// PaymentStatus follows the settled payments and write-offs recorded
+	// against the invoice; ClosedAt is when nothing was left to pay.
+	PaymentStatus string
+	ClosedAt      *time.Time
+
 	// EvidenceID MUST be populated before Issue() is called.
 	EvidenceID string
 

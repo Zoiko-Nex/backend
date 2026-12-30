@@ -162,11 +162,45 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
 			ctx = context.WithValue(ctx, rolesCtxKey, claims.Roles)
 			ctx = context.WithValue(ctx, actorKey{}, claims.Sub)
+			ctx = context.WithValue(ctx, claimsKey{}, claims)
 			ctx = context.WithValue(ctx, postgres.TenantIDKey, tenantID)
 			ctx = context.WithValue(ctx, postgres.BrandIDKey, brandID)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// ScopeCaseCheck lets a platform service ask whether an account has an open
+// fraud case, before it is suspended for a missed payment (backend #227).
+const ScopeCaseCheck = "platform:fraud:case-check"
+
+// ScopeCustomerRecord lets customer-account read one customer's cases for its
+// customer page, which checks the customer's identity first.
+const ScopeCustomerRecord = "platform:fraud:customer-record"
+
+type claimsKey struct{}
+
+// requirePlatformService admits only a machine identity of the platform tenant
+// holding exactly scope, and takes the tenant from X-Tenant-ID.
+func requirePlatformService(scope string, next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var tenant string
+		allowed := false
+		if c, _ := r.Context().Value(claimsKey{}).(*JWTClaims); c != nil {
+			tenant, allowed = authz.ServiceTenant(c.PlatformTenant, c.IdentityType, c.Roles, scope, r.Header.Get("X-Tenant-ID"))
+		}
+		if !allowed {
+			writeError(w, http.StatusForbidden, "FORBIDDEN", "requires a platform service identity with scope "+scope, false)
+			return
+		}
+		if tenant == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "X-Tenant-ID must name the tenant the request is for", false)
+			return
+		}
+		ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenant)
+		ctx = context.WithValue(ctx, postgres.TenantIDKey, tenant)
+		next(w, r.WithContext(ctx))
+	})
 }
 
 // ─── CORS Middleware ────────────────────────────────────────────────────────

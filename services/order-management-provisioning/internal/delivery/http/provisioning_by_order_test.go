@@ -75,6 +75,9 @@ func (s *stubProvUC) GetSIMByICCID(context.Context, string, string) (*sim.SIMRec
 func (s *stubProvUC) ListSIMsByCustomer(context.Context, string, string, int, int) ([]*sim.SIMRecord, error) {
 	return nil, nil
 }
+func (s *stubProvUC) Holders(context.Context, string, string, string) ([]string, error) {
+	return nil, nil
+}
 func (s *stubProvUC) AssignSIM(context.Context, string, string, string, string, string, string) error {
 	return nil
 }

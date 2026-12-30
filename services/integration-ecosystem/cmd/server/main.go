@@ -14,6 +14,7 @@ import (
 	"syscall"
 	linealertUC "zoikonex/integration-ecosystem/internal/usecase/linealert"
 	manualchangeUC "zoikonex/integration-ecosystem/internal/usecase/manualchange"
+	oncallUC "zoikonex/integration-ecosystem/internal/usecase/oncall"
 	sftpfilesUC "zoikonex/integration-ecosystem/internal/usecase/sftpfiles"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -62,6 +63,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"github.com/zoiko/zoikonex/packages/platform/vaulttoken"
 	"time"
 	"zoikonex/integration-ecosystem/internal/scheduler"
 )
@@ -611,6 +613,35 @@ func main() {
 		logger.Warn("line alerts are queued but NOT sent: the provider gateway is off")
 	}
 
+	// ─── On-call alerts (closure item 32) ────────────────────────────────────
+	// Tells the person on duty about an incident by text and email until
+	// somebody takes it. Off for each tenant until it switches it on.
+	onCallRepo := pgstore.NewOnCallRepository(pool)
+	var staffTexts oncallUC.Texter
+	if providerGateway != nil {
+		staffTexts = oncallUC.NewCarrier(onCallRepo, providerGateway, invocationUsecase)
+	} else {
+		logger.Warn("on-call texts OFF: the provider gateway is off")
+	}
+	var staffMail oncallUC.Mailer
+	if mailCfg, ok := mailer.ConfigFromEnv(); ok {
+		staffMail = mailer.New(mailCfg, logger)
+	} else {
+		logger.Warn("on-call emails OFF: set SMTP_HOST and SMTP_FROM_ADDRESS")
+	}
+	if cfg.AppBaseURL == "" {
+		logger.Warn("on-call messages have no link: set APP_BASE_URL")
+	}
+	var pulse oncallUC.Pulse
+	if cfg.OnCallHeartbeatURL != "" {
+		pulse = func(ctx context.Context) error { return oncallUC.Ping(ctx, outboundClient, cfg.OnCallHeartbeatURL) }
+	} else {
+		logger.Warn("no outside monitor: set ONCALL_HEARTBEAT_URL, or nobody is told when this server itself stops")
+	}
+	onCall := oncallUC.New(onCallRepo, staffTexts, staffMail)
+	httpHandler.SetOnCall(onCall)
+	go oncallUC.NewChecker(onCall, extRepo, cfg.AppBaseURL, pulse, logger).Start(reconciliationCtx, 10*time.Second)
+
 	// ─── Webhook Dispatcher ───────────────────────────────────────────────────
 	// Separate from the outbox relay on purpose: the relay publishes ZoikoNex's own
 	// events to Kafka, this delivers them outward to tenant HTTP endpoints. A slow
@@ -649,7 +680,7 @@ func main() {
 	// Shares the dispatcher's context so it stops on the same shutdown, and is
 	// started only when Vault is configured: NewTokenRenewer returns nil
 	// otherwise, so a deployment without Vault stays silent.
-	if renewer := credstore.NewTokenRenewer(cfg.VaultAddr, cfg.VaultToken, nil, logger); renewer != nil {
+	if renewer := vaulttoken.NewTokenRenewer(cfg.VaultAddr, cfg.VaultToken, nil, logger); renewer != nil {
 		go renewer.Run(dispatcherCtx)
 		logger.Info("vault token renewal started")
 	}

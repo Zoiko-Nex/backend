@@ -12,7 +12,7 @@ import (
 )
 
 type SessionUsecase interface {
-	CreateSession(ctx context.Context, id, userID, tokenHash, fingerprint string, expiresAt time.Time) (*session.Session, error)
+	CreateSession(ctx context.Context, id, userID, tokenHash, fingerprint string, signedInAt, expiresAt time.Time) (*session.Session, error)
 	GetSession(ctx context.Context, id string) (*session.Session, error)
 	RevokeSession(ctx context.Context, id string) error
 	RevokeAllUserSessions(ctx context.Context, userID string) error
@@ -39,7 +39,7 @@ func NewSessionUsecase(
 func (u *sessionUsecase) CreateSession(
 	ctx context.Context,
 	id, userID, tokenHash, fingerprint string,
-	expiresAt time.Time,
+	signedInAt, expiresAt time.Time,
 ) (*session.Session, error) {
 	var s session.Session
 	var event *session.SessionEvent
@@ -49,6 +49,8 @@ func (u *sessionUsecase) CreateSession(
 	if err != nil {
 		return nil, err
 	}
+
+	s.SignedInAt = signedInAt
 
 	// 1. Write to Redis Cache store (high speed)
 	err = u.sessionRepo.Create(ctx, &s)

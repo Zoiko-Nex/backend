@@ -275,6 +275,8 @@ change on your side.
 | `POST /v1/providers/provisioning/subscribers/usage` | `integration:provider:invoke` | `{subscriber{msisdn, iccid}}` (Nexus needs both). **No** `Idempotency-Key`: read-only; UAT confined to test subscribers | `200 {response{subscriber{msisdn_last4, iccid_last4}, buckets[{category: DATA|VOICE|SMS, scope: HOME|HOME_AND_DOMESTIC_ROAMING|INTERNATIONAL_ROAMING|UNMAPPED, limit, used, remaining: {amount (exact decimal string), unit}, blocked, auto_renew, expires_at?, provider_reference}], read_at}, provider, contract_version, invocation_id, uat?}`. Amounts stay in the provider's unit; an unknown scope or unit is `UNMAPPED`, never guessed |
 | `POST /v1/providers/provisioning/sims/activate` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}, plan_reference, billing_reference?, postal_code?, emergency_address?}`. **Requires** `Idempotency-Key` (header; also the body key if that is empty) | `202 {response{subscriber{iccid_last4}, state: "PENDING", confirmed: false, provider_reference?}, provider, contract_version, invocation_id, uat?, replayed?}` |
 | `POST /v1/providers/provisioning/sims/activation-status` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}}`. Read-only, no `Idempotency-Key` | `200 {status, confirmed_by?, msisdn?, subscriber_state?, provider_transaction_id?, provider_result_code?, invocation_id?, uat?, detail?}` |
+| `POST /v1/providers/provisioning/subscribers/change` | `integration:provider:invoke` | `{change: SUSPEND|RESTORE|TERMINATE|CHANGE_SIM|CHANGE_PLAN, subscriber{msisdn, iccid}, new_iccid?, plan_reference?, reason, idempotency_key}`. **Requires** `Idempotency-Key`. Sent at most once per key, after the line's locks were asked for | `202`, as for an activation: accepted, never done |
+| `POST /v1/providers/provisioning/subscribers/change-status` | `integration:provider:invoke` | The same body without `reason`. Read-only | `200` as `activation-status`. `CONFIRMED` only when a subscriber read shows the change on the expected SIM. After a refusal before sending it reads `NOT_SENT`; the reason is only in the answer to `change` |
 | `POST /v1/providers/provisioning/devices/lookup` | `integration:provider:invoke` | `{imei?, tac?}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{imei_last4, tac, manufacturer, model, network_compatible, volte_capable, wifi_calling_capable, esim_capable, five_g_capable}, ...}` |
 | `POST /v1/providers/broadband/addresses/search` | `integration:provider:invoke` | `{postcode, fuzzy_match?, include_technology_markers?}` (`postcode` required). **No** `Idempotency-Key`: read-only | `200 {response{candidates[{openreach_address{nad_id, district_code?, uprn?}, address{building_number?, building_name?, sub_building?, street_name?, sub_street?, locality?, sub_locality?, post_town?, county?, po_box?, postcode, country_code?}, premises_type?, exchange_group_code?, technology_markers?}]}, provider, provider_api_version, contract_version, invocation_id, attempts, duration_ms}`. No match is `candidates: []`. `district_code` may be empty (BT's sample has none); such a candidate cannot currently be used for line availability |
 | `POST /v1/providers/broadband/lines/availability` | `integration:provider:invoke` | `{openreach_address{nad_id, district_code, uprn?}}` (`nad_id` required, without whitespace; `district_code` required, letters only; `uprn` 1–12 digits). **No** `Idempotency-Key`: read-only | `200 {response{openreach_address, technologies[{technology: FTTP|SOGEA|FTTC|SOADSL|ADSL|UNKNOWN, available: YES|NO|UNKNOWN}]}, provider, provider_api_version, contract_version, invocation_id, attempts, duration_ms}` |
@@ -1091,8 +1093,24 @@ requires an author and a note, by CHECK constraint.
 | `GET /v1/incidents` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|CLOSED`, `?limit=` | `200 {incidents}` — connector alerts (RUNBOOK §8.6) and reconciliation escalations, most severe then newest first |
 | `PATCH /v1/incidents/{id}` | `integration:incident:write` | `{"status":"INVESTIGATING"}`, `{"status":"RESOLVED","resolution_note":"…"}` or `{"status":"CLOSED"}` | `200` incident · `400 INVALID_INPUT` · `404` · `409 INVALID_TRANSITION` · `409 CONCURRENT_UPDATE` |
 
-**Incident events** (outbox, same transaction as the incident row) are what an
-on-call integration consumes instead of polling:
+**On-call rota** (migration 000041, RUNBOOK §8.12). Changes answer `204` unless
+noted. Shift and contact ids are UUIDs; times are RFC 3339.
+
+| Route | Scope | Input | Answer |
+|---|---|---|---|
+| `GET /v1/oncall` | `integration:oncall:read` | | `200 {settings, contacts, shifts, gaps, channels, last_run_at, running}`: `settings` is null before the first save, `shifts` covers 28 days, `gaps` is the next 7 days without level 1, `channels` is what can be sent on for this tenant (`SMS`, `EMAIL`) |
+| `PUT /v1/oncall/settings` | `integration:oncall:write` | `{enabled, team_name, page_severities, ack_minutes, recovery_contact_id, reason, version}`; `version` 0 creates | `409 ONCALL_NOT_READY` (nobody reachable on duty at level 1, or no recovery contact) · `409 VERSION_CONFLICT` |
+| `POST /v1/oncall/contacts` | `integration:oncall:write` | `{name, phone?, email?}`; phone is `+1` and ten digits, a line of this brand | `201 {contact_id}` |
+| `PUT /v1/oncall/contacts/{id}` | `integration:oncall:write` | the same and `version` | a changed phone or email must be confirmed again · `409 VERSION_CONFLICT` |
+| `DELETE /v1/oncall/contacts/{id}` | `integration:oncall:write` | | erases the phone and email · `409 CONTACT_IN_USE` |
+| `POST /v1/oncall/contacts/{id}/code` | `integration:oncall:write` | `{channel}` | sends a 6-digit code, valid 10 minutes · `429 CODE_TOO_SOON` · `503 CHANNEL_UNAVAILABLE` |
+| `POST /v1/oncall/contacts/{id}/confirm` | `integration:oncall:write` | `{channel, code}` | `400 CODE_NOT_ACCEPTED`; five tries per code |
+| `POST /v1/oncall/shifts` | `integration:oncall:write` | `{shifts: [{level, contact_id, starts_at, ends_at}]}`, 1 to 200, all or none | `409 SHIFT_OVERLAP` · `409 CONTACT_NOT_CONFIRMED` |
+| `DELETE /v1/oncall/shifts/{id}` | `integration:oncall:write` | | removes a future shift; ends a running one now |
+| `GET /v1/incidents/{id}/page` | tenant | | `200 {status, step, next_at, acknowledged_by, acknowledged_at, messages}` · `404` when nobody was told |
+
+**Incident events** (outbox, same transaction as the incident row) are for other
+systems that follow incidents without polling:
 
 | Event | When | Payload |
 |---|---|---|

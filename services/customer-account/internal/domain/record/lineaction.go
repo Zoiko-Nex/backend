@@ -1,0 +1,127 @@
+package record
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Changes to a line, as ordering names them.
+const (
+	LineSuspend    = "SUSPEND"
+	LineResume     = "RESUME"
+	LineChangeSIM  = "CHANGE_SIM"
+	LineChangePlan = "CHANGE_PLAN"
+	LineTurnOff    = "TURN_OFF"
+)
+
+var (
+	ErrNotOpen       = errors.New("the identity check has ended: check the customer again")
+	ErrLinesNo       = errors.New("you may not change lines")
+	ErrNeedsCustomer = errors.New("a new SIM or plan needs the customer: check their identity with an emailed code or a line PIN first")
+	ErrNoLine        = errors.New("the customer has no such line")
+	ErrLineChange    = errors.New("this change is not possible now")
+	ErrLineService   = errors.New("the line could not be read or changed right now")
+	ErrLineEvidence  = errors.New("the change could not be recorded in the evidence ledger, so it was not made")
+)
+
+// LineAction is a change to a line, for the page. SIM numbers are masked.
+type LineAction struct {
+	ID          string     `json:"line_action_id"`
+	SIMID       string     `json:"sim_id"`
+	Kind        string     `json:"kind"`
+	Reason      string     `json:"reason"`
+	MSISDN      string     `json:"msisdn"`
+	SIM         string     `json:"masked_iccid"`
+	NewSIM      string     `json:"new_masked_iccid,omitempty"`
+	PlanName    string     `json:"plan_name,omitempty"`
+	Status      string     `json:"status"`
+	Note        string     `json:"note,omitempty"`
+	ProviderRef string     `json:"provider_reference,omitempty"`
+	CheckMethod string     `json:"check_method"`
+	RequestedBy string     `json:"requested_by"`
+	RequestedAt time.Time  `json:"requested_at"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+}
+
+// LineFacts is what ordering knows of one line. It never leaves this service.
+type LineFacts struct {
+	Status     string   `json:"status"`
+	OpenAction string   `json:"open_action"`
+	References []string `json:"line_references"`
+}
+
+// NewPlan is what the line would pay after a plan change, before tax.
+type NewPlan struct {
+	PlanName      string   `json:"plan_name"`
+	Monthly       int64    `json:"monthly_minor_units"`
+	CurrencyCode  string   `json:"currency_code"`
+	From          string   `json:"from"`
+	OffersThatEnd []string `json:"offers_that_end"`
+}
+
+// LinePlan is what billing has for one line.
+type LinePlan struct {
+	Plan          *Plan    `json:"plan"`
+	NewPlan       *NewPlan `json:"new_plan"`
+	MissedPayment bool     `json:"suspended_for_missed_payment"`
+}
+
+// LineRequest is one change that staff ask for.
+type LineRequest struct {
+	RequestKey  string `json:"request_key"`
+	SIMID       string `json:"sim_id"`
+	Kind        string `json:"kind"`
+	Reason      string `json:"reason"`
+	NewSIMType  string `json:"new_sim_type,omitempty"`
+	NewICCID    string `json:"new_iccid,omitempty"`
+	ProductID   string `json:"product_id,omitempty"`
+	PriceRuleID string `json:"price_rule_id,omitempty"`
+	// ToldMonthly and ToldCurrency are the new price the customer agreed to. The
+	// change is refused when the price is not that any more.
+	ToldMonthly  int64  `json:"told_monthly_minor_units,omitempty"`
+	ToldCurrency string `json:"told_currency_code,omitempty"`
+
+	// Filled in by the service, never by the caller.
+	PlanName       string `json:"plan_name,omitempty"`
+	SubscriptionID string `json:"subscription_id,omitempty"`
+	CheckID        string `json:"check_id,omitempty"`
+	CheckMethod    string `json:"check_method,omitempty"`
+	Actor          string `json:"actor,omitempty"`
+}
+
+// Allow checks a request against the identity check it is made on.
+func (r *LineRequest) Allow(c *Check) error {
+	reason, err := CleanReason(r.Reason)
+	if err != nil {
+		return err
+	}
+	r.Reason = reason
+	if r.RequestKey == "" {
+		return fmt.Errorf("%w: request_key is required", ErrInvalid)
+	}
+	if (r.Kind == LineChangeSIM || r.Kind == LineChangePlan) && c.Method == WithoutCustomer {
+		return ErrNeedsCustomer
+	}
+	if r.Kind == LineChangePlan && (r.ProductID == "" || r.PriceRuleID == "") {
+		return fmt.Errorf("%w: choose the new plan", ErrInvalid)
+	}
+	return nil
+}
+
+// AllowPlan checks a request against what billing has for the line.
+func (r *LineRequest) AllowPlan(p *LinePlan) error {
+	switch {
+	case r.Kind == LineResume && p.MissedPayment:
+		return fmt.Errorf("%w: the line is suspended for a missed payment. Take the payment first; see Missed payments", ErrLineChange)
+	case r.Kind != LineChangePlan:
+	case p.Plan == nil:
+		return fmt.Errorf("%w: billing has no monthly plan for this line, so the new price could not be charged. Start its plan in Billing first", ErrLineChange)
+	case p.NewPlan == nil:
+		return ErrLineService
+	case r.ToldMonthly != p.NewPlan.Monthly || !strings.EqualFold(r.ToldCurrency, p.NewPlan.CurrencyCode):
+		return fmt.Errorf("%w: the price of the new plan has changed. Tell the customer the new price first", ErrLineChange)
+	}
+	return nil
+}

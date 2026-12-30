@@ -98,6 +98,11 @@ type Usecase interface {
 	// ActivationStatus reports what is known of an activation, by its key, and
 	// whether authoritative provider evidence confirms it.
 	ActivationStatus(ctx context.Context, req *pc.ActivationStatusRequest) (*pc.ActivationStatus, error)
+	// ChangeLine suspends, restores, terminates, or changes the SIM or plan of a
+	// line, once per Idempotency-Key. Acceptance only; LineChangeStatus confirms.
+	ChangeLine(ctx context.Context, req *pc.LineChangeRequest) (*Result, error)
+	// LineChangeStatus reports what became of a change, by its key.
+	LineChangeStatus(ctx context.Context, req *pc.LineChangeStatusRequest) (*pc.ActivationStatus, error)
 }
 
 type usecase struct {
@@ -227,15 +232,6 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 	if err != nil {
 		return nil, err
 	}
-	if capability == pc.CapabilityProvisioning && pc.MutatesProvisioningState(op) && op != pc.OpSIMActivate {
-		// SIM activation is the only provisioning write exposed through this
-		// gateway (ActivateSIM, with ActivationStatus as its confirmation). No
-		// method reaches the others, so this guards against a future caller
-		// wiring one before its idempotency, evidence and compensation are
-		// designed.
-		return nil, pc.NewError(pc.ErrCodeUnsupported,
-			fmt.Sprintf("%s is not exposed through the canonical gateway", op), "", "")
-	}
 	if capability == pc.CapabilityFixedBroadband {
 		// Broadband reads are dispatchable. Writes (address registration,
 		// appointment booking, order submission) are refused unless the gateway
@@ -305,10 +301,10 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 		return nil, u.redact(capability, pc.NewError(pc.ErrCodeProviderUnavailable,
 			fmt.Sprintf("call was not attempted: %v", invokeErr), "", ""))
 	}
-	if res.Replayed && op == pc.OpSIMActivate {
+	if res.Replayed && capability == pc.CapabilityProvisioning && pc.MutatesProvisioningState(op) {
 		// The first request with this key already reached the provider. Its
 		// answer is not kept (bodies never are), and nothing was sent now, so
-		// the caller is told only that: the outcome is ActivationStatus's.
+		// the caller is told only that: the outcome is the status read's.
 		return &Result{
 			Response:           &pc.ProvisioningResult{State: pc.ServicePending, ProviderReference: res.ProviderTransactionID},
 			Provider:           conn.ProviderName,
@@ -488,8 +484,8 @@ func (u *usecase) redact(c pc.Capability, err error) error {
 
 // resolveConnector finds the tenant's connector for a capability.
 //
-// ACTIVE connectors serve every operation. A provisioning READ, and a SIM
-// activation, may additionally be served by a SANDBOX connector in UAT on
+// ACTIVE connectors serve every operation. A provisioning READ, a SIM
+// activation and a line change may additionally be served by a SANDBOX connector in UAT on
 // production (uat_mode PRODUCTION_TEST_SUBSCRIBERS — MVNOC Nexus has no sandbox,
 // ZN-INT-IDD-001 §15). The invocation gateway re-checks that independently and
 // confines the call to registered test subscribers — an activation names its
@@ -501,7 +497,7 @@ func (u *usecase) resolveConnector(ctx context.Context, c pc.Capability, op pc.O
 	if err != nil {
 		return nil, err
 	}
-	if c == pc.CapabilityProvisioning && (!pc.MutatesProvisioningState(op) || op == pc.OpSIMActivate) {
+	if c == pc.CapabilityProvisioning {
 		sandbox, err := u.connectors.ListByTenant(ctx, tenant, string(c), connector.StatusSandbox)
 		if err != nil {
 			return nil, err
@@ -649,9 +645,10 @@ func sameID(a, b string) bool {
 
 // uatVerifiable reports whether every identifier an operation's request carries
 // can be checked against the UAT test-subscriber allowlist (MSISDN and ICCID).
-// An activation names exactly one SIM, by ICCID.
+// An activation names exactly one SIM, by ICCID; a line change names the line's
+// number and SIM and, for a SIM change, the new SIM as well.
 func uatVerifiable(op pc.Operation) bool {
-	return op == pc.OpSubscriberGet || op == pc.OpSubscriberUsage || op == pc.OpSIMActivate
+	return op == pc.OpSubscriberGet || op == pc.OpSubscriberUsage || op == pc.OpSIMActivate || pc.IsLineChange(op)
 }
 
 // classifyTransport maps a gateway-level failure onto the canonical taxonomy, so
@@ -712,6 +709,15 @@ func (u *usecase) classifyTransport(err error, res *invocationUC.Result) *pc.Err
 		// same if the invocation layer is the one that catches it.
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the operation is not permitted while the connection is in UAT", "", err.Error())
+	case errors.Is(err, invocationUC.ErrSIMChangeDenied), errors.Is(err, invocationUC.ErrCancellationDenied),
+		errors.Is(err, invocationUC.ErrManualChangeOpen):
+		// The line is locked, or someone's change by hand is not settled yet.
+		return pc.NewError(pc.ErrCodeDeclined, "nothing was sent: "+err.Error(), "", "")
+	case errors.Is(err, invocationUC.ErrSIMChangeUnverifiable), errors.Is(err, invocationUC.ErrCancellationUnverifiable):
+		return pc.NewError(pc.ErrCodeInvalidRequest, "nothing was sent: "+err.Error(), "", "")
+	case errors.Is(err, invocationUC.ErrSIMChangeCheckUnavailable), errors.Is(err, invocationUC.ErrCancellationCheckUnavailable),
+		errors.Is(err, invocationUC.ErrSIMChangeAlertUnavailable):
+		return pc.NewError(pc.ErrCodeProviderUnavailable, "not attempted: the line's locks could not be checked or its customer alerted; nothing was sent", "", err.Error())
 	case errors.Is(err, invocationUC.ErrGuardrailMisconfigured):
 		return pc.NewError(pc.ErrCodeUnsupported,
 			"the connection's guardrails are not configured, so it cannot serve traffic", "", err.Error())

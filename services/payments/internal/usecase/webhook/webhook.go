@@ -205,6 +205,7 @@ func (uc *webhookUsecase) emit(ctx context.Context, eventName string, pi *paymen
 // act without a callback read.
 type chargebackEvent struct {
 	PaymentIntentID  string    `json:"payment_intent_id"`
+	InvoiceID        string    `json:"invoice_id"` // empty when it did not pay a bill
 	TenantID         string    `json:"tenant_id"`
 	AccountID        string    `json:"account_id"`
 	CustomerID       string    `json:"customer_id"`
@@ -223,6 +224,7 @@ func (uc *webhookUsecase) emitChargeback(ctx context.Context, pi *paymentDomain.
 	}
 	payload := chargebackEvent{
 		PaymentIntentID:  pi.ID,
+		InvoiceID:        pi.InvoiceID,
 		TenantID:         pi.TenantID,
 		AccountID:        pi.AccountID,
 		CustomerID:       pi.CustomerID,

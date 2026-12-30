@@ -1,5 +1,5 @@
-// Package ieclient calls the Integration Ecosystem's canonical SIM activation
-// and its status read, as the brand's own machine identity.
+// Package ieclient calls the Integration Ecosystem's canonical SIM activation,
+// its line changes, and their status reads, as the brand's own machine identity.
 //
 // Each brand has its own identity-tenancy service account (scope
 // integration:provider:invoke) in its own tenant. The Integration Ecosystem
@@ -143,6 +143,12 @@ func (c *Client) ActivateSIM(ctx context.Context, tenantID, brandID string, req 
 }
 
 func (c *Client) ActivationStatus(ctx context.Context, tenantID, brandID, idemKey, iccid string) (*activationUC.ProviderStatus, error) {
+	return c.status(ctx, tenantID, brandID, "/v1/providers/provisioning/sims/activation-status",
+		map[string]any{"idempotency_key": idemKey, "subscriber": subscriberRef{ICCID: iccid}})
+}
+
+// status reads what became of a write.
+func (c *Client) status(ctx context.Context, tenantID, brandID, path string, body any) (*activationUC.ProviderStatus, error) {
 	var out struct {
 		Status                string `json:"status"`
 		ConfirmedBy           string `json:"confirmed_by"`
@@ -152,8 +158,7 @@ func (c *Client) ActivationStatus(ctx context.Context, tenantID, brandID, idemKe
 		InvocationID          string `json:"invocation_id"`
 		Detail                string `json:"detail"`
 	}
-	body := map[string]any{"idempotency_key": idemKey, "subscriber": subscriberRef{ICCID: iccid}}
-	if err := c.post(ctx, tenantID, brandID, "/v1/providers/provisioning/sims/activation-status", "", "", body, &out); err != nil {
+	if err := c.post(ctx, tenantID, brandID, path, "", "", body, &out); err != nil {
 		return nil, err
 	}
 	switch out.Status {
@@ -161,7 +166,7 @@ func (c *Client) ActivationStatus(ctx context.Context, tenantID, brandID, idemKe
 		domain.ProviderRejected, domain.ProviderConfirmed:
 	default:
 		// An answer this client does not understand is not evidence of anything.
-		return nil, fmt.Errorf("%w: unknown activation status %q", activationUC.ErrGatewayUnavailable, out.Status)
+		return nil, fmt.Errorf("%w: unknown status %q", activationUC.ErrGatewayUnavailable, out.Status)
 	}
 	return &activationUC.ProviderStatus{
 		Status: out.Status, ConfirmedBy: out.ConfirmedBy, MSISDN: out.MSISDN,

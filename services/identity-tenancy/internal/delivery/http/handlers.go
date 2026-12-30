@@ -24,6 +24,7 @@ import (
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/domain/mfa"
+	"zoikonex/identity-tenancy/internal/domain/passwordreset"
 	"zoikonex/identity-tenancy/internal/domain/session"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
 	"zoikonex/identity-tenancy/internal/domain/user"
@@ -33,6 +34,7 @@ import (
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
+	piiUC "zoikonex/identity-tenancy/internal/usecase/piivault"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 )
 
@@ -52,6 +54,7 @@ type HTTPHandler struct {
 	sessionRepo session.SessionRepository
 	inviteUC    inviteUC.InviteUsecase
 	mfaUC       mfaUC.Usecase
+	piiUC       *piiUC.Usecase // nil: the vault is not set up
 	mailer      mailer.Mailer
 	// platformDomainSuffix identifies the synthetic platform tenant (see
 	// migrations/000009) so deriveRoles can tell a platform-wide wildcard
@@ -61,6 +64,7 @@ type HTTPHandler struct {
 	appBaseURL string
 	// inviteTTL is how long a freshly issued invite stays valid.
 	inviteTTL time.Duration
+	resets    passwordResets // nil: no password links
 	// orgName is the display name used in outbound email (SMTP "from" name).
 	orgName string
 	// policyHMACKey signs and verifies AccessPolicy records (ZN-ADR policy
@@ -327,6 +331,7 @@ type loginRequest struct {
 }
 
 func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
+	startedAt := time.Now() // before the password is read, see SessionValid
 	tenantID := GetTenantID(r.Context())
 
 	var req loginRequest
@@ -439,7 +444,7 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 6. Generate tokens and session
-	tokens, err := h.issueSession(r.Context(), u, req.DeviceFingerprint)
+	tokens, err := h.issueSession(r.Context(), u, req.DeviceFingerprint, startedAt)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
@@ -451,7 +456,7 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 // token payload. Login and the MFA step-up both end here, so the two paths
 // cannot drift into issuing subtly different sessions — the previous MFA
 // implementation signed a JWT of its own, for a hardcoded identity.
-func (h *HTTPHandler) issueSession(ctx context.Context, u *user.User, deviceFingerprint string) (map[string]any, error) {
+func (h *HTTPHandler) issueSession(ctx context.Context, u *user.User, deviceFingerprint string, signedInAt time.Time) (map[string]any, error) {
 	sessionID, err := generateSecureToken("ses")
 	if err != nil {
 		return nil, fmt.Errorf("Failed to generate session identifier.")
@@ -463,7 +468,7 @@ func (h *HTTPHandler) issueSession(ctx context.Context, u *user.User, deviceFing
 	refHash := hashToken(refToken)
 
 	expiresAt := time.Now().Add(24 * time.Hour) // Ephemeral session TTL: 24h
-	s, err := h.sessionUC.CreateSession(ctx, sessionID, u.ID, refHash, deviceFingerprint, expiresAt)
+	s, err := h.sessionUC.CreateSession(ctx, sessionID, u.ID, refHash, deviceFingerprint, signedInAt, expiresAt)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to construct user session.")
 	}
@@ -524,6 +529,7 @@ type mfaRequest struct {
 // Success goes through the same issueSession path as an ordinary login, so an
 // MFA session is not a differently-shaped session.
 func (h *HTTPHandler) VerifyMFA(w http.ResponseWriter, r *http.Request) {
+	startedAt := time.Now()
 	var req mfaRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
@@ -567,7 +573,7 @@ func (h *HTTPHandler) VerifyMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokens, err := h.issueSession(r.Context(), u, req.DeviceFingerprint)
+	tokens, err := h.issueSession(r.Context(), u, req.DeviceFingerprint, startedAt)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 		return
@@ -621,6 +627,18 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A password change ends every session signed in before it.
+	valid, err := h.credUC.SessionValid(r.Context(), refreshedUser.ID, s.SignedInAt)
+	if err != nil {
+		h.logger.Error("failed to read credential during refresh", slog.String("user_id", refreshedUser.ID), slog.String("error", err.Error()))
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Session check failed.")
+		return
+	}
+	if !valid {
+		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Your password was changed. Please sign in again.")
+		return
+	}
+
 	// Re-check the tenant on every refresh. Access tokens live 15 minutes but
 	// refresh tokens live 24 hours, so without this a user whose tenant is
 	// suspended mid-session simply keeps minting new access tokens for the
@@ -649,7 +667,7 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	newRefHash := hashToken(newRefToken)
 
 	expiresAt := time.Now().Add(24 * time.Hour)
-	_, err = h.sessionUC.CreateSession(r.Context(), newSessionID, s.UserID, newRefHash, s.DeviceFingerprint, expiresAt)
+	_, err = h.sessionUC.CreateSession(r.Context(), newSessionID, s.UserID, newRefHash, s.DeviceFingerprint, s.SignedInAt, expiresAt)
 	if err != nil {
 		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to rotate session.")
 		return
@@ -790,12 +808,13 @@ func (h *HTTPHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 type createTenantAdminRequest struct {
-	Email        string `json:"email"`
-	FullName     string `json:"full_name"`
-	Password     string `json:"password"`
-	BrandID      string `json:"brand_id"`
-	DomainSuffix string `json:"domain_suffix"`
-	SendEmail    bool   `json:"send_email"`
+	Email    string `json:"email"`
+	FullName string `json:"full_name"`
+	// Password may be left out with SendEmail: the person then chooses it.
+	Password string `json:"password"`
+	BrandID  string `json:"brand_id"`
+	// SendEmail emails a link to choose a password, never the password.
+	SendEmail bool `json:"send_email"`
 }
 
 // CreateTenantAdmin onboards a tenant's first operator in one call: registers
@@ -816,12 +835,21 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
 		return
 	}
-	if req.Email == "" || req.FullName == "" || req.Password == "" || req.BrandID == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "email, full_name, password and brand_id are required.")
+	if req.Email == "" || req.FullName == "" || req.BrandID == "" || (req.Password == "" && !req.SendEmail) {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "email, full_name and brand_id are required, and a password unless send_email is true.")
 		return
 	}
-	if len(req.Password) < 12 {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Password must be at least 12 characters.")
+	if req.Password == "" {
+		// Nobody is told this one: the emailed link replaces it.
+		unknown, err := generateSecureToken("pw")
+		if err != nil {
+			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to prepare the account.")
+			return
+		}
+		req.Password = unknown[:60]
+	}
+	if err := user.CheckNewPassword(req.Password); err != nil {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		return
 	}
 
@@ -865,22 +893,14 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 	}
 
 	emailSent := false
-	if req.SendEmail && h.mailer != nil {
-		loginURL := "https://zoikonex.com/login"
-		if req.DomainSuffix != "" {
-			cleanDomain := strings.TrimPrefix(strings.TrimPrefix(req.DomainSuffix, "https://"), "http://")
-			loginURL = fmt.Sprintf("https://%s/login", cleanDomain)
+	if req.SendEmail {
+		admin, err := h.userRepo.GetByID(r.Context(), userID)
+		if err == nil {
+			err = h.emailPasswordLink(r.Context(), admin, passwordreset.KindSetup)
 		}
-		tenantName := "Your Organization"
-		if t, err := h.tenantUC.GetTenant(r.Context(), tenantID); err == nil && t != nil && t.Name != "" {
-			tenantName = t.Name
-		}
-		subject, htmlBody, textBody := mailtemplates.TenantCredentialsEmail(req.FullName, tenantName, loginURL, tenantID, req.Email, req.Password)
-		if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err == nil {
-			emailSent = true
-			h.logger.Info("sent tenant admin credentials email", slog.String("email", req.Email), slog.String("tenant_id", tenantID))
-		} else {
-			h.logger.Warn("failed to send tenant admin credentials email", slog.String("email", req.Email), slog.String("error", err.Error()))
+		if emailSent = err == nil; !emailSent {
+			// The account is made; the console offers to send the link again.
+			h.logger.Warn("tenant admin created but not emailed a link", slog.String("user_id", userID), slog.String("error", err.Error()))
 		}
 	}
 
@@ -891,73 +911,6 @@ func (h *HTTPHandler) CreateTenantAdmin(w http.ResponseWriter, r *http.Request) 
 		"status":     "Active",
 		"email_sent": emailSent,
 		"created_at": time.Now().UTC().Format(time.RFC3339),
-	})
-}
-
-type sendTenantCredentialsRequest struct {
-	AdminName    string `json:"admin_name"`
-	FullName     string `json:"full_name"`
-	Email        string `json:"email"`
-	Password     string `json:"password"`
-	TenantName   string `json:"tenant_name"`
-	DomainSuffix string `json:"domain_suffix"`
-}
-
-// SendTenantCredentials dispatches an email with login credentials to a tenant admin.
-func (h *HTTPHandler) SendTenantCredentials(w http.ResponseWriter, r *http.Request) {
-	tenantID := r.PathValue("id")
-	if tenantID == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Tenant ID path parameter is required.")
-		return
-	}
-
-	var req sendTenantCredentialsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.respondError(w, http.StatusBadRequest, "INVALID_REQUEST", "Failed to parse json request payload.")
-		return
-	}
-	if req.Email == "" || req.Password == "" {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "email and password are required.")
-		return
-	}
-
-	adminName := req.AdminName
-	if adminName == "" {
-		adminName = req.FullName
-	}
-
-	tenantName := req.TenantName
-	if tenantName == "" {
-		tenantName = "Your Organization"
-		if t, err := h.tenantUC.GetTenant(r.Context(), tenantID); err == nil && t != nil && t.Name != "" {
-			tenantName = t.Name
-		}
-	}
-
-	loginURL := "https://zoikonex.com/login"
-	if req.DomainSuffix != "" {
-		cleanDomain := strings.TrimPrefix(strings.TrimPrefix(req.DomainSuffix, "https://"), "http://")
-		loginURL = fmt.Sprintf("https://%s/login", cleanDomain)
-	}
-
-	subject, htmlBody, textBody := mailtemplates.TenantCredentialsEmail(adminName, tenantName, loginURL, tenantID, req.Email, req.Password)
-	if h.mailer != nil {
-		if err := h.mailer.Send(r.Context(), req.Email, subject, htmlBody, textBody); err != nil {
-			h.logger.Error("failed to send credentials email",
-				slog.String("tenant_id", tenantID),
-				slog.String("email", req.Email),
-				slog.String("error", err.Error()),
-			)
-			h.respondError(w, http.StatusBadGateway, "MAIL_DELIVERY_FAILED", "Credentials email could not be delivered: "+err.Error())
-			return
-		}
-	}
-
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"status":    "SENT",
-		"email":     req.Email,
-		"tenant_id": tenantID,
-		"sent_at":   time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
@@ -1141,8 +1094,8 @@ func (h *HTTPHandler) OnboardUser(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Email, FullName, BrandID and Password are required onboard fields.")
 		return
 	}
-	if len(req.Password) < 12 {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Password must be at least 12 characters.")
+	if err := user.CheckNewPassword(req.Password); err != nil {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		return
 	}
 
@@ -1295,8 +1248,8 @@ func (h *HTTPHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "token is required.")
 		return
 	}
-	if len(req.Password) < 12 {
-		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", "Password must be at least 12 characters.")
+	if err := user.CheckNewPassword(req.Password); err != nil {
+		h.respondError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		return
 	}
 

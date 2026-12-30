@@ -43,8 +43,8 @@ func (u *billingUsecase) CancelInvoice(ctx context.Context, tenantID, invoiceID,
 	return invoice, err
 }
 
-func (u *billingUsecase) ListInvoices(ctx context.Context, tenantID, accountID string, limit, offset int) ([]*billing.Invoice, error) {
-	return u.repo.ListInvoices(ctx, tenantID, accountID, limit, offset)
+func (u *billingUsecase) ListInvoices(ctx context.Context, tenantID, accountID, number string, limit, offset int) ([]*billing.Invoice, error) {
+	return u.repo.ListInvoices(ctx, tenantID, accountID, number, limit, offset)
 }
 
 // ─── Bill cycles ──────────────────────────────────────────────────────────────
@@ -135,6 +135,9 @@ func (u *billingUsecase) CreateCreditNote(ctx context.Context, tenantID, invoice
 		if err := u.emit(ctx, "CreditNote", cn.CreditNoteID, event.EventType, event, tenantID, cn.BrandID); err != nil {
 			return err
 		}
+		if err := u.balance(ctx, tenantID, invoiceID); err != nil {
+			return err
+		}
 		note = cn
 		return nil
 	})
@@ -166,6 +169,9 @@ func (u *billingUsecase) CreateDebitNote(ctx context.Context, tenantID, invoiceI
 			return err
 		}
 		if err := u.emit(ctx, "DebitNote", dn.DebitNoteID, event.EventType, event, tenantID, dn.BrandID); err != nil {
+			return err
+		}
+		if err := u.balance(ctx, tenantID, invoiceID); err != nil {
 			return err
 		}
 		note = dn

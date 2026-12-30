@@ -247,8 +247,8 @@ var catalog = []CatalogEntry{
 		Description: "Activate a SIM, physical or eSIM. A duplicate can allocate a second number.",
 	},
 	{
-		Name: "nexus_subscriber_deactivate", Method: "PUT", Path: "/subscriber/deactivate",
-		Effect:      EffectIrreversible,
+		Name: opSubscriberDeactivate, Method: "PUT", Path: "/subscriber/deactivate",
+		Effect: EffectIrreversible, CanonicalOp: pc.OpSubscriberTerminate,
 		CancelsLine: true,
 		Description: "Deactivate a subscriber. Reactivation is a different operation on a new plan, not an undo.",
 	},
@@ -263,8 +263,8 @@ var catalog = []CatalogEntry{
 		Description: "Change a subscriber's MSISDN by ZIP. The old number is not recoverable, and an external identifier mapping must be re-registered (§7).",
 	},
 	{
-		Name: "nexus_subscriber_sim_change", Method: "PUT", Path: "/subscriber/sim_change",
-		Effect:      EffectIrreversible,
+		Name: opSubscriberSIMChange, Method: "PUT", Path: "/subscriber/sim_change",
+		Effect: EffectIrreversible, CanonicalOp: pc.OpSubscriberChangeSIM,
 		ChangesSIM:  true,
 		Description: "Swap the current SIM for a new one. The previous ICCID stops working immediately.",
 	},
@@ -311,8 +311,8 @@ var catalog = []CatalogEntry{
 		Description: "Purchase a top-up or add-on. A duplicate charges the customer twice.",
 	},
 	{
-		Name: "nexus_subscriber_plan_change", Method: "PUT", Path: "/subscriber/plan_change",
-		Effect:      EffectCommercial,
+		Name: opSubscriberPlanChange, Method: "PUT", Path: "/subscriber/plan_change",
+		Effect: EffectCommercial, CanonicalOp: pc.OpSubscriberChangePlan,
 		Description: "Change the main plan. Requires a registered plan mapping (INT-ARC-012).",
 	},
 	{

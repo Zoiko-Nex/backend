@@ -81,6 +81,8 @@ func (f *fakeRepo) ConsumeRecoveryCode(_ context.Context, _, hash string) (bool,
 	return true, nil
 }
 
+func (f *fakeRepo) CancelChallenges(context.Context, string, time.Time) error { return nil }
+
 func (f *fakeRepo) CountUnusedRecoveryCodes(context.Context, string) (int, error) {
 	n := 0
 	for _, used := range f.recovery {
@@ -129,6 +131,8 @@ func (f *fakeRepo) ConsumeChallenge(_ context.Context, id string, at time.Time) 
 	}
 	return false, nil
 }
+
+func (f *fakeRepo) LockFailures(context.Context, string, time.Time) (int, error) { return 0, nil }
 
 func (f *fakeRepo) DeleteExpiredChallenges(context.Context, time.Time) (int64, error) { return 0, nil }
 

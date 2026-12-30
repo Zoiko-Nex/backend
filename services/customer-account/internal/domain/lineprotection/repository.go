@@ -44,10 +44,11 @@ type Repository interface {
 	// equals p.Version, and bumps it. ErrVersionConflict otherwise.
 	UpdateProtection(ctx context.Context, p *Protection) error
 
-	// AlertEmail returns the verified email of the customer holding an active
-	// protected line, primary first, or "" when there is none (or the customer
-	// was erased).
-	AlertEmail(ctx context.Context, tenantID, msisdn string) (string, error)
+	// AlertEmailToken returns the vault token of the verified email of the
+	// customer holding an active protected line, or "" when there is none (or
+	// the customer was erased). For 30 days after an email is replaced it is the
+	// earlier one, so whoever changed it cannot intercept the alert.
+	AlertEmailToken(ctx context.Context, tenantID, msisdn string) (string, error)
 
 	// CreateAlertHold stores an active hold. ErrHoldExists when the line
 	// already has one.

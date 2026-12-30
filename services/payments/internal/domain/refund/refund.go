@@ -19,6 +19,11 @@ var (
 	// ErrRefundInProgress means another request is calling the provider for
 	// this refund right now. The caller retries with the same idempotency key.
 	ErrRefundInProgress = errors.New("refund is being sent to the provider by another request")
+	// ErrBillPayment: this payment paid a bill, so its refund is decided in
+	// billing, under the tenant's refund policy.
+	ErrBillPayment = errors.New("this payment paid a bill: refund it from the bill, in billing-invoice")
+	// ErrNotThisBill means billing named a bill this payment did not pay.
+	ErrNotThisBill = errors.New("this payment did not pay that bill")
 )
 
 const (

@@ -11,6 +11,8 @@ type Session struct {
 	RefreshTokenHash  string    `json:"refresh_token_hash"`
 	DeviceFingerprint string    `json:"device_fingerprint"`
 	ExpiresAt         time.Time `json:"expires_at"`
+	// SignedInAt is when the person proved who they are; a refresh keeps it.
+	SignedInAt time.Time `json:"signed_in_at"`
 }
 
 type SessionRepository interface {

@@ -7,9 +7,9 @@ For seeded test data and per-endpoint request/response bodies, see
 This service owns the **Party → Customer → Account** domain (TMF629/TMF666-shaped)
 with three platform invariants the frontend must respect:
 
-- **ZN-ADR-013 — PII is vaulted.** Names/DOB/legal name never travel through this
-  API. You store PII in the identity-tenancy vault and pass only the opaque
-  `pii_token` here. Reads return `pii_token`, never plaintext.
+- **ZN-ADR-013 — PII is vaulted.** Send a name or contact detail once, when it is
+  created or changed; this service puts it in the identity-tenancy vault. Reads return
+  `pii_token` and masked hints, never plaintext.
 - **ZN-ADR-011 — Exact money.** Credit limits are **integer minor units + currency
   code**, never floats. `50000` + `USD` = `$500.00`.
 - **ZN-ADR auth — Tenant from the token.** `tenant_id`/`brand_id` come from the
@@ -46,6 +46,12 @@ these, but they explain the auth/CORS behaviour described below.
 | `ALLOW_DEV_JWT` | No | `false` | Must be `true` to allow the self-signed dev key fallback when `IDENTITY_JWKS_URL` is empty. Fails closed otherwise. |
 | `JWT_EXPECTED_ISSUER` | No | *(empty)* | If set, incoming JWTs must match this `iss` claim. |
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | If set, incoming JWTs must match this `aud` claim. |
+| `EVIDENCE_LEDGER_GRPC_ADDR` | For writes | *(empty)* | Evidence Ledger. Without it line protection, contact changes and erasure are refused. |
+| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert`, `platform:pii:read:service_message`, `platform:pii:read:customer_care`, `platform:pii:search` and `platform:pii:erase`. Any unset: contact details, alert emails and erasure are refused, and no customer message is sent. |
+| `BILLING_URL` | For emailing bills | `http://billing-invoice:8092` | Where the bill's PDF is read, with the service account above, which also needs scope `platform:billing:issued-bill`. The customer search asks it whose bill it is: scope `platform:billing:holder`. |
+| `ORDERING_URL` | For the customer search | `http://order-management-provisioning:8083` | Whose SIM, line or order it is. Scope `platform:order:holder` on the same service account. |
+| `ORDERING_URL`, `BILLING_URL`, `PAYMENTS_URL`, `FRAUD_RISK_URL` | For the customer page | the last two: `http://payments:8096`, `http://fraud-risk:8090` | What a customer has in each service. Scopes `platform:order:customer-record`, `platform:billing:customer-record`, `platform:order:line-action` and `platform:billing:line-plan` (changes to lines), `platform:payments:customer-record` and `platform:fraud:customer-record` on the same service account. |
+| `SMTP_HOST`, `SMTP_FROM_ADDRESS` (and `SMTP_*`) | For email | *(empty)* | Mail server for verification codes and customer messages. Unset: none is sent. |
 | `KAFKA_BROKERS` | No | *(empty)* | Comma-separated brokers for the transactional outbox relay. Empty disables publishing. |
 
 ---
@@ -99,17 +105,36 @@ automatically (5-min cache).
 ## 4. The two domain invariants the UI must encode
 
 ### 3a. PII vault (ZN-ADR-013)
-Before creating a Party, POST the person's PII to the identity-tenancy vault and
-keep the returned token. Send that as `pii_token` (a UUID). To display a name,
-resolve `pii_token` against the vault — it is **not** in any customer-account
-response.
+Send the name when creating or renaming a party. This service puts it in the
+identity-tenancy vault itself and keeps only the token; no response, event or log
+carries the name. A `pii_token` is not accepted over HTTP. Without the vault settings
+(`IDENTITY_URL` and the others in §1) no party can be created: 503 `VAULT_UNAVAILABLE`.
+
+**Lesson (2026-12-29), customers with no name:** the form asked staff for a `pii_token`
+that no screen could give them, and any UUID was accepted. The form also sent party type
+`ORGANISATION` and customer type `BUSINESS`, which do not exist, so adding a company
+always failed. Quick check: `TestPartyNeedsAName`.
 
 Erasure (`POST /v1/customers/{id}/erase`, §6) is how the right-to-erasure request
 is fulfilled under this model: it crypto-shreds the subject's per-subject vault
-key (`erasure_key_id`) rather than deleting rows, so the vaulted PII becomes
+key rather than deleting rows, so the vaulted PII becomes
 permanently unrecoverable while the customer record, ledger and evidence chain
-stay intact (CLAUDE.md P0-7). Pass an `evidence_id` if you already minted one
-upstream; otherwise the service generates it.
+stay intact (CLAUDE.md P0-7). The erasure is recorded in the Evidence Ledger, whose
+id is stored; an `evidence_id` you pass is kept there as a reference. If the vault
+or the ledger cannot be used, the erasure is refused and the customer is not
+marked erased. It is also refused while another customer record that is not erased
+has the same party.
+
+**Contact details and addresses** are given to this service in plain text once,
+over the routes in §6, and it puts them in the vault. It keeps a token and a masked
+hint; for an address also the state, postal code and country, because the port-out
+ZIP check must answer within two seconds.
+- A detail is never overwritten. The earlier one stays as REPLACED, and for 30 days
+  a security alert goes to the earlier verified email, not the new one.
+- **Once a customer has service (ACTIVE or SUSPENDED), adding or replacing answers
+  409 `NOTICE_REQUIRED`.** 47 CFR 64.2010(f) requires telling the customer at once
+  when an address of record is created or changed, and no channel for that notice is
+  approved yet (CL05-05). Collect the details before activation.
 
 ### 3b. Exact money (ZN-ADR-011)
 ```js
@@ -167,7 +192,7 @@ Every non-2xx response is shaped like this:
 ```json
 {
   "code": "INVALID_INPUT",
-  "message": "pii_token is required — store PII in the vault first (ZN-ADR-013).",
+  "message": "invalid name: a person needs first_name and last_name",
   "details": {},
   "correlation_id": "f1e2d3c4-…",
   "retryable": false
@@ -199,15 +224,31 @@ in bodies must be **UUIDs**.
 |---|---|---|
 | `GET /health` | – | 200 `{status:"ok"}` (public) |
 | `GET /swagger` · `GET /swagger/openapi.yaml` | – | 200 (public) |
-| `POST /v1/parties` | `{party_type, pii_token, data_residency_region?, jurisdiction_code?}` | 201 |
+| `POST /v1/parties` | `{party_type, first_name, middle_name?, last_name, data_residency_region?, jurisdiction_code?}`; not INDIVIDUAL: `legal_name` instead of the names | 201 / 400 / 503 `VAULT_UNAVAILABLE` |
 | `GET /v1/parties/{id}` | – | 200 / 404 |
-| `PATCH /v1/parties/{id}` | `{pii_token}` | 200 |
+| `PATCH /v1/parties/{id}` | the names, all of them | 200 / 400 / 404 / 410 `ERASED` / 503 `VAULT_UNAVAILABLE` |
 | `POST /v1/customers` | `{party_id, customer_type, segment?}` | 201 |
 | `GET /v1/customers` | – | 200 `{customers:[…], total}` (tenant-scoped, no pagination/filters) |
 | `GET /v1/customers/{id}` | – | 200 / 404 |
 | `PATCH /v1/customers/{id}` | `{action, reason?}` | 200 / 422 |
 | `GET /v1/customers/{id}/accounts` | – | 200 `{accounts:[…]}` |
-| `POST /v1/customers/{id}/erase` | `{erasure_key_id, evidence_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` — see §3a |
+| `POST /v1/customers/{id}/erase` | `{evidence_id?, erasure_key_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` / 409 `SHARED_PARTY` / 503 `VAULT_UNAVAILABLE` or `EVIDENCE_UNAVAILABLE`: nothing was marked erased, ask again. See §3a |
+| `POST /v1/customer-searches` | `{by, value}` | 200 `{customers:[…], more}`, 20 at most / 429 `TOO_MANY_SEARCHES` (30 a minute for one person) / 503 `SEARCH_UNAVAILABLE`: a service it needs did not answer. `by`: NAME (whole words), EMAIL, PHONE (contact or line), ACCOUNT, CUSTOMER, SIM (ICCID), ORDER (id or website reference), BILL. Every search is kept in `customer.customer_searches` with who searched and the customers shown, never what was typed. Erased customers are not found. Scope `customer:search` |
+| `GET /v1/customers/{id}/record` | – | 200 the customer page: `{check, masked_email, email_problem, has_line_pin, record}`. `record` is null until this member of staff's identity check of this customer passed; it then stays open for 30 minutes. It holds name, lines (SIM masked), plans, bills with what is owed, payments, orders, line requests, messages and, with `fraud:read`, fraud cases. `missing` names parts that could not be read. Every view is logged in `customer.record_views`. Scope `customer:record:read` |
+| `POST …/record/send-code` | – | 200 the page / 409 `NO_EMAIL`, `NEW_EMAIL`, `OWN_EMAIL` / 429 `TOO_SOON`. Emails a code to the confirmed address. Not when the email was replaced in the last 30 days, or was added in that time by the person who asks |
+| `POST …/record/confirm-code`, `…/confirm-pin` | `{code}` or `{pin}` | 200 the page, open / 422 `WRONG_ANSWER` / 429 `TOO_MANY_WRONG`: 5 wrong answers in an hour for one customer, from all staff together. The PIN is that of any line of the customer, except one that the person who asks set in the last 30 days |
+| `POST …/record/open-without-check` | `{reason}` | 200 the page, open / 403. For work without the customer present. Scope `customer:record:without-check` as well |
+| `POST …/record/close` | – | 200 the page, closed |
+| `POST …/record/line-quote` | `{sim_id, product_id?, price_rule_id?}` | 200 `{plan, new_plan, suspended_for_missed_payment}`: the line's plan in billing, and the new monthly price before tax. Scope `customer:line:change` as well, on an open check |
+| `POST …/record/line-actions` | `{request_key, sim_id, kind, reason, new_sim_type?, new_iccid?, product_id?, price_rule_id?, told_monthly_minor_units?, told_currency_code?}` | 200 the page; `line_actions` shows how the change stands / 409 `CHECK_ENDED`, `CUSTOMER_NEEDED` (a new SIM or plan after opening without the customer), `NOT_POSSIBLE` with the reason, also when the price is no longer what the customer was told. Same scopes |
+| `POST …/record/line-actions/{action}/close` | `{reason}` | 200 the page. For a change the carrier never answered clearly. Same scopes |
+| `GET /v1/customers/{id}/contact-details` | – | 200 `{contact_methods:[…], addresses:[…]}`, masked, earlier ones included (`status` ACTIVE, REPLACED, ERASED). Scope `customer:contact:read` |
+| `POST /v1/customers/{id}/contact-methods` | `{contact_type, value}` | 201 / 409 `CONFLICT` one of this type exists / 409 `NOTICE_REQUIRED` / 410 `ERASED`. `contact_type` EMAIL, MOBILE, PHONE or WHATSAPP; numbers as `+16465550100`. Scope `customer:contact:manage` |
+| `POST /v1/customers/{id}/contact-methods/{contact_method_id}/replace` | `{contact_type, value, version}` | 201 the new one, not verified / 409. Same scope |
+| `POST /v1/customers/{id}/contact-methods/{contact_method_id}/send-code` | – | 200 `{status:"SENT"}` / 429 `TOO_SOON` (one a minute) / 503 `EMAIL_NOT_SENT`. Emails an 8-digit code, good for 15 minutes and 5 tries. Same scope |
+| `POST /v1/customers/{id}/contact-methods/{contact_method_id}/verify` | `{code}` | 200 `{status:"VERIFIED"}` / 422 `WRONG_CODE`. Same scope |
+| `POST /v1/customers/{id}/addresses` | `{address_type, address_line_1, address_line_2?, city, state, postal_code, country_code}` | 201 / 409, as for contacts. A US address needs a two-letter state and a ZIP code. Same scope |
+| `POST /v1/customers/{id}/addresses/{address_id}/replace` | the same with `version` | 201 / 409. Same scope |
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 409 `ACCOUNT_LOCKED` (`CLOSE` only: the account is locked for now) / 422 |
@@ -238,6 +279,7 @@ in bodies must be **UUIDs**.
 | `POST /v1/line-cancellation-checks/{id}/confirm` | – | The recheck right before the carrier call, as for a SIM change. Same scope |
 | `POST /v1/line-alert-contact-lookups` | `{msisdn}` | 200 `{email}`: the verified email of the customer holding the active protected line (primary first), for the email fallback of an undelivered SMS alert (D08 A3.3). 404 `NO_ALERT_CONTACT` when there is none, the customer was erased, or the line has a Safe Connections hold. **Service only**: scope `platform:line-alert:contact`. The number is in the body so it is not written to access logs |
 | `POST /v1/line-alert-hold-checks` | `{msisdn}` | 200 `{withhold}`: true when any protected line with this number has an active Safe Connections hold; the alert sender then sends nothing about it. Says only yes or no. **Service only**: scope `platform:line-alert:contact` |
+| `POST /v1/account-hold-checks` | `{account_id}` | 200 `{held}`: true when the account must not be suspended or cancelled for a missed payment. Says only yes or no; show it to staff as "under review" and nothing more. **Service only**: scope `platform:account:hold-check` |
 
 ### Allowed enum values
 - `party_type`: `INDIVIDUAL`, `BUSINESS`, `GOVERNMENT`, `PARTNER`, `RESELLER`
@@ -400,3 +442,131 @@ SIM-change record.
 
 - Not built here (rest of #196): customer self-service journeys with step-up checks,
   alerts to the customer on every request, Safe Connections route, fraud metrics.
+
+## Messages to customers
+
+Each brand has its own sender and wording, and every message is logged. billing-invoice
+asks for `BILL_READY`, support tickets for `TICKET_REPLY`, dunning-collections-disputes for the others:
+
+| Kind | When | Fields the wording must use |
+|---|---|---|
+| `BILL_READY` | a bill was issued; its PDF is attached | `brand_name`, `invoice_number`, `bill_total`, `due_on` |
+| `PAYMENT_WARNING` | before a line may be suspended | `brand_name`, `invoice_number`, `amount_due`, `suspend_on` |
+| `LINE_SUSPENDED` | the line was suspended | `brand_name`, `invoice_number`, `amount_due`, `cancel_on` |
+| `LINE_RESTORED` | the line works again | `brand_name`, `invoice_number` |
+| `LINE_CANCELLED` | the line was cancelled | `brand_name`, `invoice_number`, `amount_due` |
+| `TICKET_REPLY` | staff answered a support ticket | `brand_name`, `ticket_number`, `reply` (in the body only) |
+
+Set up once per brand, in this order. The platform ships no wording: until these are
+done, messages are logged as `NOT_SENT` with the reason, and no line is suspended.
+
+1. `POST /v1/message-settings`: the sender name the customer sees and the address where
+   the brand reads replies. The customer must see the brand, so use the brand's name
+   there, not the contracting company's.
+2. `POST /v1/message-settings/send-code`, then `/confirm` with the code from that mailbox.
+3. For each kind: `POST /v1/message-templates`, look at `preview`, `/test` (emails you an
+   example), then `/approve`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /v1/message-kinds` | | `{message_kinds}` with the fields of each. |
+| `GET /v1/message-settings?brand_id=` | | The sender. `verified_at` is empty until confirmed. |
+| `POST /v1/message-settings` | `{brand_id, sender_name, reply_address, send_from_reply_address, locale, second_person_required, reason, version}` | The sender. `version` is the one you read, 0 for the first. A new address must be confirmed again. |
+| `POST /v1/message-settings/send-code`, `/confirm` | `{brand_id}`, `{brand_id, code}` | `429 TOO_SOON`, `422 WRONG_CODE`, `503 EMAIL_NOT_SENT`. |
+| `GET /v1/message-templates?brand_id=&kind=&status=&limit=&offset=` | | `{message_templates, count}`, newest version first. |
+| `POST /v1/message-templates` | `{brand_id, kind, locale, subject, body}` | 201, a `DRAFT` with the next version number. Fields are written `{{invoice_number}}`; a missing or unknown one is `400`. Plain text; an empty line starts a paragraph. |
+| `GET /v1/message-templates/{id}` | | The wording with a `preview` in example facts. |
+| `POST /v1/message-templates/{id}/test` | | Emails the example to you and nobody else. |
+| `POST /v1/message-templates/{id}/approve` | `{reason?}` | In force; the version before it becomes `REPLACED`. `409` if not tested, `403 SECOND_PERSON_REQUIRED`. |
+| `POST /v1/message-templates/{id}/reject`, `/withdraw` | `{reason}` | A withdrawn wording leaves the kind with none: nothing is sent. |
+| `GET /v1/messages?brand_id=&account_id=&kind=&status=&limit=&offset=` | | `{messages, count}`, newest first. |
+| `GET /v1/messages/{id}` | | One message: its `text` as sent and every try. |
+| `POST /v1/messages/{id}/resend` | `{reason}` | Queued again. `409` if it is on its way or may not be sent. |
+| `POST /v1/message-requests` | `{brand_id, account_id, kind, reference, facts}` | **Service only**, scope `platform:message:send`: `{message_id, status, reason, accepted_at}`. Asking again with the same `reference` is safe. |
+
+Permissions: `customer:message:read`, `:resend`, `customer:message-template:write` (also
+the test), `:approve`, and `customer:message-settings:manage`. The settings hold the
+second-person rule, so do not give that permission to people who write or approve
+wording. Every change needs a signed-in person. A super admin names the tenant in
+`X-Tenant-ID` and approves alone.
+
+| Status | Meaning |
+|---|---|
+| `QUEUED`, `SENDING` | Waiting, or being sent now. |
+| `ACCEPTED` | The mail server took it. Show it as "sent", **never as "delivered"**: nothing tells us it arrived. |
+| `NOT_SENT` | Something stands in the way: `SENDER_NOT_READY`, `NO_APPROVED_WORDING`, `NO_VERIFIED_EMAIL`, `CUSTOMER_ERASED`, `UNDER_REVIEW`, `MAIL_SERVER_NOT_SET`, `BILL_NOT_AVAILABLE`. It goes when the service asks again and the cause is gone. |
+| `FAILED` | Refused by the mail server, or five tries over about nine hours failed. A person resends it. |
+| `UNKNOWN` | The connection broke at the end, so it may have been sent. It is not sent again by itself. |
+
+- `BILL_READY` needs `facts.bill_id`. The PDF is read from billing-invoice
+  (`GET /v1/issued-bills/{id}/pdf`) at each try and is not kept here. The message never
+  leaves without it: `BILL_PDF_UNAVAILABLE` is tried again, `BILL_NOT_AVAILABLE` means the
+  bill was cancelled. The test email of this wording has no PDF.
+- Alert `CUSTOMER_MESSAGE_NOT_SENT` in the log means a message is `FAILED` or `UNKNOWN`.
+- `UNDER_REVIEW` is all that is ever shown for a Safe Connections case or hold. Do not add
+  an explanation in the console.
+- These are messages about the customer's own service, so a marketing choice does not stop
+  them. There is no marketing kind.
+- The log keeps a masked address only. Erasing a customer clears it.
+- `send_from_reply_address`: false sends from the platform's address under the brand's
+  name, with replies going to the brand. Set it to true only when the mail server may send
+  for the brand's domain; the code email goes the same way, so it shows whether that works.
+- Screen: tenant console, Customer Messages. Not built: text messages and a language per customer. The SIM-change and
+  port-out alerts are sent and logged by integration-ecosystem, not here.
+
+**Lesson (2026-12-29), a message accepted by the mail server could be reported as failed:**
+the shared mailer returned an error when only the goodbye after sending failed. With
+retries the customer would have received the same message twice. The mailer now counts a
+message as sent once the server accepts it, and tells "refused" from "not known". Quick
+check: `go test ./mailer` in `packages/platform`.
+
+**Lesson (2026-12-29), tests that work a queue must not share a database:** two running at
+once took each other's messages. CI runs them one by one (`-p 1`); locally use one scratch
+database each.
+
+## Support tickets
+
+Closure item 16, TMF621. One place for what customers ask, with who works on it and by when.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /v1/trouble-tickets?brand_id=&customer_id=&status=&queue=&assignee=&unassigned=&escalated=&ticket_number=&limit=&offset=` | | `{trouble_tickets, count}`. Unsolved first, then escalated, priority, newest. `status=OPEN_ONLY` leaves out solved and closed; `assignee=me` is the caller. |
+| `POST /v1/trouble-tickets` | `{brand_id or customer_id, subject, body, channel, category, priority, queue?, protected?}` | 201 the ticket. `Idempotency-Key` required; the same key answers the first ticket. |
+| `GET /v1/trouble-tickets/{id}` | | The ticket with its `entries`, `checked_until`, `mine`, `can_manage`. |
+| `POST /v1/trouble-tickets/{id}/entries` | `{kind, channel?, body, protected?}` | 201 the ticket. `kind`: CUSTOMER (what they said), NOTE (staff only), ANSWER (told another way), REPLY (emailed). `Idempotency-Key` required. |
+| `PATCH /v1/trouble-tickets/{id}` | `{action, ...}` | 200 the ticket / 409 `CONFLICT`, `CHECK_ENDED`. Actions below. |
+| `GET`, `POST /v1/trouble-ticket-settings` | `{brand_id, queues, targets, reason, version}` | The brand's queues, and per priority `{answer_minutes, solve_minutes}`, 0 for none. |
+
+| Action | Fields | |
+|---|---|---|
+| `TAKE`, `RELEASE` | | Taking an open ticket starts it. Someone else's: managers only. |
+| `ASSIGN` | `assignee`, their sign-in email | Managers. |
+| `SET_STATUS` | `status`, `reason` | OPEN to IN_PROGRESS, WAITING_CUSTOMER, SOLVED; SOLVED to IN_PROGRESS (opened again) or CLOSED, which is final. SOLVED needs a reason. |
+| `PLACE` | `category?`, `priority?`, `queue?` | A new priority sets the targets again, counted from the opening. |
+| `ESCALATE` | `reason` | |
+| `LINK` | `customer_id`, or `order_id`, `line_id` | The customer once only. A line or order needs the open identity check and must be the customer's. |
+| `REMOVE_WORDS` | `entry_id`, `reason` | Managers. The words are gone for good; who, when and why stay. An email that was sent cannot be taken back. |
+
+Permissions: `customer:ticket:read`, `customer:ticket:write`, and `customer:ticket:manage`
+(give to others, take words out, settings). The last does not include the first two.
+
+- **Protected words.** A ticket is shown without the customer's identity check, so words with
+  bill, call, usage or account details are sent with `protected: true`. They come back only
+  while the reader's own check of that customer is open (`hidden: true` otherwise), and each
+  such view is logged in `customer.record_views`. The subject is always shown: keep details out.
+- **Safe Connections requests are never tickets.** There is no category for them on purpose.
+  Use the restricted cases (3c), and never write about one in a ticket.
+- **Card numbers** are refused in every text.
+- **A reply** goes through the message sender above. If it cannot leave, the answer is
+  `409 ... it cannot be sent now: REASON` and nothing is kept. `answered_at` counts an ANSWER,
+  or a REPLY that did not fail. Email from customers does not come in by itself: their reply
+  goes to the brand's reply address, and staff add it as CUSTOMER. That opens a waiting or
+  solved ticket again.
+- **Targets** are each brand's own; the platform ships none. They count every hour of the day.
+  The time to solve stands still in WAITING_CUSTOMER and starts anew when a ticket is opened
+  again. Every minute the service escalates tickets that missed one and logs
+  `TICKET_TARGET_MISSED`. Nobody is notified yet: the console's bell is closure item 42.
+- Entries never change. Erasing a customer takes the words out of their tickets and emailed
+  replies. Events and the Evidence Ledger never carry the words.
+- Screens: tenant console, Support Tickets, and a section on the customer page. Not built:
+  files, incoming email and chat, a satisfaction score.

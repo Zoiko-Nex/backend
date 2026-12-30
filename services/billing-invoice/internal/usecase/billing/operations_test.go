@@ -24,6 +24,20 @@ func gbAccounts() *fakeAccounts {
 	}}
 }
 
+// A refused check stops the issue and leaves the invoice as it was.
+func TestIssueInvoice_CheckRefuses(t *testing.T) {
+	repo, refused := newFakeInvoiceRepository(), errors.New("refused")
+	u := NewBillingUsecase(repo, &fakeTxManager{}, tax.NewNoOpClient(), gbAccounts(),
+		WithIssueCheck(func(context.Context, string, string) error { return refused }))
+	inv := mustCreateDraftInvoice(t, u, "tenant-1", "GBP")
+	if _, err := submitAndIssue(u, "tenant-1", inv.InvoiceID, "evidence-1"); !errors.Is(err, refused) {
+		t.Fatalf("err %v", err)
+	}
+	if got, _ := repo.GetInvoice(context.Background(), "tenant-1", inv.InvoiceID); got.Status == billing.StatusIssued {
+		t.Fatal("issued")
+	}
+}
+
 func mustCreateDraftInvoice(t *testing.T, u BillingUsecase, tenantID, currency string) *billing.Invoice {
 	t.Helper()
 	issueDate := time.Now().UTC()

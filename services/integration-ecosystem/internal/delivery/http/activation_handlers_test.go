@@ -57,6 +57,23 @@ func TestActivateSIMIsAcceptedNeverConfirmedAndTakesTheHeaderKey(t *testing.T) {
 	}
 }
 
+func TestChangeLineIsAcceptedNeverConfirmedAndTakesTheHeaderKey(t *testing.T) {
+	gw := &fakeProviderGateway{result: &providergatewayUC.Result{Response: &pc.ProvisioningResult{
+		Subscriber: pc.SubscriberRef{ICCID: fullICCID}, State: pc.ServiceSuspended, Confirmed: true}}}
+	rec := activationRequest(t, provHandler(gw).ChangeLine, "tenant-a",
+		`{"change":"SUSPEND","subscriber":{"msisdn":"`+fullMSISDN+`","iccid":"`+fullICCID+`"},"reason":"lost phone"}`, "key-1")
+	if rec.Code != http.StatusAccepted || strings.Contains(rec.Body.String(), fullICCID) || !strings.Contains(rec.Body.String(), `"confirmed":false`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if gw.gotChange.IdempotencyKey != "key-1" || gw.gotChange.Change != pc.LineSuspend || gw.gotTenant != "tenant-a" {
+		t.Fatalf("%+v", gw.gotChange)
+	}
+	gw = &fakeProviderGateway{err: pc.NewError(pc.ErrCodeDeclined, "nothing was sent", "", "")}
+	if rec := activationRequest(t, provHandler(gw).ChangeLine, "tenant-a", `{}`, "key-1"); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("a locked line: %d", rec.Code)
+	}
+}
+
 func TestActivateSIMErrorMapping(t *testing.T) {
 	cases := []struct {
 		code pc.ErrorCode
@@ -111,7 +128,7 @@ func TestActivationStatusCarriesTheNumberOnlyWhenConfirmed(t *testing.T) {
 func TestActivationRoutesWithoutGatewayAre503(t *testing.T) {
 	h := provHandler(nil)
 	h.providerGateway = nil
-	for _, fn := range []http.HandlerFunc{h.ActivateSIM, h.GetSIMActivationStatus} {
+	for _, fn := range []http.HandlerFunc{h.ActivateSIM, h.GetSIMActivationStatus, h.ChangeLine, h.GetLineChangeStatus} {
 		if rec := postJSON(t, fn, "tenant-a", activateBody); rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("status = %d, want 503", rec.Code)
 		}

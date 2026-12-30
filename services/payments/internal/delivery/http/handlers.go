@@ -216,6 +216,17 @@ func (h *HTTPHandler) ListEvents(w http.ResponseWriter, r *http.Request) {
 
 // POST /v1/payment-intents/{id}/refunds — refund a captured payment (idempotent).
 func (h *HTTPHandler) CreateRefund(w http.ResponseWriter, r *http.Request) {
+	h.createRefund(w, r, false)
+}
+
+// POST /v1/payment-intents/{id}/bill-refunds — billing-invoice sends a refund it
+// approved (platform service only). The body's idempotency_key makes it safe to
+// send again: the recorded outcome is answered.
+func (h *HTTPHandler) CreateBillRefund(w http.ResponseWriter, r *http.Request) {
+	h.createRefund(w, r, true)
+}
+
+func (h *HTTPHandler) createRefund(w http.ResponseWriter, r *http.Request, forBill bool) {
 	tenantID := getTenantIDFromCtx(r.Context())
 
 	var req struct {
@@ -224,9 +235,16 @@ func (h *HTTPHandler) CreateRefund(w http.ResponseWriter, r *http.Request) {
 		ReasonCode        string `json:"reason_code"`
 		ReasonDescription string `json:"reason_description"`
 		IdempotencyKey    string `json:"idempotency_key"`
+		InvoiceID         string `json:"invoice_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body: "+err.Error(), false)
+		return
+	}
+	if !forBill {
+		req.InvoiceID = ""
+	} else if req.InvoiceID == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_INPUT", "invoice_id is required", false)
 		return
 	}
 
@@ -238,6 +256,7 @@ func (h *HTTPHandler) CreateRefund(w http.ResponseWriter, r *http.Request) {
 		ReasonDescription: req.ReasonDescription,
 		IdempotencyKey:    idempotencyKey(r, req.IdempotencyKey),
 		CorrelationID:     pgstore.GetCorrelationID(r.Context()),
+		BillInvoiceID:     req.InvoiceID,
 	})
 	if err != nil {
 		h.handleDomainError(w, err)
@@ -433,6 +452,12 @@ func (h *HTTPHandler) handleDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, paymentDomain.ErrIllegalTransition),
 		errors.Is(err, refundDomain.ErrIllegalTransition),
 		errors.Is(err, paymentDomain.ErrImmutable):
+		writeError(w, http.StatusConflict, "STATE_CONFLICT", err.Error(), false)
+
+	case errors.Is(err, refundDomain.ErrBillPayment):
+		writeError(w, http.StatusConflict, "REFUND_FROM_BILL", err.Error(), false)
+
+	case errors.Is(err, refundDomain.ErrNotThisBill):
 		writeError(w, http.StatusConflict, "STATE_CONFLICT", err.Error(), false)
 
 	case errors.Is(err, refundDomain.ErrRefundInProgress):

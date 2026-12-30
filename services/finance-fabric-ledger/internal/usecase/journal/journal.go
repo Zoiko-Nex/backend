@@ -49,6 +49,9 @@ type JournalUsecase interface {
 	ListForReconciliation(ctx context.Context, tenantID string, from, to time.Time, limit int) ([]*journal.JournalEntry, error)
 	PostReversal(ctx context.Context, tenantID, journalEntryID, correlationID, causationID, createdBy string) (*journal.JournalEntry, error)
 	GetLedgerLines(ctx context.Context, tenantID, accountCode, ledgerPeriod string, limit, offset int) ([]*journal.LedgerLine, error)
+	ChangePeriod(ctx context.Context, c journal.PeriodChange) (*journal.PeriodChange, error)
+	PeriodClosed(ctx context.Context, tenantID, period string) (bool, error)
+	PeriodChanges(ctx context.Context, tenantID, period string, limit, offset int) ([]journal.PeriodChange, error)
 }
 
 type journalUsecase struct {
@@ -75,6 +78,11 @@ func (u *journalUsecase) PostJournalEntry(ctx context.Context, cmd PostJournalCm
 		}
 	}
 
+	// An entry always belongs to a month, or it would escape a closed one.
+	if cmd.LedgerPeriod == "" {
+		cmd.LedgerPeriod = journal.PeriodOf(time.Now())
+	}
+
 	var created *journal.JournalEntry
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		e := &journal.JournalEntry{}
@@ -87,6 +95,9 @@ func (u *journalUsecase) PostJournalEntry(ctx context.Context, cmd PostJournalCm
 			lines,
 		)
 		if err != nil {
+			return err
+		}
+		if err := u.openPeriod(ctx, e.TenantID, e.LedgerPeriod); err != nil {
 			return err
 		}
 		if err := u.repo.Create(ctx, e); err != nil {
@@ -140,6 +151,16 @@ func (u *journalUsecase) PostReversal(ctx context.Context, tenantID, journalEntr
 	var created *journal.JournalEntry
 	err = u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		rev, event, err := journal.PostReversal(original, "", correlationID, causationID, createdBy)
+		if err != nil {
+			return err
+		}
+		// A closed month stays as it was: its correction belongs to this one.
+		err = u.openPeriod(ctx, rev.TenantID, rev.LedgerPeriod)
+		if errors.Is(err, journal.ErrPeriodClosed) || errors.Is(err, journal.ErrPeriodInvalid) {
+			rev.LedgerPeriod = journal.PeriodOf(rev.PostedAt)
+			event.LedgerPeriod = rev.LedgerPeriod
+			err = u.openPeriod(ctx, rev.TenantID, rev.LedgerPeriod)
+		}
 		if err != nil {
 			return err
 		}

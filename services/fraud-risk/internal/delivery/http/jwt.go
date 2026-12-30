@@ -44,6 +44,9 @@ type JWTClaims struct {
 	Email        string   `json:"email"`
 	Groups       []string `json:"groups"`
 	Roles        []string `json:"roles"`
+	// PlatformTenant is identity-tenancy's assertion that the subject belongs to
+	// the platform tenant. A tenant can name its own roles, not this.
+	PlatformTenant bool `json:"platform_tenant"`
 }
 
 type JWKSKey struct {

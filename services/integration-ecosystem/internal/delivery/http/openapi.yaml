@@ -2017,11 +2017,62 @@ paths:
                         last_seen_at: { type: string, format: date-time }
         "400": { $ref: "#/components/responses/InvalidTenantOverride" }
 
+  /v1/providers/provisioning/subscribers/change:
+    post:
+      summary: Change a line in service (suspend, restore, terminate, new SIM, new plan)
+      description: |
+        Sent at most once per `Idempotency-Key`, after the line's locks were asked
+        for. `202` is acceptance, never the change itself: read `change-status`.
+        Called by order-management-provisioning only. Requires the
+        `integration:provider:invoke` scope.
+      operationId: changeProvisioningLine
+      tags: [Providers]
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 255 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LineChangeRequest" }
+      responses:
+        "202":
+          description: Accepted by the provider (or replayed). Not done yet.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SIMActivationAccepted" }
+        "400": { description: "`INVALID_REQUEST`: malformed, an unmapped plan, or not a test subscriber in UAT. Nothing was sent." }
+        "409": { description: "`OUTCOME_UNKNOWN`: it may have reached the provider. Read `change-status`; never send it again under a new key." }
+        "422": { description: "`DECLINED`: the provider refused, or a lock or open manual change on the line did (`nothing was sent`)." }
+        "501": { description: "`UNSUPPORTED_OPERATION`: no usable connector, or the operation is not certified." }
+        "502": { description: "`PROVIDER_UNAVAILABLE`: nothing was sent." }
+
+  /v1/providers/provisioning/subscribers/change-status:
+    post:
+      summary: What became of a line change
+      description: |
+        Read-only, by the key the change was sent with. The statuses are those of
+        `activation-status`; `CONFIRMED` needs a subscriber read that shows the
+        change on the expected SIM.
+      operationId: getProvisioningLineChangeStatus
+      tags: [Providers]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LineChangeRequest" }
+      responses:
+        "200":
+          description: The current status.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SIMActivationStatus" }
+        "400": { description: "`INVALID_REQUEST`: no key, or the line is not named." }
+
   /v1/providers/provisioning/sims/activate:
     post:
       summary: Activate a SIM through the brand's MVNE (canonical provisioning.sim.activate)
       description: |
-        The one canonical provisioning write. Called by order-management-provisioning
+        Called by order-management-provisioning
         for retail orders; retail websites never call it.
 
         * **Sent at most once per `Idempotency-Key`.** A repeat with the same key never
@@ -2263,6 +2314,22 @@ components:
               value: { code: INVALID_BRAND_OVERRIDE, message: X-Brand-ID must be a brand UUID, retryable: false }
 
   schemas:
+    LineChangeRequest:
+      type: object
+      required: [change, subscriber, idempotency_key]
+      properties:
+        change: { type: string, enum: [SUSPEND, RESTORE, TERMINATE, CHANGE_SIM, CHANGE_PLAN] }
+        subscriber:
+          type: object
+          required: [msisdn, iccid]
+          properties:
+            msisdn: { type: string }
+            iccid: { type: string }
+        new_iccid: { type: string, description: For CHANGE_SIM }
+        plan_reference: { type: string, description: "For CHANGE_PLAN: the canonical plan" }
+        reason: { type: string, description: Needed to change, not to read the status }
+        idempotency_key: { type: string }
+
     SIMActivationRequest:
       type: object
       required: [subscriber, plan_reference]

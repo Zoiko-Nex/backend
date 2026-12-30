@@ -15,7 +15,7 @@ func TestSessionUsecase_CreateSession(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := NewSessionUsecase(repo, outbox, &fakeTxManager{})
 
-		s, err := uc.CreateSession(context.Background(), "sess_1", "usr_1", "hash", "fp_1", time.Now().Add(time.Hour))
+		s, err := uc.CreateSession(context.Background(), "sess_1", "usr_1", "hash", "fp_1", time.Now(), time.Now().Add(time.Hour))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -36,7 +36,7 @@ func TestSessionUsecase_CreateSession(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := NewSessionUsecase(repo, outbox, &fakeTxManager{})
 
-		_, err := uc.CreateSession(context.Background(), "", "usr_1", "hash", "fp_1", time.Now().Add(time.Hour))
+		_, err := uc.CreateSession(context.Background(), "", "usr_1", "hash", "fp_1", time.Now(), time.Now().Add(time.Hour))
 		if err == nil {
 			t.Fatalf("expected error for missing session id")
 		}
@@ -49,7 +49,7 @@ func TestSessionUsecase_CreateSession(t *testing.T) {
 		repo := newFakeSessionRepo()
 		uc := NewSessionUsecase(repo, &fakeOutboxRepo{}, &fakeTxManager{})
 
-		_, err := uc.CreateSession(context.Background(), "sess_1", "usr_1", "hash", "fp_1", time.Now().Add(25*time.Hour))
+		_, err := uc.CreateSession(context.Background(), "sess_1", "usr_1", "hash", "fp_1", time.Now(), time.Now().Add(25*time.Hour))
 		if err != session.ErrSessionCappedTTL {
 			t.Fatalf("expected ErrSessionCappedTTL, got %v", err)
 		}
@@ -61,7 +61,7 @@ func TestSessionUsecase_CreateSession(t *testing.T) {
 		outbox := &fakeOutboxRepo{}
 		uc := NewSessionUsecase(repo, outbox, &fakeTxManager{})
 
-		_, err := uc.CreateSession(context.Background(), "sess_1", "usr_1", "hash", "fp_1", time.Now().Add(time.Hour))
+		_, err := uc.CreateSession(context.Background(), "sess_1", "usr_1", "hash", "fp_1", time.Now(), time.Now().Add(time.Hour))
 		if err == nil {
 			t.Fatalf("expected error from repository failure")
 		}

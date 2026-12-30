@@ -17,6 +17,7 @@ import (
 	"zoikonex/customer-account/internal/domain/account"
 	dom "zoikonex/customer-account/internal/domain/lineprotection"
 	"zoikonex/customer-account/internal/domain/outbox"
+	"zoikonex/customer-account/internal/repository/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 
@@ -68,6 +69,9 @@ type Usecase interface {
 	ListAlertHolds(ctx context.Context, tenantID, protectionID string) ([]dom.AlertHold, error)
 	// AlertWithheld tells the alert sender whether to stay silent about a line.
 	AlertWithheld(ctx context.Context, tenantID, msisdn string) (bool, error)
+	// AccountHeld tells the missed-payment schedule whether to leave an account
+	// alone.
+	AccountHeld(ctx context.Context, tenantID, accountID string) (bool, error)
 	// ProtectionFor returns the id of the active protection for a number, or
 	// "" when the number is not a protected line.
 	ProtectionFor(ctx context.Context, tenantID, msisdn string) (string, error)
@@ -126,16 +130,23 @@ type usecase struct {
 	outbox   outbox.OutboxRepository
 	tx       postgres.TxManager
 	evidence evidenceclient.Client // nil: every write is refused
+	details  DetailReader          // nil: no alert email can be looked up
 	now      func() time.Time
 	hash     func(pin string) (string, error)
 	match    dom.PINMatcher
 }
 
+// DetailReader reads personal details from the vault. piivault.Client
+// implements it.
+type DetailReader interface {
+	Read(ctx context.Context, tenantID, token, purpose string) (map[string]string, error)
+}
+
 // New builds the usecase with bcrypt for PINs. ev may be nil (ledger not
 // configured): reads still work, every write is refused.
-func New(repo dom.Repository, accounts AccountReader, ob outbox.OutboxRepository, tx postgres.TxManager, ev evidenceclient.Client) Usecase {
+func New(repo dom.Repository, accounts AccountReader, ob outbox.OutboxRepository, tx postgres.TxManager, ev evidenceclient.Client, details DetailReader) Usecase {
 	return &usecase{
-		repo: repo, accounts: accounts, outbox: ob, tx: tx, evidence: ev,
+		repo: repo, accounts: accounts, outbox: ob, tx: tx, evidence: ev, details: details,
 		now: time.Now,
 		hash: func(pin string) (string, error) {
 			b, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.DefaultCost)
@@ -172,14 +183,21 @@ func (u *usecase) AlertEmail(ctx context.Context, tenantID, msisdn string) (stri
 	if err != nil {
 		return "", err
 	}
-	email, err := u.repo.AlertEmail(ctx, tenantID, n)
+	token, err := u.repo.AlertEmailToken(ctx, tenantID, n)
 	if err != nil {
 		return "", err
 	}
-	if email == "" {
+	if token == "" {
 		return "", dom.ErrNoAlertContact
 	}
-	return email, nil
+	if u.details == nil {
+		return "", piivault.ErrUnavailable
+	}
+	f, err := u.details.Read(ctx, tenantID, token, piivault.PurposeSecurityAlert)
+	if errors.Is(err, piivault.ErrErased) || (err == nil && f["email"] == "") {
+		return "", dom.ErrNoAlertContact
+	}
+	return f["email"], err
 }
 
 // CheckSIMChange decides and records whether a SIM change may be sent. A
@@ -699,6 +717,10 @@ func (u *usecase) AlertWithheld(ctx context.Context, tenantID, msisdn string) (b
 		return false, err
 	}
 	return u.repo.AlertWithheld(ctx, tenantID, n)
+}
+
+func (u *usecase) AccountHeld(ctx context.Context, tenantID, accountID string) (bool, error) {
+	return u.repo.AccountLocked(ctx, tenantID, accountID)
 }
 
 // holdEvidence names the hold, the line's protection and who acted. It carries

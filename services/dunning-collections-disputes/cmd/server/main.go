@@ -21,7 +21,11 @@ import (
 	outboxrelay "github.com/zoiko/zoikonex/packages/platform/outboxrelay"
 	"zoikonex/dunning-collections-disputes/internal/domain/outbox"
 
+	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
+	"zoikonex/dunning-collections-disputes/internal/repository/upstream"
+	missedUC "zoikonex/dunning-collections-disputes/internal/usecase/missedpayment"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"net"
 	"fmt")
@@ -72,6 +76,7 @@ func main() {
 	dunningUsecase := dcUC.New(dunningRepo, outboxRepo, txMgr)
 	disputeUsecase := dispUC.New(disputeRepo, outboxRepo, txMgr)
 	evidenceUsecase := evUC.New(evidenceRepo, txMgr)
+	missed := missedUC.New(missedDeps(cfg, logger, pool, outboxRepo, txMgr))
 
 	// JWT verifier: federates to identity-tenancy's JWKS in production; falls back
 	// to a self-signed dev key when IDENTITY_JWKS_URL is unset (P0-1 / ZN-ADR auth).
@@ -108,7 +113,7 @@ func main() {
 		})
 	}
 
-	srv := deliveryHTTP.NewServer(cfg.HTTPAddr, logger, verifier, cfg.AllowedOrigins, dunningUsecase, disputeUsecase, evidenceUsecase, healthHandler)
+	srv := deliveryHTTP.NewServer(cfg.HTTPAddr, logger, verifier, cfg.AllowedOrigins, dunningUsecase, disputeUsecase, evidenceUsecase, deliveryHTTP.NewMissedPaymentHandler(logger, missed), healthHandler)
 
 	// ─── Outbox Relay ──────────────────────────────────────────────────────────
 	// Drains committed PENDING events written in the same DB transaction as each
@@ -121,6 +126,12 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+
+	if missed.Ready() {
+		go missed.Start(outboxCtx, time.Hour, logger)
+	} else {
+		logger.Error("the missed-payment schedule is OFF: set IDENTITY_TOKEN_URL, DUNNING_CLIENT_ID, DUNNING_CLIENT_SECRET and EVIDENCE_LEDGER_GRPC_ADDR")
+	}
 
 	go func() {
 		logger.Info("dunning-collections-disputes starting", slog.String("addr", cfg.HTTPAddr))
@@ -141,6 +152,32 @@ func main() {
 		logger.Error("graceful shutdown failed", slog.String("error", err.Error()))
 	}
 	logger.Info("server stopped")
+}
+
+// missedDeps wires the missed-payment schedule. What is not configured stays
+// nil, and the schedule then refuses to run.
+func missedDeps(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, ob outbox.Repository, tx pgRepo.TxManager) missedUC.Deps {
+	d := missedUC.Deps{Repo: pgRepo.NewMissedPaymentRepository(pool), Outbox: ob, Tx: tx}
+	to := func(url string) serviceclient.Config {
+		return serviceclient.Config{BaseURL: url, TokenURL: cfg.IdentityTokenURL, ClientID: cfg.DunningClientID, ClientSecret: cfg.DunningClientSecret}
+	}
+	bills, fraud, customers := to(cfg.BillingURL), to(cfg.FraudRiskURL), to(cfg.CustomerAccountURL)
+	if bills.Complete() && fraud.Complete() && customers.Complete() {
+		billing := serviceclient.New(bills, nil)
+		d.Bills, d.Fees = upstream.Bills{Client: billing}, upstream.Fees{Client: billing}
+		customer := serviceclient.New(customers, nil)
+		d.Reviews = upstream.Reviews{Fraud: serviceclient.New(fraud, nil), Customers: customer}
+		d.Notices = upstream.Notices{Client: customer}
+	}
+	if cfg.EvidenceLedgerGRPCAddr != "" {
+		c, _, err := evidenceclient.Dial(cfg.EvidenceLedgerGRPCAddr)
+		if err != nil {
+			logger.Error("evidence ledger address is not usable", slog.String("error", err.Error()))
+			return d
+		}
+		d.Evidence = c
+	}
+	return d
 }
 
 // outboxRelayAdapter adapts the service's outbox repository interface to the platform outbox relay.

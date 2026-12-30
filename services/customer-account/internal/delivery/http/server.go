@@ -83,6 +83,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/customers/{id}/accounts", authed(http.HandlerFunc(handler.ListCustomerAccounts)))
 	mux.Handle("POST /v1/customers/{id}/erase", authed(http.HandlerFunc(handler.EraseCustomer)))
 
+	handler.contactRoutes(func(pattern, scope string, next http.Handler) { mux.Handle(pattern, authedScope(scope, next)) })
+
 	// ─── Account APIs ─────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/accounts", authed(http.HandlerFunc(handler.CreateAccount)))
 	mux.Handle("GET /v1/accounts/{id}", authed(http.HandlerFunc(handler.GetAccount)))
@@ -102,6 +104,17 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/line-cancellation-checks/{id}/confirm", service(ScopeSIMChangeCheck, handler.ConfirmCancellation))
 	mux.Handle("POST /v1/line-alert-contact-lookups", service(ScopeLineAlertContact, handler.LookupAlertContact))
 	mux.Handle("POST /v1/line-alert-hold-checks", service(ScopeLineAlertContact, handler.CheckAlertHold))
+	mux.Handle("POST /v1/account-hold-checks", service(ScopeAccountHoldCheck, handler.CheckAccountHold))
+	forStaff := func(pattern, scope string, next http.Handler) {
+		mux.Handle(pattern, standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(scope)(RequireTenantID(next))))))
+	}
+	handler.messageRoutes(forStaff)
+	handler.ticketRoutes(forStaff)
+	handler.recordRoutes(func(pattern string, next http.Handler) {
+		mux.Handle(pattern, standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(ScopeRecordRead)(RequireTenantID(next))))))
+	})
+	mux.Handle("POST /v1/customer-searches", standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(ScopeCustomerSearch)(RequireTenantID(http.HandlerFunc(handler.SearchCustomers)))))))
+	mux.Handle("POST /v1/message-requests", service(ScopeMessageSend, handler.RequestMessage))
 	// Safe Connections alert holds: restricted scope, separate from line protection.
 	mux.Handle("POST /v1/line-protections/{id}/alert-holds", restricted(http.HandlerFunc(handler.PlaceAlertHold)))
 	mux.Handle("GET /v1/line-protections/{id}/alert-holds", restricted(http.HandlerFunc(handler.ListAlertHolds)))

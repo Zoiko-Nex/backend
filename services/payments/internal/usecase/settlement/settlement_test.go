@@ -2,6 +2,7 @@ package settlement
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -286,5 +287,37 @@ func TestListByIntent_Empty(t *testing.T) {
 	}
 	if len(list) != 0 {
 		t.Errorf("expected empty list, got %d", len(list))
+	}
+}
+
+// Billing marks the invoice paid from this event alone: the amount is what the
+// customer paid, before the provider's fee, in the invoice's currency.
+func TestSettlementEventNamesTheInvoiceItPaid(t *testing.T) {
+	paymentRepo := newFakePaymentRepo()
+	pi := capturedIntent(1000, "USD")
+	pi.InvoiceID = "inv_1"
+	paymentRepo.put(pi)
+	ob := &fakeOutbox{}
+	uc := newUsecase(newFakeSettlementRepo(), paymentRepo, ob, &fakeEvidence{evidenceID: "ev"})
+	s, err := uc.RecordSettlement(context.Background(), tTenant, validRecordInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e struct {
+		EventName string `json:"event_name"`
+		Payload   struct {
+			SettlementID string `json:"settlement_id"`
+			InvoiceID    string `json:"invoice_id"`
+			Amount       int64  `json:"invoice_amount_minor_units"`
+			Currency     string `json:"invoice_currency_code"`
+			Net          int64  `json:"net_amount_minor_units"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(ob.messages[0].PayloadJSON), &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.EventName != paymentDomain.EventSettlementRecorded || e.Payload.SettlementID != s.ID || e.Payload.InvoiceID != "inv_1" ||
+		e.Payload.Amount != 1000 || e.Payload.Currency != "USD" || e.Payload.Net != 970 {
+		t.Fatalf("event: %+v", e)
 	}
 }

@@ -72,6 +72,12 @@ type Usecase interface {
 	// and consumes it on success.
 	VerifyChallenge(ctx context.Context, token, code string) (*VerifiedChallenge, error)
 
+	// StepUp checks the code of someone already signed in, for one action.
+	StepUp(ctx context.Context, identityID, tenantID, purpose, code string) error
+
+	// CancelChallenges ends sign-ins waiting for a code, after a password change.
+	CancelChallenges(ctx context.Context, identityID string) error
+
 	RequireMFA(ctx context.Context, tenantID string) (bool, error)
 	SetRequireMFA(ctx context.Context, tenantID string, required bool, actorID string) error
 }
@@ -362,6 +368,10 @@ func (u *usecase) VerifyChallenge(ctx context.Context, token, code string) (*Ver
 	}
 
 	return &VerifiedChallenge{IdentityID: c.IdentityID, TenantID: c.TenantID, UsedRecovery: usedRecovery}, nil
+}
+
+func (u *usecase) CancelChallenges(ctx context.Context, identityID string) error {
+	return u.repo.CancelChallenges(ctx, identityID, u.now())
 }
 
 func (u *usecase) RequireMFA(ctx context.Context, tenantID string) (bool, error) {

@@ -6,6 +6,8 @@ import (
 )
 
 type JournalRepository interface {
+	PeriodRepository
+
 	// Create inserts a journal entry and all its lines atomically.
 	// Must be called within a transaction (usecase owns the boundary).
 	Create(ctx context.Context, entry *JournalEntry) error

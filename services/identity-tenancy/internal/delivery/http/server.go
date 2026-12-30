@@ -115,6 +115,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Invite acceptance is public — the token is the credential (no session yet).
 	mux.Handle("POST /v1/invites/accept", standardChain(http.HandlerFunc(handler.AcceptInvite)))
 
+	mux.Handle("POST /v1/users/{id}/password-reset", authTenantChain(http.HandlerFunc(handler.SendPasswordReset), "tenant:user:create"))
+	// Public: whoever forgot a password has no session, and the emailed token is the credential.
+	mux.Handle("POST /v1/password-resets", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.RequestPasswordReset)))))
+	mux.Handle("POST /v1/password-resets/check", standardChain(http.HandlerFunc(handler.CheckPasswordReset)))
+	mux.Handle("POST /v1/password-resets/confirm", standardChain(http.HandlerFunc(handler.ConfirmPasswordReset)))
+
 	// 4. Session management
 	mux.Handle("GET /v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
 	mux.Handle("GET /v1/me", selfChain(http.HandlerFunc(handler.GetMe)))
@@ -127,6 +133,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// them may touch anybody else's. Adding a scope here would let an admin
 	// role reach these routes for other users, which is exactly what the
 	// handlers refuse to do.
+	mux.Handle("POST /v1/me/step-up", selfChain(http.HandlerFunc(handler.StepUp)))
 	mux.Handle("GET /v1/me/mfa", selfChain(http.HandlerFunc(handler.GetMFAStatus)))
 	mux.Handle("POST /v1/me/mfa/enrol", selfChain(http.HandlerFunc(handler.BeginMFAEnrolment)))
 	mux.Handle("POST /v1/me/mfa/activate", selfChain(http.HandlerFunc(handler.ConfirmMFAEnrolment)))
@@ -168,6 +175,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// views a specific tenant's history via X-Tenant-ID the same way as any
 	// other platform-console route (see RequireTenantMatchOrPlatformAdmin).
 	mux.Handle("GET /v1/audit-trails", authTenantChain(http.HandlerFunc(handler.ListAuditTrails), "tenant:audit:read"))
+
+	// 5b. Personal data vault (ZN-ADR-013). Platform services only.
+	pii := func(h http.Handler) http.Handler { return standardChain(AuthMiddleware(jwtManager)(h)) }
+	mux.Handle("POST /v1/pii/store", pii(handler.piiService(fixedScope(ScopePIIStore), handler.storePII)))
+	mux.Handle("POST /v1/pii/search", pii(handler.piiService(fixedScope(ScopePIISearch), handler.searchPII)))
+	mux.Handle("GET /v1/pii/{token}", pii(handler.piiService(purposeScope, handler.readPII)))
+	mux.Handle("GET /v1/pii/{token}/status", pii(handler.piiService(fixedScope(ScopePIIStore), handler.piiStatus)))
+	mux.Handle("DELETE /v1/pii/{token}", pii(handler.piiService(fixedScope(ScopePIIErase), handler.erasePII)))
 
 	// 6. Federated OIDC/OAuth2 specifications
 	mux.Handle("GET /.well-known/openid-configuration", standardChain(http.HandlerFunc(handler.OIDCConfig)))

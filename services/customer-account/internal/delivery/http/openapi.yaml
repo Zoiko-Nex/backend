@@ -99,6 +99,7 @@ paths:
               type: object
               properties:
                 first_name: { type: string }
+                middle_name: { type: string }
                 last_name: { type: string }
                 legal_name: { type: string }
       responses:
@@ -453,6 +454,665 @@ paths:
         "403": { description: Not the platform service identity }
         "404": { description: "NO_ALERT_CONTACT: no verified email, or the customer was erased" }
 
+  /v1/customers/{id}/record:
+    get:
+      summary: "The customer page; its record is null until the identity check passed"
+      description: Scope customer:record:read.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{check, masked_email, has_line_pin, record}" }
+
+  /v1/customers/{id}/record/send-code:
+    post:
+      summary: "Email the customer a code to read out"
+      description: Scope customer:record:read.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{check, masked_email, has_line_pin, record}" }
+
+  /v1/customers/{id}/record/confirm-code:
+    post:
+      summary: "Check the code"
+      description: Scope customer:record:read.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [code], properties: { code: { type: string } } }
+      responses:
+        "200": { description: "{check, masked_email, has_line_pin, record}" }
+        "422": { description: WRONG_ANSWER }
+        "429": { description: TOO_MANY_WRONG }
+
+  /v1/customers/{id}/record/confirm-pin:
+    post:
+      summary: "Check the PIN of one of the customer's lines"
+      description: Scope customer:record:read.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [pin], properties: { pin: { type: string } } }
+      responses:
+        "200": { description: "{check, masked_email, has_line_pin, record}" }
+        "422": { description: WRONG_ANSWER }
+        "429": { description: TOO_MANY_WRONG }
+
+  /v1/customers/{id}/record/open-without-check:
+    post:
+      summary: "Open the page without the customer (scope customer:record:without-check)"
+      description: Scope customer:record:read.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: "{check, masked_email, has_line_pin, record}" }
+
+  /v1/customers/{id}/record/close:
+    post:
+      summary: "End the check"
+      description: Scope customer:record:read.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{check, masked_email, has_line_pin, record}" }
+
+  /v1/customers/{id}/record/line-actions:
+    post:
+      summary: "Change a line: suspend, resume, new SIM, new plan or turn off"
+      description: Scopes customer:record:read and customer:line:change, on this member of staff's open check.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_key, sim_id, kind, reason]
+              properties:
+                request_key: { type: string }
+                sim_id: { type: string, format: uuid }
+                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, TURN_OFF] }
+                reason: { type: string, minLength: 5, maxLength: 200 }
+                new_sim_type: { type: string, enum: [PHYSICAL, ESIM] }
+                new_iccid: { type: string }
+                product_id: { type: string, format: uuid }
+                price_rule_id: { type: string, format: uuid }
+                told_monthly_minor_units: { type: integer, format: int64 }
+                told_currency_code: { type: string }
+      responses:
+        "200": { description: The page; the change is asked for, not done }
+        "409": { description: "CHECK_ENDED, CUSTOMER_NEEDED or NOT_POSSIBLE" }
+        "503": { description: "LINES_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/record/line-actions/{action}/close:
+    post:
+      summary: "Say that a change without a clear answer did not happen"
+      description: Scopes customer:record:read and customer:line:change.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: action, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: The page }
+
+  /v1/customers/{id}/record/line-quote:
+    post:
+      summary: "A line's plan in billing and, given a plan, its new price before tax"
+      description: Scopes customer:record:read and customer:line:change.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [sim_id], properties: { sim_id: { type: string, format: uuid }, product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "{plan, new_plan, suspended_for_missed_payment}" }
+
+  /v1/customer-searches:
+    post:
+      summary: Find a customer. Whole values only; every search is logged
+      description: Scope customer:search.
+      tags: [Customers]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [by, value]
+              properties:
+                by: { type: string, enum: [NAME, EMAIL, PHONE, ACCOUNT, CUSTOMER, SIM, ORDER, BILL] }
+                value: { type: string }
+      responses:
+        "200": { description: "{customers, more}, 20 at most" }
+        "400": { description: Not enough to search for }
+        "429": { description: TOO_MANY_SEARCHES }
+        "503": { description: "SEARCH_UNAVAILABLE: a service the search needs did not answer" }
+
+  /v1/customers/{id}/contact-details:
+    get:
+      summary: Contact methods and addresses, masked, earlier ones included
+      description: Scope customer:contact:read.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "{contact_methods, addresses}" }
+        "404": { description: "NOT_FOUND" }
+
+  /v1/customers/{id}/contact-methods:
+    post:
+      summary: Add a contact method
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contact_type, value]
+              properties:
+                contact_type: { type: string, enum: [EMAIL, MOBILE, PHONE, WHATSAPP] }
+                value: { type: string }
+      responses:
+        "201": { description: "Saved" }
+        "400": { description: "INVALID_INPUT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or NOTICE_REQUIRED once the customer has service (47 CFR 64.2010(f))" }
+        "410": { description: "ERASED" }
+        "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/contact-methods/{item}/replace:
+    post:
+      summary: Replace a contact method; the earlier one is kept
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contact_type, value, version]
+              properties:
+                contact_type: { type: string, enum: [EMAIL, MOBILE, PHONE, WHATSAPP] }
+                value: { type: string }
+                version: { type: integer }
+      responses:
+        "201": { description: "Saved" }
+        "400": { description: "INVALID_INPUT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or NOTICE_REQUIRED once the customer has service (47 CFR 64.2010(f))" }
+        "410": { description: "ERASED" }
+        "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/contact-methods/{item}/send-code:
+    post:
+      summary: Email a verification code
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "SENT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, already verified" }
+        "429": { description: "TOO_SOON" }
+        "503": { description: "EMAIL_NOT_SENT or VAULT_UNAVAILABLE" }
+
+  /v1/customers/{id}/contact-methods/{item}/verify:
+    post:
+      summary: Verify an email with its code
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200": { description: "VERIFIED" }
+        "422": { description: "WRONG_CODE" }
+        "503": { description: "EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/addresses:
+    post:
+      summary: Add an address
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address_type, address_line_1, city, country_code]
+              properties:
+                address_type: { type: string, enum: [BILLING, SHIPPING, BUSINESS, RESIDENTIAL] }
+                address_line_1: { type: string }
+                address_line_2: { type: string }
+                city: { type: string }
+                state: { type: string }
+                postal_code: { type: string }
+                country_code: { type: string }
+      responses:
+        "201": { description: "Saved" }
+        "400": { description: "INVALID_INPUT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or NOTICE_REQUIRED once the customer has service (47 CFR 64.2010(f))" }
+        "410": { description: "ERASED" }
+        "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/customers/{id}/addresses/{item}/replace:
+    post:
+      summary: Replace an address; the earlier one is kept
+      description: Scope customer:contact:manage.
+      tags: [ContactDetails]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: item, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address_type, address_line_1, city, country_code, version]
+              properties:
+                address_type: { type: string, enum: [BILLING, SHIPPING, BUSINESS, RESIDENTIAL] }
+                address_line_1: { type: string }
+                address_line_2: { type: string }
+                city: { type: string }
+                state: { type: string }
+                postal_code: { type: string }
+                country_code: { type: string }
+                version: { type: integer }
+      responses:
+        "201": { description: "Saved" }
+        "400": { description: "INVALID_INPUT" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or NOTICE_REQUIRED once the customer has service (47 CFR 64.2010(f))" }
+        "410": { description: "ERASED" }
+        "503": { description: "VAULT_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
+
+  /v1/trouble-tickets:
+    get:
+      summary: "Support tickets"
+      operationId: listTroubleTickets
+      tags: [Tickets]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: customer_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: queue, in: query, required: false, schema: { type: string } }
+        - { name: assignee, in: query, required: false, schema: { type: string } }
+        - { name: unassigned, in: query, required: false, schema: { type: boolean } }
+        - { name: escalated, in: query, required: false, schema: { type: boolean } }
+        - { name: ticket_number, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer } }
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+    post:
+      summary: "Open a support ticket"
+      operationId: openTroubleTicket
+      tags: [Tickets]
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 255 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [subject, body, channel, category, priority], properties: { brand_id: { type: string, format: uuid }, customer_id: { type: string, format: uuid }, subject: { type: string, maxLength: 150 }, body: { type: string, maxLength: 4000 }, channel: { type: string, enum: [PHONE, EMAIL, CHAT, WEBSITE, STORE, SOCIAL, LETTER] }, category: { type: string, enum: [BILL, PAYMENT, SERVICE_PROBLEM, SIM_OR_DEVICE, PLAN, NUMBER_TRANSFER, ORDER, FRAUD, PRIVACY, COMPLAINT, OTHER] }, priority: { type: string, enum: [LOW, NORMAL, HIGH, URGENT] }, queue: { type: string }, protected: { type: boolean } } }
+      responses:
+        "201": { description: "Opened" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or CHECK_ENDED" }
+        "503": { description: "EVIDENCE_UNAVAILABLE or LINES_UNAVAILABLE; nothing was changed" }
+  /v1/trouble-tickets/{id}:
+    get:
+      summary: "One ticket; protected words only on the reader's open identity check"
+      operationId: getTroubleTicket
+      tags: [Tickets]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "OK" }
+        "403": { description: "FORBIDDEN" }
+        "404": { description: "NOT_FOUND" }
+    patch:
+      summary: "One change of a ticket"
+      operationId: changeTroubleTicket
+      tags: [Tickets]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [action], properties: { action: { type: string, enum: [TAKE, RELEASE, ASSIGN, SET_STATUS, PLACE, ESCALATE, LINK, REMOVE_WORDS] }, assignee: { type: string }, status: { type: string }, reason: { type: string, maxLength: 500 }, category: { type: string, enum: [BILL, PAYMENT, SERVICE_PROBLEM, SIM_OR_DEVICE, PLAN, NUMBER_TRANSFER, ORDER, FRAUD, PRIVACY, COMPLAINT, OTHER] }, priority: { type: string, enum: [LOW, NORMAL, HIGH, URGENT] }, queue: { type: string }, customer_id: { type: string, format: uuid }, order_id: { type: string, format: uuid }, line_id: { type: string, format: uuid }, entry_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "The ticket" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or CHECK_ENDED" }
+        "503": { description: "EVIDENCE_UNAVAILABLE or LINES_UNAVAILABLE; nothing was changed" }
+  /v1/trouble-tickets/{id}/entries:
+    post:
+      summary: "Add what was said, a note, or an answer; REPLY emails the customer"
+      operationId: addTroubleTicketEntry
+      tags: [Tickets]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 255 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [kind, body], properties: { kind: { type: string, enum: [CUSTOMER, NOTE, ANSWER, REPLY] }, channel: { type: string, enum: [PHONE, EMAIL, CHAT, WEBSITE, STORE, SOCIAL, LETTER] }, body: { type: string, maxLength: 4000 }, protected: { type: boolean } } }
+      responses:
+        "201": { description: "The ticket" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+        "404": { description: "NOT_FOUND" }
+        "409": { description: "CONFLICT, or CHECK_ENDED" }
+  /v1/trouble-ticket-settings:
+    get:
+      summary: "A brand's queues and time targets"
+      operationId: getTroubleTicketSettings
+      tags: [Tickets]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+    post:
+      summary: "Save a brand's queues and time targets"
+      operationId: saveTroubleTicketSettings
+      tags: [Tickets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [queues, targets, reason], properties: { brand_id: { type: string, format: uuid }, queues: { type: array, items: { type: string } }, targets: { type: object, additionalProperties: { type: object, properties: { answer_minutes: { type: integer }, solve_minutes: { type: integer } } } }, reason: { type: string }, version: { type: integer } } }
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "INVALID_INPUT" }
+        "403": { description: "FORBIDDEN" }
+        "409": { description: "CONFLICT, or CHECK_ENDED" }
+        "503": { description: "EVIDENCE_UNAVAILABLE or LINES_UNAVAILABLE; nothing was changed" }
+  /v1/message-kinds:
+    get:
+      summary: "Messages the platform sends and the fields their wording must use"
+      operationId: listMessageKinds
+      tags: [Messages]
+      responses:
+        "200": { description: OK }
+  /v1/message-settings:
+    get:
+      summary: "A brand's sender"
+      operationId: getMessageSettings
+      tags: [Messages]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: "Not found" }
+    post:
+      summary: "Save a brand's sender; a new reply address must be confirmed again"
+      operationId: saveMessageSettings
+      tags: [Messages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id, sender_name, reply_address, locale, second_person_required, reason], properties: { brand_id: { type: string, format: uuid }, sender_name: { type: string, maxLength: 100 }, reply_address: { type: string, format: email }, send_from_reply_address: { type: boolean }, locale: { type: string, example: en-US }, second_person_required: { type: boolean }, reason: { type: string }, version: { type: integer } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-settings/send-code:
+    post:
+      summary: "Email a code to the reply address"
+      operationId: sendMessageSenderCode
+      tags: [Messages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id], properties: { brand_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "429": { description: "A code was sent less than a minute ago" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-settings/confirm:
+    post:
+      summary: "Confirm the reply address with the code"
+      operationId: confirmMessageSender
+      tags: [Messages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id, code], properties: { brand_id: { type: string, format: uuid }, code: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "422": { description: "The code is wrong, expired or used up" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-templates:
+    get:
+      summary: "Wordings, newest version first"
+      operationId: listMessageTemplates
+      tags: [Messages]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: kind, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer } }
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Add a wording as a draft; wording never changes afterwards"
+      operationId: addMessageTemplate
+      tags: [Messages]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id, kind, locale, subject, body], properties: { brand_id: { type: string, format: uuid }, kind: { type: string }, locale: { type: string }, subject: { type: string, maxLength: 150 }, body: { type: string, maxLength: 5000 } } }
+      responses:
+        "201": { description: OK }
+        "400": { description: "A field is missing, unknown or not valid" }
+  /v1/message-templates/{id}:
+    get:
+      summary: "A wording with a preview in example facts"
+      operationId: getMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: "Not found" }
+  /v1/message-templates/{id}/test:
+    post:
+      summary: "Email the example to the person asking"
+      operationId: testMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-templates/{id}/approve:
+    post:
+      summary: "Put a tested wording in force"
+      operationId: approveMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "403": { description: "Not allowed, or another person must approve" }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-templates/{id}/reject:
+    post:
+      summary: "Turn down a draft"
+      operationId: rejectMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-templates/{id}/withdraw:
+    post:
+      summary: "Take a wording out of force; its kind is then not sent"
+      operationId: withdrawMessageTemplate
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/messages:
+    get:
+      summary: "The message log, newest first"
+      operationId: listMessages
+      tags: [Messages]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: account_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: kind, in: query, required: false, schema: { type: string } }
+        - { name: status, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer } }
+        - { name: offset, in: query, required: false, schema: { type: integer } }
+      responses:
+        "200": { description: OK }
+  /v1/messages/{id}:
+    get:
+      summary: "One message, its text and every try"
+      operationId: getMessage
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: "Not found" }
+  /v1/messages/{id}/resend:
+    post:
+      summary: "Send a message again"
+      operationId: resendMessage
+      tags: [Messages]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+        "409": { description: "Not possible in its present state" }
+        "503": { description: "The Evidence Ledger or the mail server did not answer; nothing was changed" }
+  /v1/message-requests:
+    post:
+      summary: "Ask for a message to the customer of an account (platform service only, scope platform:message:send)"
+      operationId: requestMessage
+      tags: [Messages]
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [brand_id, account_id, kind, reference, facts], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, kind: { type: string }, reference: { type: string }, facts: { type: object, properties: { invoice_number: { type: string }, bill_id: { type: string, format: uuid }, bill_total_minor_units: { type: integer, format: int64 }, due_on: { type: string, format: date }, amount_due_minor_units: { type: integer, format: int64 }, currency_code: { type: string }, suspend_on: { type: string, format: date }, cancel_on: { type: string, format: date } } } } }
+      responses:
+        "200": { description: OK }
+        "403": { description: "Not allowed, or another person must approve" }
+        "404": { description: "Not found" }
+        "409": { description: "Not possible in its present state" }
+  /v1/account-hold-checks:
+    post:
+      summary: "May this account be suspended or cancelled for a missed payment? (platform service only)"
+      operationId: checkAccountHold
+      parameters: [{ name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [account_id], properties: { account_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "held is true or false; the reason is never given" }
+        "403": { description: "Not a platform service with scope platform:account:hold-check" }
   /v1/line-alert-hold-checks:
     post:
       summary: Whether the alert sender must stay silent about a line (service only)

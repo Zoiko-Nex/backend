@@ -31,7 +31,7 @@ const partyColumns = `
 	party_id, tenant_id, brand_id, pii_token::text, party_type, status,
 	data_residency_region, COALESCE(jurisdiction_code,''), version, COALESCE(source_system,''),
 	COALESCE(causation_id,''), COALESCE(created_by,''), COALESCE(updated_by,''), deleted_at, COALESCE(deleted_by,''),
-	COALESCE(trace_id,''), COALESCE(correlation_id,''), COALESCE(evidence_id,''), created_at, updated_at`
+	COALESCE(trace_id,''), COALESCE(correlation_id,''), COALESCE(evidence_id,''), created_at, updated_at, COALESCE(masked_name,'')`
 
 func (r *partyRepository) Create(ctx context.Context, p *party.Party) error {
 	db := GetQueryer(ctx, r.pool)
@@ -54,17 +54,17 @@ func (r *partyRepository) Create(ctx context.Context, p *party.Party) error {
 			(party_id, tenant_id, brand_id, pii_token, party_type, status,
 			 data_residency_region, jurisdiction_code, version, source_system,
 			 causation_id, created_by, updated_by,
-			 trace_id, correlation_id, evidence_id, created_at, updated_at)
+			 trace_id, correlation_id, evidence_id, created_at, updated_at, masked_name)
 		VALUES
 			(COALESCE(NULLIF($1,'')::uuid, gen_random_uuid()), $2::uuid, $3::uuid,
-			 $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+			 $4::uuid, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 		RETURNING party_id, created_at, updated_at
 	`
 	err := db.QueryRow(ctx, query,
 		p.PartyID, p.TenantID, p.BrandID, p.PIIToken, p.PartyType, p.Status,
 		p.DataResidencyRegion, nullStr(p.JurisdictionCode), p.Version, nullStr(p.SourceSystem),
 		nullStr(p.CausationID), nullStr(p.CreatedBy), nullStr(p.UpdatedBy),
-		nullStr(p.TraceID), nullStr(p.CorrelationID), nullStr(p.EvidenceID), p.CreatedAt, p.UpdatedAt,
+		nullStr(p.TraceID), nullStr(p.CorrelationID), nullStr(p.EvidenceID), p.CreatedAt, p.UpdatedAt, nullStr(p.MaskedName),
 	).Scan(&p.PartyID, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("party create: %w", err)
@@ -96,12 +96,12 @@ func (r *partyRepository) Update(ctx context.Context, p *party.Party) error {
 	query := `
 		UPDATE customer.parties
 		SET pii_token=$1::uuid, status=$2, version=$3, causation_id=$4,
-		    updated_by=$5, updated_at=$6
+		    updated_by=$5, updated_at=$6, masked_name=$10
 		WHERE party_id=$7::uuid AND tenant_id=$8::uuid AND version=$9
 	`
 	cmd, err := db.Exec(ctx, query,
 		p.PIIToken, p.Status, p.Version, nullStr(p.CausationID),
-		nullStr(p.UpdatedBy), p.UpdatedAt, p.PartyID, p.TenantID, p.Version-1,
+		nullStr(p.UpdatedBy), p.UpdatedAt, p.PartyID, p.TenantID, p.Version-1, nullStr(p.MaskedName),
 	)
 	if err != nil {
 		return fmt.Errorf("party update: %w", err)
@@ -119,7 +119,7 @@ func scanParty(row pgx.Row) (*party.Party, error) {
 		&p.PartyID, &p.TenantID, &p.BrandID, &p.PIIToken, &p.PartyType, &p.Status,
 		&p.DataResidencyRegion, &p.JurisdictionCode, &p.Version, &p.SourceSystem,
 		&p.CausationID, &p.CreatedBy, &p.UpdatedBy, &p.DeletedAt, &p.DeletedBy,
-		&p.TraceID, &p.CorrelationID, &p.EvidenceID, &p.CreatedAt, &p.UpdatedAt,
+		&p.TraceID, &p.CorrelationID, &p.EvidenceID, &p.CreatedAt, &p.UpdatedAt, &p.MaskedName,
 	)
 	if err != nil {
 		return nil, err

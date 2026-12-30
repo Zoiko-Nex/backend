@@ -102,6 +102,12 @@ func main() {
 		os.Exit(1)
 	}
 	httpHandler.WithCarrierMapping(mappingUsecase)
+	allowances, ok := productUC.NewAllowances(productUsecase, pgstore.NewAllowanceRepository(pool))
+	if !ok {
+		logger.Error("allowances usecase unavailable")
+		os.Exit(1)
+	}
+	httpHandler.WithAllowances(allowances)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("product-catalogue-commercial").
