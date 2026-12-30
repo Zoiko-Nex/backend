@@ -932,6 +932,17 @@ services:
       # it. Permanent: never regenerate it, or every registered test SIM and
       # stored subscriber hash stops matching.
       SUBSCRIBER_HASH_KEY: ${SUBSCRIBER_HASH_KEY:?set SUBSCRIBER_HASH_KEY in .env.production}
+      # On-call alerts to staff, and the email fallback of customer line alerts.
+      # Empty SMTP_HOST: no email. Texts go through the carrier connector.
+      APP_BASE_URL: https://zoikonex.com
+      SMTP_HOST:         "${SMTP_HOST:-}"
+      SMTP_PORT:         "${SMTP_PORT:-465}"
+      SMTP_USE_TLS:      "${SMTP_USE_TLS:-true}"
+      SMTP_USERNAME:     "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD:     "${SMTP_PASSWORD:-}"
+      SMTP_FROM_ADDRESS: "${SMTP_FROM_ADDRESS:-}"
+      SMTP_FROM_NAME:    "${SMTP_FROM_NAME:-}"
+      ONCALL_HEARTBEAT_URL:         "${ONCALL_HEARTBEAT_URL:-}"
       # Public https base the provider reaches our callback endpoints on.
       # Without it, the console shows only the callback path.
       PUBLIC_CALLBACK_BASE_URL: ${PUBLIC_CALLBACK_BASE_URL:-}

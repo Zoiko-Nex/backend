@@ -244,6 +244,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// Connector alerts (RUNBOOK §8.6) and reconciliation escalations.
 	mux.HandleFunc("GET /v1/incidents", handler.ListIncidents)
 	mux.Handle("PATCH /v1/incidents/{id}", scoped("integration:incident:write", handler.TransitionIncident))
+	onCallRoutes(mux, scoped, handler)
 	mux.HandleFunc("POST /v1/egress/validate", handler.ValidateEgressTarget)
 
 	// §36 — Connections & Interfaces (INT-ARC-003: kill-switch required)

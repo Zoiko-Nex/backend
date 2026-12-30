@@ -55,6 +55,11 @@ type Config struct {
 	// VaultMount is the KV v2 mount credentials are written under. Paths are
 	// derived from tenant + connector + environment, never caller-supplied.
 	VaultMount string
+	// AppBaseURL is the console's address, used for the link in on-call messages.
+	AppBaseURL string
+	// OnCallHeartbeatURL is called every minute while the on-call checker works.
+	// It belongs to a monitor outside ZoikoNex, which reports a missed call.
+	OnCallHeartbeatURL string
 	// SubscriberHashKey keys the HMAC under which subscriber identifiers
 	// (MSISDN, ICCID) are stored for the UAT allowlist and per-subscriber rate
 	// limits. At least 32 bytes. Absent, those checks refuse rather than pass.
@@ -153,6 +158,8 @@ func Load() Config {
 		LineProtectionClientSecret: os.Getenv("LINE_PROTECTION_CLIENT_SECRET"),
 		VaultMount:                 envOrDefault("VAULT_MOUNT", "zoikonex"),
 		SubscriberHashKey:          os.Getenv("SUBSCRIBER_HASH_KEY"),
+		AppBaseURL:                 os.Getenv("APP_BASE_URL"),
+		OnCallHeartbeatURL:         os.Getenv("ONCALL_HEARTBEAT_URL"),
 		PublicCallbackBaseURL:      os.Getenv("PUBLIC_CALLBACK_BASE_URL"),
 		CallbackTrustedProxyCIDRs:  splitNonEmpty(os.Getenv("CALLBACK_TRUSTED_PROXY_CIDRS")),
 		VaultToken:                 os.Getenv("VAULT_TOKEN"),

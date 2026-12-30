@@ -1093,8 +1093,24 @@ requires an author and a note, by CHECK constraint.
 | `GET /v1/incidents` | tenant | `?status=OPEN\|INVESTIGATING\|RESOLVED\|CLOSED`, `?limit=` | `200 {incidents}` — connector alerts (RUNBOOK §8.6) and reconciliation escalations, most severe then newest first |
 | `PATCH /v1/incidents/{id}` | `integration:incident:write` | `{"status":"INVESTIGATING"}`, `{"status":"RESOLVED","resolution_note":"…"}` or `{"status":"CLOSED"}` | `200` incident · `400 INVALID_INPUT` · `404` · `409 INVALID_TRANSITION` · `409 CONCURRENT_UPDATE` |
 
-**Incident events** (outbox, same transaction as the incident row) are what an
-on-call integration consumes instead of polling:
+**On-call rota** (migration 000041, RUNBOOK §8.12). Changes answer `204` unless
+noted. Shift and contact ids are UUIDs; times are RFC 3339.
+
+| Route | Scope | Input | Answer |
+|---|---|---|---|
+| `GET /v1/oncall` | `integration:oncall:read` | | `200 {settings, contacts, shifts, gaps, channels, last_run_at, running}`: `settings` is null before the first save, `shifts` covers 28 days, `gaps` is the next 7 days without level 1, `channels` is what can be sent on for this tenant (`SMS`, `EMAIL`) |
+| `PUT /v1/oncall/settings` | `integration:oncall:write` | `{enabled, team_name, page_severities, ack_minutes, recovery_contact_id, reason, version}`; `version` 0 creates | `409 ONCALL_NOT_READY` (nobody reachable on duty at level 1, or no recovery contact) · `409 VERSION_CONFLICT` |
+| `POST /v1/oncall/contacts` | `integration:oncall:write` | `{name, phone?, email?}`; phone is `+1` and ten digits, a line of this brand | `201 {contact_id}` |
+| `PUT /v1/oncall/contacts/{id}` | `integration:oncall:write` | the same and `version` | a changed phone or email must be confirmed again · `409 VERSION_CONFLICT` |
+| `DELETE /v1/oncall/contacts/{id}` | `integration:oncall:write` | | erases the phone and email · `409 CONTACT_IN_USE` |
+| `POST /v1/oncall/contacts/{id}/code` | `integration:oncall:write` | `{channel}` | sends a 6-digit code, valid 10 minutes · `429 CODE_TOO_SOON` · `503 CHANNEL_UNAVAILABLE` |
+| `POST /v1/oncall/contacts/{id}/confirm` | `integration:oncall:write` | `{channel, code}` | `400 CODE_NOT_ACCEPTED`; five tries per code |
+| `POST /v1/oncall/shifts` | `integration:oncall:write` | `{shifts: [{level, contact_id, starts_at, ends_at}]}`, 1 to 200, all or none | `409 SHIFT_OVERLAP` · `409 CONTACT_NOT_CONFIRMED` |
+| `DELETE /v1/oncall/shifts/{id}` | `integration:oncall:write` | | removes a future shift; ends a running one now |
+| `GET /v1/incidents/{id}/page` | tenant | | `200 {status, step, next_at, acknowledged_by, acknowledged_at, messages}` · `404` when nobody was told |
+
+**Incident events** (outbox, same transaction as the incident row) are for other
+systems that follow incidents without polling:
 
 | Event | When | Payload |
 |---|---|---|
