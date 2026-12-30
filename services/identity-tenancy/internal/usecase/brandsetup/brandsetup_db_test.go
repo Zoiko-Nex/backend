@@ -82,6 +82,12 @@ func TestBrandSetupNeedsASecondPersonAndKeepsEveryVersion(t *testing.T) {
 		len(v.Earlier) != 1 || v.Earlier[0].Status != dom.Replaced || v.Earlier[0].DecidedBy != bob.Actor || len(v.Missing) != 12 || v.Rule.SecondPerson {
 		t.Fatalf("%+v %v", v, err)
 	}
+	if terms, err := uc.Terms(ctx, tenant, brand); err != nil || terms.Seller != "Second Inc" {
+		t.Fatalf("terms %+v %v", terms, err)
+	}
+	if terms, err := uc.Terms(ctx, uuid.NewString(), brand); err != nil || terms.Seller != "" {
+		t.Fatalf("another tenant read the terms: %+v %v", terms, err)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE tenancy.brand_setups SET content = '{}' WHERE setup_id = $1::uuid`, first.ID); err == nil || !strings.Contains(err.Error(), "never changed") {
 		t.Fatalf("an old version was changed: %v", err)
 	}

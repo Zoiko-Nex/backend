@@ -305,6 +305,8 @@ The companies, contacts and terms behind a brand. Each change is a new version a
 | `POST /v1/brands/{id}/setup/{setup_id}/reject` | `{note}` (needed) | 200 |
 | `POST /v1/brand-setup-rule` | `{second_person_required, reason}` | 200. For the whole tenant; `true` until it is set |
 
+- `GET /v1/brands/{id}/terms` is for services only: scope `platform:brand-terms:read` and `X-Tenant-ID`. It answers
+  `{seller, documents}`, the documents that apply today (UTC). A version approved for a later day leaves the earlier one in use.
 - `companies`: `SELLER`, `PROVIDER`, `MERCHANT`, `CARRIER_CONTRACT`, `DATA_CONTROLLER`, each `{legal_name, address, registration, proof}`.
   They are separate on purpose: the company that signed with the carrier is not assumed to be the seller.
 - `contacts`: `SUPPORT`, `BILLING`, `LEGAL_NOTICES`, `PRIVACY`, each `{phone, email}`.

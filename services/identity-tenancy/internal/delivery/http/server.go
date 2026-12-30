@@ -113,6 +113,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/brands/{id}/setup", authTenantChain(http.HandlerFunc(handler.proposeBrandSetup), "tenant:brand:write"))
 	mux.Handle("POST /v1/brands/{id}/setup/{setup_id}/approve", authTenantChain(handler.decideBrandSetup(true), "tenant:brand:approve"))
 	mux.Handle("POST /v1/brands/{id}/setup/{setup_id}/reject", authTenantChain(handler.decideBrandSetup(false), "tenant:brand:approve"))
+	mux.Handle("GET /v1/brands/{id}/terms", standardChain(AuthMiddleware(jwtManager)(http.HandlerFunc(handler.getBrandTerms)))) // services only
 	mux.Handle("POST /v1/brand-setup-rule", authTenantChain(http.HandlerFunc(handler.putBrandSetupRule), "tenant:brand:approve"))
 
 	// 3. User operations

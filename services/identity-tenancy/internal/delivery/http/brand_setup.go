@@ -30,6 +30,19 @@ func (h *HTTPHandler) getBrandSetup(w http.ResponseWriter, r *http.Request) {
 	h.answerSetup(w, r, http.StatusOK, v, err)
 }
 
+// ScopeBrandTerms lets a platform service read the terms in use.
+const ScopeBrandTerms = "platform:brand-terms:read"
+
+// GET /v1/brands/{id}/terms
+func (h *HTTPHandler) getBrandTerms(w http.ResponseWriter, r *http.Request) {
+	c, tenant := platformCaller(w, r, ScopeBrandTerms)
+	if c == nil || !h.isBrandID(w, r) {
+		return
+	}
+	t, err := h.brandSetup.Terms(r.Context(), tenant, r.PathValue("id"))
+	h.answerSetup(w, r, http.StatusOK, t, err)
+}
+
 // POST /v1/brands/{id}/setup
 func (h *HTTPHandler) proposeBrandSetup(w http.ResponseWriter, r *http.Request) {
 	var req struct {

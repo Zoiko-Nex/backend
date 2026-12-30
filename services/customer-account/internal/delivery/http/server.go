@@ -83,7 +83,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/customers/{id}/accounts", authed(http.HandlerFunc(handler.ListCustomerAccounts)))
 	mux.Handle("POST /v1/customers/{id}/erase", authed(http.HandlerFunc(handler.EraseCustomer)))
 
-	handler.contactRoutes(func(pattern, scope string, next http.Handler) { mux.Handle(pattern, authedScope(scope, next)) })
+	details := func(pattern, scope string, next http.Handler) { mux.Handle(pattern, authedScope(scope, next)) }
+	handler.contactRoutes(details)
+	handler.consentRoutes(details)
 
 	// ─── Account APIs ─────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/accounts", authed(http.HandlerFunc(handler.CreateAccount)))

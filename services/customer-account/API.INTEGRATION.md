@@ -47,7 +47,7 @@ these, but they explain the auth/CORS behaviour described below.
 | `JWT_EXPECTED_ISSUER` | No | *(empty)* | If set, incoming JWTs must match this `iss` claim. |
 | `JWT_EXPECTED_AUDIENCE` | No | *(empty)* | If set, incoming JWTs must match this `aud` claim. |
 | `EVIDENCE_LEDGER_GRPC_ADDR` | For writes | *(empty)* | Evidence Ledger. Without it line protection, contact changes and erasure are refused. |
-| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert`, `platform:pii:read:service_message`, `platform:pii:read:customer_care`, `platform:pii:search` and `platform:pii:erase`. Any unset: contact details, alert emails and erasure are refused, and no customer message is sent. |
+| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | For contact details | *(empty)* | The PII vault and this service's account for it: a service account of the platform tenant with scopes `platform:pii:store`, `platform:pii:read:security_alert`, `platform:pii:read:service_message`, `platform:pii:read:customer_care`, `platform:pii:search`, `platform:pii:erase` and, for the terms a customer agrees to, `platform:brand-terms:read`. Any unset: contact details, alert emails and erasure are refused, and no customer message is sent. |
 | `BILLING_URL` | For emailing bills | `http://billing-invoice:8092` | Where the bill's PDF is read, with the service account above, which also needs scope `platform:billing:issued-bill`. The customer search asks it whose bill it is: scope `platform:billing:holder`. |
 | `ORDERING_URL` | For the customer search | `http://order-management-provisioning:8083` | Whose SIM, line or order it is. Scope `platform:order:holder` on the same service account. |
 | `ORDERING_URL`, `BILLING_URL`, `PAYMENTS_URL`, `FRAUD_RISK_URL` | For the customer page | the last two: `http://payments:8096`, `http://fraud-risk:8090` | What a customer has in each service. Scopes `platform:order:customer-record`, `platform:billing:customer-record`, `platform:order:line-action` and `platform:billing:line-plan` (changes to lines), `platform:payments:customer-record` and `platform:fraud:customer-record` on the same service account. |
@@ -249,6 +249,9 @@ in bodies must be **UUIDs**.
 | `POST /v1/customers/{id}/contact-methods/{contact_method_id}/verify` | `{code}` | 200 `{status:"VERIFIED"}` / 422 `WRONG_CODE`. Same scope |
 | `POST /v1/customers/{id}/addresses` | `{address_type, address_line_1, address_line_2?, city, state, postal_code, country_code}` | 201 / 409, as for contacts. A US address needs a two-letter state and a ZIP code. Same scope |
 | `POST /v1/customers/{id}/addresses/{address_id}/replace` | the same with `version` | 201 / 409. Same scope |
+| `GET /v1/consent-terms` | – | 200 `{seller, documents}`: the terms of the token's brand that apply today, by `TERMS`, `PRIVACY_NOTICE`, `REFUND_POLICY`, `ACCEPTABLE_USE` / 503 `TERMS_UNAVAILABLE`. Scope `customer:contact:read` |
+| `GET /v1/customers/{id}/consents` | – | 200 `{terms, outstanding, records}`, newest first. `outstanding`: documents in use whose version the customer has no record of. `terms` is null when they cannot be read. Scope `customer:contact:read` |
+| `POST /v1/customers/{id}/consents` | `{how, proof?, choices: [{topic, action, version?}]}` | 201 `{records}` / 409 `TERMS_CHANGED` / 410 / 503. See Consent below. Scope `customer:contact:manage` |
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | – | 200 / 404 |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 409 `ACCOUNT_LOCKED` (`CLOSE` only: the account is locked for now) / 422 |
@@ -338,6 +341,15 @@ bash ./scripts/smoke_test.sh        # expect: ✔ All N endpoint checks passed.
 
 Seeded data to read immediately: customer `cc000001-0000-4000-8000-000000000001`
 (retail, ACTIVE). Full list in [`seed/SEED.md`](seed/SEED.md).
+
+## Consent
+
+What a customer agreed to is only ever added; the newest record of a topic counts. It stays after the customer's details are erased.
+
+- `how`: `IN_PERSON`, `PHONE`, `PAPER`, `EMAIL`. `proof` says where the proof is kept (a form or recording number), without personal details. It is needed for every `AGREED` that was not in person.
+- A document needs the `version` shown to the customer, and it must be the one in use, or the answer is 409 `TERMS_CHANGED`. The server keeps its address, start date and the seller. `PRIVACY_NOTICE` is `GIVEN`; the others are `AGREED`.
+- `MARKETING_EMAIL`, `MARKETING_TEXT`, `MARKETING_CALL` are `AGREED` or `REFUSED`; no record means no. Agreeing to texts or calls always needs `proof` (47 CFR 64.1200). Service and security messages do not depend on these.
+- Activation does not check consent yet.
 
 ## Account jurisdiction
 

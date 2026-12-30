@@ -4,9 +4,11 @@ import (
 	"errors"
 	"net/http"
 
-	dom "zoikonex/customer-account/internal/domain/contact"
 	"github.com/zoiko/zoikonex/packages/platform/piivault"
+	"zoikonex/customer-account/internal/domain/consent"
+	dom "zoikonex/customer-account/internal/domain/contact"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
+	"zoikonex/customer-account/internal/usecase/facts"
 )
 
 // Contact permissions: reading shows masked values only; manage adds, replaces
@@ -88,8 +90,13 @@ func (h *HTTPHandler) contactRoutes(handle func(pattern, scope string, next http
 
 func (h *HTTPHandler) contactError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, dom.ErrInvalid):
+	case errors.Is(err, dom.ErrInvalid), errors.Is(err, consent.ErrInvalid):
 		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error())
+	case errors.Is(err, consent.ErrTermsChanged):
+		h.respondError(w, http.StatusConflict, "TERMS_CHANGED", err.Error())
+	case errors.Is(err, consent.ErrTermsUnavailable):
+		h.logger.Error("brand terms", "error", err.Error())
+		h.respondError(w, http.StatusServiceUnavailable, "TERMS_UNAVAILABLE", consent.ErrTermsUnavailable.Error())
 	case errors.Is(err, dom.ErrWrongCode):
 		h.respondError(w, http.StatusUnprocessableEntity, "WRONG_CODE", err.Error())
 	case errors.Is(err, dom.ErrNotFound):
@@ -107,7 +114,7 @@ func (h *HTTPHandler) contactError(w http.ResponseWriter, err error) {
 	case errors.Is(err, contactUC.ErrVaultUnavailable):
 		h.logger.Error("personal data vault", "error", err.Error())
 		h.respondError(w, http.StatusServiceUnavailable, "VAULT_UNAVAILABLE", "The personal data vault cannot be used, so nothing was changed. Try again.")
-	case errors.Is(err, contactUC.ErrEvidenceUnavailable):
+	case errors.Is(err, contactUC.ErrEvidenceUnavailable), errors.Is(err, facts.ErrEvidenceUnavailable):
 		h.logger.Error("contact change not recorded in the evidence ledger", "error", err.Error())
 		h.respondError(w, http.StatusServiceUnavailable, "EVIDENCE_UNAVAILABLE", "The change could not be recorded in the evidence ledger, so it was not made.")
 	case errors.Is(err, contactUC.ErrEmailNotSent):

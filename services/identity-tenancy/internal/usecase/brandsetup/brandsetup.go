@@ -4,6 +4,7 @@ package brandsetup
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,6 +78,16 @@ func (u *Usecase) View(ctx context.Context, tenantID, brandID string) (*View, er
 	}
 	v.Missing = now.Missing()
 	return v, nil
+}
+
+// Terms is what a customer of the brand can agree to today.
+func (u *Usecase) Terms(ctx context.Context, tenantID, brandID string) (dom.Terms, error) {
+	list, err := u.repo.List(ctx, tenantID, brandID)
+	if err != nil {
+		return dom.Terms{}, err
+	}
+	approved := slices.DeleteFunc(list, func(s dom.Setup) bool { return s.Status != dom.Approved && s.Status != dom.Replaced })
+	return dom.TermsOn(approved, time.Now()), nil
 }
 
 func (u *Usecase) Propose(ctx context.Context, who Who, brandID string, c dom.Content, reason string) (*dom.Setup, error) {

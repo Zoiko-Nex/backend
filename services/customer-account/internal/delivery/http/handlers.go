@@ -14,6 +14,7 @@ import (
 	"zoikonex/customer-account/internal/delivery/http/mapper"
 	"zoikonex/customer-account/internal/domain/party"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
+	consentUC "zoikonex/customer-account/internal/usecase/consent"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	messageUC "zoikonex/customer-account/internal/usecase/message"
@@ -38,6 +39,7 @@ type HTTPHandler struct {
 	lineProtectionUC lpUC.Usecase
 	safeConnections  *scUC.Usecase      // nil: the case routes answer 503
 	contacts         *contactUC.Usecase // nil: the contact routes answer 503
+	consents         *consentUC.Usecase
 	messages         *messageUC.Usecase
 	tickets          *ticketUC.Usecase
 	identity         *contactUC.Identity // nil: the customer page answers 503

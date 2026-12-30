@@ -37,20 +37,29 @@ func platformService(r *http.Request, scope string) *JWTClaims {
 	return c
 }
 
+// platformCaller returns the platform service with the scope and the tenant it
+// names in X-Tenant-ID, or answers the refusal and returns nil.
+func platformCaller(w http.ResponseWriter, r *http.Request, need string) (*JWTClaims, string) {
+	c := platformService(r, need)
+	if c == nil {
+		respondMiddlewareError(w, r, http.StatusForbidden, "FORBIDDEN", "Requires a platform service identity with scope "+need+".")
+		return nil, ""
+	}
+	tenant := r.Header.Get("X-Tenant-ID")
+	if !isUUID(tenant) {
+		respondMiddlewareError(w, r, http.StatusBadRequest, "INVALID_INPUT", "X-Tenant-ID must name the tenant the request is for.")
+		return nil, ""
+	}
+	return c, tenant
+}
+
 // piiService admits a platform service with the scope, for the tenant named in
 // X-Tenant-ID.
 func (h *HTTPHandler) piiService(scope func(*http.Request) string, next func(http.ResponseWriter, *http.Request, string, piiUC.Caller)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		need := scope(r)
-		c := platformService(r, need)
+		c, tenant := platformCaller(w, r, scope(r))
 		if c == nil {
-			respondMiddlewareError(w, r, http.StatusForbidden, "FORBIDDEN", "Requires a platform service identity with scope "+need+".")
-			return
-		}
-		tenant := r.Header.Get("X-Tenant-ID")
-		if !isUUID(tenant) {
-			respondMiddlewareError(w, r, http.StatusBadRequest, "INVALID_INPUT", "X-Tenant-ID must name the tenant the request is for.")
 			return
 		}
 		if h.piiUC == nil {
