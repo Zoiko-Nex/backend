@@ -1420,7 +1420,7 @@
      "response": []
     },
     {
-     "name": "Erase customer (GDPR)",
+     "name": "Record an erasure request (GDPR)",
      "request": {
       "method": "POST",
       "header": [
@@ -1430,7 +1430,7 @@
        }
       ],
       "url": {
-       "raw": "{{base_customer}}/v1/customers/{{customer_id}}/erase",
+       "raw": "{{base_customer}}/v1/customers/{{customer_id}}/privacy-requests",
        "host": [
         "{{base_customer}}"
        ],
@@ -1438,12 +1438,12 @@
         "v1",
         "customers",
         "{{customer_id}}",
-        "erase"
+        "privacy-requests"
        ]
       },
       "body": {
        "mode": "raw",
-       "raw": "{\n  \"erasure_key_id\": \"{{$guid}}\"\n}",
+       "raw": "{\n  \"kind\": \"ERASE\"\n}",
        "options": {
         "raw": {
          "language": "json"

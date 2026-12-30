@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"zoikonex/customer-account/internal/domain/contact"
@@ -199,10 +198,4 @@ func (r *contactRepository) one(ctx context.Context, none error, query string, a
 }
 
 // added turns the one-current-of-each-type index into ErrExists.
-func added(err error) error {
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" {
-		return contact.ErrExists
-	}
-	return err
-}
+func added(err error) error { return unique(err, contact.ErrExists) }

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,7 +48,17 @@ func mapEventName(eventType string) string {
 		"ContactVerified":         "customer.contact.verified.v1",
 		"CustomerDetailsErased":   "customer.customer.details_erased.v1",
 		"CustomerConsentRecorded": "customer.consent.recorded.v1",
-		"PreferenceUpdated":       "customer.preference.updated.v1",
+
+		"PrivacyRequestOpened":   "customer.privacy_request.opened.v1",
+		"PrivacyRequestVerified": "customer.privacy_request.verified.v1",
+		"PrivacyCopyMade":        "customer.privacy_request.copy_made.v1",
+		"PrivacyErasureApproved": "customer.privacy_request.erasure_approved.v1",
+		"PrivacyRequestClosed":   "customer.privacy_request.closed.v1",
+		"LegalHoldPlaced":        "customer.legal_hold.placed.v1",
+		"LegalHoldLifted":        "customer.legal_hold.lifted.v1",
+		"PrivacySettingsSaved":   "customer.privacy_settings.saved.v1",
+
+		"PreferenceUpdated": "customer.preference.updated.v1",
 
 		"MessageSettingsSaved":     "customer.message_settings.saved.v1",
 		"MessageSenderConfirmed":   "customer.message_settings.confirmed.v1",
@@ -72,6 +83,10 @@ func mapEventName(eventType string) string {
 	}
 	if name, ok := m[eventType]; ok {
 		return name
+	}
+	// Customers, parties and accounts already give the full name.
+	if strings.HasPrefix(eventType, "customer.") {
+		return eventType
 	}
 	return "customer.unknown.event.v1"
 }

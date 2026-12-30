@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
+	privacyUC "zoikonex/customer-account/internal/usecase/privacy"
 	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 	searchUC "zoikonex/customer-account/internal/usecase/search"
 
@@ -41,6 +42,7 @@ type HTTPHandler struct {
 	contacts         *contactUC.Usecase // nil: the contact routes answer 503
 	consents         *consentUC.Usecase
 	messages         *messageUC.Usecase
+	privacy          *privacyUC.Usecase
 	tickets          *ticketUC.Usecase
 	identity         *contactUC.Identity // nil: the customer page answers 503
 	search           *searchUC.Usecase   // nil: the search answers 503
@@ -452,34 +454,4 @@ func (h *HTTPHandler) ListCustomerAccounts(w http.ResponseWriter, r *http.Reques
 	}
 
 	h.respondJSON(w, http.StatusOK, map[string]any{"accounts": mapper.MapToAccountList(accounts)})
-}
-
-func (h *HTTPHandler) EraseCustomer(w http.ResponseWriter, r *http.Request) {
-	tenantID := GetTenantID(r.Context())
-	customerID := r.PathValue("id")
-	if customerID == "" {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "customer ID path parameter is required.")
-		return
-	}
-
-	var req struct {
-		ErasureKeyID string `json:"erasure_key_id"`
-		EvidenceID   string `json:"evidence_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "Failed to parse request body.")
-		return
-	}
-	causationID := GetCorrelationID(r.Context())
-	err := h.customerUC.EraseCustomer(r.Context(), tenantID, customerID, req.ErasureKeyID, req.EvidenceID, causationID, actorOf(r.Context()))
-	if err != nil {
-		h.contactError(w, err)
-		return
-	}
-
-	h.respondJSON(w, http.StatusOK, map[string]any{
-		"customer_id": customerID,
-		"status":      "ERASED",
-		"updated_at":  time.Now().UTC().Format(time.RFC3339),
-	})
 }

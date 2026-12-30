@@ -86,8 +86,10 @@ services:
     # 23 adds catalog entries only, so requires_schema stays.
     #
     # 24 adds the brand setup tables, which its routes read and write.
+    #
+    # 25 adds catalog entries only, so requires_schema stays.
     requires_schema: 24
-    ships_schema: 24
+    ships_schema: 25
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
@@ -114,8 +116,9 @@ services:
     # 000017 adds support tickets; the ticket routes, the worker that escalates
     # late ones and customer erasure read them.
     # 000018 adds the consent records; the consent routes read them.
-    requires_schema: 18
-    ships_schema: 18
+    # 000019 adds the privacy requests and legal holds; erasure needs them.
+    requires_schema: 19
+    ships_schema: 19
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

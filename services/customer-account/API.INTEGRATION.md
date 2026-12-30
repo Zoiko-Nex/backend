@@ -115,12 +115,12 @@ that no screen could give them, and any UUID was accepted. The form also sent pa
 `ORGANISATION` and customer type `BUSINESS`, which do not exist, so adding a company
 always failed. Quick check: `TestPartyNeedsAName`.
 
-Erasure (`POST /v1/customers/{id}/erase`, §6) is how the right-to-erasure request
-is fulfilled under this model: it crypto-shreds the subject's per-subject vault
+Erasure happens only through an approved privacy request (see Privacy requests below).
+Under this model it crypto-shreds the subject's per-subject vault
 key rather than deleting rows, so the vaulted PII becomes
 permanently unrecoverable while the customer record, ledger and evidence chain
 stay intact (CLAUDE.md P0-7). The erasure is recorded in the Evidence Ledger, whose
-id is stored; an `evidence_id` you pass is kept there as a reference. If the vault
+id is stored, with the request id as reference. If the vault
 or the ledger cannot be used, the erasure is refused and the customer is not
 marked erased. It is also refused while another customer record that is not erased
 has the same party.
@@ -232,7 +232,16 @@ in bodies must be **UUIDs**.
 | `GET /v1/customers/{id}` | – | 200 / 404 |
 | `PATCH /v1/customers/{id}` | `{action, reason?}` | 200 / 422 |
 | `GET /v1/customers/{id}/accounts` | – | 200 `{accounts:[…]}` |
-| `POST /v1/customers/{id}/erase` | `{evidence_id?, erasure_key_id?}` | 200 `{customer_id, status:"ERASED", updated_at}` / 409 `SHARED_PARTY` / 503 `VAULT_UNAVAILABLE` or `EVIDENCE_UNAVAILABLE`: nothing was marked erased, ask again. See §3a |
+| `GET /v1/privacy-requests` | – | 200 `{requests:[…]}`: the tenant's requests that are not finished, first due first, 200 at most. Scope `customer:privacy:manage` |
+| `GET /v1/customers/{id}/privacy-requests` | – | 200 `{requests, legal_holds, second_person_required, identity_checked, may_approve}`. The steps below answer the same, except `/copy`. Scope `customer:privacy:manage` |
+| `POST /v1/customers/{id}/privacy-requests` | `{kind, received_on?}` | 201 / 409 `ALREADY_OPEN` / 410 `ERASED`. `kind` EXPORT or ERASE |
+| `POST …/privacy-requests/{request}/verify` | – | 200 / 409 `NOT_VERIFIED`: the caller has no open identity check of this customer made with a code or PIN |
+| `POST …/privacy-requests/{request}/copy` | – | 200 `{sections:[{title, columns, rows}], not_included, missing, newest_only}`, plain text values / 409 `NOT_VERIFIED` |
+| `POST …/privacy-requests/{request}/close` | `{status, refusal?, note}` | 200 / 409 `NO_COPY`, `COPY_INCOMPLETE` or `CONFLICT`. `status` DONE, REFUSED (with `refusal` NOT_VERIFIED, MUST_KEEP or OTHER) or WITHDRAWN |
+| `POST …/privacy-requests/{request}/erase` | – | 200 / 403 `SECOND_PERSON_REQUIRED` / 409 `NOT_VERIFIED`, `LEGAL_HOLD`, `LINES_ON`, `BILL_NOT_PAID`, `TOO_MANY` or `SHARED_PARTY` / 503 `NOT_READABLE`, `VAULT_UNAVAILABLE` or `EVIDENCE_UNAVAILABLE`: nothing was marked erased, ask again. Scope `customer:privacy:approve` |
+| `POST /v1/customers/{id}/legal-holds` | `{note}` | 201 / 409 `ALREADY_OPEN`. Scope `customer:privacy:approve` |
+| `POST /v1/customers/{id}/legal-holds/{hold}/lift` | `{note}` | 200. Scope `customer:privacy:approve` |
+| `PUT /v1/privacy-settings` | `{second_person_required}` | 200. Scope `customer:privacy:approve` |
 | `POST /v1/customer-searches` | `{by, value}` | 200 `{customers:[…], more}`, 20 at most / 429 `TOO_MANY_SEARCHES` (30 a minute for one person) / 503 `SEARCH_UNAVAILABLE`: a service it needs did not answer. `by`: NAME (whole words), EMAIL, PHONE (contact or line), ACCOUNT, CUSTOMER, SIM (ICCID), ORDER (id or website reference), BILL. Every search is kept in `customer.customer_searches` with who searched and the customers shown, never what was typed. Erased customers are not found. Scope `customer:search` |
 | `GET /v1/customers/{id}/record` | – | 200 the customer page: `{check, masked_email, email_problem, has_line_pin, record}`. `record` is null until this member of staff's identity check of this customer passed; it then stays open for 30 minutes. It holds name, lines (SIM masked), plans, bills with what is owed, payments, orders, line requests, messages and, with `fraud:read`, fraud cases. `missing` names parts that could not be read. Every view is logged in `customer.record_views`. Scope `customer:record:read` |
 | `POST …/record/send-code` | – | 200 the page / 409 `NO_EMAIL`, `NEW_EMAIL`, `OWN_EMAIL` / 429 `TOO_SOON`. Emails a code to the confirmed address. Not when the email was replaced in the last 30 days, or was added in that time by the person who asks |
@@ -350,6 +359,18 @@ What a customer agreed to is only ever added; the newest record of a topic count
 - A document needs the `version` shown to the customer, and it must be the one in use, or the answer is 409 `TERMS_CHANGED`. The server keeps its address, start date and the seller. `PRIVACY_NOTICE` is `GIVEN`; the others are `AGREED`.
 - `MARKETING_EMAIL`, `MARKETING_TEXT`, `MARKETING_CALL` are `AGREED` or `REFUSED`; no record means no. Agreeing to texts or calls always needs `proof` (47 CFR 64.1200). Service and security messages do not depend on these.
 - Activation does not check consent yet.
+
+## Privacy requests
+
+A customer asks for a copy of their data or for its erasure. A request is due 28 days after it was received, which is inside the month of GDPR Article 12(3) and the 45 days of the CCPA.
+
+- Anyone with the scope can record a request. Nothing leaves or is erased until a member of staff checked the customer's identity with an emailed code or a line PIN. Opening the customer page without the customer does not count.
+- **Copy:** name, contact details, addresses, accounts, lines, orders, plans, bills, payments, messages, consent and the words of support tickets. It never has the names or notes of staff. It says what is left out: usage records, identity documents, and safety, fraud and legal records. A copy with a part in `missing` cannot be closed as done. `newest_only` names lists that may be cut short (50 entries, 500 tickets; payments cover the 10 newest accounts).
+- **Erasure:** needs `customer:privacy:approve` and, unless the tenant turned it off, another person than the one who recorded the request or checked the customer; a super admin may act alone. It is refused under a legal hold, while a line is not turned off, and while a bill is unpaid. If the customer ever had a line, the request then stays `CARRIER` until someone records that the carrier was asked.
+- Kept after erasure, without the details: bills, payments, tax and account records, consent and evidence. Not erased here: KYC documents and the contact details of public fraud reports.
+- A finished request and a lifted hold cannot be changed (database triggers). Notes and hold reasons stay out of events and the Evidence Ledger.
+
+**Lesson (2026-12-30), events without a name:** customer, party and account events already carry their full name, and the outbox only knew short ones, so they went out as `customer.unknown.event.v1`. Full names now pass through. Quick check: `TestPrivacyRequests`.
 
 ## Account jurisdiction
 

@@ -13,6 +13,7 @@ import (
 	"zoikonex/customer-account/internal/usecase/facts"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
+	privacyUC "zoikonex/customer-account/internal/usecase/privacy"
 	searchUC "zoikonex/customer-account/internal/usecase/search"
 	ticketUC "zoikonex/customer-account/internal/usecase/ticket"
 
@@ -190,6 +191,9 @@ func main() {
 	tickets := ticketUC.New(ticketUC.Deps{Repo: pgstore.NewTicketRepository(pool), Checks: pgstore.NewRecordRepository(pool), Messages: messages,
 		Elsewhere: elsewhere, Facts: recorder, Tx: txManager})
 	httpHandler.SetTickets(tickets)
+	httpHandler.SetPrivacy(privacyUC.New(privacyUC.Deps{Repo: pgstore.NewPrivacyRepository(pool), Customers: pgstore.NewContactRepository(pool),
+		Checks: pgstore.NewRecordRepository(pool), Accounts: accountRepo, Consents: pgstore.NewConsentRepository(pool), Tickets: pgstore.NewTicketRepository(pool),
+		Eraser: customerUsecase, Vault: vault, Elsewhere: elsewhere, Facts: recorder, Tx: txManager}))
 	httpHandler.SetSearch(searchUC.New(pgstore.NewSearchRepository(pool), finder, held))
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
