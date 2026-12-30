@@ -16,7 +16,7 @@ import (
 	"zoikonex/customer-account/internal/domain/emailcode"
 	dom "zoikonex/customer-account/internal/domain/message"
 	"zoikonex/customer-account/internal/domain/outbox"
-	"zoikonex/customer-account/internal/repository/piivault"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 	"zoikonex/customer-account/internal/usecase/facts"
 )

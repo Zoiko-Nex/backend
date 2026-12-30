@@ -319,8 +319,9 @@ services:
     table: fraud_schema_migrations
     dsn_var: FRAUD_MIGRATE_DSN
     # requires 3: cases read and write report_channel and fraud_confirmed (000003)
-    requires_schema: 3
-    ships_schema: 3
+    # requires 4: the public report form reads and writes its tables (000004)
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 17 ─────────────────────────────────────────────────────────────
   reporting:

@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	dom "zoikonex/customer-account/internal/domain/contact"
-	"zoikonex/customer-account/internal/repository/piivault"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 )
 

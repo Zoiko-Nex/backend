@@ -55,14 +55,18 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/fraud-rules/{id}/disable", requireAction("fraud:write", handler.DisableRule))
 	mux.Handle("POST /v1/fraud-rules/{id}/archive", requireAction("fraud:write", handler.ArchiveRule))
 
+	if handler.reports != nil {
+		handler.reports.routes(mux)
+	}
+
 	// ─── Middleware Chain ─────────────────────────────────────────────────────
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).
-	// /health stays public — auth + tenant guard are skipped for it.
+	// /health and /v1/public/ need no sign-in: auth and tenant guard are skipped.
 	authed := RequireTenantID(mux)
 	authed = AuthMiddleware(verifier)(authed)
 
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" {
+		if isPublic(r.URL.Path) {
 			mux.ServeHTTP(w, r)
 			return
 		}

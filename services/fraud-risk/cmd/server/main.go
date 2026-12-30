@@ -23,10 +23,12 @@ import (
 	risksignalDomain "zoikonex/fraud-risk/internal/domain/risksignal"
 	pgstore "zoikonex/fraud-risk/internal/repository/postgres"
 	caseUC "zoikonex/fraud-risk/internal/usecase/fraudcase"
+	reportUC "zoikonex/fraud-risk/internal/usecase/fraudreport"
 	ruleUC "zoikonex/fraud-risk/internal/usecase/fraudrule"
 	signalUC "zoikonex/fraud-risk/internal/usecase/risksignal"
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
 )
@@ -129,7 +131,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	httpHandler := httpDelivery.NewHTTPHandler(logger, caseUsecase, signalUsecase, ruleUsecase)
+	var vault reportUC.Vault
+	if cfg.Vault.Complete() {
+		vault = piivault.New(cfg.Vault, nil)
+	} else {
+		logger.Warn("public fraud reports OFF: IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET are not all set")
+	}
+	reports := reportUC.New(pgstore.NewFraudReportRepository(pool), caseUsecase, txManager, vault)
+	httpHandler := httpDelivery.NewHTTPHandler(logger, caseUsecase, signalUsecase, ruleUsecase).WithReports(reports, cfg.TrustedProxies)
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("fraud-risk").

@@ -28,7 +28,7 @@ import (
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/bills"
 	kycClient "zoikonex/customer-account/internal/repository/kyc"
-	"zoikonex/customer-account/internal/repository/piivault"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	pgstore "zoikonex/customer-account/internal/repository/postgres"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
