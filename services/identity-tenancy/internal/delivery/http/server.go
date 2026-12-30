@@ -108,6 +108,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/brands", authTenantChain(http.HandlerFunc(handler.AddBrand), "tenant:brand:write"))
 	mux.Handle("GET /v1/brands", authTenantChain(http.HandlerFunc(handler.ListBrands), "tenant:brand:read"))
 
+	// 2b. Brand setup: companies, contacts and terms, approved by a second person.
+	mux.Handle("GET /v1/brands/{id}/setup", authTenantChain(http.HandlerFunc(handler.getBrandSetup), "tenant:brand:read"))
+	mux.Handle("POST /v1/brands/{id}/setup", authTenantChain(http.HandlerFunc(handler.proposeBrandSetup), "tenant:brand:write"))
+	mux.Handle("POST /v1/brands/{id}/setup/{setup_id}/approve", authTenantChain(handler.decideBrandSetup(true), "tenant:brand:approve"))
+	mux.Handle("POST /v1/brands/{id}/setup/{setup_id}/reject", authTenantChain(handler.decideBrandSetup(false), "tenant:brand:approve"))
+	mux.Handle("POST /v1/brand-setup-rule", authTenantChain(http.HandlerFunc(handler.putBrandSetupRule), "tenant:brand:approve"))
+
 	// 3. User operations
 	mux.Handle("POST /v1/users", authTenantChain(http.HandlerFunc(handler.OnboardUser), "tenant:user:create"))
 	mux.Handle("GET /v1/users", authTenantChain(http.HandlerFunc(handler.ListUsers), "tenant:user:read"))

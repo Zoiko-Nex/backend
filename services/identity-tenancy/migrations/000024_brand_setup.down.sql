@@ -1,0 +1,5 @@
+DELETE FROM "authorization".permissions WHERE id IN
+    ('e2400000-0000-4024-8024-000000000001', 'e2400000-0000-4024-8024-000000000002', 'e2400000-0000-4024-8024-000000000003');
+DROP TABLE IF EXISTS tenancy.brand_setup_rules;
+DROP TABLE IF EXISTS tenancy.brand_setups;
+DROP FUNCTION IF EXISTS tenancy.brand_setup_fixed();

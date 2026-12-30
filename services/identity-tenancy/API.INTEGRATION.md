@@ -200,6 +200,10 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/tenants/{id}/admin-user` | `platform:admin:write` |
 | `POST /v1/brands` | `tenant:brand:write` |
 | `GET /v1/brands` | `tenant:brand:read` |
+| `GET /v1/brands/{id}/setup` | `tenant:brand:read` |
+| `POST /v1/brands/{id}/setup` | `tenant:brand:write` |
+| `POST /v1/brands/{id}/setup/{setup_id}/approve`, `/reject` | `tenant:brand:approve` |
+| `POST /v1/brand-setup-rule` | `tenant:brand:approve` |
 | `POST /v1/users` | `tenant:user:create` |
 | `POST /v1/users/invite` | `tenant:user:create` |
 | `GET /v1/users` | `tenant:user:read` |
@@ -288,6 +292,26 @@ non-admin users, expect `403` on routes whose scope they lack:
 > `subject_id`, `user_id`, and `brand_id` in bodies must be **UUIDs**.
 
 ---
+
+### Brand setup
+
+The companies, contacts and terms behind a brand. Each change is a new version and takes effect only when approved.
+
+| Method & Path | Body | Answer |
+|---|---|---|
+| `GET /v1/brands/{id}/setup` | – | 200 `{in_force, proposed, earlier, missing, rule}` |
+| `POST /v1/brands/{id}/setup` | `{content: {companies, contacts, documents}, reason}` | 201 the proposal · 409 when another waits |
+| `POST /v1/brands/{id}/setup/{setup_id}/approve` | `{note}` | 200 · 403 `SECOND_PERSON_REQUIRED` · 409 when decided |
+| `POST /v1/brands/{id}/setup/{setup_id}/reject` | `{note}` (needed) | 200 |
+| `POST /v1/brand-setup-rule` | `{second_person_required, reason}` | 200. For the whole tenant; `true` until it is set |
+
+- `companies`: `SELLER`, `PROVIDER`, `MERCHANT`, `CARRIER_CONTRACT`, `DATA_CONTROLLER`, each `{legal_name, address, registration, proof}`.
+  They are separate on purpose: the company that signed with the carrier is not assumed to be the seller.
+- `contacts`: `SUPPORT`, `BILLING`, `LEGAL_NOTICES`, `PRIVACY`, each `{phone, email}`.
+- `documents`: `TERMS`, `PRIVACY_NOTICE`, `REFUND_POLICY`, `ACCEPTABLE_USE`, each `{version, url, effective_from}`.
+- `missing` lists what the setup in force lacks, such as `company:MERCHANT`. Nothing stops selling by itself yet.
+- A platform super admin approves alone. Every step is in the audit trail with its content.
+- Bills take the seller from billing's bill details, not from here. The console warns when the two differ.
 
 ## 7. CORS
 

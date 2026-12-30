@@ -84,8 +84,10 @@ services:
     # sign-in and refresh reads.
     #
     # 23 adds catalog entries only, so requires_schema stays.
-    requires_schema: 22
-    ships_schema: 23
+    #
+    # 24 adds the brand setup tables, which its routes read and write.
+    requires_schema: 24
+    ships_schema: 24
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
