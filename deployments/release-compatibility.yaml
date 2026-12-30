@@ -87,9 +87,9 @@ services:
     #
     # 24 adds the brand setup tables, which its routes read and write.
     #
-    # 25 adds catalog entries only, so requires_schema stays.
+    # 25 and 26 add catalog entries only, so requires_schema stays.
     requires_schema: 24
-    ships_schema: 25
+    ships_schema: 26
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:

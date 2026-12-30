@@ -50,21 +50,21 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	authTenantChain := func(h http.Handler, scope string) http.Handler {
 		auth := AuthMiddleware(jwtManager)
 		scopeCheck := RequireScope(scope)
-		return tenantChain(auth(RequireTenantMatchOrPlatformAdmin(scopeCheck(h))))
+		return tenantChain(auth(handler.refuseInactive(RequireTenantMatchOrPlatformAdmin(scopeCheck(h)))))
 	}
 
 	// Helper for direct authenticated routes (Bearer JWT check only)
 	authChain := func(h http.Handler, scope string) http.Handler {
 		auth := AuthMiddleware(jwtManager)
 		scopeCheck := RequireScope(scope)
-		return standardChain(auth(scopeCheck(h)))
+		return standardChain(auth(handler.refuseInactive(scopeCheck(h))))
 	}
 
 	// Helper for self-lookup routes: valid JWT required, but no scope check —
 	// every authenticated subject may read their own identity/permissions.
 	selfChain := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(jwtManager)
-		return standardChain(auth(h))
+		return standardChain(auth(handler.refuseInactive(h)))
 	}
 
 	// ─── Route Declarations ───────────────────────────────────────────────────
@@ -124,6 +124,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/invites/accept", standardChain(http.HandlerFunc(handler.AcceptInvite)))
 
 	mux.Handle("POST /v1/users/{id}/password-reset", authTenantChain(http.HandlerFunc(handler.SendPasswordReset), "tenant:user:create"))
+	mux.Handle("POST /v1/users/{id}/suspend", authTenantChain(http.HandlerFunc(handler.SuspendStaff), "tenant:user:manage"))
+	mux.Handle("POST /v1/users/{id}/restore", authTenantChain(http.HandlerFunc(handler.RestoreStaff), "tenant:user:manage"))
+	mux.Handle("POST /v1/users/{id}/mfa/disable", authTenantChain(http.HandlerFunc(handler.TurnOffStaffMFA), "tenant:user:manage"))
 	// Public: whoever forgot a password has no session, and the emailed token is the credential.
 	mux.Handle("POST /v1/password-resets", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.RequestPasswordReset)))))
 	mux.Handle("POST /v1/password-resets/check", standardChain(http.HandlerFunc(handler.CheckPasswordReset)))

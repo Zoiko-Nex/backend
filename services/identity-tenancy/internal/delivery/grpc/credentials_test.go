@@ -67,6 +67,7 @@ func (f *fakeCredentials) UpdatePassword(_ context.Context, _, newHash string) e
 	return nil
 }
 func (f *fakeCredentials) CheckReuse(context.Context, string, string) error { return nil }
+func (f *fakeCredentials) EndSessions(context.Context, string) error { return nil }
 func (f *fakeCredentials) SessionValid(context.Context, string, time.Time) (bool, error) {
 	return true, nil
 }

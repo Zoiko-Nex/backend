@@ -33,6 +33,7 @@ import (
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
 	resetUC "zoikonex/identity-tenancy/internal/usecase/passwordreset"
+	staffUC "zoikonex/identity-tenancy/internal/usecase/staff"
 	piiUC "zoikonex/identity-tenancy/internal/usecase/piivault"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 
@@ -220,6 +221,9 @@ func main() {
 	}
 	defer resets.Wait()
 	httpHandler.SetPasswordResets(resets)
+
+	httpHandler.SetStaff(staffUC.New(staffUC.Deps{Users: userRepo, Accounts: userUsecase, Creds: credUsecase, MFA: mfaUsecase,
+		Sessions: sessionUsecase, Access: authzUsecase, Audit: auditUsecase, Tx: txManager, Logger: logger}))
 
 	// ─── Personal data vault (ZN-ADR-013) ─────────────────────────────────────
 	if cfg.VaultAddr != "" && cfg.PIIVaultToken != "" {

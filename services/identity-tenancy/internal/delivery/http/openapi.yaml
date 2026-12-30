@@ -423,6 +423,45 @@ paths:
                           type: boolean
                           example: true
 
+  /v1/users/{id}/suspend:
+    post:
+      summary: Suspend a staff member and end their sessions
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 500 } } }
+      responses:
+        "200": { description: user_id and status }
+        "403": { description: "Your own account, or an administrator's and you are not one" }
+        "404": { description: No such user in this tenant }
+        "409": { description: The account is not active }
+  /v1/users/{id}/restore:
+    post:
+      summary: Let a suspended staff member sign in again
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: user_id and status }
+        "403": { description: "Your own account, or an administrator's and you are not one" }
+        "404": { description: No such user in this tenant }
+        "409": { description: The account is not suspended }
+  /v1/users/{id}/mfa/disable:
+    post:
+      summary: Turn off a second factor a staff member lost
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Step-Up-Token, in: header, required: true, schema: { type: string }, description: "From POST /v1/me/step-up, purpose identity.staff-second-factor" }
+      responses:
+        "200": { description: user_id and status }
+        "403": { description: "Not confirmed with your own second factor, your own account, or an administrator's and you are not one" }
+        "404": { description: No such user in this tenant }
+        "409": { description: "There is none, or the tenant requires one" }
   /v1/password-resets:
     post:
       summary: Ask for a link to choose a new password
