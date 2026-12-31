@@ -42,6 +42,7 @@ const Operational = "OPERATIONAL"
 // Kinds.
 const (
 	BillReady      = "BILL_READY"
+	CreditNote     = "CREDIT_NOTE"
 	PaymentWarning = "PAYMENT_WARNING"
 	LineSuspended  = "LINE_SUSPENDED"
 	LineRestored   = "LINE_RESTORED"
@@ -68,11 +69,16 @@ type Kind struct {
 	Attachment string `json:"attachment,omitempty"`
 }
 
-// BillPDF attaches the bill named by the message's bill_id.
-const BillPDF = "BILL_PDF"
+// BillPDF attaches the bill named by the message's bill_id; CreditNotePDF the
+// credit note on it named by note_id.
+const (
+	BillPDF       = "BILL_PDF"
+	CreditNotePDF = "CREDIT_NOTE_PDF"
+)
 
 var Kinds = []Kind{
 	{BillReady, Operational, "A bill was issued.", []string{BrandName, "invoice_number", "bill_total", "due_on"}, BillPDF},
+	{CreditNote, Operational, "A credit note was made: less is owed on a bill, or money goes back.", []string{BrandName, "note_number", "credit_total", "invoice_number"}, CreditNotePDF},
 	{PaymentWarning, Operational, "A bill is unpaid. Sent before the line may be suspended.", []string{BrandName, "invoice_number", "amount_due", "suspend_on"}, ""},
 	{LineSuspended, Operational, "The line was suspended for the unpaid bill.", []string{BrandName, "invoice_number", "amount_due", "cancel_on"}, ""},
 	{LineRestored, Operational, "The bill was paid and the line works again.", []string{BrandName, "invoice_number"}, ""},
@@ -93,6 +99,9 @@ func KindOf(code string) (Kind, error) {
 type Facts struct {
 	BillID        string `json:"bill_id,omitempty"` // whose PDF is attached
 	InvoiceNumber string `json:"invoice_number,omitempty"`
+	NoteID        string `json:"note_id,omitempty"` // the credit note whose PDF is attached
+	NoteNumber    string `json:"note_number,omitempty"`
+	CreditTotal   *int64 `json:"credit_total_minor_units,omitempty"`
 	BillTotal     *int64 `json:"bill_total_minor_units,omitempty"`
 	DueOn         string `json:"due_on,omitempty"`
 	AmountDue     *int64 `json:"amount_due_minor_units,omitempty"`
@@ -106,7 +115,7 @@ type Facts struct {
 // Example facts for the preview and the test email of a wording.
 func Example() Facts {
 	amount := int64(2500)
-	return Facts{InvoiceNumber: "EXAMPLE-0001", BillTotal: &amount, DueOn: "2027-01-01", AmountDue: &amount, CurrencyCode: "USD", SuspendOn: "2027-01-08", CancelOn: "2027-01-31",
+	return Facts{InvoiceNumber: "EXAMPLE-0001", NoteNumber: "EXAMPLE-CN-0001", CreditTotal: &amount, BillTotal: &amount, DueOn: "2027-01-01", AmountDue: &amount, CurrencyCode: "USD", SuspendOn: "2027-01-08", CancelOn: "2027-01-31",
 		TicketNumber: "T-1001", Reply: "This is an example of an answer from your support team."}
 }
 
@@ -122,6 +131,10 @@ func (f Facts) Values(k Kind, locale, brand string) (map[string]string, error) {
 			v = brand
 		case "invoice_number":
 			v = strings.TrimSpace(f.InvoiceNumber)
+		case "note_number":
+			v = strings.TrimSpace(f.NoteNumber)
+		case "credit_total":
+			v, err = f.money(f.CreditTotal)
 		case "ticket_number":
 			v = f.TicketNumber
 		case replyField:

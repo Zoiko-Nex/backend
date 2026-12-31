@@ -12,11 +12,12 @@ import (
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
 
-// Emails asks customer-account to email a bill to its customer. Asking again
-// for the same bill is safe: it is sent once. ErrEmailUnavailable means that no
-// bill can be asked for now; any other error is about this bill only.
+// Emails asks customer-account to email a bill or a credit note to its customer.
+// Asking again for the same one is safe: it is sent once. ErrEmailUnavailable
+// means that nothing can be asked for now; any other error is about this one only.
 type Emails interface {
 	SendBill(ctx context.Context, inv *billing.Invoice) (dom.BillEmail, error)
+	SendCreditNote(ctx context.Context, inv *billing.Invoice, n *billing.Note) (dom.BillEmail, error)
 }
 
 const (
@@ -30,18 +31,63 @@ func (u *Usecase) EmailBills(ctx context.Context, tenantID, brandID string) (mov
 	if u.Emails == nil {
 		return false, nil
 	}
-	since, after := u.Now().Add(-dom.EmailPeriod), ""
-	var errs []error // one bill's problem never stops the others
+	return emailDue(func(after string) ([]dom.EmailDue, error) {
+		return u.Repo.BillsToEmail(ctx, tenantID, brandID, u.Now().Add(-dom.EmailPeriod), after, emailPage)
+	}, func(d dom.EmailDue) (string, dom.BillEmail, error) {
+		e, err := u.email(ctx, tenantID, d.InvoiceID, serviceActor)
+		return "bill " + d.InvoiceID, e, err
+	})
+}
+
+// EmailCreditNotes does the same for the brand's credit notes. A brand without
+// wording for them still gets its bills out.
+func (u *Usecase) EmailCreditNotes(ctx context.Context, tenantID, brandID string) (moving bool, err error) {
+	if u.Emails == nil {
+		return false, nil
+	}
+	return emailDue(func(after string) ([]dom.EmailDue, error) {
+		return u.Repo.CreditNotesToEmail(ctx, tenantID, brandID, u.Now().Add(-dom.EmailPeriod), after, emailPage)
+	}, func(d dom.EmailDue) (string, dom.BillEmail, error) {
+		e, err := u.emailCreditNote(ctx, tenantID, d.InvoiceID, d.NoteID)
+		return "credit note " + d.NoteID, e, err
+	})
+}
+
+func (u *Usecase) emailCreditNote(ctx context.Context, tenantID, invoiceID, noteID string) (dom.BillEmail, error) {
+	inv, err := u.Invoices.GetInvoice(ctx, tenantID, invoiceID)
+	if err != nil {
+		return dom.BillEmail{}, err
+	}
+	if inv == nil {
+		return dom.BillEmail{}, dom.ErrNotFound
+	}
+	n, err := u.note(ctx, tenantID, invoiceID, billing.Credit, noteID)
+	if err != nil {
+		return dom.BillEmail{}, err
+	}
+	e, err := u.Emails.SendCreditNote(ctx, inv, n)
+	if err != nil {
+		return e, err
+	}
+	return e, u.Repo.SaveCreditNoteEmail(ctx, tenantID, inv.DataResidencyRegion, noteID, serviceActor, e)
+}
+
+// emailDue goes through what list gives, page by page.
+func emailDue(list func(after string) ([]dom.EmailDue, error), send func(dom.EmailDue) (what string, e dom.BillEmail, err error)) (moving bool, err error) {
+	after := ""
+	var errs []error // one email's problem never stops the others
 	for {
-		due, err := u.Repo.BillsToEmail(ctx, tenantID, brandID, since, after, emailPage)
+		due, err := list(after)
 		if err != nil {
 			return moving, errors.Join(append(errs, err)...)
 		}
 		for _, d := range due {
-			after = d.InvoiceID
-			e, err := u.email(ctx, tenantID, d.InvoiceID, serviceActor)
+			if after = d.InvoiceID; d.NoteID != "" {
+				after = d.NoteID
+			}
+			what, e, err := send(d)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("bill %s: %w", d.InvoiceID, err))
+				errs = append(errs, fmt.Errorf("%s: %w", what, err))
 			}
 			if errors.Is(err, dom.ErrEmailUnavailable) || e.StopsBrand() {
 				return moving, errors.Join(errs...)
@@ -101,13 +147,26 @@ func (u *Usecase) IssuedBillPDF(ctx context.Context, tenantID, invoiceID string)
 	return u.BillPDF(ctx, tenantID, invoiceID)
 }
 
-// emailAll emails every brand's bills. When some are on their way it looks again
+// IssuedCreditNotePDF is the PDF of a credit note that stands, for its email.
+func (u *Usecase) IssuedCreditNotePDF(ctx context.Context, tenantID, invoiceID, noteID string) ([]byte, string, error) {
+	n, err := u.note(ctx, tenantID, invoiceID, billing.Credit, noteID)
+	if err != nil {
+		return nil, "", err
+	}
+	if n.Status == billing.NoteVoided {
+		return nil, "", dom.ErrNotFound
+	}
+	return u.NotePDF(ctx, tenantID, invoiceID, billing.Credit, noteID)
+}
+
+// emailAll emails every brand's bills and credit notes. When some are on their way it looks again
 // soon, so the console shows how they ended.
 func (u *Usecase) emailAll(ctx context.Context, brands []dom.Settings, logger *slog.Logger) {
 	var moving bool
 	for _, s := range brands {
 		m, err := u.EmailBills(ctx, s.TenantID, s.BrandID)
-		moving = moving || m
+		n, noteErr := u.EmailCreditNotes(ctx, s.TenantID, s.BrandID)
+		moving, err = moving || m || n, errors.Join(err, noteErr)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			logger.Error("bill emails: brand not finished; the next pass tries again", slog.String("tenant_id", s.TenantID),
 				slog.String("brand_id", s.BrandID), slog.String("error", err.Error()))

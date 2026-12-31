@@ -255,8 +255,9 @@ services:
     # 000013 adds the kept PDF of each credit and debit note.
     # 000014 adds the line changes taken over from ordering; the event feed
     # reads it.
-    requires_schema: 14
-    ships_schema: 14
+    # 000015 adds how the email of each credit note stands.
+    requires_schema: 15
+    ships_schema: 15
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

@@ -97,6 +97,17 @@ func (h *RecurringHandler) IssuedBillPDF(w http.ResponseWriter, r *http.Request)
 	writePDF(w, pdf, number, err)
 }
 
+// IssuedCreditNotePDF answers GET /v1/issued-bills/{id}/credit-notes/{note_id}/pdf,
+// for the service that emails it. A cancelled credit note is 404.
+func (h *RecurringHandler) IssuedCreditNotePDF(w http.ResponseWriter, r *http.Request) {
+	id, note := r.PathValue("id"), r.PathValue("note_id")
+	if !ids(w, map[string]string{"id": id, "note_id": note}) {
+		return
+	}
+	pdf, number, err := h.uc.IssuedCreditNotePDF(r.Context(), tenantID(r), id, note)
+	writePDF(w, pdf, number, err)
+}
+
 // EmailBill answers POST /v1/invoices/{id}/email.
 func (h *RecurringHandler) EmailBill(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)

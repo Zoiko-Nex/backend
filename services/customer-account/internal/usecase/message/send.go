@@ -32,8 +32,11 @@ func (u *Usecase) Request(ctx context.Context, m dom.Message) (*dom.Message, err
 	if _, err := m.Facts.Values(k, "en-US", "-"); err != nil {
 		return nil, err
 	}
-	if k.Attachment == dom.BillPDF && uuid.Validate(m.Facts.BillID) != nil {
+	if k.Attachment != "" && uuid.Validate(m.Facts.BillID) != nil {
 		return nil, dom.Invalid("bill_id must be a UUID for %s", k.Code)
+	}
+	if k.Attachment == dom.CreditNotePDF && uuid.Validate(m.Facts.NoteID) != nil {
+		return nil, dom.Invalid("note_id must be a UUID for %s", k.Code)
 	}
 	m.Channel = dom.ChannelEmail
 	out := &m
@@ -312,11 +315,17 @@ func (u *Usecase) attachment(ctx context.Context, m *dom.Message) (*mailer.Attac
 	if u.Bills == nil {
 		return nil, errors.New("the billing service is not set")
 	}
-	pdf, err := u.Bills.PDF(ctx, m.TenantID, m.Facts.BillID)
+	number := m.Facts.InvoiceNumber
+	read := func() ([]byte, error) { return u.Bills.PDF(ctx, m.TenantID, m.Facts.BillID) }
+	if k.Attachment == dom.CreditNotePDF {
+		number = m.Facts.NoteNumber
+		read = func() ([]byte, error) { return u.Bills.CreditNotePDF(ctx, m.TenantID, m.Facts.BillID, m.Facts.NoteID) }
+	}
+	pdf, err := read()
 	if err != nil {
 		return nil, err
 	}
-	return &mailer.Attachment{Name: m.Facts.InvoiceNumber + ".pdf", ContentType: "application/pdf", Body: pdf}, nil
+	return &mailer.Attachment{Name: number + ".pdf", ContentType: "application/pdf", Body: pdf}, nil
 }
 
 // settle saves how a try ended, with its line in the log and its event.

@@ -115,6 +115,9 @@ type Repository interface {
 	// id after the one given.
 	BillsToEmail(ctx context.Context, tenantID, brandID string, since time.Time, after string, limit int) ([]EmailDue, error)
 	SaveBillEmail(ctx context.Context, tenantID, region, invoiceID, askedBy string, e BillEmail) error
+	// CreditNotesToEmail and SaveCreditNoteEmail do the same for credit notes.
+	CreditNotesToEmail(ctx context.Context, tenantID, brandID string, since time.Time, after string, limit int) ([]EmailDue, error)
+	SaveCreditNoteEmail(ctx context.Context, tenantID, region, noteID, askedBy string, e BillEmail) error
 
 	AddRefundPolicy(ctx context.Context, p *RefundPolicy) error
 	// RefundPolicies lists a brand's versions, newest first.

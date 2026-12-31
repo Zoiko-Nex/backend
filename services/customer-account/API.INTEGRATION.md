@@ -480,11 +480,12 @@ SIM-change record.
 ## Messages to customers
 
 Each brand has its own sender and wording, and every message is logged. billing-invoice
-asks for `BILL_READY`, support tickets for `TICKET_REPLY`, dunning-collections-disputes for the others:
+asks for `BILL_READY` and `CREDIT_NOTE`, support tickets for `TICKET_REPLY`, dunning-collections-disputes for the others:
 
 | Kind | When | Fields the wording must use |
 |---|---|---|
 | `BILL_READY` | a bill was issued; its PDF is attached | `brand_name`, `invoice_number`, `bill_total`, `due_on` |
+| `CREDIT_NOTE` | a credit note was made; its PDF is attached | `brand_name`, `note_number`, `credit_total`, `invoice_number` |
 | `PAYMENT_WARNING` | before a line may be suspended | `brand_name`, `invoice_number`, `amount_due`, `suspend_on` |
 | `LINE_SUSPENDED` | the line was suspended | `brand_name`, `invoice_number`, `amount_due`, `cancel_on` |
 | `LINE_RESTORED` | the line works again | `brand_name`, `invoice_number` |
@@ -532,6 +533,8 @@ wording. Every change needs a signed-in person. A super admin names the tenant i
 | `FAILED` | Refused by the mail server, or five tries over about nine hours failed. A person resends it. |
 | `UNKNOWN` | The connection broke at the end, so it may have been sent. It is not sent again by itself. |
 
+- `CREDIT_NOTE` needs `facts.bill_id` and `facts.note_id`; its PDF follows the same rules as
+  a bill's, with `GET /v1/issued-bills/{id}/credit-notes/{note_id}/pdf`.
 - `BILL_READY` needs `facts.bill_id`. The PDF is read from billing-invoice
   (`GET /v1/issued-bills/{id}/pdf`) at each try and is not kept here. The message never
   leaves without it: `BILL_PDF_UNAVAILABLE` is tried again, `BILL_NOT_AVAILABLE` means the

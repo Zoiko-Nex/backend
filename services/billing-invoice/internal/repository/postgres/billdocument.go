@@ -78,10 +78,32 @@ func (r *recurringRepository) BillsToEmail(ctx context.Context, tenantID, brandI
 }
 
 func (r *recurringRepository) SaveBillEmail(ctx context.Context, tenantID, region, invoiceID, askedBy string, e dom.BillEmail) error {
-	_, err := r.q(ctx).Exec(ctx, `INSERT INTO billing.bill_emails (invoice_id, tenant_id, data_residency_region, message_id, status, reason, accepted_at, asked_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (invoice_id) DO UPDATE
+	return r.saveEmail(ctx, "billing.bill_emails", "invoice_id", tenantID, region, invoiceID, askedBy, e)
+}
+
+func (r *recurringRepository) SaveCreditNoteEmail(ctx context.Context, tenantID, region, noteID, askedBy string, e dom.BillEmail) error {
+	return r.saveEmail(ctx, "billing.credit_note_emails", "credit_note_id", tenantID, region, noteID, askedBy, e)
+}
+
+func (r *recurringRepository) saveEmail(ctx context.Context, table, key, tenantID, region, id, askedBy string, e dom.BillEmail) error {
+	_, err := r.q(ctx).Exec(ctx, `INSERT INTO `+table+` AS t (`+key+`, tenant_id, data_residency_region, message_id, status, reason, accepted_at, asked_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (`+key+`) DO UPDATE
 		SET message_id = EXCLUDED.message_id, status = EXCLUDED.status, reason = EXCLUDED.reason, accepted_at = EXCLUDED.accepted_at, updated_at = NOW()
-		WHERE billing.bill_emails.tenant_id = EXCLUDED.tenant_id`,
-		invoiceID, tenantID, region, e.MessageID, e.Status, e.Reason, e.AcceptedAt, askedBy)
+		WHERE t.tenant_id = EXCLUDED.tenant_id`,
+		id, tenantID, region, e.MessageID, e.Status, e.Reason, e.AcceptedAt, askedBy)
 	return err
+}
+
+func (r *recurringRepository) CreditNotesToEmail(ctx context.Context, tenantID, brandID string, since time.Time, after string, limit int) ([]dom.EmailDue, error) {
+	rows, err := r.q(ctx).Query(ctx, `SELECT n.invoice_id::text, n.credit_note_id::text, COALESCE(e.status, '')
+		FROM billing.credit_notes n JOIN billing.invoices i ON i.tenant_id = n.tenant_id AND i.invoice_id = n.invoice_id
+			LEFT JOIN billing.credit_note_emails e ON e.tenant_id = n.tenant_id AND e.credit_note_id = n.credit_note_id
+		WHERE n.tenant_id = $1 AND i.brand_id = $2 AND n.status <> 'VOIDED' AND n.issued_at >= $3
+			AND n.credit_note_id > COALESCE(NULLIF($4, '')::uuid, '00000000-0000-0000-0000-000000000000')
+			AND e.status IS DISTINCT FROM 'ACCEPTED'
+		ORDER BY n.credit_note_id LIMIT $5`, tenantID, brandID, since, after, limit)
+	return collect(rows, err, func(row rowScanner) (dom.EmailDue, error) {
+		var d dom.EmailDue
+		return d, row.Scan(&d.InvoiceID, &d.NoteID, &d.Status)
+	})
 }

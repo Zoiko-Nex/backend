@@ -58,6 +58,10 @@ func (p *post) PDF(_ context.Context, tenant, id string) ([]byte, error) {
 	return []byte("%PDF- " + tenant + id), p.bill
 }
 
+func (p *post) CreditNotePDF(_ context.Context, tenant, id, note string) ([]byte, error) {
+	return []byte("%PDF- " + tenant + id + note), p.bill
+}
+
 func (p *post) must(err error) {
 	p.t.Helper()
 	if err != nil {
@@ -397,6 +401,37 @@ func TestBillIsEmailedWithItsPDF(t *testing.T) {
 	p.must(err)
 	p.work()
 	p.want(m.ID, "NOT_SENT BILL_NOT_AVAILABLE NOT_SENT")
+}
+
+func TestCreditNoteIsEmailedWithItsPDF(t *testing.T) {
+	p := newPost(t)
+	p.settings(0, "help@brand.test", false)
+	p.confirm()
+	w, err := p.AddTemplate(p.ctx, dom.Template{TenantID: p.tenant, BrandID: p.brand, Kind: dom.CreditNote, Locale: "en-US",
+		Subject: "{{brand_name}}: credit note {{note_number}}", Body: "{{credit_total}} off bill {{invoice_number}}.", CreatedBy: "writer"})
+	p.must(err)
+	_, err = p.Test(p.ctx, p.who("writer"), w.ID)
+	p.must(err)
+	_, err = p.Approve(p.ctx, p.who("writer"), w.ID, "")
+	p.must(err)
+	p.sent = nil
+	ask := func(note string) (*dom.Message, error) {
+		f := dom.Example()
+		f.BillID, f.NoteID = uuid.NewString(), note
+		return p.Request(p.ctx, dom.Message{TenantID: p.tenant, BrandID: p.brand, AccountID: p.account, Kind: dom.CreditNote, Reference: "r" + note, Facts: f, RequestedBy: "billing"})
+	}
+	_, err = ask("")
+	p.refused(err, dom.ErrInvalid)
+	id := uuid.NewString()
+	m, err := ask(id)
+	p.must(err)
+	p.work()
+	if d := p.want(m.ID, "ACCEPTED  ACCEPTED"); d.Text.Body != "USD 25.00 off bill EXAMPLE-0001." {
+		t.Errorf("%q", d.Text.Body)
+	}
+	if a := p.sent[0].Attachment; a == nil || a.Name != "EXAMPLE-CN-0001.pdf" || !strings.HasSuffix(string(a.Body), id) {
+		t.Errorf("attachment %+v", a)
+	}
 }
 
 func TestMessageIsWithheld(t *testing.T) {

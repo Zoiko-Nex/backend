@@ -157,6 +157,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/customer-records/{id}", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeCustomerRecord)(http.HandlerFunc(monthly.CustomerRecord)))))
 	mux.Handle("POST /v1/line-plans", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeLinePlan)(http.HandlerFunc(monthly.LinePlan)))))
 	mux.Handle("GET /v1/issued-bills/{id}/pdf", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeIssuedBill)(http.HandlerFunc(monthly.IssuedBillPDF)))))
+	mux.Handle("GET /v1/issued-bills/{id}/credit-notes/{note_id}/pdf", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeIssuedBill)(http.HandlerFunc(monthly.IssuedCreditNotePDF)))))
 	mux.Handle("POST /v1/invoices/{id}/email", actingOnce(monthly.EmailBill))
 
 	mux.Handle("GET /v1/refund-policies", acting(http.HandlerFunc(monthly.ListRefundPolicies)))

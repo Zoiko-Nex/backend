@@ -181,6 +181,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/customer-records/{id}` | — | `200 {bills, plans}`: the customer's latest 50 of each, bills with what is still owed. **Service only**, scope `platform:billing:customer-record`, tenant in `X-Tenant-ID` |
 | `POST /v1/line-plans` | `{customer_id, line_references, product_id?, price_rule_id?}` | `200 {plan, new_plan, suspended_for_missed_payment}`: the line's running plan (null when billing has none) and, given a plan, its monthly price before tax, the bill it starts with and the offers that end · `409` more than one running plan. **Service only**, scope `platform:billing:line-plan`, tenant in `X-Tenant-ID` |
 | `GET /v1/issued-bills/{id}/pdf` | — | **Service only**, scope `platform:billing:issued-bill`: the PDF for the email. `404` when it is not issued or was cancelled |
+| `GET /v1/issued-bills/{id}/credit-notes/{note_id}/pdf` | — | **Service only**, same scope: the PDF of a credit note for its email. `404` when it was cancelled |
 | `GET /v1/refund-policies` | `?brand_id` | `200 {data}`, newest version first, withdrawn ones too |
 | `POST /v1/refund-policies` | `{brand_id, effective_from, rules, disclosure, terms_reference, second_person_required?, reason}` | `201`. Needs a tenant admin or `billing:refund-policy:manage`; `billing:write` is not enough · `400` when `effective_from` is today or earlier · `409` when a scheduled version starts later |
 | `POST /v1/refund-policies/{id}/withdraw` | `{brand_id, reason}` | `200`. Only before it starts · `409` afterwards |
@@ -394,11 +395,15 @@ tax-jurisdiction gave them, otherwise as one amount.
 **The PDF of a credit or debit note** is made once and kept like a bill's, with the bill
 details in force when the note was issued. It names the bill it corrects. It says
 "Refund" or "Correction"; the staff's own reason is never printed, as it may not be meant
-for the customer. Notes are not emailed yet.
+for the customer.
 
 **Lesson (2026-12-29), a list of notes showed blank rows:** the list answered the internal
 Go fields (`CreditNoteNumber`) while creating one answered `note_number`, which the console
 reads. Lists now use the same DTO. Quick check: `TestNotesAreListedAsTheConsoleReadsThem`.
+
+**Emailing credit notes.** The same is done for credit notes, in the wording
+`CREDIT_NOTE`. A brand without that wording still gets its bills out. Debit notes are
+not emailed.
 
 **Emailing bills.** After each pass billing asks customer-account to email every bill
 issued in the last 7 days whose email has not left, in the brand's own approved

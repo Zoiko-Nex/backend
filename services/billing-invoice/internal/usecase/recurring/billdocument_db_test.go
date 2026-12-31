@@ -116,6 +116,53 @@ func (m *mailbox) SendBill(_ context.Context, inv *billing.Invoice) (dom.BillEma
 	return m.answer, m.err
 }
 
+func (m *mailbox) SendCreditNote(_ context.Context, _ *billing.Invoice, n *billing.Note) (dom.BillEmail, error) {
+	m.asked = append(m.asked, n.ID)
+	return m.answer, m.err
+}
+
+// A credit note is asked about until its email has left; a cancelled one is not.
+func TestDBCreditNotesAreEmailed(t *testing.T) {
+	b := newBench(t, true)
+	account := uuid.NewString()
+	b.plan(b.product(2000), account, uuid.NewString())
+	b.bill(2)
+	inv := b.bill1(account, 2)
+	add := func(number string) (id string) {
+		b.must(b.Tx.WithinTransaction(b.ctx, func(ctx context.Context) (err error) {
+			id, err = b.credit(ctx, inv, number, "REFUND_OTHER", "staff words", "ev", 100, true)
+			return err
+		}))
+		return id
+	}
+	stands, cancelled := add("CN-1"), add("CN-2")
+	_, err := b.pool.Exec(b.ctx, `UPDATE billing.credit_notes SET status = 'VOIDED' WHERE credit_note_id = $1`, cancelled)
+	b.must(err)
+	b.now = time.Now().UTC()
+	box := &mailbox{answer: dom.BillEmail{MessageID: uuid.NewString(), Status: dom.EmailQueued}}
+	b.Emails = box
+	send := func(want int, moving bool) {
+		t.Helper()
+		box.asked = nil
+		got, err := b.EmailCreditNotes(b.ctx, b.tenant, b.brand)
+		if err != nil || got != moving || len(box.asked) != want || (want == 1 && box.asked[0] != stands) {
+			t.Fatalf("asked %v, moving %v, %v", box.asked, got, err)
+		}
+	}
+	send(1, true)
+	send(1, false)
+	box.answer.Status = dom.EmailAccepted
+	send(1, false)
+	send(0, false)
+
+	pdf, number, err := b.IssuedCreditNotePDF(b.ctx, b.tenant, inv.InvoiceID, stands)
+	if b.must(err); number != "CN-1" || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		t.Fatalf("number %q", number)
+	}
+	_, _, err = b.IssuedCreditNotePDF(b.ctx, b.tenant, inv.InvoiceID, cancelled)
+	b.wants("a cancelled one", err, dom.ErrNotFound)
+}
+
 // Every issued bill is asked about until its email has left, for a week.
 func TestDBBillsAreEmailed(t *testing.T) {
 	b := newBench(t, true)

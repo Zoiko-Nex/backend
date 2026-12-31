@@ -47,4 +47,8 @@ func TestPDF(t *testing.T) {
 	if asked != "GET ten/v1/issued-bills/b/pdf" {
 		t.Errorf("asked %s", asked)
 	}
+	status, answer = 200, "%PDF-1.3"
+	if _, err := c.CreditNotePDF(context.Background(), "ten", "b", "n"); err != nil || asked != "GET ten/v1/issued-bills/b/credit-notes/n/pdf" {
+		t.Errorf("asked %s, %v", asked, err)
+	}
 }

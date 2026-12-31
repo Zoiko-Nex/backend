@@ -737,6 +737,19 @@ paths:
         "200": { description: OK, content: { application/pdf: { schema: { type: string, format: binary } } } }
         "403": { description: "Not a platform service with the scope" }
         "404": { description: "Not issued, or cancelled" }
+  /v1/issued-bills/{id}/credit-notes/{note_id}/pdf:
+    get:
+      summary: "The PDF of a credit note (platform service only, scope platform:billing:issued-bill)"
+      operationId: getIssuedCreditNotePDF
+      tags: [Monthly billing]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { name: note_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        "403": { description: "Not a platform service with the scope" }
+        "404": { description: "Not a credit note of this bill, or cancelled" }
   /v1/invoices/{id}/pdf:
     get:
       summary: "The bill as a PDF. An issued bill's is made once and never changes; others are marked copies"
