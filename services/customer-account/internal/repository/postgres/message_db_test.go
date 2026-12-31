@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"zoikonex/customer-account/internal/domain/consent"
+	consentUC "zoikonex/customer-account/internal/usecase/consent"
+	contactUC "zoikonex/customer-account/internal/usecase/contact"
+	"zoikonex/customer-account/internal/usecase/facts"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -302,6 +306,43 @@ func TestMessageIsSentOnceAndLogged(t *testing.T) {
 		AND payload_json->>'tenant_id' = $2 AND payload_json::text NOT LIKE '%customer@example.test%'`, early.ID, p.tenant).Scan(&events))
 	if events != 3 {
 		t.Errorf("%d events, want accepted, resent, accepted", events)
+	}
+}
+
+func TestMessageUsesTheCustomersLanguage(t *testing.T) {
+	p := newPost(t)
+	p.settings(0, "help@brand.test", true)
+	p.confirm()
+	p.approved(warning)
+	u := consentUC.New(postgres.NewConsentRepository(p.pool), postgres.NewContactRepository(p.pool), nil,
+		facts.Recorder{Evidence: &memLedger{}, Outbox: postgres.NewOutboxRepository(p.pool), Now: time.Now}, postgres.NewTxManager(p.pool))
+	who := contactUC.Who{TenantID: p.tenant, CustomerID: p.customer, Actor: "agent"}
+	p.refused(u.SetLanguage(p.ctx, who, "Spanish"), consent.ErrInvalid)
+	p.must(u.SetLanguage(p.ctx, who, "es-US"))
+	if v, err := u.View(p.ctx, who); err != nil || v.Language != "es-US" {
+		t.Fatalf("%+v, %v", v, err)
+	}
+	last := func(ref string) string {
+		p.sent = nil
+		p.ask(ref, "2027-01-08")
+		p.work()
+		if len(p.sent) != 1 {
+			t.Fatalf("%s: sent %+v", ref, p.sent)
+		}
+		return p.sent[0].Text
+	}
+	if s := last("not written in Spanish yet"); !strings.Contains(s, "January 8, 2027") {
+		t.Errorf("%q", s)
+	}
+	es, err := p.AddTemplate(p.ctx, dom.Template{TenantID: p.tenant, BrandID: p.brand, Kind: dom.PaymentWarning, Locale: "es-US",
+		Subject: "{{brand_name}}: su factura", Body: "Factura {{invoice_number}}: faltan {{amount_due}}. Podemos suspender su línea el {{suspend_on}}.", CreatedBy: "writer"})
+	p.must(err)
+	_, err = p.Test(p.ctx, p.who("writer"), es.ID)
+	p.must(err)
+	_, err = p.Approve(p.ctx, p.who("approver"), es.ID, "")
+	p.must(err)
+	if s := last("Spanish"); !strings.Contains(s, "su línea el 2027-01-08") {
+		t.Errorf("%q", s)
 	}
 }
 

@@ -128,8 +128,10 @@ services:
     # late ones and customer erasure read them.
     # 000018 adds the consent records; the consent routes read them.
     # 000019 adds the privacy requests and legal holds; erasure needs them.
-    requires_schema: 19
-    ships_schema: 19
+    # 000020 adds the customer's language; every message reads it. Code from 19
+    # runs unchanged on 20.
+    requires_schema: 20
+    ships_schema: 20
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:

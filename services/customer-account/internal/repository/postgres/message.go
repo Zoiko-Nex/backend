@@ -184,7 +184,7 @@ func (r *messageRepository) Target(ctx context.Context, tenantID, brandID, accou
 			`+accountLocked("a.tenant_id", "a.account_id")+` OR EXISTS (
 				SELECT 1 FROM customer.line_alert_holds h JOIN customer.line_protections p ON p.protection_id = h.protection_id
 				 WHERE p.tenant_id = a.tenant_id AND p.account_id = a.account_id AND h.status = 'ACTIVE' AND h.deleted_at IS NULL),
-			COALESCE(m.pii_token::text, ''), COALESCE(m.masked_value, '')
+			COALESCE(m.pii_token::text, ''), COALESCE(m.masked_value, ''), c.preferred_locale
 		FROM customer.accounts a
 		JOIN customer.customers c ON c.customer_id = a.customer_id AND c.tenant_id = a.tenant_id
 		LEFT JOIN customer.contact_methods m ON m.party_id = c.party_id AND m.tenant_id = a.tenant_id AND m.contact_type = 'EMAIL'
@@ -192,7 +192,7 @@ func (r *messageRepository) Target(ctx context.Context, tenantID, brandID, accou
 		WHERE a.tenant_id = $1::uuid AND a.brand_id = $2::uuid AND a.account_id = $3::uuid`, tenantID, brandID, accountID),
 		func(row pgx.Row) (*message.Target, error) {
 			var t message.Target
-			return &t, row.Scan(&t.CustomerID, &t.Erased, &t.Withheld, &t.EmailToken, &t.Masked)
+			return &t, row.Scan(&t.CustomerID, &t.Erased, &t.Withheld, &t.EmailToken, &t.Masked, &t.Locale)
 		})
 	return found(t, err)
 }

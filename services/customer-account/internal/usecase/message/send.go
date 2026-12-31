@@ -99,14 +99,21 @@ func (u *Usecase) stop(ctx context.Context, m *dom.Message, t *dom.Target) (stri
 	if !s.Ready() {
 		return dom.SenderNotReady, nil, nil, nil
 	}
-	w, err := u.Repo.InForce(ctx, m.TenantID, m.BrandID, m.Kind, s.Locale)
-	if err != nil {
-		return "", nil, nil, err
+	// The customer's own language first. A message about their service is never
+	// held back because nobody wrote it in that language yet.
+	for _, locale := range []string{t.Locale, s.Locale} {
+		if locale == "" {
+			continue
+		}
+		w, err := u.Repo.InForce(ctx, m.TenantID, m.BrandID, m.Kind, locale)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if w != nil {
+			return "", s, w, nil
+		}
 	}
-	if w == nil {
-		return dom.NoTemplate, nil, nil, nil
-	}
-	return "", s, w, nil
+	return dom.NoTemplate, nil, nil, nil
 }
 
 func (u *Usecase) Messages(ctx context.Context, tenantID string, f dom.Filter) ([]dom.Message, error) {

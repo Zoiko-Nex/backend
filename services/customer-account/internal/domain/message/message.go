@@ -455,6 +455,7 @@ type Target struct {
 	Withheld   bool // a Safe Connections case or hold on the account
 	EmailToken string
 	Masked     string
+	Locale     string // the customer's own choice, or ""
 }
 
 // Stop says why nothing may be sent to the target, or "". Safety comes first.

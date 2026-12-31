@@ -263,8 +263,9 @@ in bodies must be **UUIDs**.
 | `POST /v1/customers/{id}/addresses` | `{address_type, address_line_1, address_line_2?, city, state, postal_code, country_code}` | 201 / 409, as for contacts. A US address needs a two-letter state and a ZIP code. Same scope |
 | `POST /v1/customers/{id}/addresses/{address_id}/replace` | the same with `version` | 201 / 409. Same scope |
 | `GET /v1/consent-terms` | – | 200 `{seller, documents}`: the terms of the token's brand that apply today, by `TERMS`, `PRIVACY_NOTICE`, `REFUND_POLICY`, `ACCEPTABLE_USE` / 503 `TERMS_UNAVAILABLE`. Scope `customer:contact:read` |
-| `GET /v1/customers/{id}/consents` | – | 200 `{terms, outstanding, records}`, newest first. `outstanding`: documents in use whose version the customer has no record of. `terms` is null when they cannot be read. Scope `customer:contact:read` |
+| `GET /v1/customers/{id}/consents` | – | 200 `{terms, outstanding, records, language}`, newest first. `outstanding`: documents in use whose version the customer has no record of. `terms` is null when they cannot be read. Scope `customer:contact:read` |
 | `POST /v1/customers/{id}/consents` | `{how, proof?, choices: [{topic, action, version?}]}` | 201 `{records}` / 409 `TERMS_CHANGED` / 410 / 503. See Consent below. Scope `customer:contact:manage` |
+| `POST /v1/customers/{id}/language` | `{language}`: such as `es-US`, or `""` for the brand's own | 200 / 400 / 410 / 503. Messages use it as soon as the brand has an approved wording in it, and the brand's language until then. Scope `customer:contact:manage` |
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
 | `GET /v1/accounts/{id}` | `?brand_id` (optional) | 200 / 404, also when `brand_id` is given and the account is of another brand (`ACCOUNT_OF_ANOTHER_BRAND`). The account's brand itself is not returned |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 409 `ACCOUNT_LOCKED` (`CLOSE` only: the account is locked for now) / 422 |
@@ -363,6 +364,7 @@ What a customer agreed to is only ever added; the newest record of a topic count
 - A document needs the `version` shown to the customer, and it must be the one in use, or the answer is 409 `TERMS_CHANGED`. The server keeps its address, start date and the seller. `PRIVACY_NOTICE` is `GIVEN`; the others are `AGREED`.
 - `MARKETING_EMAIL`, `MARKETING_TEXT`, `MARKETING_CALL` are `AGREED` or `REFUSED`; no record means no. Agreeing to texts or calls always needs `proof` (47 CFR 64.1200). Service and security messages do not depend on these.
 - Activation does not check consent yet.
+- No message kind sends offers, so no email has an unsubscribe link. The first offer kind must bring one that needs no sign-in and records `MARKETING_EMAIL` as `REFUSED` (15 U.S.C. 7704).
 
 ## Privacy requests
 

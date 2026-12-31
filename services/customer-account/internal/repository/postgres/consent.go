@@ -41,3 +41,20 @@ func (r *consentRepository) List(ctx context.Context, tenantID, customerID strin
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[consent.Record])
 }
+
+func (r *consentRepository) Language(ctx context.Context, tenantID, customerID string) (locale string, err error) {
+	err = GetQueryer(ctx, r.pool).QueryRow(ctx, `SELECT preferred_locale FROM customer.customers
+		WHERE tenant_id = $1::uuid AND customer_id = $2::uuid`, tenantID, customerID).Scan(&locale)
+	if err != nil {
+		return "", fmt.Errorf("read the customer's language: %w", err)
+	}
+	return locale, nil
+}
+
+func (r *consentRepository) SetLanguage(ctx context.Context, tenantID, customerID, locale, actor string) error {
+	if _, err := GetQueryer(ctx, r.pool).Exec(ctx, `UPDATE customer.customers SET preferred_locale = $3, updated_by = $4, updated_at = NOW(),
+		version = version + 1 WHERE tenant_id = $1::uuid AND customer_id = $2::uuid`, tenantID, customerID, locale, actor); err != nil {
+		return fmt.Errorf("save the customer's language: %w", err)
+	}
+	return nil
+}

@@ -18,6 +18,12 @@ func (h *HTTPHandler) consentRoutes(handle func(pattern, scope string, next http
 		}))
 	handle("GET /v1/customers/{id}/consents", ScopeContactRead, contactRoute(h, http.StatusOK,
 		func(r *http.Request, _ struct{}) (any, error) { return h.consents.View(r.Context(), who(r)) }))
+	handle("POST /v1/customers/{id}/language", ScopeContactManage, contactRoute(h, http.StatusOK,
+		func(r *http.Request, in struct {
+			Language string `json:"language"`
+		}) (any, error) {
+			return in, h.consents.SetLanguage(r.Context(), who(r), in.Language)
+		}))
 	handle("POST /v1/customers/{id}/consents", ScopeContactManage, contactRoute(h, http.StatusCreated,
 		func(r *http.Request, in dom.Input) (any, error) {
 			records, err := h.consents.Record(r.Context(), who(r), in)

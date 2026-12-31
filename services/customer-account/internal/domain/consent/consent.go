@@ -143,4 +143,7 @@ type Repository interface {
 	Add(ctx context.Context, tenantID, brandID, customerID string, records []Record) error
 	// List answers the customer's records, newest first.
 	List(ctx context.Context, tenantID, customerID string) ([]Record, error)
+	// Language is the language the customer asked for, or "".
+	Language(ctx context.Context, tenantID, customerID string) (string, error)
+	SetLanguage(ctx context.Context, tenantID, customerID, locale, actor string) error
 }
