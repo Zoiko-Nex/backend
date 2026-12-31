@@ -139,6 +139,7 @@ func main() {
 	var held searchUC.Holders
 	var elsewhere contactUC.Elsewhere
 	var lines contactUC.Lines
+	var shipments contactUC.Shipments
 	var terms consentUC.Terms
 	messageDeps := messageUC.Deps{Repo: pgstore.NewMessageRepository(pool), Evidence: lineEvidence, Outbox: outboxRepo, Tx: txManager}
 	if cfg.Vault.Complete() {
@@ -153,7 +154,7 @@ func main() {
 		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL),
 			Carrier: waiting(cfg.OrderingURL, &http.Client{Timeout: 9 * time.Second})}
 		messageDeps.Bills = bills.Client{Service: others.Billing}
-		held, elsewhere, lines = others, others, others
+		held, elsewhere, lines, shipments = others, others, others, others
 		terms = brandterms.Client{Service: at(cfg.Vault.BaseURL)}
 	} else {
 		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found, customers are found by account only and erasure is REFUSED")
@@ -192,6 +193,7 @@ func main() {
 	httpHandler.SetConsents(consentUC.New(pgstore.NewConsentRepository(pool), pgstore.NewContactRepository(pool), terms, recorder, txManager))
 	identity := contactUC.NewIdentity(contacts, pgstore.NewRecordRepository(pool), elsewhere)
 	identity.SetLines(lines)
+	identity.SetShipments(shipments)
 	httpHandler.SetIdentity(identity)
 	tickets := ticketUC.New(ticketUC.Deps{Repo: pgstore.NewTicketRepository(pool), Checks: pgstore.NewRecordRepository(pool), Messages: messages,
 		Elsewhere: elsewhere, Facts: recorder, Tx: txManager})

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 	custodyUC "zoikonex/order-management-provisioning/internal/usecase/custody"
+	shipmentUC "zoikonex/order-management-provisioning/internal/usecase/shipment"
 	simimportUC "zoikonex/order-management-provisioning/internal/usecase/simimport"
 	stockcountUC "zoikonex/order-management-provisioning/internal/usecase/stockcount"
 
@@ -252,6 +253,8 @@ func main() {
 
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).
 		WithActivations(activationUsecase).WithLineActions(lineActions).WithSIMImports(simImportUsecase).WithLineAdoption(lineAdoption).
+		WithShipments(shipmentUC.New(shipmentUC.Deps{Repo: pgstore.NewShipmentRepository(pool), Custody: pgstore.NewCustodyRepository(pool),
+			Evidence: evClient, Outbox: outboxRepo, Tx: txManager})).
 		WithCustody(custodyUC.New(pgstore.NewCustodyRepository(pool), outboxRepo, txManager)).
 		// Physical stock counts (#192): reconciled in one REPEATABLE READ
 		// snapshot; SIMs are only read.

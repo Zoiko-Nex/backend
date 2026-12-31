@@ -115,6 +115,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	handler.recordRoutes(func(pattern string, next http.Handler) {
 		mux.Handle(pattern, standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(ScopeRecordRead)(RequireTenantID(next))))))
 	})
+	mux.Handle("POST /v1/customers/{id}/shipping-label", standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(ScopeSIMStock)(RequireTenantID(http.HandlerFunc(handler.ShippingLabel)))))))
 	mux.Handle("POST /v1/customer-searches", standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(ScopeCustomerSearch)(RequireTenantID(http.HandlerFunc(handler.SearchCustomers)))))))
 	mux.Handle("POST /v1/message-requests", service(ScopeMessageSend, handler.RequestMessage))
 	// Safe Connections alert holds: restricted scope, separate from line protection.

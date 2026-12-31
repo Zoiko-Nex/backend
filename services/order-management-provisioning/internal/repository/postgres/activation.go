@@ -270,6 +270,10 @@ func (r *activationRepository) ReserveSIM(ctx context.Context, res activation.SI
 		          -- may already be with them (shipped, activated later).
 		          AND (custody_state IN ('UNRECORDED','IN_STOCK')
 		               OR ($4 <> '' AND custody_state IN ('DISPATCHED','WITH_CUSTOMER')))
+		          -- A SIM sent to one customer is never put on another's line.
+		          AND NOT EXISTS (SELECT 1 FROM ordering.sim_shipments p
+		                           WHERE p.tenant_id = $1::uuid AND p.sim_id = sim_records.sim_id
+		                             AND p.status IN ('SENT','DELIVERED') AND p.customer_id <> $7::uuid)
 		        ORDER BY created_at, sim_id
 		        LIMIT 1
 		          FOR UPDATE SKIP LOCKED)

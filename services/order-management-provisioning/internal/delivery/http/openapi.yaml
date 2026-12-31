@@ -51,6 +51,76 @@ paths:
         "404": { description: Not a line of this customer }
         "409": { description: The line is not in service }
         "502": { description: The carrier could not be read }
+  /v1/customer-records/{id}/shipments:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: "SIM cards sent to a customer (platform service only, scope platform:order:line-action)"
+      responses:
+        "200": { description: "{shipments}, newest first" }
+    post:
+      summary: "Ask for a SIM card to be sent (platform service only, scope platform:order:line-action)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [brand_id, request_key, address_id, reason, check_id, check_method, actor]
+              properties:
+                brand_id: { type: string, format: uuid }
+                request_key: { type: string, maxLength: 255 }
+                address_id: { type: string, format: uuid }
+                area: { type: string, maxLength: 60 }
+                country_code: { type: string }
+                reason: { type: string, maxLength: 500 }
+                check_id: { type: string, format: uuid }
+                check_method: { type: string }
+                actor: { type: string }
+      responses:
+        "200": { description: "The shipment, TO_PACK" }
+        "503": { description: EVIDENCE_UNAVAILABLE }
+  /v1/customer-records/{id}/shipments/{shipment}:
+    get:
+      summary: "One SIM card sent to a customer (platform service only, scope platform:order:line-action)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: shipment, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: Not a shipment of this customer }
+  /v1/sim-shipments:
+    get:
+      summary: The brand's SIM cards to pack, on their way or finished (scope order:sim-inventory)
+      parameters:
+        - { name: status, in: query, required: true, schema: { type: string, enum: [TO_PACK, SENT, DELIVERED, RETURNED, LOST, CANCELLED] } }
+      responses:
+        "200": { description: "{shipments}, at most 100" }
+  /v1/sim-shipments/{shipment}/move:
+    post:
+      summary: Record what happened to a parcel (scope order:sim-inventory)
+      parameters:
+        - { name: shipment, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, version]
+              properties:
+                status: { type: string, enum: [SENT, DELIVERED, RETURNED, LOST, CANCELLED] }
+                version: { type: integer }
+                iccid: { type: string, description: Needed for SENT }
+                courier: { type: string, maxLength: 60, description: Needed for SENT }
+                tracking_number: { type: string, maxLength: 100 }
+                note: { type: string, maxLength: 500, description: "Needed for RETURNED, LOST and CANCELLED" }
+      responses:
+        "200": { description: The shipment }
+        "409": { description: "SHIPMENT_NOT_POSSIBLE or STALE_VERSION" }
   /v1/customer-records/{id}/lines/{sim}/esim-code:
     post:
       summary: "The code a phone scans to install the line's eSIM (platform service only, scope platform:order:line-action)"

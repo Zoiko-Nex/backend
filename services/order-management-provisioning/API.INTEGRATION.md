@@ -643,6 +643,8 @@ website developers is
 | `GET /v1/sim-inventory/batches/{id}/rows` | `order:sim-inventory` | – | `?outcome=ACCEPTED\|QUARANTINED\|DUPLICATE&page_size&offset` | `200 {data[{row_number, iccid, sim_type, eid, provider_status, outcome, reason}]}` |
 | `POST /v1/sim-inventory/batches/{id}/approve` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch APPROVED with `published_rows`, `already_held_rows`, `refused_other_tenant` / `409` not STAGED or stale version |
 | `POST /v1/sim-inventory/batches/{id}/reject` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch REJECTED; nothing published |
+| `GET /v1/sim-shipments?status=` | `order:sim-inventory` | – | – | `200 {shipments[]}` of the token's brand, at most 100. Status `TO_PACK`, `SENT`, `DELIVERED`, `RETURNED`, `LOST` or `CANCELLED` |
+| `POST /v1/sim-shipments/{id}/move` | `order:sim-inventory` | ✅ | `{status, version, iccid?, courier?, tracking_number?, note?}`: SENT needs `iccid` and `courier`; CANCELLED, RETURNED and LOST need `note` | `200` the shipment / 409 `SHIPMENT_NOT_POSSIBLE`, `STALE_VERSION` / 503 `EVIDENCE_UNAVAILABLE` |
 | `POST /v1/sim-inventory/custody` | `order:sim-inventory` | ✅ | `{upload_reference, changes[{iccid, custody_state, location?, reason}]}` (1-5000) | `200 {applied, refused, results[{iccid, applied, from_state, to_state, refusal?}]}`: each change stands alone |
 | `GET /v1/sim-inventory/custody/{iccid}` | `order:sim-inventory` | – | – | `200 {data[{from_state, to_state, location, reason, upload_reference, created_at, created_by}]}` (the token's brand only; another brand's SIM gives an empty list) / `400 BRAND_REQUIRED` |
 | `POST /v1/sim-inventory/stock-counts` | `order:sim-inventory` | ✅ | `{count_reference, location_code, counted_by, counted_at, declared_total, iccids[string]}` (1-50,000; body ≤ 2 MiB) | `201` count with totals and finding totals / `200` the stored count (same reference and payload) / `400 BRAND_REQUIRED`, `CONTROL_TOTAL_MISMATCH`, `TOO_MANY_LINES`, `INVALID_INPUT`, `INVALID_JSON` / `409 COUNT_REFERENCE_CONFLICT` / `413 PAYLOAD_TOO_LARGE` |
@@ -694,6 +696,16 @@ quarantines.
 Reconciling against the physical stock register is not built: no register exists
 in ZoikoNex. Events: `ordering.sim_import_batch.staged.v1`, `.approved.v1`,
 `.rejected.v1`.
+
+**SIM cards sent to customers (closure item 27).** customer-account asks for a
+parcel (`POST /v1/customer-records/{id}/shipments`, scope `platform:order:line-action`)
+after the customer's identity check; the lists are `GET` on the same path and
+`…/shipments/{id}`. The street address is never stored here, only its id and area.
+Each move changes the SIM's custody in the same transaction (SENT = DISPATCHED,
+DELIVERED = WITH_CUSTOMER, RETURNED, LOST) and publishes
+`ordering.sim_shipment.{requested,sent,delivered,returned,lost,cancelled}.v1`. Only a
+SIM checked with the carrier can be sent, and a SIM sent to one customer cannot be put
+on another customer's line. Nothing is charged: every fee is off until it is signed.
 
 **SIM custody (MVNO-C business flows sections 4 and 6).** Provider availability
 does not prove the brand holds a SIM or may resell it, so physical custody is kept

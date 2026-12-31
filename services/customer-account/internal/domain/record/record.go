@@ -166,12 +166,15 @@ type Record struct {
 	// LineActions are changes to lines, newest first.
 	LineActions []LineAction `json:"line_actions"`
 	Orders      []Order      `json:"orders"`
-	Bills       []Bill       `json:"bills"`
-	Plans       []Plan       `json:"plans"`
-	Payments    []Payment    `json:"payments"`
-	Requests    []Request    `json:"requests"`
-	Messages    []Message    `json:"messages"`
-	Fraud       []FraudCase  `json:"fraud_cases"`
+	// Shipments are SIM cards sent to the customer; Addresses is where one can go.
+	Shipments []Shipment  `json:"shipments"`
+	Addresses []Address   `json:"addresses"`
+	Bills     []Bill      `json:"bills"`
+	Plans     []Plan      `json:"plans"`
+	Payments  []Payment   `json:"payments"`
+	Requests  []Request   `json:"requests"`
+	Messages  []Message   `json:"messages"`
+	Fraud     []FraudCase `json:"fraud_cases"`
 	// FraudHidden: this member of staff may not see fraud cases.
 	FraudHidden bool `json:"fraud_hidden"`
 	// Missing names the parts that could not be read, so that an empty list is
@@ -185,6 +188,8 @@ func (r Record) MarshalJSON() ([]byte, error) {
 	fill(&r.Lines)
 	fill(&r.LineActions)
 	fill(&r.Orders)
+	fill(&r.Shipments)
+	fill(&r.Addresses)
 	fill(&r.Bills)
 	fill(&r.Plans)
 	fill(&r.Payments)

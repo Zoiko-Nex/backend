@@ -599,6 +599,44 @@ paths:
       responses:
         "200": { description: "{read_at, buckets}" }
 
+  /v1/customers/{id}/record/shipments:
+    post:
+      summary: "Ask for a SIM card to be sent to a saved address, on an open identity check"
+      description: Scopes customer:record:read and customer:line:change. Needs the customer.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [request_key, address_id, reason]
+              properties:
+                request_key: { type: string }
+                address_id: { type: string, format: uuid }
+                reason: { type: string, minLength: 5, maxLength: 200 }
+      responses:
+        "200": { description: The page; the SIM card is asked for, not sent }
+        "409": { description: "CHECK_ENDED, CUSTOMER_NEEDED or NO_ADDRESS" }
+
+  /v1/customers/{id}/shipping-label:
+    post:
+      summary: "The name and address of a parcel that waits to be packed"
+      description: Scope order:sim-inventory. Each reading is recorded.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [shipment_id], properties: { shipment_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "{name, address_line_1, address_line_2, city, state, postal_code, country_code}, no-store" }
+        "409": { description: "NOT_TO_PACK or NO_ADDRESS" }
+
   /v1/customers/{id}/record/esim-code:
     post:
       summary: "The code a phone scans to install the line's eSIM, on an open identity check"

@@ -18,6 +18,7 @@ import (
 	ucmanual "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
+	ucshipment "zoikonex/order-management-provisioning/internal/usecase/shipment"
 )
 
 type HTTPHandler struct {
@@ -31,6 +32,8 @@ type HTTPHandler struct {
 	activationUC *ucactivation.Usecase
 	// lineActions changes lines in service, attached with WithLineActions.
 	lineActions *uclineaction.Usecase
+	// shipments sends SIM cards to customers, attached with WithShipments.
+	shipments *ucshipment.Usecase
 	// lineAdoption records lines live before ZoikoNex, attached with
 	// WithLineAdoption.
 	lineAdoption *uclineadoption.Usecase

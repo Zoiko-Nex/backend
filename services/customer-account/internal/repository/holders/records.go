@@ -71,6 +71,11 @@ func (c Client) Fill(ctx context.Context, tenantID, customerID string, accounts 
 		}
 		return err
 	})
+	read("shipments", func() error {
+		list, err := c.shipments(ctx, tenantID, customerID)
+		r.Shipments = list
+		return err
+	})
 	read("bills", func() error {
 		var out struct {
 			Bills []record.Bill `json:"bills"`

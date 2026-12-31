@@ -110,6 +110,9 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("GET /v1/customer-records/{id}/line-actions", line(handler.ListLineActions()))
 	mux.Handle("POST /v1/customer-records/{id}/line-actions", line(handler.SubmitLineAction))
 	mux.Handle("POST /v1/customer-records/{id}/line-actions/{action}/close", line(handler.CloseLineAction))
+	mux.Handle("POST /v1/customer-records/{id}/shipments", line(handler.RequestShipment()))
+	mux.Handle("GET /v1/customer-records/{id}/shipments", line(handler.ListCustomerShipments()))
+	mux.Handle("GET /v1/customer-records/{id}/shipments/{shipment}", line(handler.GetCustomerShipment()))
 	mux.Handle("GET /v1/customers/{id}/sims", records(handler.ListSIMsByCustomer))
 
 	// Retail order activation (approved 2026-12-18). A brand's retail website
@@ -156,6 +159,9 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	// apart from provider and stock status; lost and returned SIMs quarantined.
 	mux.Handle("POST /v1/sim-inventory/custody", inventory(idemMW(http.HandlerFunc(handler.RecordSIMCustody))))
 	mux.Handle("GET /v1/sim-inventory/custody/{iccid}", inventory(http.HandlerFunc(handler.GetSIMCustodyHistory)))
+	// SIM cards sent to customers: packed and followed by who works the stock.
+	mux.Handle("GET /v1/sim-shipments", inventory(handler.ListShipments()))
+	mux.Handle("POST /v1/sim-shipments/{shipment}/move", inventory(idemMW(handler.MoveShipment())))
 	// Physical stock counts (#192): a complete count of one location,
 	// reconciled read-only against the brand's SIMs and custody. The body
 	// limit applies before the idempotency middleware buffers the body.

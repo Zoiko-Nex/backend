@@ -240,8 +240,11 @@ services:
     # 18 adds a new number for a line in service (postal_code, new_msisdn on
     # line_actions). The line reads name both columns, so requires_schema moves
     # with it. Code from 17 runs unchanged on 18.
-    requires_schema: 18
-    ships_schema: 18
+    #
+    # 19 adds the SIM cards sent to customers. Reserving a SIM reads that table,
+    # so requires_schema moves with it. Code from 18 runs unchanged on 19.
+    requires_schema: 19
+    ships_schema: 19
     # How the pipeline rolls this service out (scripts/deploy/deploy.sh).
     # recreate: its migrations are not run with the rolling services; the
     # deploy first moves the services named in deploy_depends_on (by manifest

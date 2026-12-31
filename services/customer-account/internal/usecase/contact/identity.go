@@ -29,6 +29,7 @@ type Identity struct {
 	checks    record.Repository
 	elsewhere Elsewhere // nil: only what this service keeps is shown
 	lines     Lines     // nil: lines cannot be changed
+	shipments Shipments // nil: no SIM card can be sent
 }
 
 func NewIdentity(u *Usecase, checks record.Repository, elsewhere Elsewhere) *Identity {
@@ -122,6 +123,15 @@ func (i *Identity) Page(ctx context.Context, who Who, withFraud bool) (*Page, er
 		if p.Record.Messages, err = i.checks.Messages(ctx, who.TenantID, who.CustomerID); err != nil {
 			return err
 		}
+		all, err := i.repo.ListAddresses(ctx, h)
+		if err != nil {
+			return err
+		}
+		for _, a := range all {
+			if a.Status == dom.StatusActive {
+				p.Record.Addresses = append(p.Record.Addresses, record.Address{ID: a.ID, Type: a.Type, Area: record.Area(a.State, a.PostalCode, a.CountryCode)})
+			}
+		}
 		return i.checks.LogView(ctx, c)
 	})
 	if err != nil || p.Record == nil {
@@ -136,7 +146,7 @@ func (i *Identity) Page(ctx context.Context, who Who, withFraud bool) (*Page, er
 		}
 	}
 	if i.elsewhere == nil {
-		p.Record.Missing = append(p.Record.Missing, "bills", "fraud", "line changes", "lines", "orders", "payments")
+		p.Record.Missing = append(p.Record.Missing, "bills", "fraud", "line changes", "lines", "orders", "payments", "shipments")
 		return &p, nil
 	}
 	i.elsewhere.Fill(ctx, who.TenantID, who.CustomerID, accounts, withFraud, p.Record)
