@@ -25,6 +25,7 @@ type HTTPHandler struct {
 	caseUsecase   fraudcaseUC.FraudCaseUsecase
 	signalUsecase risksignalUC.RiskSignalUsecase
 	ruleUsecase   fraudruleUC.FraudRuleUsecase
+	reports       *reportHandler
 }
 
 func NewHTTPHandler(

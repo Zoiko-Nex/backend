@@ -38,6 +38,8 @@ below are read by `internal/config/config.go` unless noted otherwise.
 | `JWT_EXPECTED_ISSUER` | No | empty | Optional `iss` claim check; empty skips validation. |
 | `JWT_EXPECTED_AUDIENCE` | No | empty | Optional `aud` claim check; empty skips validation. |
 | `ALLOW_DEV_JWT` | No | `false` | Must be `"true"` to allow a self-signed dev JWT when `IDENTITY_JWKS_URL` is empty. Never set in staging/prod (auth bypass risk). |
+| `IDENTITY_URL`, `IDENTITY_TOKEN_URL`, `PII_CLIENT_ID`, `PII_CLIENT_SECRET` | No | empty | The personal data vault, with scopes `platform:pii:store` and `platform:pii:read:customer_care`. Unless all four are set, no public fraud report is taken. |
+| `TRUSTED_PROXY_CIDRS` | No | empty | Our own proxies, which may name the sender's address. |
 | `REDIS_ADDR` | No | `localhost:6379` | Redis connection address. |
 | `REDIS_PASSWORD` | No | empty | Redis auth password. |
 | `AI_SCORER_URL` | No | empty | External AI fraud-scoring endpoint; empty = no scoring: signals are stored `UNSCORED` (null score, reason recorded) for manual review.  |
@@ -295,6 +297,30 @@ Transition `DISABLED → ARCHIVED`.
 ```
 
 ---
+
+### 5.4 Public fraud reports
+
+A free form per brand (47 CFR 64.2010(h), 52.37). Page: `/report-fraud/{form_id}` in the console site.
+The two public routes need no token; the form names the tenant and brand.
+
+| Route | Needs | Answer |
+|---|---|---|
+| `GET /v1/public/fraud-report-forms/{form_id}` | nothing | `200 {brand_name, help_phone, help_email, accepting}`; `404` when closed |
+| `POST /v1/public/fraud-report-forms/{form_id}/reports` | nothing | `201 {reference}`; the same `submission_id` again gives the same reference |
+| `GET /v1/fraud-report-forms` | `fraud:read` | `200 {forms}` |
+| `PUT /v1/fraud-report-forms/{brand_id}` `{brand_name, help_phone, help_email, enabled}` | `fraud:write` | `200` the form |
+| `GET /v1/fraud-cases/{id}/report` | `fraud:read` | `200` the report, no personal details; `404` when the case is not from the form |
+| `GET /v1/fraud-cases/{id}/report/contact` | `fraud:write` | `200 {name, phone, email, line}`; who looked is recorded first |
+| `POST /v1/fraud-cases/{id}/report/documents-given` | `fraud:write` | `200`; `409` when not asked for or already given |
+
+- Report body: `submission_id` (UUID made by the page), `kind` (`SIM_CHANGE`, `PORT_OUT`, `ACCOUNT_ACCESS`, `PAYMENT`,
+  `IDENTITY`), `name`, `phone` and/or `email`, `line` (required for the first two), `happened_on`, `details`, `documents_wanted`.
+- Name, phone, email and the number concerned are kept only in the personal data vault, under `submission_id`. They are not
+  linked to a customer record, so erasing a customer does not erase them.
+- The case has no customer: the sender is not verified. It cannot hold up anything on an account.
+- Limits: 5 an hour from one address, 60 an hour for one form (`429 RATE_LIMITED`). They are counted in memory. Behind a
+  proxy the address is known only when `TRUSTED_PROXY_CIDRS` names it; otherwise only the form's limit applies.
+- `503 UNAVAILABLE`: the vault did not answer. Nothing was taken, and the page shows the brand's phone and email.
 
 ## 7. Gotchas
 

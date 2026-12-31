@@ -71,6 +71,8 @@ Order items, order lifecycle calls and provisioning creation are all scoped to
 the token's tenant. Another tenant's order returns `404 NOT_FOUND`, exactly like
 a missing one, so its existence is not disclosed.
 
+**Customers' records (closure item 12).** Reading orders, items, provisioning, SIMs and order activations, and the gRPC `Get`/`List` calls also needs the permission `customer:record:back-office`; tenant admins have it, and a service's own token passes. Everyone else gets 403 `IDENTITY_CHECK_NEEDED`: support staff check the customer's identity and use the customer page (customer-account). Every view by a person is logged as `customer.records.viewed`.
+
 ### 3.1 gRPC (`:50054`) — status and prerequisites
 
 **The gRPC listener cannot serve real requests.** The message types in

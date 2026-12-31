@@ -27,7 +27,7 @@ func NewMissedPaymentHandler(logger *slog.Logger, u *uc.Usecase) *MissedPaymentH
 func (h *MissedPaymentHandler) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/missed-payment-settings", h.getSettings)
 	mux.HandleFunc("POST /v1/missed-payment-settings", h.person(h.saveSettings))
-	mux.HandleFunc("GET /v1/missed-payments", h.list)
+	mux.Handle("GET /v1/missed-payments", customerRecords(h.logger)(http.HandlerFunc(h.list)))
 	mux.HandleFunc("POST /v1/missed-payments/{id}/warning", h.person(h.warning))
 	mux.HandleFunc("POST /v1/missed-payment-steps/{id}/start", h.person(h.start))
 	mux.HandleFunc("POST /v1/missed-payment-steps/{id}/release", h.person(h.release))

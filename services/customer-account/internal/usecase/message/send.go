@@ -12,7 +12,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 
 	dom "zoikonex/customer-account/internal/domain/message"
-	"zoikonex/customer-account/internal/repository/piivault"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 )
 
 // FailedAlert marks a message that will not be tried again by itself, so a

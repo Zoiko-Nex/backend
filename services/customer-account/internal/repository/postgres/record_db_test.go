@@ -12,7 +12,7 @@ import (
 
 	"zoikonex/customer-account/internal/domain/contact"
 	"zoikonex/customer-account/internal/domain/record"
-	"zoikonex/customer-account/internal/repository/piivault"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 )

@@ -231,7 +231,7 @@ func (r *fraudCaseRepository) ListByTenant(ctx context.Context, tenantID, status
 	query := `
 		SELECT fraud_case_id, tenant_id, brand_id, case_type, status,
 		       risk_score, risk_level, priority, customer_id, assigned_to,
-		       description, detected_at, created_at, version
+		       description, detected_at, created_at, version, COALESCE(report_channel, '')
 		FROM fraud.cases
 		WHERE tenant_id = $1::uuid AND deleted_at IS NULL
 	`
@@ -275,7 +275,7 @@ func (r *fraudCaseRepository) ListByTenant(ctx context.Context, tenantID, status
 		err := rows.Scan(
 			&fc.ID, &fc.TenantID, &fc.BrandID, &fc.CaseType, &fc.Status,
 			&fc.RiskScore, &fc.RiskLevel, &fc.Priority, &customerID, &assignedTo,
-			&fc.Description, &fc.DetectedAt, &fc.CreatedAt, &fc.Version,
+			&fc.Description, &fc.DetectedAt, &fc.CreatedAt, &fc.Version, &fc.ReportChannel,
 		)
 		if err != nil {
 			return nil, "", fmt.Errorf("failed to scan fraud case row: %w", err)

@@ -14,10 +14,12 @@ const (
 	TTL = 5 * time.Minute
 	// WriteOff covers asking for, approving and correcting a bill write-off.
 	WriteOff = "billing.write-off"
+	// StaffSecondFactor covers turning off a second factor a staff member lost.
+	StaffSecondFactor = "identity.staff-second-factor"
 )
 
 // Known tells whether a confirmation for purpose can be issued.
-func Known(purpose string) bool { return purpose == WriteOff }
+func Known(purpose string) bool { return purpose == WriteOff || purpose == StaffSecondFactor }
 
 // Audience is the token audience for purpose.
 func Audience(purpose string) string { return "step-up:" + purpose }

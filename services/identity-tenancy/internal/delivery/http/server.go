@@ -50,21 +50,21 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	authTenantChain := func(h http.Handler, scope string) http.Handler {
 		auth := AuthMiddleware(jwtManager)
 		scopeCheck := RequireScope(scope)
-		return tenantChain(auth(RequireTenantMatchOrPlatformAdmin(scopeCheck(h))))
+		return tenantChain(auth(handler.refuseInactive(RequireTenantMatchOrPlatformAdmin(scopeCheck(h)))))
 	}
 
 	// Helper for direct authenticated routes (Bearer JWT check only)
 	authChain := func(h http.Handler, scope string) http.Handler {
 		auth := AuthMiddleware(jwtManager)
 		scopeCheck := RequireScope(scope)
-		return standardChain(auth(scopeCheck(h)))
+		return standardChain(auth(handler.refuseInactive(scopeCheck(h))))
 	}
 
 	// Helper for self-lookup routes: valid JWT required, but no scope check —
 	// every authenticated subject may read their own identity/permissions.
 	selfChain := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(jwtManager)
-		return standardChain(auth(h))
+		return standardChain(auth(handler.refuseInactive(h)))
 	}
 
 	// ─── Route Declarations ───────────────────────────────────────────────────
@@ -108,6 +108,14 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/brands", authTenantChain(http.HandlerFunc(handler.AddBrand), "tenant:brand:write"))
 	mux.Handle("GET /v1/brands", authTenantChain(http.HandlerFunc(handler.ListBrands), "tenant:brand:read"))
 
+	// 2b. Brand setup: companies, contacts and terms, approved by a second person.
+	mux.Handle("GET /v1/brands/{id}/setup", authTenantChain(http.HandlerFunc(handler.getBrandSetup), "tenant:brand:read"))
+	mux.Handle("POST /v1/brands/{id}/setup", authTenantChain(http.HandlerFunc(handler.proposeBrandSetup), "tenant:brand:write"))
+	mux.Handle("POST /v1/brands/{id}/setup/{setup_id}/approve", authTenantChain(handler.decideBrandSetup(true), "tenant:brand:approve"))
+	mux.Handle("POST /v1/brands/{id}/setup/{setup_id}/reject", authTenantChain(handler.decideBrandSetup(false), "tenant:brand:approve"))
+	mux.Handle("GET /v1/brands/{id}/terms", standardChain(AuthMiddleware(jwtManager)(http.HandlerFunc(handler.getBrandTerms)))) // services only
+	mux.Handle("POST /v1/brand-setup-rule", authTenantChain(http.HandlerFunc(handler.putBrandSetupRule), "tenant:brand:approve"))
+
 	// 3. User operations
 	mux.Handle("POST /v1/users", authTenantChain(http.HandlerFunc(handler.OnboardUser), "tenant:user:create"))
 	mux.Handle("GET /v1/users", authTenantChain(http.HandlerFunc(handler.ListUsers), "tenant:user:read"))
@@ -116,6 +124,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/invites/accept", standardChain(http.HandlerFunc(handler.AcceptInvite)))
 
 	mux.Handle("POST /v1/users/{id}/password-reset", authTenantChain(http.HandlerFunc(handler.SendPasswordReset), "tenant:user:create"))
+	mux.Handle("POST /v1/users/{id}/suspend", authTenantChain(http.HandlerFunc(handler.SuspendStaff), "tenant:user:manage"))
+	mux.Handle("POST /v1/users/{id}/restore", authTenantChain(http.HandlerFunc(handler.RestoreStaff), "tenant:user:manage"))
+	mux.Handle("POST /v1/users/{id}/mfa/disable", authTenantChain(http.HandlerFunc(handler.TurnOffStaffMFA), "tenant:user:manage"))
 	// Public: whoever forgot a password has no session, and the emailed token is the credential.
 	mux.Handle("POST /v1/password-resets", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.RequestPasswordReset)))))
 	mux.Handle("POST /v1/password-resets/check", standardChain(http.HandlerFunc(handler.CheckPasswordReset)))
@@ -124,6 +135,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// 4. Session management
 	mux.Handle("GET /v1/sessions", authChain(http.HandlerFunc(handler.ListSessions), "user:session:read"))
 	mux.Handle("GET /v1/me", selfChain(http.HandlerFunc(handler.GetMe)))
+	mux.Handle("GET /v1/me/notification-reads", selfChain(http.HandlerFunc(handler.GetNotificationReads)))
+	mux.Handle("POST /v1/me/notification-reads", selfChain(http.HandlerFunc(handler.MarkNotificationsRead)))
 
 	// 4a. Second factor (TOTP / Google Authenticator).
 	//

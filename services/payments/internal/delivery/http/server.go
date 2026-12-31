@@ -44,6 +44,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		return wrapped.ServeHTTP
 	}
 
+	// records guards reads that show customers' own payments.
+	seesRecords := customerRecords(logger)
+	records := func(h http.HandlerFunc) http.Handler { return seesRecords(h) }
+
 	// ─── Health (public) ──────────────────────────────────────────────────────
 	mux.Handle("GET /health", health)
 
@@ -65,23 +69,23 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// ─── Payment Intents ────────────────────────────────────────────────────────
 	// Mutations require an Idempotency-Key (P1-4); reads do not.
 	mux.HandleFunc("POST /v1/payment-intents", idem(handler.CreateIntent))
-	mux.HandleFunc("GET /v1/payment-intents", handler.ListIntents)
+	mux.Handle("GET /v1/payment-intents", records(handler.ListIntents))
 	mux.HandleFunc("GET /v1/payment-intents/dashboard", handler.GetDashboard)
-	mux.HandleFunc("GET /v1/payment-intents/{id}", handler.GetIntent)
+	mux.Handle("GET /v1/payment-intents/{id}", records(handler.GetIntent))
 	mux.HandleFunc("POST /v1/payment-intents/{id}/authorise", idem(handler.AuthoriseIntent))
 	mux.HandleFunc("POST /v1/payment-intents/{id}/capture", idem(handler.CaptureIntent))
 	mux.HandleFunc("POST /v1/payment-intents/{id}/void", idem(handler.VoidIntent))
-	mux.HandleFunc("GET /v1/payment-intents/{id}/events", handler.ListEvents)
+	mux.Handle("GET /v1/payment-intents/{id}/events", records(handler.ListEvents))
 
 	// ─── Refunds ──────────────────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/payment-intents/{id}/refunds", idem(handler.CreateRefund))
-	mux.HandleFunc("GET /v1/payment-intents/{id}/refunds", handler.ListRefunds)
-	mux.HandleFunc("GET /v1/refunds/{id}", handler.GetRefund)
+	mux.Handle("GET /v1/payment-intents/{id}/refunds", records(handler.ListRefunds))
+	mux.Handle("GET /v1/refunds/{id}", records(handler.GetRefund))
 
 	// ─── Settlements ────────────────────────────────────────────────────────────
 	mux.HandleFunc("POST /v1/payment-intents/{id}/settlements", idem(handler.RecordSettlement))
-	mux.HandleFunc("GET /v1/payment-intents/{id}/settlements", handler.ListSettlements)
-	mux.HandleFunc("GET /v1/settlements/{id}", handler.GetSettlement)
+	mux.Handle("GET /v1/payment-intents/{id}/settlements", records(handler.ListSettlements))
+	mux.Handle("GET /v1/settlements/{id}", records(handler.GetSettlement))
 
 	// ─── Middleware Chain ────────────────────────────────────────────────────────
 	// Tenant/brand come from the verified JWT (architecture rule: never a header).

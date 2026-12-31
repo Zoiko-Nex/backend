@@ -16,7 +16,7 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 
 	dom "zoikonex/customer-account/internal/domain/message"
-	"zoikonex/customer-account/internal/repository/piivault"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 	uc "zoikonex/customer-account/internal/usecase/message"
 )

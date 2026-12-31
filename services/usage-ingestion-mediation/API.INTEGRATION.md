@@ -85,6 +85,8 @@ the request is rejected `400 MISSING_TENANT_ID`. Tenant prefixes (`ten_`,
 
 ---
 
+**Customers' records (closure item 12).** Reading normalised and rated usage, suspense and carrier usage also needs the permission `customer:record:back-office`; tenant admins have it, and a service's own token passes. Everyone else gets 403 `IDENTITY_CHECK_NEEDED`: support staff check the customer's identity and use the customer page (customer-account). Every view by a person is logged as `customer.records.viewed`.
+
 ## 4. Error envelope
 
 Every error shares one shape:

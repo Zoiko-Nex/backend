@@ -39,6 +39,10 @@ func NewServer(
 
 	mux := http.NewServeMux()
 
+	// records guards reads that show customers' own usage.
+	seesRecords := customerRecords(logger)
+	records := func(h http.HandlerFunc) http.Handler { return requireAction("usage:read", seesRecords(h).ServeHTTP) }
+
 	// ── Health ────────────────────────────────────────────────────────────────
 	mux.Handle("GET /health", health)
 	mux.Handle("GET /healthz", health)
@@ -47,16 +51,16 @@ func NewServer(
 	mux.Handle("POST /v1/usage/ingest", requireAction("usage:write", h.Ingest))
 
 	// ── Normalised Records ─────────────────────────────────────────────────────
-	mux.Handle("GET /v1/usage/normalised", requireAction("usage:read", h.ListNormalised)) // Added for PR requirement
+	mux.Handle("GET /v1/usage/normalised", records(h.ListNormalised))
 	mux.Handle("POST /v1/usage/normalised/{id}/rate", requireAction("usage:write", h.RateRecord))
 
 	// ── Rated Records ──────────────────────────────────────────────────────────
-	mux.Handle("GET /v1/usage/rated", requireAction("usage:read", h.ListRated))
-	mux.Handle("GET /v1/usage/rated/{id}", requireAction("usage:read", h.GetRated))
+	mux.Handle("GET /v1/usage/rated", records(h.ListRated))
+	mux.Handle("GET /v1/usage/rated/{id}", records(h.GetRated))
 
 	// ── Suspense Queue ─────────────────────────────────────────────────────────
-	mux.Handle("GET /v1/usage/suspense", requireAction("usage:read", h.ListSuspense))
-	mux.Handle("GET /v1/usage/suspense/{id}", requireAction("usage:read", h.GetSuspense))
+	mux.Handle("GET /v1/usage/suspense", records(h.ListSuspense))
+	mux.Handle("GET /v1/usage/suspense/{id}", records(h.GetSuspense))
 	// Remediation. These two were exercised by the service's own tests but had
 	// never been registered, so every call fell through to a 404.
 	mux.Handle("POST /v1/usage/suspense/{id}/review", requireAction("usage:write", h.ReviewSuspense))
@@ -65,7 +69,7 @@ func NewServer(
 
 	// Carrier usage (MVNO-C business flows, section 6).
 	mux.Handle("POST /v1/usage/carrier-usage/refresh", requireAction("usage:write", h.RefreshCarrierUsage))
-	mux.Handle("GET /v1/usage/carrier-usage", requireAction("usage:read", h.GetCarrierUsage))
+	mux.Handle("GET /v1/usage/carrier-usage", records(h.GetCarrierUsage))
 
 	// ── Middleware Chain ────────────────────────────────────────────────────────
 	// Sequence: Security -> CorrelationID -> Gzip -> Auth -> TenantGuard -> Handler

@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"github.com/zoiko/zoikonex/packages/platform/stepup"
 
 	"zoikonex/identity-tenancy/internal/bootstrap"
 	"zoikonex/identity-tenancy/internal/config"
@@ -31,6 +32,7 @@ import (
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
 	resetUC "zoikonex/identity-tenancy/internal/usecase/passwordreset"
+	staffUC "zoikonex/identity-tenancy/internal/usecase/staff"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 )
 
@@ -105,6 +107,7 @@ type resetWorld struct {
 	boot     func(password string) error
 	tenantID string
 	brandID  string
+	stepUp   string // sent as X-Step-Up-Token when set
 }
 
 const platformDomain = "platform.zoikonex.io"
@@ -139,6 +142,9 @@ func newResetWorld(t *testing.T) *resetWorld {
 	w.resets = resetUC.New(resetUC.Deps{Repo: postgres.NewPasswordResetRepository(pool), Users: users, Creds: credUC, MFA: second, Sessions: sessUC,
 		Outbox: out, Audit: audits, Tx: tx, Mail: w.mail, MailReady: true, BaseURL: "https://site.test/", SetupTTL: 72 * time.Hour, Logger: log})
 	w.h.SetPasswordResets(w.resets)
+	w.h.SetNotifications(postgres.NewNotificationRepository(pool))
+	w.h.SetStaff(staffUC.New(staffUC.Deps{Users: users, Accounts: identityUC.NewUserUsecase(users, out, tx), Creds: credUC, MFA: second,
+		Sessions: sessUC, Access: authz, Audit: audits, Tx: tx, Logger: log}))
 	w.srv = NewHTTPServer(config.Config{}, log, w.h, w.jwt, healthcheck.New("test")).server.Handler
 	w.boot = func(password string) error {
 		return bootstrap.ReconcileSuperAdmin(ctx, pool, config.Config{BootstrapSuperAdminEnabled: true, BootstrapSuperAdminEmail: "root@zoikonex.test",
@@ -176,6 +182,9 @@ func (w *resetWorld) call(method, path, tenantID, bearer string, body map[string
 	if bearer != "" {
 		r.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	if w.stepUp != "" {
+		r.Header.Set(stepup.Header, w.stepUp)
+	}
 	rec := httptest.NewRecorder()
 	w.srv.ServeHTTP(rec, r)
 	var out map[string]any
@@ -196,9 +205,20 @@ func (w *resetWorld) want(status int, code, method, path, tenantID, bearer strin
 // admin is a token of a tenant administrator, or the platform's.
 func (w *resetWorld) token(tenantID string, platform bool, roles ...string) string {
 	w.t.Helper()
+	return w.sign(uuid.NewString(), tenantID, platform, roles)
+}
+
+// tokenFor is a token of a person of the world's tenant.
+func (w *resetWorld) tokenFor(sub string, roles ...string) string {
+	w.t.Helper()
+	return w.sign(sub, w.tenantID, false, roles)
+}
+
+func (w *resetWorld) sign(sub, tenantID string, platform bool, roles []string) string {
+	w.t.Helper()
 	now := time.Now()
-	s, err := w.jwt.SignToken(JWTClaims{Iss: "https://identity.zoikonex.com", Aud: "https://api.zoikonex.com", Sub: uuid.NewString(), TenantID: tenantID,
-		IdentityType: "Human", Roles: roles, PlatformTenant: platform, Iat: now.Unix(), Nbf: now.Unix(), Exp: now.Add(time.Minute).Unix()})
+	s, err := w.jwt.SignToken(JWTClaims{Iss: "https://identity.zoikonex.com", Aud: "https://api.zoikonex.com", Sub: sub, TenantID: tenantID,
+		IdentityType: "Human", Roles: roles, PlatformTenant: platform, Iat: now.Unix(), Nbf: now.Unix(), Exp: now.Add(10 * time.Minute).Unix()})
 	if err != nil {
 		w.t.Fatal(err)
 	}

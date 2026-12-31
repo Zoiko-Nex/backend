@@ -24,6 +24,7 @@ import (
 	"zoikonex/identity-tenancy/internal/domain/audit"
 	"zoikonex/identity-tenancy/internal/domain/authorization"
 	"zoikonex/identity-tenancy/internal/domain/mfa"
+	"zoikonex/identity-tenancy/internal/domain/notification"
 	"zoikonex/identity-tenancy/internal/domain/passwordreset"
 	"zoikonex/identity-tenancy/internal/domain/session"
 	"zoikonex/identity-tenancy/internal/domain/tenant"
@@ -31,10 +32,12 @@ import (
 	"zoikonex/identity-tenancy/internal/mailtemplates"
 	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
+	setupUC "zoikonex/identity-tenancy/internal/usecase/brandsetup"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
 	piiUC "zoikonex/identity-tenancy/internal/usecase/piivault"
+	staffUC "zoikonex/identity-tenancy/internal/usecase/staff"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 )
 
@@ -63,8 +66,11 @@ type HTTPHandler struct {
 	// appBaseURL is the frontend origin used to build invite-acceptance links.
 	appBaseURL string
 	// inviteTTL is how long a freshly issued invite stays valid.
-	inviteTTL time.Duration
-	resets    passwordResets // nil: no password links
+	inviteTTL     time.Duration
+	resets        passwordResets // nil: no password links
+	staff         *staffUC.Usecase
+	notifications notification.Repository
+	brandSetup    *setupUC.Usecase
 	// orgName is the display name used in outbound email (SMTP "from" name).
 	orgName string
 	// policyHMACKey signs and verifies AccessPolicy records (ZN-ADR policy
@@ -378,6 +384,11 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if reason := accountBlockedReason(u); reason != "" {
+		h.respondError(w, http.StatusForbidden, "ACCOUNT_NOT_ACTIVE", reason)
+		return
+	}
+
 	// 3. Tenant lifecycle gate. Checked against the user's OWN tenant
 	// (u.TenantID) rather than the resolved request tenant, so a session can
 	// never be minted for a tenant that is merely provisioned, suspended or
@@ -560,6 +571,11 @@ func (h *HTTPHandler) VerifyMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if reason := accountBlockedReason(u); reason != "" {
+		h.respondError(w, http.StatusForbidden, "ACCOUNT_NOT_ACTIVE", reason)
+		return
+	}
+
 	// The tenant can have been suspended in the seconds between the password
 	// step and this one. Re-checking costs one read and closes the window.
 	blocked, err := h.tenantSignInBlockedReason(r.Context(), u.TenantID)
@@ -627,7 +643,13 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A password change ends every session signed in before it.
+	if reason := accountBlockedReason(refreshedUser); reason != "" {
+		h.respondError(w, http.StatusForbidden, "ACCOUNT_NOT_ACTIVE", reason)
+		return
+	}
+
+	// A password change, a suspension or a second factor turned off ends every
+	// session signed in before it.
 	valid, err := h.credUC.SessionValid(r.Context(), refreshedUser.ID, s.SignedInAt)
 	if err != nil {
 		h.logger.Error("failed to read credential during refresh", slog.String("user_id", refreshedUser.ID), slog.String("error", err.Error()))
@@ -635,7 +657,7 @@ func (h *HTTPHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !valid {
-		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Your password was changed. Please sign in again.")
+		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "This session was ended. Please sign in again.")
 		return
 	}
 
@@ -1324,10 +1346,12 @@ func (h *HTTPHandler) buildAcceptURL(rawToken string) string {
 func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	tenantID := GetTenantID(r.Context())
 
-	var users []map[string]string
+	var users []map[string]any
 
 	rows, err := h.pool.Query(r.Context(),
-		`SELECT id, email, full_name, status, created_at FROM identity.users WHERE tenant_id = $1::uuid ORDER BY created_at DESC LIMIT 100`,
+		`SELECT u.id, u.email, u.full_name, u.status, u.created_at,
+		        EXISTS (SELECT 1 FROM credential.authenticators a WHERE a.identity_id = u.id AND a.mfa_enrolled_at IS NOT NULL AND COALESCE(a.mfa_secret, '') <> '')
+		   FROM identity.users u WHERE u.tenant_id = $1::uuid ORDER BY u.created_at DESC LIMIT 100`,
 		tenantID,
 	)
 	if err != nil {
@@ -1338,16 +1362,18 @@ func (h *HTTPHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var idUUID, email, fullName, status string
 		var createdAt time.Time
-		if err := rows.Scan(&idUUID, &email, &fullName, &status, &createdAt); err != nil {
+		var secondFactor bool
+		if err := rows.Scan(&idUUID, &email, &fullName, &status, &createdAt, &secondFactor); err != nil {
 			h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", fmt.Sprintf("Failed to scan user row: %s", err.Error()))
 			return
 		}
-		users = append(users, map[string]string{
-			"user_id":    idUUID,
-			"email":      email,
-			"full_name":  fullName,
-			"status":     status,
-			"created_at": createdAt.UTC().Format(time.RFC3339),
+		users = append(users, map[string]any{
+			"user_id":           idUUID,
+			"email":             email,
+			"full_name":         fullName,
+			"status":            status,
+			"has_second_factor": secondFactor,
+			"created_at":        createdAt.UTC().Format(time.RFC3339),
 		})
 	}
 	if err := rows.Err(); err != nil {

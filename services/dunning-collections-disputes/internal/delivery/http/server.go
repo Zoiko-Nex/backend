@@ -21,10 +21,14 @@ func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedO
 
 	tenantMux := http.NewServeMux()
 
+	// records guards reads that show customers' unpaid bills and disputes.
+	seesRecords := customerRecords(logger)
+	records := func(h http.HandlerFunc) http.Handler { return seesRecords(h) }
+
 	// ── Dunning Cases ──────────────────────────────────────────────────────────
 	tenantMux.HandleFunc("POST /v1/dunning-cases", h.OpenDunningCase)
-	tenantMux.HandleFunc("GET /v1/dunning-cases", h.ListDunningCases)
-	tenantMux.HandleFunc("GET /v1/dunning-cases/{id}", h.GetDunningCase)
+	tenantMux.Handle("GET /v1/dunning-cases", records(h.ListDunningCases))
+	tenantMux.Handle("GET /v1/dunning-cases/{id}", records(h.GetDunningCase))
 	tenantMux.HandleFunc("POST /v1/dunning-cases/{id}/grace-period", h.StartGracePeriod)
 	tenantMux.HandleFunc("POST /v1/dunning-cases/{id}/warning", h.IssueWarning)
 	tenantMux.HandleFunc("POST /v1/dunning-cases/{id}/final-notice", h.SendFinalNotice)
@@ -37,8 +41,8 @@ func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedO
 
 	// ── Disputes ───────────────────────────────────────────────────────────────
 	tenantMux.HandleFunc("POST /v1/disputes", h.OpenDispute)
-	tenantMux.HandleFunc("GET /v1/disputes", h.ListDisputes)
-	tenantMux.HandleFunc("GET /v1/disputes/{id}", h.GetDispute)
+	tenantMux.Handle("GET /v1/disputes", records(h.ListDisputes))
+	tenantMux.Handle("GET /v1/disputes/{id}", records(h.GetDispute))
 	tenantMux.HandleFunc("POST /v1/disputes/{id}/investigate", h.InvestigateDispute)
 	tenantMux.HandleFunc("POST /v1/disputes/{id}/resolve-in-favour", h.ResolveDisputeInFavour)
 	tenantMux.HandleFunc("POST /v1/disputes/{id}/resolve-against", h.ResolveDisputeAgainst)
@@ -51,7 +55,7 @@ func NewServer(addr string, logger *slog.Logger, verifier *JWTVerifier, allowedO
 
 	// ── Evidence Pack ──────────────────────────────────────────────────────────
 	tenantMux.HandleFunc("POST /v1/disputes/{id}/evidence", h.AddEvidence)
-	tenantMux.HandleFunc("GET /v1/disputes/{id}/evidence", h.ListEvidence)
+	tenantMux.Handle("GET /v1/disputes/{id}/evidence", records(h.ListEvidence))
 
 	// Every business route requires a valid identity-tenancy JWT; tenant context
 	// is taken from the token claims, then RequireTenantID guards against a token

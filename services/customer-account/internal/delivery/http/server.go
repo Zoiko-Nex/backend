@@ -81,9 +81,10 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/customers/{id}", authed(http.HandlerFunc(handler.GetCustomer)))
 	mux.Handle("PATCH /v1/customers/{id}", authed(http.HandlerFunc(handler.UpdateCustomer)))
 	mux.Handle("GET /v1/customers/{id}/accounts", authed(http.HandlerFunc(handler.ListCustomerAccounts)))
-	mux.Handle("POST /v1/customers/{id}/erase", authed(http.HandlerFunc(handler.EraseCustomer)))
 
-	handler.contactRoutes(func(pattern, scope string, next http.Handler) { mux.Handle(pattern, authedScope(scope, next)) })
+	details := func(pattern, scope string, next http.Handler) { mux.Handle(pattern, authedScope(scope, next)) }
+	handler.contactRoutes(details)
+	handler.consentRoutes(details)
 
 	// ─── Account APIs ─────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/accounts", authed(http.HandlerFunc(handler.CreateAccount)))
@@ -110,6 +111,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	}
 	handler.messageRoutes(forStaff)
 	handler.ticketRoutes(forStaff)
+	handler.privacyRoutes(forStaff)
 	handler.recordRoutes(func(pattern string, next http.Handler) {
 		mux.Handle(pattern, standard(AuthMiddleware(verifier)(actForTenant(logger)(RequireScope(ScopeRecordRead)(RequireTenantID(next))))))
 	})

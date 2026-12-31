@@ -3,12 +3,13 @@ package http
 import (
 	"compress/gzip"
 	"context"
-	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 
+	"github.com/zoiko/zoikonex/packages/platform/authz"
 	"github.com/zoiko/zoikonex/packages/platform/contextkeys"
 )
 
@@ -132,5 +133,19 @@ func GzipMiddleware(next http.Handler) http.Handler {
 		defer gz.Close()
 
 		next.ServeHTTP(gzipResponseWriter{Writer: gz, ResponseWriter: w}, r)
+	})
+}
+
+// customerRecords guards a route that shows customers' bills, payments, orders
+// or usage: only for staff who work on them without the customer, and services.
+func customerRecords(logger *slog.Logger) func(http.Handler) http.Handler {
+	return authz.RequireRecords(logger, func(r *http.Request) authz.Reader {
+		c := GetClaims(r)
+		if c == nil {
+			return authz.Reader{}
+		}
+		return authz.Reader{Subject: c.Sub, IdentityType: c.IdentityType, TenantID: c.TenantID, Roles: c.Roles}
+	}, func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusForbidden, authz.RecordRefused, authz.RecordRefusedMessage)
 	})
 }

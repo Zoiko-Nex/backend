@@ -359,9 +359,14 @@ func (auth *Authenticator) UpdatePassword(newHash string) error {
 
 	auth.PasswordHash = newHash
 	auth.ResetFailure()
-	now := time.Now().UTC()
-	auth.SessionsValidAfter = &now // whoever signed in with the old one signs in again
+	auth.EndSessions() // whoever signed in with the old one signs in again
 	return nil
+}
+
+// EndSessions refuses every session that signed in before now.
+func (auth *Authenticator) EndSessions() {
+	now := time.Now().UTC()
+	auth.SessionsValidAfter = &now
 }
 
 // SessionValid reports whether a session that signed in at a moment may go on.

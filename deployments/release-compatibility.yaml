@@ -84,8 +84,15 @@ services:
     # sign-in and refresh reads.
     #
     # 23 adds catalog entries only, so requires_schema stays.
-    requires_schema: 22
-    ships_schema: 23
+    #
+    # 24 adds the brand setup tables, which its routes read and write.
+    #
+    # 25 and 26 add catalog entries only, so requires_schema stays.
+    #
+    # 27 adds notification_reads, which the console bell reads on every page.
+    # 28 adds a permission to the catalog only.
+    requires_schema: 27
+    ships_schema: 28
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
@@ -111,8 +118,10 @@ services:
     # 000016 adds the identity checks of the customer page, which reads them.
     # 000017 adds support tickets; the ticket routes, the worker that escalates
     # late ones and customer erasure read them.
-    requires_schema: 17
-    ships_schema: 17
+    # 000018 adds the consent records; the consent routes read them.
+    # 000019 adds the privacy requests and legal holds; erasure needs them.
+    requires_schema: 19
+    ships_schema: 19
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:
@@ -319,8 +328,9 @@ services:
     table: fraud_schema_migrations
     dsn_var: FRAUD_MIGRATE_DSN
     # requires 3: cases read and write report_channel and fraud_confirmed (000003)
-    requires_schema: 3
-    ships_schema: 3
+    # requires 4: the public report form reads and writes its tables (000004)
+    requires_schema: 4
+    ships_schema: 4
 
   # ── Domain 17 ─────────────────────────────────────────────────────────────
   reporting:

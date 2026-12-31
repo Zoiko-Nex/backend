@@ -17,7 +17,7 @@ import (
 	"zoikonex/customer-account/internal/domain/account"
 	dom "zoikonex/customer-account/internal/domain/lineprotection"
 	"zoikonex/customer-account/internal/domain/outbox"
-	"zoikonex/customer-account/internal/repository/piivault"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 

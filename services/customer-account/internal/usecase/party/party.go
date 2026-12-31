@@ -6,7 +6,7 @@ import (
 
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/domain/party"
-	"zoikonex/customer-account/internal/repository/piivault"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 

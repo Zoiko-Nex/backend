@@ -83,6 +83,8 @@ Missing token → `401 UNAUTHORIZED`; insufficient scope → `403`.
 
 ---
 
+**Customers' records (closure item 12).** Reading dunning cases, missed payments, disputes and their evidence also needs the permission `customer:record:back-office`; tenant admins have it, and a service's own token passes. Everyone else gets 403 `IDENTITY_CHECK_NEEDED`: support staff check the customer's identity and use the customer page (customer-account). Every view by a person is logged as `customer.records.viewed`.
+
 ## 4. Error envelope
 
 Every error shares one shape:

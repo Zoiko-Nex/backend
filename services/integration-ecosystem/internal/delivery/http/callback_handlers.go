@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -15,6 +14,8 @@ import (
 
 	domcb "zoikonex/integration-ecosystem/internal/domain/callback"
 	callbackUC "zoikonex/integration-ecosystem/internal/usecase/callback"
+
+	"github.com/zoiko/zoikonex/packages/platform/clientaddr"
 )
 
 // Provider callbacks (ZN-INT-IDD-001 §7, Appendix A).
@@ -68,42 +69,8 @@ type CallbackConfig struct {
 	TrustedProxies []netip.Prefix
 }
 
-// sourceAddr is the caller's address: the TCP peer, unless the peer is one of
-// our proxies, in which case the right-most X-Forwarded-For entry that is not
-// itself a trusted proxy.
 func (c CallbackConfig) sourceAddr(r *http.Request) netip.Addr {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	peer, err := netip.ParseAddr(host)
-	if err != nil {
-		return netip.Addr{}
-	}
-	trusted := func(a netip.Addr) bool {
-		for _, p := range c.TrustedProxies {
-			if p.Contains(a.Unmap()) {
-				return true
-			}
-		}
-		return false
-	}
-	if !trusted(peer) {
-		return peer.Unmap()
-	}
-	// Every X-Forwarded-For line, in order: a proxy may add its own line rather
-	// than append, and reading only the first would trust the caller's.
-	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(hops) - 1; i >= 0; i-- {
-		a, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
-		if err != nil {
-			return netip.Addr{}
-		}
-		if !trusted(a) {
-			return a.Unmap()
-		}
-	}
-	return peer.Unmap()
+	return clientaddr.From(r, c.TrustedProxies)
 }
 
 // ReceiveProviderCallback godoc

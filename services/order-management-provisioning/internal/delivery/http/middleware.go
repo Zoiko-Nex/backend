@@ -271,6 +271,10 @@ func AuthenticateBearer(verifier *JWTVerifier, token, action, headerTenant, head
 	if !claimsAllow(claims, action) {
 		return "", "", ErrMissingScope
 	}
+	// Reads over gRPC show the same orders and lines as the HTTP routes.
+	if action == "order:read" && !(authz.Reader{IdentityType: claims.IdentityType, Roles: claims.Roles}).SeesRecords() {
+		return "", "", ErrMissingScope
+	}
 	tenantID, brandID = resolveTenantAndBrand(claims, headerTenant, headerBrand)
 	if tenantID == "" {
 		return "", "", ErrMissingTenantClaim
@@ -387,5 +391,19 @@ func GzipMiddleware(next http.Handler) http.Handler {
 		gz := gzip.NewWriter(w)
 		defer gz.Close()
 		next.ServeHTTP(&gzipResponseWriter{ResponseWriter: w, writer: gz}, r)
+	})
+}
+
+// customerRecords guards a route that shows customers' bills, payments, orders
+// or usage: only for staff who work on them without the customer, and services.
+func customerRecords(logger *slog.Logger) func(http.Handler) http.Handler {
+	return authz.RequireRecords(logger, func(r *http.Request) authz.Reader {
+		c := GetClaims(r.Context())
+		if c == nil {
+			return authz.Reader{}
+		}
+		return authz.Reader{Subject: c.Sub, IdentityType: c.IdentityType, TenantID: c.TenantID, Roles: c.Roles}
+	}, func(w http.ResponseWriter, r *http.Request) {
+		respondError(w, r, http.StatusForbidden, authz.RecordRefused, authz.RecordRefusedMessage)
 	})
 }

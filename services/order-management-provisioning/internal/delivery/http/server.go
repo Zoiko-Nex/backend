@@ -47,6 +47,10 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 		return standard(auth(scope(RequireTenantID(h))))
 	}
 
+	// records = tenant chain for reads that show customers' own orders and lines.
+	seesRecords := customerRecords(logger)
+	records := func(h http.HandlerFunc) http.Handler { return tenant(seesRecords(h)) }
+
 	// idempotent = tenant chain + P1-4 idempotency enforcement, applied only to
 	// mutating routes. A client-supplied Idempotency-Key is required, and a retried
 	// request returns the cached response instead of creating a duplicate record.
@@ -64,19 +68,19 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 
 	// Orders — mutations require an Idempotency-Key (P1-4); reads do not.
 	mux.Handle("POST /v1/orders", idempotent(handler.CreateOrder))
-	mux.Handle("GET /v1/orders", tenant(http.HandlerFunc(handler.ListOrders)))
-	mux.Handle("GET /v1/orders/{id}", tenant(http.HandlerFunc(handler.GetOrder)))
+	mux.Handle("GET /v1/orders", records(handler.ListOrders))
+	mux.Handle("GET /v1/orders/{id}", records(handler.GetOrder))
 	mux.Handle("PATCH /v1/orders/{id}", idempotent(handler.UpdateOrder))
 	mux.Handle("POST /v1/orders/{id}/items", idempotent(handler.AddOrderItem))
-	mux.Handle("GET /v1/orders/{id}/items", tenant(http.HandlerFunc(handler.ListOrderItems)))
+	mux.Handle("GET /v1/orders/{id}/items", records(handler.ListOrderItems))
 
 	// Orders nested under account / customer
-	mux.Handle("GET /v1/accounts/{id}/orders", tenant(http.HandlerFunc(handler.ListOrdersByAccount)))
-	mux.Handle("GET /v1/customers/{id}/orders", tenant(http.HandlerFunc(handler.ListOrdersByCustomer)))
+	mux.Handle("GET /v1/accounts/{id}/orders", records(handler.ListOrdersByAccount))
+	mux.Handle("GET /v1/customers/{id}/orders", records(handler.ListOrdersByCustomer))
 
 	// Provisioning
 	mux.Handle("POST /v1/provisioning", idempotent(handler.CreateProvisioning))
-	mux.Handle("GET /v1/provisioning/{id}", tenant(http.HandlerFunc(handler.GetProvisioning)))
+	mux.Handle("GET /v1/provisioning/{id}", records(handler.GetProvisioning))
 	mux.Handle("PATCH /v1/provisioning/{id}", idempotent(handler.UpdateProvisioning))
 	// Provisioning is one-to-one with an order, and the provisioning id is not
 	// derivable from the order id. Without this route a caller that created a
@@ -84,11 +88,11 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	// back to it — the network-side state of an order would be unreachable even
 	// though it exists. GetProvisioningByOrder already existed and was tested; only
 	// the route was missing.
-	mux.Handle("GET /v1/orders/{id}/provisioning", tenant(http.HandlerFunc(handler.GetProvisioningByOrder)))
+	mux.Handle("GET /v1/orders/{id}/provisioning", records(handler.GetProvisioningByOrder))
 
 	// SIMs
 	mux.Handle("POST /v1/sims", idempotent(handler.AddSIM))
-	mux.Handle("GET /v1/sims/{id}", tenant(http.HandlerFunc(handler.GetSIM)))
+	mux.Handle("GET /v1/sims/{id}", records(handler.GetSIM))
 	mux.Handle("PATCH /v1/sims/{id}", idempotent(handler.UpdateSIM))
 	mux.Handle("POST /v1/holder-lookups", standard(AuthMiddleware(verifier)(requirePlatformService(ScopeHolderLookup, handler.LookupHolder))))
 	record := func(h http.HandlerFunc) http.Handler {
@@ -103,16 +107,16 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("GET /v1/customer-records/{id}/line-actions", line(handler.ListLineActions()))
 	mux.Handle("POST /v1/customer-records/{id}/line-actions", line(handler.SubmitLineAction))
 	mux.Handle("POST /v1/customer-records/{id}/line-actions/{action}/close", line(handler.CloseLineAction))
-	mux.Handle("GET /v1/customers/{id}/sims", tenant(http.HandlerFunc(handler.ListSIMsByCustomer)))
+	mux.Handle("GET /v1/customers/{id}/sims", records(handler.ListSIMsByCustomer))
 
 	// Retail order activation (approved 2026-12-18). A brand's retail website
 	// calls these with its own machine credential (scope "order"); tenant and
 	// brand come from that token. The website never reaches a carrier: the
 	// activation goes through the Integration Ecosystem's canonical gateway.
 	mux.Handle("POST /v1/order-activations", idempotent(handler.SubmitOrderActivation))
-	mux.Handle("GET /v1/order-activations", tenant(http.HandlerFunc(handler.FindOrderActivation)))
-	mux.Handle("GET /v1/order-activations/active", tenant(http.HandlerFunc(handler.ListActiveLines)))
-	mux.Handle("GET /v1/order-activations/{id}", tenant(http.HandlerFunc(handler.GetOrderActivation)))
+	mux.Handle("GET /v1/order-activations", records(handler.FindOrderActivation))
+	mux.Handle("GET /v1/order-activations/active", records(handler.ListActiveLines))
+	mux.Handle("GET /v1/order-activations/{id}", records(handler.GetOrderActivation))
 
 	// SIM inventory for retail activation: staging an approved MVNO-C export
 	// and recording each ICCID's carrier verification. A separate scope, so a

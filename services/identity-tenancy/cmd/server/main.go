@@ -28,10 +28,12 @@ import (
 	"zoikonex/identity-tenancy/internal/repository/transit"
 	auditUC "zoikonex/identity-tenancy/internal/usecase/audit"
 	authzUC "zoikonex/identity-tenancy/internal/usecase/authorization"
+	setupUC "zoikonex/identity-tenancy/internal/usecase/brandsetup"
 	identityUC "zoikonex/identity-tenancy/internal/usecase/identity"
 	inviteUC "zoikonex/identity-tenancy/internal/usecase/invite"
 	mfaUC "zoikonex/identity-tenancy/internal/usecase/mfa"
 	resetUC "zoikonex/identity-tenancy/internal/usecase/passwordreset"
+	staffUC "zoikonex/identity-tenancy/internal/usecase/staff"
 	piiUC "zoikonex/identity-tenancy/internal/usecase/piivault"
 	tenantUC "zoikonex/identity-tenancy/internal/usecase/tenant"
 
@@ -208,6 +210,8 @@ func main() {
 		cfg.PolicyHMACKey,
 	)
 
+	httpHandler.SetBrandSetup(setupUC.New(pgstore.NewBrandSetupRepository(pool), outboxRepo, auditUsecase, txManager))
+
 	// ─── Password links ───────────────────────────────────────────────────────
 	resets := resetUC.New(resetUC.Deps{Repo: pgstore.NewPasswordResetRepository(pool), Users: userRepo, Creds: credUsecase, MFA: mfaUsecase,
 		Sessions: sessionUsecase, Outbox: outboxRepo, Audit: auditUsecase, Tx: txManager, Mail: mailerSvc, MailReady: cfg.SMTPHost != "",
@@ -217,6 +221,10 @@ func main() {
 	}
 	defer resets.Wait()
 	httpHandler.SetPasswordResets(resets)
+
+	httpHandler.SetNotifications(pgstore.NewNotificationRepository(pool))
+	httpHandler.SetStaff(staffUC.New(staffUC.Deps{Users: userRepo, Accounts: userUsecase, Creds: credUsecase, MFA: mfaUsecase,
+		Sessions: sessionUsecase, Access: authzUsecase, Audit: auditUsecase, Tx: txManager, Logger: logger}))
 
 	// ─── Personal data vault (ZN-ADR-013) ─────────────────────────────────────
 	if cfg.VaultAddr != "" && cfg.PIIVaultToken != "" {

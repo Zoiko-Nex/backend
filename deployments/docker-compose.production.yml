@@ -853,6 +853,13 @@ services:
       ALLOWED_ORIGINS:   "https://zoikonex.com,https://www.zoikonex.com"
       IDENTITY_JWKS_URL: http://identity-tenancy:8080/oauth/v1/jwks
       KAFKA_BROKERS:     kafka:29092
+      # Public fraud reports. This service's own account at the PII vault. Unset:
+      # the public page shows only the brand's phone and email.
+      IDENTITY_URL:       http://identity-tenancy:8080
+      IDENTITY_TOKEN_URL: http://identity-tenancy:8080/oauth/v1/token
+      PII_CLIENT_ID:      ${FRAUD_PII_CLIENT_ID:-}
+      PII_CLIENT_SECRET:  ${FRAUD_PII_CLIENT_SECRET:-}
+      TRUSTED_PROXY_CIDRS: ${CALLBACK_TRUSTED_PROXY_CIDRS:-}
     ports:
       - "8090:8090"
     depends_on:

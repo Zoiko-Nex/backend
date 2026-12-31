@@ -19,7 +19,10 @@ type CredentialUsecase interface {
 	UpdatePassword(ctx context.Context, identityID, newHash string) error
 	// CheckReuse refuses the current password and the last five.
 	CheckReuse(ctx context.Context, identityID, password string) error
-	// SessionValid is false for a session signed in before the last password change.
+	// EndSessions refuses every session the person has signed in to so far.
+	EndSessions(ctx context.Context, identityID string) error
+	// SessionValid is false for a session signed in before the last password
+	// change or EndSessions.
 	SessionValid(ctx context.Context, identityID string, signedInAt time.Time) (bool, error)
 	AddWebAuthn(ctx context.Context, id, identityID, keyID, publicKey string) error
 }
@@ -215,6 +218,20 @@ func (u *credentialUsecase) CheckReuse(ctx context.Context, identityID, password
 		}
 	}
 	return nil
+}
+
+func (u *credentialUsecase) EndSessions(ctx context.Context, identityID string) error {
+	return u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
+		auth, err := u.repo.GetByIdentityID(ctx, identityID)
+		if err != nil {
+			return err
+		}
+		if auth == nil {
+			return nil // no credential, so no sessions
+		}
+		auth.EndSessions()
+		return u.repo.Update(ctx, auth)
+	})
 }
 
 func (u *credentialUsecase) SessionValid(ctx context.Context, identityID string, signedInAt time.Time) (bool, error) {

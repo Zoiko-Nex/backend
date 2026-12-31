@@ -1,12 +1,15 @@
 package config
 
 import (
+	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/zoiko/zoikonex/packages/platform/configguard"
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 )
 
 // Config holds all runtime configuration for the fraud-risk service.
@@ -19,6 +22,13 @@ type Config struct {
 	RedisAddr       string
 	RedisPassword   string
 	RedisDB         int
+
+	// Vault is the personal data vault, which keeps the contact details of
+	// public fraud reports. Incomplete: no report is taken online.
+	Vault serviceclient.Config
+	// TrustedProxies are our own load balancers: only they may name the sender.
+	TrustedProxies []netip.Prefix
+	proxyError     error
 
 	// ─── AI Scorer ──────────────────────────────────────────────────────────
 	// HTTP endpoint of the external AI fraud-scoring model.
@@ -69,7 +79,12 @@ func Load() Config {
 		topics = DefaultKafkaTopics
 	}
 
+	proxies, proxyErr := parseProxies(os.Getenv("TRUSTED_PROXY_CIDRS"))
+
 	return Config{
+		Vault: serviceclient.Config{BaseURL: os.Getenv("IDENTITY_URL"), TokenURL: os.Getenv("IDENTITY_TOKEN_URL"),
+			ClientID: os.Getenv("PII_CLIENT_ID"), ClientSecret: os.Getenv("PII_CLIENT_SECRET")},
+		TrustedProxies: proxies, proxyError: proxyErr,
 		GRPCAddr:       envOrDefault("GRPC_ADDR", ":50061"),
 		HTTPAddr:       envOrDefault("HTTP_ADDR", ":8090"),
 		AllowedOrigins: strings.Split(envOrDefault("ALLOWED_ORIGINS", "http://localhost:3000"), ","),
@@ -102,6 +117,21 @@ func Load() Config {
 	}
 }
 
+func parseProxies(list string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, v := range strings.Split(list, ",") {
+		if v = strings.TrimSpace(v); v == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(v)
+		if err != nil || p.Bits() == 0 {
+			return nil, fmt.Errorf("TRUSTED_PROXY_CIDRS: %q is not a range of our own proxies", v)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
 func envOrDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -128,5 +158,8 @@ func parseInt(s string, fallback int) int {
 // Validate enforces fail-fast security invariants before the service accepts
 // traffic. ALLOW_INSECURE_DB=true permits sslmode=disable for local dev only.
 func (c Config) Validate() error {
+	if c.proxyError != nil {
+		return c.proxyError
+	}
 	return configguard.ValidateDSN(c.PostgresDSN, os.Getenv("ALLOW_INSECURE_DB") == "true")
 }

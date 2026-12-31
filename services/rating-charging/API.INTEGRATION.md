@@ -41,6 +41,8 @@ Authenticated routes require a RS256 JWT Issued by identity-tenancy.
 - **Idempotency**: `idempotency_key` is a **required body field** on `POST /v1/prepaid/reserve` (the domain layer rejects the reservation with `ErrMissingIdempotencyKey` if it's empty) — see the Gotchas section below for what "idempotent" actually covers on this service.
 - **Tenant Isolation**: `tenant_id` is extracted from the JWT. **No `X-Tenant-Id` header required.**
 
+**Customers' records (closure item 12).** Reading balance accounts and prepaid reservations also needs the permission `customer:record:back-office`; tenant admins have it, and a service's own token passes. Everyone else gets 403 `IDENTITY_CHECK_NEEDED`: support staff check the customer's identity and use the customer page (customer-account). Every view by a person is logged as `customer.records.viewed`.
+
 ### Required Scopes:
 - `scope_rating_admin`: Balance account management.
 - `scope_rating_ocs`: Real-time reservation/debit cycle.

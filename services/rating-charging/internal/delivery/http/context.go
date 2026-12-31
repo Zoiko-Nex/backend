@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 
 	"github.com/zoiko/zoikonex/packages/platform/authz"
@@ -50,4 +51,18 @@ func denyAction(w http.ResponseWriter, r *http.Request, action string) {
 // requireAction guards a route with a rating action (rating:read / rating:write).
 func requireAction(action string, h http.HandlerFunc) http.Handler {
 	return authz.RequireAction(action, requestRoles, denyAction)(h)
+}
+
+// recordReader carries who asks, for customerRecords.
+type recordReader struct{}
+
+// customerRecords guards a route that shows customers' usage or balances: only
+// for staff who work on them without the customer, and services.
+func customerRecords(logger *slog.Logger) func(http.Handler) http.Handler {
+	return authz.RequireRecords(logger, func(r *http.Request) authz.Reader {
+		by, _ := r.Context().Value(recordReader{}).(authz.Reader)
+		return by
+	}, func(w http.ResponseWriter, r *http.Request) {
+		writeErrorCtx(w, r, http.StatusForbidden, authz.RecordRefused, authz.RecordRefusedMessage)
+	})
 }

@@ -13,6 +13,7 @@ import (
 	"zoikonex/customer-account/internal/usecase/facts"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
+	privacyUC "zoikonex/customer-account/internal/usecase/privacy"
 	searchUC "zoikonex/customer-account/internal/usecase/search"
 	ticketUC "zoikonex/customer-account/internal/usecase/ticket"
 
@@ -21,16 +22,18 @@ import (
 	googlegrpc "google.golang.org/grpc"
 
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/config"
 	grpcDelivery "zoikonex/customer-account/internal/delivery/grpc"
 	"zoikonex/customer-account/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/customer-account/internal/delivery/http"
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/bills"
+	"zoikonex/customer-account/internal/repository/brandterms"
 	kycClient "zoikonex/customer-account/internal/repository/kyc"
-	"zoikonex/customer-account/internal/repository/piivault"
 	pgstore "zoikonex/customer-account/internal/repository/postgres"
 	accountUC "zoikonex/customer-account/internal/usecase/account"
+	consentUC "zoikonex/customer-account/internal/usecase/consent"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 	customerUC "zoikonex/customer-account/internal/usecase/customer"
 	messageUC "zoikonex/customer-account/internal/usecase/message"
@@ -133,6 +136,7 @@ func main() {
 	var held searchUC.Holders
 	var elsewhere contactUC.Elsewhere
 	var lines contactUC.Lines
+	var terms consentUC.Terms
 	messageDeps := messageUC.Deps{Repo: pgstore.NewMessageRepository(pool), Evidence: lineEvidence, Outbox: outboxRepo, Tx: txManager}
 	if cfg.Vault.Complete() {
 		c := piivault.New(cfg.Vault, nil)
@@ -145,6 +149,7 @@ func main() {
 		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL)}
 		messageDeps.Bills = bills.Client{Service: others.Billing}
 		held, elsewhere, lines = others, others, others
+		terms = brandterms.Client{Service: at(cfg.Vault.BaseURL)}
 	} else {
 		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found, customers are found by account only and erasure is REFUSED")
 	}
@@ -178,12 +183,17 @@ func main() {
 	httpHandler.SetSafeConnections(safeConnections)
 	httpHandler.SetContacts(contacts)
 	httpHandler.SetMessages(messages)
+	recorder := facts.Recorder{Evidence: lineEvidence, Outbox: outboxRepo, Now: time.Now}
+	httpHandler.SetConsents(consentUC.New(pgstore.NewConsentRepository(pool), pgstore.NewContactRepository(pool), terms, recorder, txManager))
 	identity := contactUC.NewIdentity(contacts, pgstore.NewRecordRepository(pool), elsewhere)
 	identity.SetLines(lines)
 	httpHandler.SetIdentity(identity)
 	tickets := ticketUC.New(ticketUC.Deps{Repo: pgstore.NewTicketRepository(pool), Checks: pgstore.NewRecordRepository(pool), Messages: messages,
-		Elsewhere: elsewhere, Facts: facts.Recorder{Evidence: lineEvidence, Outbox: outboxRepo, Now: time.Now}, Tx: txManager})
+		Elsewhere: elsewhere, Facts: recorder, Tx: txManager})
 	httpHandler.SetTickets(tickets)
+	httpHandler.SetPrivacy(privacyUC.New(privacyUC.Deps{Repo: pgstore.NewPrivacyRepository(pool), Customers: pgstore.NewContactRepository(pool),
+		Checks: pgstore.NewRecordRepository(pool), Accounts: accountRepo, Consents: pgstore.NewConsentRepository(pool), Tickets: pgstore.NewTicketRepository(pool),
+		Eraser: customerUsecase, Vault: vault, Elsewhere: elsewhere, Facts: recorder, Tx: txManager}))
 	httpHandler.SetSearch(searchUC.New(pgstore.NewSearchRepository(pool), finder, held))
 
 	// ─── Shared Health Check ──────────────────────────────────────────────────

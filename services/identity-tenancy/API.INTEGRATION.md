@@ -200,9 +200,14 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/tenants/{id}/admin-user` | `platform:admin:write` |
 | `POST /v1/brands` | `tenant:brand:write` |
 | `GET /v1/brands` | `tenant:brand:read` |
+| `GET /v1/brands/{id}/setup` | `tenant:brand:read` |
+| `POST /v1/brands/{id}/setup` | `tenant:brand:write` |
+| `POST /v1/brands/{id}/setup/{setup_id}/approve`, `/reject` | `tenant:brand:approve` |
+| `POST /v1/brand-setup-rule` | `tenant:brand:approve` |
 | `POST /v1/users` | `tenant:user:create` |
 | `POST /v1/users/invite` | `tenant:user:create` |
 | `GET /v1/users` | `tenant:user:read` |
+| `POST /v1/users/{id}/suspend`, `/restore`, `/mfa/disable` | `tenant:user:manage` |
 | `GET /v1/sessions` | `user:session:read` |
 | `POST /v1/roles` | `tenant:auth:write` |
 | `GET /v1/roles` | `tenant:auth:read` |
@@ -237,7 +242,9 @@ non-admin users, expect `403` on routes whose scope they lack:
 |---|:---:|:---:|---|---|
 | `POST /v1/sessions` | – | ✅ | `{email, password, device_fingerprint?}` | 200 tokens |
 | `POST /v1/sessions/mfa` | – | – | `{step_up_token, mfa_code}` | 200 tokens |
-| `POST /v1/me/step-up` | ✅ | – | `{code, purpose}` | 200 `{step_up_token, expires_in}` · 403 `MFA_INVALID_CODE` · 409 `MFA_NOT_ENROLLED` · 429 after five wrong codes in 15 minutes. Confirms one kind of action (`billing.write-off`) for five minutes: send the token as `X-Step-Up-Token` to that service. It is not a session |
+| `POST /v1/me/step-up` | ✅ | – | `{code, purpose}` | 200 `{step_up_token, expires_in}` · 403 `MFA_INVALID_CODE` · 409 `MFA_NOT_ENROLLED` · 429 after five wrong codes in 15 minutes. Confirms one kind of action (`billing.write-off`, `identity.staff-second-factor`) for five minutes: send the token as `X-Step-Up-Token` to that service. It is not a session |
+| `GET /v1/me/notification-reads` | yes | – | – | 200 `{keys: [...]}`: the notifications the person has read in the last 180 days. The notifications are the open tasks of each domain, read there by the console; this service only keeps their keys |
+| `POST /v1/me/notification-reads` | yes | – | `{keys: [...]}` | 204. 1 to 200 keys of the form `kind:id` or `kind:id:state`. Never put text or personal details in a key: it is refused with 400 |
 | `POST /v1/sessions/refresh` | – | – | `{refresh_token}` | 200 tokens |
 | `GET /v1/sessions` | ✅ | – | – | 200 `{sessions:[…]}` |
 | `POST /v1/tenants` | ✅ | – | `{name, domain_suffix, brand_name, brand_code}` | 201 |
@@ -250,10 +257,13 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/users/invite` | ✅ | ✅ | `{email, full_name, brand_id?}` | 201 `{invite_id, status, expires_at}` |
 | `POST /v1/invites/accept` | – | – | `{token, password, full_name?}` | 201 `{user_id, status}` |
 | `POST /v1/users/{id}/password-reset` | yes | yes | – | 200 `{status, email, sent_at}`, never the link · 404 · 409 `ACCOUNT_NOT_ACTIVE` · 429 `TOO_MANY_LINKS` · 502 `MAIL_DELIVERY_FAILED` · 503 `EMAIL_NOT_SET_UP`. Needs `tenant:user:create` |
+| `POST /v1/users/{id}/suspend` | yes | yes | `{reason}` | 200 `{user_id, status}`. The person cannot sign in, refresh or use a password link, and this service refuses their access token. Other services accept it until it expires, at most 15 minutes · 400 `REASON_REQUIRED` · 403 `OWN_ACCOUNT`, `ADMINISTRATOR_REQUIRED` (only an administrator may change an administrator) · 404 · 409 `ACCOUNT_STATUS_CHANGED` |
+| `POST /v1/users/{id}/restore` | yes | yes | – | 200 `{user_id, status}`. Sessions from before stay ended. Same errors |
+| `POST /v1/users/{id}/mfa/disable` | yes | yes | – | 200 `{user_id, status}`. For a lost authenticator: removes it and its recovery codes, and ends the person's sessions. Needs `X-Step-Up-Token` for `identity.staff-second-factor` · 403 `STEP_UP_REQUIRED` · 409 `MFA_NOT_ENROLLED`, or `MFA_REQUIRED_BY_TENANT` while the tenant requires a second factor |
 | `POST /v1/password-resets` | – | yes | `{email}` | 202 always, see *Password links* in §3 |
 | `POST /v1/password-resets/check` | – | – | `{token}` | 200 `{email, needs_code, platform}` · 410 `LINK_INVALID`. Does not use the link up |
 | `POST /v1/password-resets/confirm` | – | – | `{token, password, mfa_code?}` | 200 `{status, platform}` · 400 `PASSWORD_REFUSED` · 401 `MFA_REQUIRED`, `MFA_INVALID_CODE` · 409 `PASSWORD_USED_BEFORE` · 410 `LINK_INVALID` · 429 |
-| `GET /v1/users` | ✅ | ✅ | – | 200 `{users, next_page_token}` |
+| `GET /v1/users` | ✅ | ✅ | – | 200 `{users: [{user_id, email, full_name, status, has_second_factor, created_at}], total}` |
 | `POST /v1/roles` | ✅ | ✅ | `{name, description}` | 201 `{role_id, name, created_at}` |
 | `GET /v1/roles` | ✅ | ✅ | – | 200 `{roles:[…]}` |
 | `GET /v1/permissions` | ✅ | ✅ | – | 200 `{permissions:[…]}` — catalog (`{id, name, action, resource_pattern, group_label, description}`), global reference data. **Response is caller-filtered**: entries with `group_label == "platform"` (tenant provisioning, cross-tenant listing) are omitted unless the caller holds `role_platform_admin`/"Platform Owner" — a tenant's own role editor must never see, let alone offer, platform-only actions. |
@@ -288,6 +298,28 @@ non-admin users, expect `403` on routes whose scope they lack:
 > `subject_id`, `user_id`, and `brand_id` in bodies must be **UUIDs**.
 
 ---
+
+### Brand setup
+
+The companies, contacts and terms behind a brand. Each change is a new version and takes effect only when approved.
+
+| Method & Path | Body | Answer |
+|---|---|---|
+| `GET /v1/brands/{id}/setup` | – | 200 `{in_force, proposed, earlier, missing, rule}` |
+| `POST /v1/brands/{id}/setup` | `{content: {companies, contacts, documents}, reason}` | 201 the proposal · 409 when another waits |
+| `POST /v1/brands/{id}/setup/{setup_id}/approve` | `{note}` | 200 · 403 `SECOND_PERSON_REQUIRED` · 409 when decided |
+| `POST /v1/brands/{id}/setup/{setup_id}/reject` | `{note}` (needed) | 200 |
+| `POST /v1/brand-setup-rule` | `{second_person_required, reason}` | 200. For the whole tenant; `true` until it is set |
+
+- `GET /v1/brands/{id}/terms` is for services only: scope `platform:brand-terms:read` and `X-Tenant-ID`. It answers
+  `{seller, documents}`, the documents that apply today (UTC). A version approved for a later day leaves the earlier one in use.
+- `companies`: `SELLER`, `PROVIDER`, `MERCHANT`, `CARRIER_CONTRACT`, `DATA_CONTROLLER`, each `{legal_name, address, registration, proof}`.
+  They are separate on purpose: the company that signed with the carrier is not assumed to be the seller.
+- `contacts`: `SUPPORT`, `BILLING`, `LEGAL_NOTICES`, `PRIVACY`, each `{phone, email}`.
+- `documents`: `TERMS`, `PRIVACY_NOTICE`, `REFUND_POLICY`, `ACCEPTABLE_USE`, each `{version, url, effective_from}`.
+- `missing` lists what the setup in force lacks, such as `company:MERCHANT`. Nothing stops selling by itself yet.
+- A platform super admin approves alone. Every step is in the audit trail with its content.
+- Bills take the seller from billing's bill details, not from here. The console warns when the two differ.
 
 ## 7. CORS
 

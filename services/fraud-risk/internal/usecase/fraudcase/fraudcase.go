@@ -6,6 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
+
 	"zoikonex/fraud-risk/internal/domain/fraudcase"
 	"zoikonex/fraud-risk/internal/repository/postgres"
 )
@@ -59,7 +61,7 @@ func (u *fraudCaseUsecase) OpenCase(ctx context.Context, tenantID, brandID, case
 
 	err := u.txManager.WithinTransaction(ctx, func(ctx context.Context) error {
 		fc := &fraudcase.FraudCase{}
-		event, err := fc.Open("", tenantID, brandID, caseType, description, riskScore, customerID, subscriberID, accountID, reportChannel)
+		event, err := fc.Open(uuid.NewString(), tenantID, brandID, caseType, description, riskScore, customerID, subscriberID, accountID, reportChannel)
 		if err != nil {
 			return err
 		}

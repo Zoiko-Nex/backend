@@ -198,6 +198,7 @@ func AuthMiddleware(verifier *JWTVerifier) func(http.Handler) http.Handler {
 			ctx := context.WithValue(r.Context(), tenantIDCtxKey, tenantID)
 			ctx = context.WithValue(ctx, brandIDCtxKey, brandID)
 			ctx = context.WithValue(ctx, rolesCtxKey, claims.Roles)
+			ctx = context.WithValue(ctx, recordReader{}, authz.Reader{Subject: claims.Sub, IdentityType: claims.IdentityType, TenantID: tenantID, Roles: claims.Roles})
 			ctx = context.WithValue(ctx, actorKey{}, claims.Sub)
 			// Kept so reads made on the caller's behalf (carrier usage) carry
 			// the caller's own identity.
@@ -337,4 +338,18 @@ type actorKey struct{}
 func actorOf(r *http.Request) string {
 	a, _ := r.Context().Value(actorKey{}).(string)
 	return a
+}
+
+// recordReader carries who asks, for customerRecords.
+type recordReader struct{}
+
+// customerRecords guards a route that shows customers' usage or balances: only
+// for staff who work on them without the customer, and services.
+func customerRecords(logger *slog.Logger) func(http.Handler) http.Handler {
+	return authz.RequireRecords(logger, func(r *http.Request) authz.Reader {
+		by, _ := r.Context().Value(recordReader{}).(authz.Reader)
+		return by
+	}, func(w http.ResponseWriter, r *http.Request) {
+		writeErrorCtx(w, r, http.StatusForbidden, authz.RecordRefused, authz.RecordRefusedMessage, false)
+	})
 }

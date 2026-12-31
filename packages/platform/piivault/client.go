@@ -1,5 +1,5 @@
-// Package piivault is customer-account's client of identity-tenancy's personal
-// data vault (ZN-ADR-013).
+// Package piivault is the client of identity-tenancy's personal data vault
+// (ZN-ADR-013).
 package piivault
 
 import (
@@ -17,7 +17,7 @@ var (
 	ErrUnavailable = errors.New("the personal data vault cannot be used")
 )
 
-// Purposes customer-account reads for, each a scope of its service account.
+// Purposes services read for, each a scope of the reading service account.
 const (
 	PurposeSecurityAlert  = "security_alert"
 	PurposeServiceMessage = "service_message"

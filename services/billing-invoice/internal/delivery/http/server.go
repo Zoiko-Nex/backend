@@ -64,6 +64,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	acting := func(h http.Handler) http.Handler {
 		return standardChain(AuthMiddleware(verifier)(ActForTenant(logger)(RequireDomain("billing")(RequireTenantID(h)))))
 	}
+	// records = acting, for reads that show customers' own bills.
+	seesRecords := customerRecords(logger)
+	records := func(h http.Handler) http.Handler { return acting(seesRecords(h)) }
 	actingOnce := func(h http.HandlerFunc) http.Handler { return acting(idemMW(h)) }
 
 	// ─── Docs (public) ──────────────────────────────────────────────────────────
@@ -82,8 +85,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// ─── Invoices ───────────────────────────────────────────────────────────────
 	// Financial mutations require an Idempotency-Key (P1-4); reads do not.
 	mux.Handle("POST /v1/invoices", idempotent(handler.CreateInvoice))
-	mux.Handle("GET /v1/invoices", acting(http.HandlerFunc(handler.ListInvoices)))
-	mux.Handle("GET /v1/invoices/{id}", acting(http.HandlerFunc(handler.GetInvoice)))
+	mux.Handle("GET /v1/invoices", records(http.HandlerFunc(handler.ListInvoices)))
+	mux.Handle("GET /v1/invoices/{id}", records(http.HandlerFunc(handler.GetInvoice)))
 	mux.Handle("POST /v1/invoices/{id}/line-items", idempotent(handler.AddLineItem))
 	// Maker-checker: one identity submits, a different identity issues.
 	mux.Handle("POST /v1/invoices/{id}/submit", idempotent(handler.SubmitInvoice))
@@ -92,11 +95,11 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 
 	// ─── Credit / debit notes ─────────────────────────────────────────────────
 	mux.Handle("POST /v1/invoices/{id}/credit-notes", idempotent(handler.CreateCreditNote))
-	mux.Handle("GET /v1/invoices/{id}/credit-notes/{note_id}/pdf", acting(monthly.NotePDF(billing.Credit)))
-	mux.Handle("GET /v1/invoices/{id}/debit-notes/{note_id}/pdf", acting(monthly.NotePDF(billing.Debit)))
-	mux.Handle("GET /v1/invoices/{id}/credit-notes", acting(http.HandlerFunc(handler.ListCreditNotes)))
+	mux.Handle("GET /v1/invoices/{id}/credit-notes/{note_id}/pdf", records(monthly.NotePDF(billing.Credit)))
+	mux.Handle("GET /v1/invoices/{id}/debit-notes/{note_id}/pdf", records(monthly.NotePDF(billing.Debit)))
+	mux.Handle("GET /v1/invoices/{id}/credit-notes", records(http.HandlerFunc(handler.ListCreditNotes)))
 	mux.Handle("POST /v1/invoices/{id}/debit-notes", idempotent(handler.CreateDebitNote))
-	mux.Handle("GET /v1/invoices/{id}/debit-notes", acting(http.HandlerFunc(handler.ListDebitNotes)))
+	mux.Handle("GET /v1/invoices/{id}/debit-notes", records(http.HandlerFunc(handler.ListDebitNotes)))
 
 	// ─── Bill cycles ────────────────────────────────────────────────────────────
 	mux.Handle("POST /v1/bill-cycles", idempotent(handler.OpenBillCycle))
@@ -107,8 +110,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// ─── Monthly billing (backend #227, #224) ─────────────────────────────────
 	mux.Handle("GET /v1/signup-quotes", authed(http.HandlerFunc(monthly.SignupQuote)))
 	mux.Handle("POST /v1/subscriptions", idempotent(monthly.StartPlan))
-	mux.Handle("GET /v1/subscriptions", acting(http.HandlerFunc(monthly.ListPlans)))
-	mux.Handle("GET /v1/subscriptions/{id}", acting(http.HandlerFunc(monthly.GetPlan)))
+	mux.Handle("GET /v1/subscriptions", records(http.HandlerFunc(monthly.ListPlans)))
+	mux.Handle("GET /v1/subscriptions/{id}", records(http.HandlerFunc(monthly.GetPlan)))
 	mux.Handle("POST /v1/subscriptions/{id}/change-plan", idempotent(monthly.ChangePlan))
 	for _, to := range []string{"suspend", "resume", "cancel"} {
 		mux.Handle("POST /v1/subscriptions/{id}/"+to, actingOnce(monthly.PlanStatus(to)))
@@ -122,12 +125,12 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/billing-settings", actingOnce(monthly.SaveSettings))
 	mux.Handle("GET /v1/bill-runs", acting(http.HandlerFunc(monthly.ListRuns)))
 	mux.Handle("POST /v1/bill-runs", actingOnce(monthly.RequestRun))
-	mux.Handle("GET /v1/bill-runs/{id}", acting(http.HandlerFunc(monthly.GetRun)))
+	mux.Handle("GET /v1/bill-runs/{id}", records(http.HandlerFunc(monthly.GetRun)))
 	mux.Handle("POST /v1/bill-runs/{id}/approve", actingOnce(monthly.ApproveRun))
 	confirmed := requireStepUp(verifier, stepup.WriteOff)
 	mux.Handle("POST /v1/invoices/{id}/write-offs", actingOnce(confirmed(monthly.WriteOff)))
-	mux.Handle("GET /v1/invoices/{id}/balance", acting(http.HandlerFunc(monthly.BillBalance)))
-	mux.Handle("GET /v1/write-offs", acting(http.HandlerFunc(monthly.ListWriteOffs)))
+	mux.Handle("GET /v1/invoices/{id}/balance", records(http.HandlerFunc(monthly.BillBalance)))
+	mux.Handle("GET /v1/write-offs", records(http.HandlerFunc(monthly.ListWriteOffs)))
 	mux.Handle("POST /v1/write-offs/{id}/approve", actingOnce(confirmed(monthly.DecideWriteOff(true))))
 	mux.Handle("POST /v1/write-offs/{id}/correct", actingOnce(confirmed(monthly.CorrectWriteOff)))
 	mux.Handle("POST /v1/write-offs/{id}/reject", actingOnce(monthly.DecideWriteOff(false)))
@@ -140,16 +143,16 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		mux.Handle("POST /v1/fee-rules/{id}/"+path, acting(RequireScope(actionFeeRule)(idemMW(monthly.MoveFeeRule(to)))))
 	}
 	mux.Handle("GET /v1/fee-quotes", acting(http.HandlerFunc(monthly.FeeQuotes)))
-	mux.Handle("GET /v1/fees", acting(http.HandlerFunc(monthly.ListFees)))
+	mux.Handle("GET /v1/fees", records(http.HandlerFunc(monthly.ListFees)))
 	mux.Handle("POST /v1/fees/{id}/waive", actingOnce(monthly.WaiveFee()))
 	mux.Handle("POST /v1/fee-events", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeFeeEvent)(http.HandlerFunc(monthly.FeeEvent)))))
 
-	mux.Handle("GET /v1/payment-reversals", acting(http.HandlerFunc(monthly.ListReversals)))
+	mux.Handle("GET /v1/payment-reversals", records(http.HandlerFunc(monthly.ListReversals)))
 	mux.Handle("POST /v1/payment-reversals/{id}/decide", actingOnce(monthly.DecideReversal))
 
 	mux.Handle("GET /v1/bill-details", acting(http.HandlerFunc(monthly.ListBillDetails)))
 	mux.Handle("POST /v1/bill-details", acting(RequireScope(actionBillDetails)(idemMW(http.HandlerFunc(monthly.PublishBillDetails)))))
-	mux.Handle("GET /v1/invoices/{id}/pdf", acting(http.HandlerFunc(monthly.BillPDF)))
+	mux.Handle("GET /v1/invoices/{id}/pdf", records(http.HandlerFunc(monthly.BillPDF)))
 	mux.Handle("POST /v1/holder-lookups", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeBillHolder)(http.HandlerFunc(monthly.BillHolder)))))
 	mux.Handle("GET /v1/customer-records/{id}", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeCustomerRecord)(http.HandlerFunc(monthly.CustomerRecord)))))
 	mux.Handle("POST /v1/line-plans", standardChain(AuthMiddleware(verifier)(RequirePlatformService(ScopeLinePlan)(http.HandlerFunc(monthly.LinePlan)))))
@@ -159,9 +162,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("GET /v1/refund-policies", acting(http.HandlerFunc(monthly.ListRefundPolicies)))
 	mux.Handle("POST /v1/refund-policies", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.PublishRefundPolicy)))))
 	mux.Handle("POST /v1/refund-policies/{id}/withdraw", acting(RequireScope(actionRefundPolicy)(idemMW(http.HandlerFunc(monthly.WithdrawRefundPolicy)))))
-	mux.Handle("GET /v1/invoices/{id}/refund-quote", acting(http.HandlerFunc(monthly.QuoteRefund)))
+	mux.Handle("GET /v1/invoices/{id}/refund-quote", records(http.HandlerFunc(monthly.QuoteRefund)))
 	mux.Handle("POST /v1/invoices/{id}/refunds", actingOnce(monthly.RequestRefund))
-	mux.Handle("GET /v1/bill-refunds", acting(http.HandlerFunc(monthly.ListRefunds)))
+	mux.Handle("GET /v1/bill-refunds", records(http.HandlerFunc(monthly.ListRefunds)))
 	mux.Handle("POST /v1/bill-refunds/{id}/approve", actingOnce(monthly.DecideRefund(true)))
 	mux.Handle("POST /v1/bill-refunds/{id}/reject", actingOnce(monthly.DecideRefund(false)))
 	mux.Handle("POST /v1/bill-refunds/{id}/send", actingOnce(monthly.SendRefund))
