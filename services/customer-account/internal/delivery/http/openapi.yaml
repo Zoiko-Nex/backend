@@ -554,10 +554,11 @@ paths:
               properties:
                 request_key: { type: string }
                 sim_id: { type: string, format: uuid }
-                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, TURN_OFF] }
+                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, CHANGE_NUMBER, TURN_OFF] }
                 reason: { type: string, minLength: 5, maxLength: 200 }
                 new_sim_type: { type: string, enum: [PHYSICAL, ESIM] }
                 new_iccid: { type: string }
+                postal_code: { type: string, pattern: "^[0-9]{5}$", description: "CHANGE_NUMBER: the area of the new number" }
                 product_id: { type: string, format: uuid }
                 price_rule_id: { type: string, format: uuid }
                 told_monthly_minor_units: { type: integer, format: int64 }
@@ -597,6 +598,23 @@ paths:
             schema: { type: object, required: [sim_id], properties: { sim_id: { type: string, format: uuid } } }
       responses:
         "200": { description: "{read_at, buckets}" }
+
+  /v1/customers/{id}/record/esim-code:
+    post:
+      summary: "The code a phone scans to install the line's eSIM, on an open identity check"
+      description: Scopes customer:record:read and customer:line:change. Needs the customer. Each request is recorded; the code is never stored.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [sim_id], properties: { sim_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "{media_type, image_base64}, no-store" }
+        "409": { description: "CHECK_ENDED, CUSTOMER_NEEDED or NOT_POSSIBLE" }
+        "503": { description: "CODE_UNAVAILABLE, LINES_UNAVAILABLE or EVIDENCE_UNAVAILABLE" }
 
   /v1/customers/{id}/record/line-quote:
     post:

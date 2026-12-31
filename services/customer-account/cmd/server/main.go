@@ -22,12 +22,14 @@ import (
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
 
+	"github.com/zoiko/zoikonex/packages/platform/eventfeed"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/config"
 	grpcDelivery "zoikonex/customer-account/internal/delivery/grpc"
 	"zoikonex/customer-account/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/customer-account/internal/delivery/http"
+	kafkaDelivery "zoikonex/customer-account/internal/delivery/kafka"
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/bills"
 	"zoikonex/customer-account/internal/repository/brandterms"
@@ -250,6 +252,9 @@ func main() {
 	go relay.Start(outboxCtx)
 	if messages.Ready() {
 		go messages.Start(outboxCtx, 15*time.Second, logger)
+	}
+	if len(cfg.KafkaBrokers) > 0 {
+		go eventfeed.Run(outboxCtx, cfg.KafkaBrokers, kafkaDelivery.NumberChanges(lineProtectionUsecase), logger)
 	}
 	go tickets.Start(outboxCtx, time.Minute, logger)
 	// 64.6401(d): submitted detail is disposed of within 90 days of receipt.

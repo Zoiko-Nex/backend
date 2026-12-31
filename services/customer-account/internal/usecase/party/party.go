@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/domain/party"
-	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 

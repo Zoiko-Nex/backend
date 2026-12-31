@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 
-	dom "zoikonex/customer-account/internal/domain/message"
 	"github.com/zoiko/zoikonex/packages/platform/piivault"
+	dom "zoikonex/customer-account/internal/domain/message"
 	"zoikonex/customer-account/internal/repository/postgres"
 	uc "zoikonex/customer-account/internal/usecase/message"
 )

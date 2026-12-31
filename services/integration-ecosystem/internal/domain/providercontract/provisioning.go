@@ -30,6 +30,8 @@ const (
 	// OpSubscriberUsage reads a line's allowance buckets: what is included,
 	// used and remaining (MVNO-C business flows, section 6).
 	OpSubscriberUsage Operation = "provisioning.subscriber.usage"
+	// OpESIMCode reads the code a phone scans to install an eSIM.
+	OpESIMCode Operation = "provisioning.esim.code"
 
 	// Writes. Each carries duplicate-effect risk and therefore requires
 	// idempotency (INT-API-009).
@@ -44,6 +46,8 @@ const (
 	OpSubscriberChangeSIM Operation = "provisioning.subscriber.change_sim"
 	// OpSubscriberChangePlan moves the line to another plan.
 	OpSubscriberChangePlan Operation = "provisioning.subscriber.change_plan"
+	// OpSubscriberChangeNumber gives the line another number; the old one is lost.
+	OpSubscriberChangeNumber Operation = "provisioning.subscriber.change_number"
 )
 
 // provisioningOperations is the set this contract version covers. It is not the
@@ -53,13 +57,15 @@ var provisioningOperations = map[Operation]bool{
 	OpSubscriberGet:       true,
 	OpDeviceGet:           true,
 	OpSubscriberUsage:     true,
+	OpESIMCode:            true,
 	OpSIMActivate:         true,
 	OpSubscriberSuspend:   true,
 	OpSubscriberRestore:   true,
 	OpSubscriberTerminate: true,
 
-	OpSubscriberChangeSIM:  true,
-	OpSubscriberChangePlan: true,
+	OpSubscriberChangeSIM:    true,
+	OpSubscriberChangePlan:   true,
+	OpSubscriberChangeNumber: true,
 }
 
 // IsProvisioning reports whether an operation belongs to this contract.
@@ -74,7 +80,7 @@ func IsProvisioning(op Operation) bool { return provisioningOperations[op] }
 func MutatesProvisioningState(op Operation) bool {
 	switch op {
 	case OpSIMActivate, OpSubscriberSuspend, OpSubscriberRestore, OpSubscriberTerminate,
-		OpSubscriberChangeSIM, OpSubscriberChangePlan:
+		OpSubscriberChangeSIM, OpSubscriberChangePlan, OpSubscriberChangeNumber:
 		return true
 	default:
 		return false

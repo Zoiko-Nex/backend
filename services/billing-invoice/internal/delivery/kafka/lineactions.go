@@ -19,7 +19,7 @@ type LineChanger interface {
 // LineActions follows changes to lines that the carrier has made.
 func LineActions(c LineChanger) Feed {
 	return Feed{Topic: "ordering-events", Group: "billing-invoice-line-actions", Alert: "LINE_ACTION_NOT_APPLIED",
-		Handle: func(ctx context.Context, value []byte) error { return handleLineAction(ctx, c, value) }}
+		Handle: func(ctx context.Context, value []byte) error { return handleLineAction(ctx, c, value) }, Final: final}
 }
 
 func handleLineAction(ctx context.Context, c LineChanger, value []byte) error {

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ type Gateway interface {
 	ChangeLine(ctx context.Context, a *dom.Action) (reference string, err error)
 	LineChangeStatus(ctx context.Context, a *dom.Action) (*activation.ProviderStatus, error)
 	LineUsage(ctx context.Context, l *dom.Line) (*dom.Usage, error)
+	ESIMCode(ctx context.Context, l *dom.Line) (*dom.ESIMCode, error)
 }
 
 // SIMStock reserves a SIM of the brand's checked stock, and gives it back.
@@ -101,6 +103,8 @@ type Request struct {
 	ProductID   string `json:"product_id"`
 	PriceRuleID string `json:"price_rule_id"`
 	PlanName    string `json:"plan_name"`
+	// PostalCode is the area a new number is picked from.
+	PostalCode string `json:"postal_code"`
 	// SubscriptionID is the line's monthly plan in billing, if it has one.
 	SubscriptionID string `json:"subscription_id"`
 	CheckID        string `json:"check_id"`
@@ -109,12 +113,14 @@ type Request struct {
 	CorrelationID  string `json:"-"`
 }
 
+var postalCode = regexp.MustCompile(`^[0-9]{5}$`)
+
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", dom.ErrInvalid, fmt.Sprintf(format, args...))
 }
 
 func (r *Request) validate() error {
-	r.Reason, r.NewICCID = strings.TrimSpace(r.Reason), strings.TrimSpace(r.NewICCID)
+	r.Reason, r.NewICCID, r.PostalCode = strings.TrimSpace(r.Reason), strings.TrimSpace(r.NewICCID), strings.TrimSpace(r.PostalCode)
 	for name, v := range map[string]string{"sim_id": r.SIMID, "check_id": r.CheckID} {
 		if uuid.Validate(v) != nil {
 			return invalid("%s must be a UUID", name)
@@ -144,11 +150,18 @@ func (r *Request) validate() error {
 		if uuid.Validate(r.ProductID) != nil || uuid.Validate(r.PriceRuleID) != nil {
 			return invalid("product_id and price_rule_id must be UUIDs")
 		}
+	case dom.ChangeNumber:
+		if !postalCode.MatchString(r.PostalCode) {
+			return invalid("postal_code must be five digits")
+		}
 	default:
-		return invalid("kind must be SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN or TURN_OFF")
+		return invalid("kind must be SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, CHANGE_NUMBER or TURN_OFF")
 	}
 	if r.Kind != dom.ChangeSIM {
 		r.NewICCID = ""
+	}
+	if r.Kind != dom.ChangeNumber {
+		r.PostalCode = ""
 	}
 	if r.Kind != dom.ChangePlan {
 		r.ProductID, r.PriceRuleID, r.PlanName = "", "", ""
@@ -159,7 +172,7 @@ func (r *Request) validate() error {
 // allowed says which changes a line in each state takes.
 func allowed(kind, status string) bool {
 	switch kind {
-	case dom.Suspend, dom.ChangePlan:
+	case dom.Suspend, dom.ChangePlan, dom.ChangeNumber:
 		return status == sim.StatusActivated
 	case dom.Resume:
 		return status == sim.StatusSuspended
@@ -186,6 +199,39 @@ func (u *Usecase) Usage(ctx context.Context, tenantID, customerID, simID string)
 	ctx, cancel := context.WithTimeout(ctx, usageWait)
 	defer cancel()
 	return u.Gateway.LineUsage(ctx, l)
+}
+
+// CodeRequest asks to show the code of a line's eSIM, on an identity check.
+type CodeRequest struct {
+	CheckID     string `json:"check_id"`
+	CheckMethod string `json:"check_method"`
+	Actor       string `json:"actor"`
+}
+
+// ESIMCode reads the code of the line's eSIM. Whoever has it can take the line,
+// so who saw it is written to the Evidence Ledger before it is given out.
+func (u *Usecase) ESIMCode(ctx context.Context, tenantID, customerID, simID string, r CodeRequest) (*dom.ESIMCode, error) {
+	if uuid.Validate(r.CheckID) != nil || r.CheckMethod == "" || r.Actor == "" {
+		return nil, invalid("check_id, check_method and actor are required")
+	}
+	l, err := u.Line(ctx, tenantID, customerID, simID)
+	switch {
+	case err != nil:
+		return nil, err
+	case l.SIMType != sim.TypeESIM || (l.Status != sim.StatusActivated && l.Status != sim.StatusSuspended):
+		return nil, dom.ErrNoESIM
+	case !u.Gateway.Configured(tenantID, l.BrandID):
+		return nil, dom.ErrUnavailable
+	}
+	if _, err := evidenceclient.Record(ctx, u.Evidence, &evidenceclient.AppendRequest{TenantID: tenantID, BrandID: l.BrandID,
+		AggregateType: "SIM", AggregateID: l.SIMID, ProducerService: service, OccurredAt: u.Now().UTC(), JurisdictionCode: l.Jurisdiction,
+		DataResidencyRegion: l.Region, Payload: map[string]any{"what": "esim_code_asked_for", "customer_id": customerID, "sim_id": l.SIMID,
+			"check_id": r.CheckID, "check_method": r.CheckMethod, "by": r.Actor}}); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, usageWait)
+	defer cancel()
+	return u.Gateway.ESIMCode(ctx, l)
 }
 
 func (u *Usecase) List(ctx context.Context, tenantID, customerID string) ([]dom.Action, error) {
@@ -224,7 +270,7 @@ func (u *Usecase) Submit(ctx context.Context, r Request) (*dom.Action, error) {
 		now := u.Now().UTC()
 		a := &dom.Action{ID: uuid.NewString(), TenantID: l.TenantID, BrandID: l.BrandID, RequestKey: r.RequestKey, CustomerID: l.CustomerID,
 			SIMID: l.SIMID, Kind: r.Kind, Reason: r.Reason, MSISDN: l.MSISDN, ICCID: l.ICCID, ProductID: r.ProductID, PriceRuleID: r.PriceRuleID,
-			PlanName: r.PlanName, SubscriptionID: r.SubscriptionID, CheckID: r.CheckID, CheckMethod: r.CheckMethod, Status: dom.Requested,
+			PlanName: r.PlanName, PostalCode: r.PostalCode, SubscriptionID: r.SubscriptionID, CheckID: r.CheckID, CheckMethod: r.CheckMethod, Status: dom.Requested,
 			NextCheckAt: now, DeadlineAt: now.Add(deadline), Jurisdiction: l.Jurisdiction, Region: l.Region, CorrelationID: r.CorrelationID,
 			CreatedBy: r.Actor, UpdatedBy: r.Actor}
 		switch r.Kind {
@@ -470,6 +516,12 @@ func (u *Usecase) done(ctx context.Context, a *dom.Action, st *activation.Provid
 		if st.ProviderTransactionID != "" {
 			a.ProviderRef = st.ProviderTransactionID
 		}
+		if a.Kind == dom.ChangeNumber {
+			if st.MSISDN == "" {
+				return "", errors.New("the carrier's record does not show the new number")
+			}
+			a.NewMSISDN = st.MSISDN
+		}
 		if err := u.prove(ctx, a, "done"); err != nil {
 			return "", err
 		}
@@ -478,6 +530,12 @@ func (u *Usecase) done(ctx context.Context, a *dom.Action, st *activation.Provid
 			err = u.Repo.SetPlan(ctx, a.TenantID, a.SIMID, a.ProductID, a.PlanReference, a.CreatedBy)
 		case dom.ChangeSIM:
 			err = u.replace(ctx, a, l)
+		case dom.ChangeNumber:
+			if err = u.simChanged(ctx, a, a.SIMID, func(s *sim.SIMRecord) (*sim.SIMEvent, error) {
+				return s.ChangeNumber(a.NewMSISDN, a.ID, a.EvidenceID, a.CreatedBy)
+			}); err == nil {
+				err = u.Repo.SetNumber(ctx, a.TenantID, a.SIMID, a.NewMSISDN, a.CreatedBy)
+			}
 		default:
 			err = u.setState(ctx, a, l)
 		}
@@ -608,7 +666,7 @@ func (u *Usecase) prove(ctx context.Context, a *dom.Action, what string) (err er
 	a.EvidenceID, err = evidenceclient.Record(ctx, u.Evidence, &evidenceclient.AppendRequest{TenantID: a.TenantID, BrandID: a.BrandID,
 		AggregateType: "LineAction", AggregateID: a.ID, ProducerService: service, OccurredAt: u.Now().UTC(), JurisdictionCode: a.Jurisdiction,
 		DataResidencyRegion: a.Region, Payload: map[string]any{"what": what, "kind": a.Kind, "reason": a.Reason, "customer_id": a.CustomerID,
-			"sim_id": a.SIMID, "new_sim_id": a.NewSIMID, "product_id": a.ProductID, "price_rule_id": a.PriceRuleID, "requested_by": a.CreatedBy,
+			"sim_id": a.SIMID, "new_sim_id": a.NewSIMID, "product_id": a.ProductID, "new_number": a.NewMSISDN != "", "price_rule_id": a.PriceRuleID, "requested_by": a.CreatedBy,
 			"check_id": a.CheckID, "check_method": a.CheckMethod, "provider_reference": a.ProviderRef, "confirmed_by": a.ConfirmedBy,
 			"note": a.Note, "by": a.UpdatedBy}})
 	return err

@@ -51,7 +51,9 @@ const (
 	opSubscriberRestore     = "nexus_subscriber_restore"
 	opSubscriberDeactivate  = "nexus_subscriber_deactivate"
 	opSubscriberSIMChange   = "nexus_subscriber_sim_change"
-	opSubscriberPlanChange  = "nexus_subscriber_plan_change"
+
+	opSubscriberMSISDNChange = "nexus_subscriber_msisdn_change"
+	opSubscriberPlanChange   = "nexus_subscriber_plan_change"
 )
 
 // PlanMapper resolves canonical product references to provider plan codes and
@@ -125,6 +127,8 @@ func (a *Adapter) Operations() []pc.Operation {
 		pc.OpSubscriberTerminate,
 		pc.OpSubscriberChangeSIM,
 		pc.OpSubscriberChangePlan,
+		pc.OpSubscriberChangeNumber,
+		pc.OpESIMCode,
 	}
 }
 
@@ -147,7 +151,9 @@ func (a *Adapter) Build(ctx context.Context, op pc.Operation, canonical any) (*p
 		return a.buildServiceChange(op, opSubscriberRestore, canonical)
 	case pc.OpSubscriberTerminate:
 		return a.buildServiceChange(op, opSubscriberDeactivate, canonical)
-	case pc.OpSubscriberChangeSIM, pc.OpSubscriberChangePlan:
+	case pc.OpESIMCode:
+		return a.buildESIMCode(canonical)
+	case pc.OpSubscriberChangeSIM, pc.OpSubscriberChangePlan, pc.OpSubscriberChangeNumber:
 		return a.buildLineChange(ctx, op, canonical)
 	default:
 		return nil, pc.NewError(pc.ErrCodeUnsupported,
@@ -305,7 +311,7 @@ func (a *Adapter) providerPlan(ctx context.Context, planReference string) (strin
 	return code, nil
 }
 
-// buildLineChange builds a SIM or plan change. A plan change takes effect at
+// buildLineChange builds a SIM, plan or number change. A plan change takes effect at
 // once and starts the plan's allowances again; no end date is sent, because
 // Nexus refuses one on a plan that renews by itself.
 func (a *Adapter) buildLineChange(ctx context.Context, op pc.Operation, canonical any) (*pc.ProviderCall, error) {
@@ -317,15 +323,38 @@ func (a *Adapter) buildLineChange(ctx context.Context, op pc.Operation, canonica
 		return nil, err
 	}
 	body, name := subscriberKey(req.Subscriber), opSubscriberSIMChange
-	if op == pc.OpSubscriberChangePlan {
+	switch op {
+	case pc.OpSubscriberChangePlan:
 		name = opSubscriberPlanChange
 		if body["newPlanId"], err = a.providerPlan(ctx, req.PlanReference); err != nil {
 			return nil, err
 		}
-	} else {
+	case pc.OpSubscriberChangeNumber:
+		name, body["newZip"] = opSubscriberMSISDNChange, strings.TrimSpace(req.PostalCode)
+	default:
 		body["newIccid"] = strings.TrimSpace(req.NewICCID)
 	}
 	return jsonCall(name, req.IdempotencyKey, body)
+}
+
+// buildESIMCode asks for the code as a base64 picture (flag B).
+func (a *Adapter) buildESIMCode(canonical any) (*pc.ProviderCall, error) {
+	req, err := cast[*pc.ESIMCodeRequest](canonical)
+	if err != nil {
+		return nil, err
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return jsonCall(opESIMQR, "", map[string]any{"iccid": strings.TrimSpace(req.ICCID), "outputFileBase64Flag": "B"})
+}
+
+func parseESIMCode(body []byte) (any, error) {
+	image, mediaType := readImage(body)
+	if mediaType == "" {
+		return nil, pc.NewError(pc.ErrCodeUnmapped, "the eSIM code was not a picture", "", "")
+	}
+	return &pc.ESIMCode{MediaType: mediaType, Image: image}, nil
 }
 
 func (a *Adapter) buildServiceChange(op pc.Operation, operationName string, canonical any) (*pc.ProviderCall, error) {
@@ -430,6 +459,9 @@ func (a *Adapter) ParseInterpreted(ctx context.Context, op pc.Operation, in resu
 		return nil, err
 	}
 
+	if op == pc.OpESIMCode {
+		return parseESIMCode(body)
+	}
 	var raw nexusResponse
 	if len(body) > 0 {
 		if !json.Valid(body) {
@@ -451,7 +483,7 @@ func (a *Adapter) ParseInterpreted(ctx context.Context, op pc.Operation, in resu
 	case pc.OpSubscriberUsage:
 		return a.parseUsage(body, time.Now())
 	case pc.OpSIMActivate, pc.OpSubscriberSuspend, pc.OpSubscriberRestore,
-		pc.OpSubscriberTerminate, pc.OpSubscriberChangeSIM, pc.OpSubscriberChangePlan:
+		pc.OpSubscriberTerminate, pc.OpSubscriberChangeSIM, pc.OpSubscriberChangePlan, pc.OpSubscriberChangeNumber:
 		return a.parseProvisioningResult(ctx, body, raw, in.Class == resultcode.ClassPending)
 	default:
 		return nil, pc.NewError(pc.ErrCodeUnsupported,

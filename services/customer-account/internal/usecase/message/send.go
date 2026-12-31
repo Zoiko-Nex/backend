@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 
-	dom "zoikonex/customer-account/internal/domain/message"
 	"github.com/zoiko/zoikonex/packages/platform/piivault"
+	dom "zoikonex/customer-account/internal/domain/message"
 )
 
 // FailedAlert marks a message that will not be tried again by itself, so a

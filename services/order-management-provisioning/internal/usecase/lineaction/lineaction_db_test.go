@@ -41,6 +41,7 @@ type bench struct {
 	sendErr    error
 	sent       []string
 	ledgerDown bool
+	number     string // the number the carrier's record shows
 }
 
 func (b *bench) Configured(string, string) bool { return true }
@@ -58,11 +59,15 @@ func (b *bench) LineUsage(_ context.Context, l *dom.Line) (*dom.Usage, error) {
 	return &dom.Usage{Allowances: []dom.Allowance{{Category: l.MSISDN}}}, nil
 }
 
+func (b *bench) ESIMCode(_ context.Context, l *dom.Line) (*dom.ESIMCode, error) {
+	return &dom.ESIMCode{MediaType: "image/png", Image: []byte(l.ICCID)}, nil
+}
+
 func (b *bench) LineChangeStatus(context.Context, *dom.Action) (*activation.ProviderStatus, error) {
 	if b.readErr != nil {
 		return nil, b.readErr
 	}
-	st := &activation.ProviderStatus{Status: b.status}
+	st := &activation.ProviderStatus{Status: b.status, MSISDN: b.number}
 	if b.status == activationdom.ProviderConfirmed {
 		st.ConfirmedBy = activationdom.ProviderConfirmed
 	}
@@ -475,5 +480,56 @@ func TestUsageIsReadForTheCustomersOwnLineInService(t *testing.T) {
 	b.exec(`UPDATE ordering.sim_records SET status = 'TERMINATED' WHERE sim_id = $1`, simID)
 	if _, err := b.Usage(b.ctx, b.tenant, b.customer, simID); !errors.Is(err, dom.ErrNoUsage) {
 		t.Errorf("a line that ended: %v", err)
+	}
+}
+
+func TestDBANewNumberIsTakenFromTheCarriersRecord(t *testing.T) {
+	b := newBench(t)
+	simID, activationID := b.line()
+	if _, err := b.ask(simID, dom.ChangeNumber); !errors.Is(err, dom.ErrInvalid) {
+		t.Fatalf("no area: %v", err)
+	}
+	a := b.must(b.ask(simID, dom.ChangeNumber, func(r *uc.Request) { r.PostalCode = "10001" }))
+	b.step(a, 0)
+	// Confirmed, but the read names no number: our records must not change.
+	b.status = activationdom.ProviderConfirmed
+	now := b.must(b.Repo.Get(b.ctx, b.tenant, a.ID, false))
+	if err := b.Advance(b.ctx, now); err == nil {
+		t.Error("done without a number")
+	}
+	b.number = "2065550999"
+	if a = b.step(a, time.Hour); a.Status != dom.Done || a.NewMSISDN != b.number {
+		t.Fatalf("%+v", a)
+	}
+	if got := b.one(`SELECT msisdn || ' ' || status FROM ordering.sim_records WHERE sim_id = $1`, simID); got != "2065550999 ACTIVATED" {
+		t.Errorf("SIM: %s", got)
+	}
+	if got := b.one(`SELECT msisdn FROM ordering.order_activations WHERE activation_id = $1`, activationID); got != b.number {
+		t.Errorf("activation: %s", got)
+	}
+	// Billing may still file the line's plan under the number it had.
+	l, err := b.Line(b.ctx, b.tenant, b.customer, simID)
+	if err != nil || !slices.Contains(l.References, "2065550100") || !slices.Contains(l.References, b.number) {
+		t.Errorf("references: %+v, %v", l, err)
+	}
+}
+
+func TestDBAnESIMCodeIsShownOnlyOnRecord(t *testing.T) {
+	b := newBench(t)
+	simID, _ := b.line()
+	ask := uc.CodeRequest{CheckID: uuid.NewString(), CheckMethod: "EMAIL_CODE", Actor: "agent-1"}
+	if _, err := b.Usecase.ESIMCode(b.ctx, b.tenant, b.customer, simID, ask); !errors.Is(err, dom.ErrNoESIM) {
+		t.Errorf("a SIM card: %v", err)
+	}
+	b.exec(`UPDATE ordering.sim_records SET sim_type = 'ESIM' WHERE sim_id = $1`, simID)
+	if c, err := b.Usecase.ESIMCode(b.ctx, b.tenant, b.customer, simID, ask); err != nil || len(c.Image) == 0 {
+		t.Errorf("%+v, %v", c, err)
+	}
+	if _, err := b.Usecase.ESIMCode(b.ctx, b.tenant, uuid.NewString(), simID, ask); !errors.Is(err, dom.ErrNotFound) {
+		t.Errorf("another customer: %v", err)
+	}
+	b.ledgerDown = true
+	if _, err := b.Usecase.ESIMCode(b.ctx, b.tenant, b.customer, simID, ask); !errors.Is(err, evidenceclient.ErrUnavailable) {
+		t.Errorf("no evidence: %v", err)
 	}
 }

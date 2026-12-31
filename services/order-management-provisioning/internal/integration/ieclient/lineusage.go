@@ -29,3 +29,17 @@ func (c *Client) LineUsage(ctx context.Context, l *dom.Line) (*dom.Usage, error)
 	}
 	return &r.Usage, nil
 }
+
+// ESIMCode reads the code of the line's eSIM. It is passed on and never kept.
+func (c *Client) ESIMCode(ctx context.Context, l *dom.Line) (*dom.ESIMCode, error) {
+	var out struct {
+		Response dom.ESIMCode `json:"response"`
+	}
+	if err := c.post(ctx, l.TenantID, l.BrandID, "/v1/providers/provisioning/esims/code", "", "", map[string]string{"iccid": l.ICCID}, &out); err != nil {
+		return nil, fmt.Errorf("%w: %v", dom.ErrCodeUnread, err)
+	}
+	if len(out.Response.Image) == 0 {
+		return nil, dom.ErrCodeUnread
+	}
+	return &out.Response, nil
+}

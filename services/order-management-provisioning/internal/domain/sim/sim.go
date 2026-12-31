@@ -209,6 +209,17 @@ func (s *SIMRecord) Activate(msisdn, causationID, evidenceID, updatedBy string) 
 	return s.event("sim.record.activated.v1", ""), nil
 }
 
+// ChangeNumber gives a SIM in service another number; its status stays.
+func (s *SIMRecord) ChangeNumber(msisdn, causationID, evidenceID, updatedBy string) (*SIMEvent, error) {
+	if msisdn == "" || (s.Status != StatusActivated && s.Status != StatusSuspended) {
+		return nil, fmt.Errorf("%w: only a SIM in service gets another number", ErrInvalidLifecycleTransition)
+	}
+	s.MSISDN, s.CausationID, s.EvidenceID, s.UpdatedBy = msisdn, causationID, evidenceID, updatedBy
+	s.Version++
+	s.UpdatedAt = time.Now().UTC()
+	return s.event("sim.record.number_changed.v1", ""), nil
+}
+
 // Suspend transitions ACTIVATED → SUSPENDED.
 func (s *SIMRecord) Suspend(reason, causationID, updatedBy string) (*SIMEvent, error) {
 	s.CausationID = causationID

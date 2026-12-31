@@ -20,7 +20,7 @@ type Reverser interface {
 // Reversals records bank reversals of bill payments.
 func Reversals(s Reverser) Feed {
 	return Feed{Topic: "payment-events", Group: "billing-invoice-reversals", Alert: "BANK_REVERSAL_NOT_RECORDED",
-		Handle: func(ctx context.Context, value []byte) error { return handleReversal(ctx, s, value) }}
+		Handle: func(ctx context.Context, value []byte) error { return handleReversal(ctx, s, value) }, Final: final}
 }
 
 func handleReversal(ctx context.Context, s Reverser, value []byte) error {

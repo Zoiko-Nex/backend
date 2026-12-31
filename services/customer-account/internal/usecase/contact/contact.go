@@ -13,10 +13,10 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	dom "zoikonex/customer-account/internal/domain/contact"
 	"zoikonex/customer-account/internal/domain/emailcode"
 	"zoikonex/customer-account/internal/domain/outbox"
-	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 

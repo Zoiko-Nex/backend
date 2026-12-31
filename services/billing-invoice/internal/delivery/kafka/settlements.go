@@ -14,7 +14,7 @@ const settlementEvent = "payment.settlement.recorded.v1"
 // Settlements marks invoices paid.
 func Settlements(s Settler) Feed {
 	return Feed{Topic: "payment-events", Group: "billing-invoice-settlements", Alert: "SETTLEMENT_NOT_RECORDED",
-		Handle: func(ctx context.Context, value []byte) error { return Handle(ctx, s, value) }}
+		Handle: func(ctx context.Context, value []byte) error { return Handle(ctx, s, value) }, Final: final}
 }
 
 // Settler records settled money against an invoice; repeating one is harmless.

@@ -20,7 +20,7 @@ type Refunder interface {
 // never reached billing.
 func Refunds(s Refunder) Feed {
 	return Feed{Topic: "payment-events", Group: "billing-invoice-refunds", Alert: "REFUND_NOT_RECORDED",
-		Handle: func(ctx context.Context, value []byte) error { return handleRefund(ctx, s, value) }}
+		Handle: func(ctx context.Context, value []byte) error { return handleRefund(ctx, s, value) }, Final: final}
 }
 
 func handleRefund(ctx context.Context, s Refunder, value []byte) error {

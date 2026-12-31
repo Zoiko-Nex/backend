@@ -51,6 +51,31 @@ paths:
         "404": { description: Not a line of this customer }
         "409": { description: The line is not in service }
         "502": { description: The carrier could not be read }
+  /v1/customer-records/{id}/lines/{sim}/esim-code:
+    post:
+      summary: "The code a phone scans to install the line's eSIM (platform service only, scope platform:order:line-action)"
+      description: Read from the carrier now and never stored. Who asked is recorded in the Evidence Ledger first.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sim, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [check_id, check_method, actor]
+              properties:
+                check_id: { type: string, format: uuid }
+                check_method: { type: string }
+                actor: { type: string }
+      responses:
+        "200": { description: "{media_type, image_base64}, no-store" }
+        "404": { description: Not a line of this customer }
+        "409": { description: NO_ESIM }
+        "502": { description: The carrier could not give the code }
+        "503": { description: "NOT_CONFIGURED or EVIDENCE_UNAVAILABLE" }
   /v1/customer-records/{id}/line-actions:
     get:
       summary: "Changes to a customer's lines, newest first (platform service only, scope platform:order:line-action)"
@@ -74,10 +99,11 @@ paths:
               properties:
                 request_key: { type: string, maxLength: 255 }
                 sim_id: { type: string, format: uuid }
-                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, TURN_OFF] }
+                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, CHANGE_NUMBER, TURN_OFF] }
                 reason: { type: string, maxLength: 500 }
                 new_sim_type: { type: string, enum: [PHYSICAL, ESIM] }
                 new_iccid: { type: string }
+                postal_code: { type: string, pattern: "^[0-9]{5}$", description: "CHANGE_NUMBER: the area the carrier picks the number from" }
                 product_id: { type: string, format: uuid }
                 price_rule_id: { type: string, format: uuid }
                 plan_name: { type: string }

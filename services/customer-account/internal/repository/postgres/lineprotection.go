@@ -338,6 +338,24 @@ func (r *lineProtectionRepository) UpdateProtection(ctx context.Context, p *line
 	return nil
 }
 
+func (r *lineProtectionRepository) MoveNumber(ctx context.Context, tenantID, customerID, oldMSISDN, msisdn, actor string) (*lineprotection.Protection, error) {
+	p, err := scanProtection(GetQueryer(ctx, r.pool).QueryRow(ctx, `UPDATE customer.line_protections
+		SET msisdn = $4, updated_by = $5, updated_at = NOW(), version = version + 1
+		WHERE tenant_id = $1::uuid AND msisdn = $3 AND status = 'ACTIVE' AND deleted_at IS NULL
+		  AND account_id IN (SELECT account_id FROM customer.accounts WHERE tenant_id = $1::uuid AND customer_id = $2::uuid)
+		RETURNING `+protectionColumns, tenantID, customerID, oldMSISDN, msisdn, actor))
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case errors.As(err, &pgErr) && pgErr.Code == "23505":
+		return nil, lineprotection.ErrLineTaken
+	case err != nil:
+		return nil, fmt.Errorf("line protection number: %w", err)
+	}
+	return p, nil
+}
+
 func (r *lineProtectionRepository) SummariseRequests(ctx context.Context, tenantID, requestType string, from, to time.Time) (*lineprotection.RequestSummary, error) {
 	db := GetQueryer(ctx, r.pool)
 	rows, err := db.Query(ctx, `SELECT request_id::text, answered_code, reason

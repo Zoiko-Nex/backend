@@ -236,8 +236,12 @@ services:
     # 17 adds the adoption of lines live before ZoikoNex (#193). requires_schema
     # moves with it: the line reads and the live-line list include adopted
     # lines. Code from 16 runs unchanged on 17.
-    requires_schema: 17
-    ships_schema: 17
+    #
+    # 18 adds a new number for a line in service (postal_code, new_msisdn on
+    # line_actions). The line reads name both columns, so requires_schema moves
+    # with it. Code from 17 runs unchanged on 18.
+    requires_schema: 18
+    ships_schema: 18
     # How the pipeline rolls this service out (scripts/deploy/deploy.sh).
     # recreate: its migrations are not run with the rolling services; the
     # deploy first moves the services named in deploy_depends_on (by manifest

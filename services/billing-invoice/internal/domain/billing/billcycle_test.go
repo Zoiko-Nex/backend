@@ -11,18 +11,18 @@ func TestBillCycle_Open(t *testing.T) {
 	end := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 
 	tests := []struct {
-		name             string
-		tenantID         string
-		accountID        string
-		customerID       string
-		cycleType        string
-		dataResidency    string
-		cycleStart       time.Time
-		cycleEnd         time.Time
-		wantErr          error
-		wantCycleType    string
-		wantResidency    string
-		wantStatus       string
+		name          string
+		tenantID      string
+		accountID     string
+		customerID    string
+		cycleType     string
+		dataResidency string
+		cycleStart    time.Time
+		cycleEnd      time.Time
+		wantErr       error
+		wantCycleType string
+		wantResidency string
+		wantStatus    string
 	}{
 		{
 			name:          "happy path monthly cycle",

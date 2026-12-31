@@ -2017,9 +2017,25 @@ paths:
                         last_seen_at: { type: string, format: date-time }
         "400": { $ref: "#/components/responses/InvalidTenantOverride" }
 
+  /v1/providers/provisioning/esims/code:
+    post:
+      summary: The code a phone scans to install an eSIM
+      description: |
+        Read-only at the carrier. Whoever has the code can take the line, so it is
+        never logged or kept. Requires the `integration:provider:invoke` scope.
+      operationId: readESIMCode
+      tags: [Providers]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [iccid], properties: { iccid: { type: string } } }
+      responses:
+        "200": { description: "{response: {media_type, image_base64}}, no-store" }
+
   /v1/providers/provisioning/subscribers/change:
     post:
-      summary: Change a line in service (suspend, restore, terminate, new SIM, new plan)
+      summary: Change a line in service (suspend, restore, terminate, new SIM, new plan, new number)
       description: |
         Sent at most once per `Idempotency-Key`, after the line's locks were asked
         for. `202` is acceptance, never the change itself: read `change-status`.
@@ -2412,7 +2428,7 @@ components:
       type: object
       required: [change, subscriber, idempotency_key]
       properties:
-        change: { type: string, enum: [SUSPEND, RESTORE, TERMINATE, CHANGE_SIM, CHANGE_PLAN] }
+        change: { type: string, enum: [SUSPEND, RESTORE, TERMINATE, CHANGE_SIM, CHANGE_PLAN, CHANGE_NUMBER] }
         subscriber:
           type: object
           required: [msisdn, iccid]
@@ -2421,6 +2437,7 @@ components:
             iccid: { type: string }
         new_iccid: { type: string, description: For CHANGE_SIM }
         plan_reference: { type: string, description: "For CHANGE_PLAN: the canonical plan" }
+        postal_code: { type: string, pattern: "^[0-9]{5}$", description: "For CHANGE_NUMBER: the area of the new number" }
         reason: { type: string, description: Needed to change, not to read the status }
         idempotency_key: { type: string }
 

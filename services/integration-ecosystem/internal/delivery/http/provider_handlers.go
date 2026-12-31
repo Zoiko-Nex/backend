@@ -143,6 +143,29 @@ func (h *HTTPHandler) GetProvisioningSubscriberUsage(w http.ResponseWriter, r *h
 	respond(w, http.StatusOK, out)
 }
 
+// GetESIMCode godoc
+// POST /v1/providers/provisioning/esims/code
+//
+// The code a phone scans to install one eSIM, as a picture. Read-only, never
+// kept by this service or by anything on the way.
+func (h *HTTPHandler) GetESIMCode(w http.ResponseWriter, r *http.Request) {
+	if !h.providerGatewayReady(w, r) {
+		return
+	}
+	var req pc.ESIMCodeRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxInvokeBody)).Decode(&req); err != nil {
+		respondHTTPError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Request body is not valid JSON.")
+		return
+	}
+	result, err := h.providerGateway.GetESIMCode(r.Context(), &req)
+	if err != nil {
+		h.writeCanonicalErrorWith(w, r, "GetESIMCode", err, provisioningStatus)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, http.StatusOK, result)
+}
+
 // GetProvisioningDevice godoc
 // POST /v1/providers/provisioning/devices/lookup
 //

@@ -31,17 +31,39 @@ var (
 
 // CreditNote reduces the amount owed against an ISSUED invoice (over-billing).
 type CreditNote struct {
-	CreditNoteID         string
+	CreditNoteID          string
+	TenantID              string
+	BrandID               string
+	DataResidencyRegion   string
+	InvoiceID             string
+	CreditNoteNumber      string
+	ReasonCode            string
+	ReasonDescription     string
+	AmountMinorUnits      int64
+	TaxCreditMinorUnits   int64
+	TotalCreditMinorUnits int64
+	CurrencyCode          string
+	Status                string
+	TaxDecisionID         string
+	EvidenceID            string
+	CorrelationID         string
+	IssuedAt              time.Time
+	Version               int
+}
+
+// DebitNote increases the amount owed against an ISSUED invoice (under-billing).
+type DebitNote struct {
+	DebitNoteID          string
 	TenantID             string
 	BrandID              string
 	DataResidencyRegion  string
 	InvoiceID            string
-	CreditNoteNumber     string
+	DebitNoteNumber      string
 	ReasonCode           string
 	ReasonDescription    string
 	AmountMinorUnits     int64
-	TaxCreditMinorUnits  int64
-	TotalCreditMinorUnits int64
+	TaxDebitMinorUnits   int64
+	TotalDebitMinorUnits int64
 	CurrencyCode         string
 	Status               string
 	TaxDecisionID        string
@@ -49,28 +71,6 @@ type CreditNote struct {
 	CorrelationID        string
 	IssuedAt             time.Time
 	Version              int
-}
-
-// DebitNote increases the amount owed against an ISSUED invoice (under-billing).
-type DebitNote struct {
-	DebitNoteID         string
-	TenantID            string
-	BrandID             string
-	DataResidencyRegion string
-	InvoiceID           string
-	DebitNoteNumber     string
-	ReasonCode          string
-	ReasonDescription   string
-	AmountMinorUnits    int64
-	TaxDebitMinorUnits  int64
-	TotalDebitMinorUnits int64
-	CurrencyCode        string
-	Status              string
-	TaxDecisionID       string
-	EvidenceID          string
-	CorrelationID       string
-	IssuedAt            time.Time
-	Version             int
 }
 
 // NoteEvent is the domain event payload for credit/debit notes.

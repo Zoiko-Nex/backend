@@ -10,9 +10,9 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/domain/contact"
 	"zoikonex/customer-account/internal/domain/record"
-	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 )
@@ -40,6 +40,9 @@ type lines struct {
 	plan record.LinePlan
 }
 
+func (l *lines) ESIMCode(_ context.Context, _, _, _ string, c *record.Check, _ string) (*record.ESIMCode, error) {
+	return &record.ESIMCode{MediaType: c.Method}, nil
+}
 func (l *lines) LineUsage(context.Context, string, string, string) (*record.LineUsage, error) {
 	return &record.LineUsage{Allowances: []record.Allowance{{Category: "DATA"}}}, nil
 }
@@ -157,6 +160,9 @@ func TestCustomerPageOpensAfterTheCheck(t *testing.T) {
 	}
 	if _, err := u.LineUsage(ctx, who("b"), "s"); !errors.Is(err, record.ErrNotOpen) {
 		t.Fatalf("usage without a check: %v", err)
+	}
+	if _, err := u.ESIMCode(ctx, who("b"), "s"); !errors.Is(err, record.ErrNotOpen) {
+		t.Errorf("eSIM code without a check: %v", err)
 	}
 	if got, err := u.LineUsage(ctx, who("a"), "s"); err != nil || len(got.Allowances) != 1 {
 		t.Fatalf("usage: %+v, %v", got, err)

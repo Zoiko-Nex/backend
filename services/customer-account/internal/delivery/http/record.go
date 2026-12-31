@@ -77,23 +77,35 @@ func (h *HTTPHandler) recordRoutes(handle func(pattern string, next http.Handler
 	handle("POST"+at+"/close", page(func(r *http.Request, by contactUC.Who, _ recordInput) error {
 		return h.identity.Close(r.Context(), by)
 	}))
-	handle("POST"+at+"/line-usage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var in record.LineRequest
-		if h.identity == nil {
-			h.recordError(w, record.ErrLineService)
-			return
-		}
-		if !decodeBody(w, r, &in) {
-			h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The body is not valid JSON.")
-			return
-		}
-		u, err := h.identity.LineUsage(r.Context(), who(r), in.SIMID)
-		if err != nil {
-			h.recordError(w, err)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		h.respondJSON(w, http.StatusOK, u)
+	// carrier answers with what the carrier says about one line now.
+	carrier := func(changes bool, fn func(ctx context.Context, by contactUC.Who, simID string) (any, error)) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var in record.LineRequest
+			switch {
+			case h.identity == nil:
+				h.recordError(w, record.ErrLineService)
+				return
+			case changes && !allowed(r, ScopeLineChange):
+				h.recordError(w, record.ErrLinesNo)
+				return
+			case !decodeBody(w, r, &in):
+				h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The body is not valid JSON.")
+				return
+			}
+			out, err := fn(r.Context(), who(r), in.SIMID)
+			if err != nil {
+				h.recordError(w, err)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			h.respondJSON(w, http.StatusOK, out)
+		})
+	}
+	handle("POST"+at+"/line-usage", carrier(false, func(ctx context.Context, by contactUC.Who, simID string) (any, error) {
+		return h.identity.LineUsage(ctx, by, simID)
+	}))
+	handle("POST"+at+"/esim-code", carrier(true, func(ctx context.Context, by contactUC.Who, simID string) (any, error) {
+		return h.identity.ESIMCode(ctx, by, simID)
 	}))
 	change := func(fn func(r *http.Request, by contactUC.Who, in recordInput) error) http.Handler {
 		return page(func(r *http.Request, by contactUC.Who, in recordInput) error {
@@ -153,6 +165,7 @@ func (h *HTTPHandler) recordError(w http.ResponseWriter, err error) {
 		{record.ErrNoLine, http.StatusNotFound, "NO_SUCH_LINE"},
 		{record.ErrLineChange, http.StatusConflict, "NOT_POSSIBLE"},
 		{record.ErrUsage, http.StatusServiceUnavailable, "USAGE_UNAVAILABLE"},
+		{record.ErrCode, http.StatusServiceUnavailable, "CODE_UNAVAILABLE"},
 		{record.ErrLineEvidence, http.StatusServiceUnavailable, "EVIDENCE_UNAVAILABLE"},
 		{record.ErrNotAllowed, http.StatusForbidden, "FORBIDDEN"},
 		{record.ErrWrong, http.StatusUnprocessableEntity, "WRONG_ANSWER"},

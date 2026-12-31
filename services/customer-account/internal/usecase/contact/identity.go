@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	dom "zoikonex/customer-account/internal/domain/contact"
 	"zoikonex/customer-account/internal/domain/emailcode"
 	"zoikonex/customer-account/internal/domain/record"
-	"github.com/zoiko/zoikonex/packages/platform/piivault"
 )
 
 // Elsewhere reads what a customer has in other services. holders.Client

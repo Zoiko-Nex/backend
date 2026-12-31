@@ -182,6 +182,9 @@ func (f *fakeRepo) GetProtection(_ context.Context, _, id string) (*dom.Protecti
 func (f *fakeRepo) ListProtectionsByAccount(context.Context, string, string) ([]dom.Protection, error) {
 	return nil, nil
 }
+func (f *fakeRepo) MoveNumber(context.Context, string, string, string, string, string) (*dom.Protection, error) {
+	return nil, nil
+}
 func (f *fakeRepo) UpdateProtection(_ context.Context, p *dom.Protection) error {
 	p.Version++
 	c := *p
