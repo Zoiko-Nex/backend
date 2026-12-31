@@ -8,3 +8,7 @@ import "context"
 type allowSellable struct{}
 
 func (allowSellable) CheckSellable(context.Context, string, string) error { return nil }
+
+// CheckOrderable answers every product orderable (issue #230); the ACTIVE-only
+// rule itself is covered by the order usecase's sellability tests.
+func (allowSellable) CheckOrderable(context.Context, string, string) error { return nil }

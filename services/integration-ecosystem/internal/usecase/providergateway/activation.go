@@ -3,6 +3,7 @@ package providergateway
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -60,6 +61,44 @@ func (u *usecase) sendProvisioningWrite(ctx context.Context, op pc.Operation, re
 	accepted.Confirmed, accepted.State = false, pc.ServicePending
 	result.Response = &accepted
 	return result, nil
+}
+
+// ValidateSIMActivationMapping resolves an activation's canonical references
+// through exactly the connector and adapter an activation would use, and
+// compares the provider values with the caller's expected codes (issue #230).
+// Read-only: nothing is built, no Idempotency-Key is claimed, no invocation is
+// recorded and the provider is not called. The answer never carries a
+// provider value. A reference with no registered mapping is UNMAPPED.
+func (u *usecase) ValidateSIMActivationMapping(ctx context.Context, req *pc.SIMActivationMappingCheck) (*pc.SIMActivationMappingResult, error) {
+	if req == nil {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "an activation mapping check requires a request body", "", "")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	_, conn, adapter, err := u.bindAdapter(ctx, pc.OpSIMActivate)
+	if err != nil {
+		return nil, err
+	}
+	resolver, ok := adapter.(pc.SIMActivationResolver)
+	if !ok {
+		return nil, pc.NewError(pc.ErrCodeUnsupported,
+			fmt.Sprintf("provider %q cannot verify expected provider codes", conn.ProviderName), "", "")
+	}
+	out := &pc.SIMActivationMappingResult{
+		Provider: conn.ProviderName, ContractVersion: pc.ContractVersion, MismatchedFields: []string{},
+	}
+	res, err := resolver.ResolveSIMActivation(ctx, req.PlanReference, req.BillingReference)
+	if err != nil {
+		var canonical *pc.Error
+		if errors.As(err, &canonical) && canonical.Code == pc.ErrCodeInvalidRequest {
+			out.Result = pc.MappingUnmapped
+			return out, nil
+		}
+		return nil, err
+	}
+	out.Result, out.MismatchedFields = pc.CompareExpectedCodes(res, req.ExpectedProviderPlan, req.ExpectedProviderBillingCode)
+	return out, nil
 }
 
 // ActivationStatus reports what is known of one activation, and whether

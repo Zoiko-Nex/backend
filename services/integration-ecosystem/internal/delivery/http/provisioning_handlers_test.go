@@ -38,6 +38,20 @@ type fakeProviderGateway struct {
 	gotChange   *pc.LineChangeRequest
 	gotStatus   *pc.ActivationStatusRequest
 	status      *pc.ActivationStatus
+	// Activation mapping validation (issue #230).
+	validateReq    *pc.SIMActivationMappingCheck
+	validateResult *pc.SIMActivationMappingResult
+	validateErr    error
+	// Activation readiness (issue #230 deployment gate).
+	readiness      *pc.SIMActivationReadiness
+	readinessErr   error
+	readinessCalls int
+}
+
+func (f *fakeProviderGateway) SIMActivationReadiness(ctx context.Context) (*pc.SIMActivationReadiness, error) {
+	f.gotTenant = postgres.GetTenantID(ctx)
+	f.readinessCalls++
+	return f.readiness, f.readinessErr
 }
 
 func (f *fakeProviderGateway) ChangeLine(ctx context.Context, req *pc.LineChangeRequest) (*providergatewayUC.Result, error) {
@@ -54,6 +68,14 @@ func (f *fakeProviderGateway) ActivateSIM(ctx context.Context, req *pc.SIMActiva
 	f.gotTenant, f.gotActivate = postgres.GetTenantID(ctx), req
 	return f.result, f.err
 }
+func (f *fakeProviderGateway) ValidateSIMActivationMapping(ctx context.Context, req *pc.SIMActivationMappingCheck) (*pc.SIMActivationMappingResult, error) {
+	f.validateReq = req
+	if f.validateErr != nil {
+		return nil, f.validateErr
+	}
+	return f.validateResult, nil
+}
+
 func (f *fakeProviderGateway) ActivationStatus(ctx context.Context, req *pc.ActivationStatusRequest) (*pc.ActivationStatus, error) {
 	f.gotTenant, f.gotStatus = postgres.GetTenantID(ctx), req
 	return f.status, f.err

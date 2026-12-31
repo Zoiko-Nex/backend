@@ -80,6 +80,20 @@ components:
         sellable: { type: boolean, readOnly: true }
         missing_conditions: { $ref: "#/components/schemas/MissingConditions" }
 
+    VerifiedCarrierCodesResponse:
+      type: object
+      required: [product_id, brand_id, carrier_mapping_state, carrier_code, billing_code, mapping_verified_at, mapping_fingerprint, fingerprint_version]
+      properties:
+        product_id: { type: string, format: uuid }
+        brand_id: { type: string, format: uuid }
+        status: { type: string }
+        carrier_mapping_state: { type: string, enum: [VERIFIED] }
+        carrier_code: { type: string }
+        billing_code: { type: string }
+        mapping_verified_at: { type: string, format: date-time }
+        mapping_fingerprint: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
+        fingerprint_version: { type: integer, enum: [1] }
+
 paths:
   /health:
     get:
@@ -288,7 +302,7 @@ paths:
         "400": { description: INVALID_INPUT or SELLABILITY_NOT_SETTABLE }
         "404": { description: Not found }
         "409": { description: DUPLICATE_INTERNAL_SKU }
-        "422": { description: BLOCKED_INTERNAL_SKU (DXT0001/DXT0002 as a code), CODE_IS_INTERNAL_SKU or MAPPING_REJECTED }
+        "422": { description: "BLOCKED_INTERNAL_SKU (DXT0001/DXT0002 as a code), CODE_IS_INTERNAL_SKU or MAPPING_REJECTED" }
   /v1/products/{id}/carrier-mapping/carrier-proof:
     post:
       summary: Record that carrier proof was received (catalogue:write)
@@ -401,6 +415,33 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SellabilityResponse" }
         "404": { description: Not found (also another tenant's product) }
+
+  /v1/products/{id}/verified-carrier-codes:
+    get:
+      summary: The product's verified carrier and billing codes (machine credential, catalogue:carrier_codes:read)
+      description: |
+        Issue #230. For Order Management's per-brand machine credential only. The
+        token must be a machine token whose roles grant
+        `catalogue:carrier_codes:read` explicitly: wildcards and admin roles do
+        not qualify. Answers only for a VERIFIED mapping whose stored `sellable`
+        is true. `mapping_fingerprint` identifies the exact mapping
+        (serialization version `fingerprint_version`; see API.INTEGRATION.md).
+      tags: [CarrierMapping]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Verified carrier codes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerifiedCarrierCodesResponse" }
+        "401": { description: No valid token }
+        "403": { description: "`MACHINE_CREDENTIAL_REQUIRED` (not a machine token), `UNAUTHORIZED` (scope not granted explicitly) or `BRAND_REQUIRED` (no brand in the token)" }
+        "404": { description: Not found (also another tenant's or another brand's product) }
+        "422": { description: "`CARRIER_CODES_NOT_VERIFIED`: no verified, sellable mapping; `details.carrier_mapping_state` gives the state. No code is disclosed." }
 
   /v1/products/{id}/offers:
     get:

@@ -121,10 +121,13 @@ type Deps struct {
 	Outbox       outbox.OutboxRepository
 	Tx           pgstore.TxManager
 	Gateway      ProviderGateway
-	Logger       *slog.Logger
-	Config       Config
-	Now          func() time.Time
-	NewID        func() string
+	// Carrier reads verified carrier codes from Product Catalogue (issue
+	// #230). Without it no new activation is accepted.
+	Carrier CarrierCodeSource
+	Logger  *slog.Logger
+	Config  Config
+	Now     func() time.Time
+	NewID   func() string
 }
 
 // Usecase is the saga.
@@ -322,6 +325,14 @@ func (u *Usecase) Submit(ctx context.Context, req SubmitRequest) (*domain.Activa
 	if !u.d.Gateway.Configured(req.TenantID, req.BrandID) {
 		return nil, false, domain.ErrUnavailable
 	}
+	// Issue #230: the product's verified carrier codes, and the gateway's
+	// confirmation that the route resolves to them, before anything is
+	// written. Any refusal here leaves no order, provisioning record or SIM
+	// reservation behind.
+	snap, err := u.verifyCarrierCodes(ctx, req.TenantID, req.BrandID, req.ProductID, policy)
+	if err != nil {
+		return nil, false, err
+	}
 
 	now := u.d.Now()
 	a := &domain.Activation{
@@ -331,7 +342,10 @@ func (u *Usecase) Submit(ctx context.Context, req SubmitRequest) (*domain.Activa
 		CustomerID: req.CustomerID, AccountID: req.AccountID, ProductID: req.ProductID, SIMType: req.SIMType,
 		PlanReference: policy.PlanReference, BillingReference: policy.BillingReference,
 		PostalCode: req.PostalCode, EmergencyAddress: req.EmergencyAddress,
-		PaymentProvider: req.Payment.Provider, PaymentAuthorizationRef: req.Payment.AuthorizationReference,
+		CarrierVerification: domain.CarrierVerified, ExpectedProviderPlan: snap.plan, ExpectedProviderBillingCode: snap.billing,
+		CatalogueMappingFingerprint: snap.fingerprint, CatalogueMappingVerifiedAt: &snap.mappingVerifiedAt,
+		CarrierCodesVerifiedAt: &snap.codesVerifiedAt,
+		PaymentProvider:        req.Payment.Provider, PaymentAuthorizationRef: req.Payment.AuthorizationReference,
 		PaymentAmountMinor: req.Payment.AmountMinor, PaymentCurrency: req.Payment.Currency,
 		// The submitter makes the first attempt itself; the worker's first look
 		// waits one lease so the two do not race for it.
@@ -402,6 +416,68 @@ func (u *Usecase) Submit(ctx context.Context, req SubmitRequest) (*domain.Activa
 		return a, true, nil
 	}
 	return cur, true, nil
+}
+
+// carrierSnapshot is what verifyCarrierCodes established.
+type carrierSnapshot struct {
+	plan, billing, fingerprint         string
+	mappingVerifiedAt, codesVerifiedAt time.Time
+}
+
+func validFingerprint(fp string) bool {
+	hexPart, ok := strings.CutPrefix(fp, "sha256:")
+	if !ok || len(hexPart) != 64 {
+		return false
+	}
+	for _, r := range hexPart {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// verifyCarrierCodes reads the product's verified carrier and billing codes
+// from Product Catalogue with Order Management's own brand credential, then
+// asks the gateway, read-only, whether the route's canonical references
+// resolve to exactly those codes (issue #230). Only MATCH passes. Nothing is
+// written by either call.
+func (u *Usecase) verifyCarrierCodes(ctx context.Context, tenantID, brandID, productID string, policy *fulfilmentroute.Policy) (*carrierSnapshot, error) {
+	if u.d.Carrier == nil || !u.d.Carrier.Configured(tenantID, brandID) {
+		return nil, fmt.Errorf("%w: no catalogue credential is configured for this brand", domain.ErrCarrierVerificationUnavailable)
+	}
+	codes, err := u.d.Carrier.VerifiedCarrierCodes(ctx, tenantID, brandID, productID)
+	if err != nil {
+		return nil, err
+	}
+	// The answer must be about this product of this brand, and complete.
+	if codes == nil || !strings.EqualFold(codes.ProductID, productID) || !strings.EqualFold(codes.BrandID, brandID) ||
+		codes.CarrierMappingState != "VERIFIED" ||
+		strings.TrimSpace(codes.CarrierCode) == "" || strings.TrimSpace(codes.BillingCode) == "" ||
+		catalogue.IsBlockedManualReference(codes.CarrierCode) || catalogue.IsBlockedManualReference(codes.BillingCode) ||
+		!validFingerprint(codes.MappingFingerprint) || codes.MappingVerifiedAt.IsZero() {
+		return nil, domain.ErrCarrierCodesNotVerified
+	}
+	res, err := u.d.Gateway.ValidateActivationMapping(ctx, tenantID, brandID, MappingCheck{
+		PlanReference: policy.PlanReference, BillingReference: policy.BillingReference,
+		ExpectedProviderPlan: codes.CarrierCode, ExpectedProviderBillingCode: codes.BillingCode,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", domain.ErrCarrierVerificationUnavailable, err)
+	}
+	switch res.Result {
+	case MappingMatch:
+	case MappingMismatch, MappingUnmapped:
+		return nil, domain.ErrProviderMappingMismatch
+	case MappingBillingUnverifiable:
+		return nil, domain.ErrProviderBillingUnverifiable
+	default:
+		return nil, fmt.Errorf("%w: unknown mapping validation result %q", domain.ErrCarrierVerificationUnavailable, res.Result)
+	}
+	return &carrierSnapshot{
+		plan: codes.CarrierCode, billing: codes.BillingCode, fingerprint: codes.MappingFingerprint,
+		mappingVerifiedAt: codes.MappingVerifiedAt.UTC(), codesVerifiedAt: u.d.Now(),
+	}, nil
 }
 
 func (u *Usecase) route(ctx context.Context, tenantID, brandID, productID string) (*fulfilmentroute.Policy, error) {
@@ -522,11 +598,28 @@ func (u *Usecase) send(ctx context.Context, a *domain.Activation) error {
 	if catalogue.IsBlockedManualReference(a.PlanReference) || catalogue.IsBlockedManualReference(a.BillingReference) {
 		return u.fail(ctx, a, domain.FailurePlanMappingInvalid, errBlockedReference, "", true)
 	}
-	acc, err := u.d.Gateway.ActivateSIM(ctx, a.TenantID, a.BrandID, ActivationRequest{
+	req := ActivationRequest{
 		IdempotencyKey: a.ProvisioningID, ICCID: a.ICCID,
 		PlanReference: a.PlanReference, BillingReference: a.BillingReference,
 		PostalCode: a.PostalCode, EmergencyAddress: a.EmergencyAddress, CorrelationID: a.CorrelationID,
-	})
+	}
+	// Issue #230: a VERIFIED activation is sent with its stored snapshot, and
+	// the gateway refuses it before dispatch if its mappings now resolve to
+	// anything else. A GRANDFATHERED one (accepted before migration 000016)
+	// is sent as it was accepted. Anything else is refused: nothing is sent,
+	// so the SIM stays eligible.
+	switch a.CarrierVerification {
+	case domain.CarrierVerified:
+		if strings.TrimSpace(a.ExpectedProviderPlan) == "" || strings.TrimSpace(a.ExpectedProviderBillingCode) == "" ||
+			catalogue.IsBlockedManualReference(a.ExpectedProviderPlan) || catalogue.IsBlockedManualReference(a.ExpectedProviderBillingCode) {
+			return u.fail(ctx, a, domain.FailureCarrierCodeMismatch, "the activation's verified carrier snapshot is incomplete", "", true)
+		}
+		req.ExpectedProviderPlan, req.ExpectedProviderBillingCode = a.ExpectedProviderPlan, a.ExpectedProviderBillingCode
+	case domain.CarrierGrandfathered:
+	default:
+		return u.fail(ctx, a, domain.FailureCarrierCodeMismatch, "the activation has no carrier verification", "", true)
+	}
+	acc, err := u.d.Gateway.ActivateSIM(ctx, a.TenantID, a.BrandID, req)
 	if err == nil {
 		return u.submitted(ctx, a, &ProviderStatus{Status: domain.ProviderPending,
 			ProviderTransactionID: acc.ProviderReference, InvocationID: acc.InvocationID})
@@ -544,7 +637,12 @@ func (u *Usecase) send(ctx context.Context, a *domain.Activation) error {
 		// Refused before dispatch for a reason a retry cannot change. Nothing
 		// reached the provider, so the SIM is still eligible.
 		code := domain.FailureRequestInvalid
-		if strings.Contains(strings.ToLower(err.Error()), "mapping") {
+		switch {
+		case gatewayReason(err) == GatewayReasonProviderCodeMismatch || gatewayReason(err) == GatewayReasonBillingCodeUnverifiable:
+			// Issue #230: the gateway's mappings no longer resolve to the
+			// verified codes, or cannot be verified at all.
+			code = domain.FailureCarrierCodeMismatch
+		case strings.Contains(strings.ToLower(err.Error()), "mapping"):
 			code = domain.FailurePlanMappingInvalid
 		}
 		return u.fail(ctx, a, code, err.Error(), "", true)

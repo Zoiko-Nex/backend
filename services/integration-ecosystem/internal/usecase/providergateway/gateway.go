@@ -27,6 +27,7 @@ import (
 
 	"zoikonex/integration-ecosystem/internal/domain/capability"
 	"zoikonex/integration-ecosystem/internal/domain/connector"
+	domcred "zoikonex/integration-ecosystem/internal/domain/credential"
 	"zoikonex/integration-ecosystem/internal/domain/guardrail"
 	"zoikonex/integration-ecosystem/internal/domain/invocation"
 	pc "zoikonex/integration-ecosystem/internal/domain/providercontract"
@@ -103,6 +104,12 @@ type Usecase interface {
 	ChangeLine(ctx context.Context, req *pc.LineChangeRequest) (*Result, error)
 	// LineChangeStatus reports what became of a change, by its key.
 	LineChangeStatus(ctx context.Context, req *pc.LineChangeStatusRequest) (*pc.ActivationStatus, error)
+	// ValidateSIMActivationMapping compares the provider values an activation
+	// would resolve with expected codes, read-only (issue #230).
+	ValidateSIMActivationMapping(ctx context.Context, req *pc.SIMActivationMappingCheck) (*pc.SIMActivationMappingResult, error)
+	// SIMActivationReadiness reports, read-only, whether the caller's brand can
+	// take a verified retail activation (issue #230 deployment gate).
+	SIMActivationReadiness(ctx context.Context) (*pc.SIMActivationReadiness, error)
 }
 
 type usecase struct {
@@ -125,6 +132,9 @@ type usecase struct {
 	// operations and hasher serve ActivationStatus (WithActivationTracking).
 	operations invocation.OperationReader
 	hasher     *guardrail.Hasher
+	// readiness checks the credential store for SIMActivationReadiness
+	// (WithCredentialReadiness).
+	readiness domcred.ReadinessChecker
 }
 
 // Option configures optional gateway dependencies.
@@ -228,9 +238,37 @@ func (u *usecase) GetDevice(ctx context.Context, req *pc.DeviceGetRequest) (*Res
 // dispatch is the shared path. verify runs after translation so an operation can
 // assert invariants specific to it, such as amount preservation.
 func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, verify func(any) error) (*Result, error) {
-	capability, err := pc.CapabilityOf(op)
+	capability, conn, adapter, err := u.bindAdapter(ctx, op)
 	if err != nil {
 		return nil, err
+	}
+	// Issue #230: expected provider codes are verified by the adapter's own
+	// resolution inside Build. An adapter that cannot resolve without sending
+	// cannot verify them, so the activation is refused rather than sent
+	// unverified.
+	if req, ok := canonical.(*pc.SIMActivateRequest); ok && req.HasExpectedCodes() {
+		if _, ok := adapter.(pc.SIMActivationResolver); !ok {
+			return nil, pc.NewError(pc.ErrCodeUnsupported,
+				fmt.Sprintf("provider %q cannot verify expected provider codes; the activation is refused", conn.ProviderName), "", "")
+		}
+	}
+
+	call, err := adapter.Build(ctx, op, canonical)
+	if err != nil {
+		return nil, err
+	}
+	return u.invokeBuilt(ctx, op, capability, conn, adapter, canonical, call, verify)
+}
+
+// bindAdapter is everything dispatch decides before building a provider call:
+// which operations the gateway exposes, the tenant's connector, the adapter
+// that speaks to it, and the adapter bound to that connector's mappings. The
+// read-only activation-mapping validation uses it too, so it resolves through
+// exactly the adapter an activation would (issue #230).
+func (u *usecase) bindAdapter(ctx context.Context, op pc.Operation) (pc.Capability, *connector.Connector, pc.Adapter, error) {
+	capability, err := pc.CapabilityOf(op)
+	if err != nil {
+		return "", nil, nil, err
 	}
 	if capability == pc.CapabilityFixedBroadband {
 		// Broadband reads are dispatchable. Writes (address registration,
@@ -238,25 +276,25 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 		// was built WithBroadbandWrites, and qualification is refused always:
 		// its side effect is unconfirmed, so it is neither a read nor a write.
 		if err := u.broadbandDispatchable(op); err != nil {
-			return nil, err
+			return "", nil, nil, err
 		}
 	}
 
 	conn, err := u.resolveConnector(ctx, capability, op)
 	if err != nil {
-		return nil, err
+		return "", nil, nil, err
 	}
 
 	adapter, err := u.registry.Lookup(capability, conn.ProviderName)
 	if err != nil {
 		// The connection exists but nothing can speak to it. An operator has
 		// registered a provider ZoikoNex has no adapter for.
-		return nil, pc.NewError(pc.ErrCodeUnsupported,
+		return "", nil, nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("connector %q is registered for provider %q, but no adapter implements %s for it",
 				conn.ConnectorName, conn.ProviderName, capability), "", "")
 	}
 	if !pc.Supports(adapter, op) {
-		return nil, pc.NewError(pc.ErrCodeUnsupported,
+		return "", nil, nil, pc.NewError(pc.ErrCodeUnsupported,
 			fmt.Sprintf("provider %q does not support %s", conn.ProviderName, op), "", "")
 	}
 	// An adapter whose translation depends on per-connector mappings is bound to
@@ -265,11 +303,13 @@ func (u *usecase) dispatch(ctx context.Context, op pc.Operation, canonical any, 
 		adapter = bound.ForConnector(conn.ConnectorID)
 	}
 
-	call, err := adapter.Build(ctx, op, canonical)
-	if err != nil {
-		return nil, err
-	}
+	return capability, conn, adapter, nil
+}
 
+// invokeBuilt sends a built call through the invocation gateway and translates
+// the answer. Unchanged from dispatch's original tail.
+func (u *usecase) invokeBuilt(ctx context.Context, op pc.Operation, capability pc.Capability, conn *connector.Connector,
+	adapter pc.Adapter, canonical any, call *pc.ProviderCall, verify func(any) error) (*Result, error) {
 	// Through the invocation gateway, so every existing control still applies.
 	// The operation name comes from the adapter but the capability matrix decides
 	// whether it may be called at all, which is what keeps an adapter from

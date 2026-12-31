@@ -2,6 +2,8 @@ package activation
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -362,10 +364,97 @@ type fakeGateway struct {
 	refuseDown    bool  // refuse before dispatch, unavailable (no claim)
 	loseAnswer    bool  // reach the provider, then fail as a lost answer
 	statusErr     error // fail status reads
+
+	// Issue #230. resolved: tenant|brand|plan|billing -> the provider codes
+	// the gateway's mappings resolve (plan, billing). billingNotSpecific marks
+	// a Transatel-like brand. validates counts mapping validations; lastSent is
+	// the last ActivateSIM request.
+	resolved           map[string][2]string
+	billingNotSpecific map[string]bool
+	validateErr        error
+	validateResult     string // overrides the computed result when set
+	validates          int
+	lastSent           *ActivationRequest
+}
+
+func rk(tenant, brand, plan, billing string) string {
+	return tenant + "|" + brand + "|" + plan + "|" + billing
+}
+
+// compare is the fake gateway's issue #230 comparison, the same rule as the
+// real one: plan first, then billing unless it is not product-specific.
+func (g *fakeGateway) compare(tenantID, brandID, plan, billing, expPlan, expBilling string) string {
+	codes, ok := g.resolved[rk(tenantID, brandID, plan, billing)]
+	if !ok {
+		return MappingUnmapped
+	}
+	if g.billingNotSpecific[tenantID+"|"+brandID] {
+		return MappingBillingUnverifiable
+	}
+	if codes[0] != expPlan || codes[1] != expBilling {
+		return MappingMismatch
+	}
+	return MappingMatch
+}
+
+func (g *fakeGateway) ValidateActivationMapping(_ context.Context, tenantID, brandID string, req MappingCheck) (*MappingCheckResult, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.validates++
+	if g.validateErr != nil {
+		return nil, g.validateErr
+	}
+	if g.validateResult != "" {
+		return &MappingCheckResult{Result: g.validateResult}, nil
+	}
+	return &MappingCheckResult{Result: g.compare(tenantID, brandID, req.PlanReference, req.BillingReference,
+		req.ExpectedProviderPlan, req.ExpectedProviderBillingCode)}, nil
 }
 
 func newFakeGateway() *fakeGateway {
-	return &fakeGateway{configured: map[string]bool{}, claims: map[string]*gwClaim{}}
+	return &fakeGateway{configured: map[string]bool{}, claims: map[string]*gwClaim{},
+		resolved: map[string][2]string{}, billingNotSpecific: map[string]bool{}}
+}
+
+// ─── Product Catalogue's verified carrier codes (issue #230) ─────────────────
+
+type fakeCarrier struct {
+	mu         sync.Mutex
+	configured map[string]bool                  // tenant|brand
+	codes      map[string]*VerifiedCarrierCodes // tenant|brand|product
+	err        error
+	calls      int
+}
+
+func newFakeCarrier() *fakeCarrier {
+	return &fakeCarrier{configured: map[string]bool{}, codes: map[string]*VerifiedCarrierCodes{}}
+}
+
+func (c *fakeCarrier) Configured(tenantID, brandID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.configured[tenantID+"|"+brandID]
+}
+
+func (c *fakeCarrier) VerifiedCarrierCodes(_ context.Context, tenantID, brandID, productID string) (*VerifiedCarrierCodes, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	if c.err != nil {
+		return nil, c.err
+	}
+	v, ok := c.codes[tenantID+"|"+brandID+"|"+productID]
+	if !ok {
+		return nil, domain.ErrCarrierCodesNotVerified
+	}
+	cp := *v
+	return &cp, nil
+}
+
+// syntheticFingerprint is a well-formed, synthetic mapping fingerprint.
+func syntheticFingerprint(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func gk(tenant, brand, key string) string { return tenant + "|" + brand + "|" + key }
@@ -384,6 +473,21 @@ func (g *fakeGateway) ActivateSIM(_ context.Context, tenantID, brandID string, r
 	k := gk(tenantID, brandID, req.IdempotencyKey)
 	if c, ok := g.claims[k]; ok {
 		return &ActivationAccepted{ProviderReference: c.txn, Replayed: true}, nil
+	}
+	sent := req
+	g.lastSent = &sent
+	// The gateway's own dispatch-time comparison (issue #230): refused before
+	// dispatch, nothing claimed.
+	if req.ExpectedProviderPlan != "" || req.ExpectedProviderBillingCode != "" {
+		switch g.compare(tenantID, brandID, req.PlanReference, req.BillingReference, req.ExpectedProviderPlan, req.ExpectedProviderBillingCode) {
+		case MappingMatch:
+		case MappingBillingUnverifiable:
+			return nil, &GatewayError{HTTPStatus: 400, Code: GatewayInvalidRequest, Reason: GatewayReasonBillingCodeUnverifiable,
+				Message: "the provider's billing value is not product-specific"}
+		default:
+			return nil, &GatewayError{HTTPStatus: 400, Code: GatewayInvalidRequest, Reason: GatewayReasonProviderCodeMismatch,
+				Message: "provider code mapping mismatch (plan): nothing was sent"}
+		}
 	}
 	switch {
 	case g.refuseInvalid:
@@ -447,18 +551,19 @@ var brands = []brand{
 }
 
 type harness struct {
-	uc     *Usecase
-	repo   *fakeRepo
-	orders *fakeOrders
-	prov   *fakeProvisioning
-	gw     *fakeGateway
-	out    *fakeOutbox
-	routes *fakeRoutes
-	now    time.Time
+	uc      *Usecase
+	repo    *fakeRepo
+	orders  *fakeOrders
+	prov    *fakeProvisioning
+	gw      *fakeGateway
+	out     *fakeOutbox
+	routes  *fakeRoutes
+	carrier *fakeCarrier
+	now     time.Time
 }
 
 func newHarness() *harness {
-	h := &harness{repo: newFakeRepo(), orders: newFakeOrders(), prov: newFakeProvisioning(), gw: newFakeGateway(),
+	h := &harness{repo: newFakeRepo(), orders: newFakeOrders(), prov: newFakeProvisioning(), gw: newFakeGateway(), carrier: newFakeCarrier(),
 		out: &fakeOutbox{}, routes: &fakeRoutes{enrolled: map[string]bool{}, policies: map[string]*fulfilmentroute.Policy{}},
 		now: time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)}
 	for i, b := range brands {
@@ -469,11 +574,20 @@ func newHarness() *harness {
 			PlanReference: b.plan, BillingReference: b.billing,
 		}
 		h.gw.configured[b.tenant+"|"+b.brand] = true
+		// Issue #230: each brand's product is VERIFIED in the catalogue with
+		// synthetic codes its gateway mappings resolve to.
+		h.carrier.configured[b.tenant+"|"+b.brand] = true
+		h.carrier.codes[b.tenant+"|"+b.brand+"|"+b.product] = &VerifiedCarrierCodes{
+			ProductID: b.product, BrandID: b.brand, Status: "ACTIVE", CarrierMappingState: "VERIFIED",
+			CarrierCode: "SYN-PLAN-" + b.plan, BillingCode: "SYN-BILL-" + b.billing,
+			MappingFingerprint: syntheticFingerprint(b.product), MappingVerifiedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+		}
+		h.gw.resolved[rk(b.tenant, b.brand, b.plan, b.billing)] = [2]string{"SYN-PLAN-" + b.plan, "SYN-BILL-" + b.billing}
 	}
 	ids := 0
 	h.uc = New(Deps{
 		Repo: h.repo, Orders: h.orders, Provisioning: h.prov, Recorder: h.prov, Routes: h.routes,
-		Outbox: h.out, Tx: fakeTx{}, Gateway: h.gw, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Outbox: h.out, Tx: fakeTx{}, Gateway: h.gw, Carrier: h.carrier, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Config: DefaultConfig(), Now: func() time.Time { return h.now },
 		NewID: func() string { ids++; return fmt.Sprintf("00000000-0000-4000-8000-%012d", ids) },
 	})

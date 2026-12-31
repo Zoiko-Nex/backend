@@ -1,9 +1,12 @@
-# DEPLOY NOTE (2026-12-23): the CD workflow ships images and migrations to the
-# VM, never this file. The VM keeps its own copy, updated by hand. A change here
-# reaches the VM only when someone copies it there, so no service may refuse to
-# boot because of a value that only this file adds (backend #116: payments was
-# made to require EVIDENCE_LEDGER_GRPC_ADDR, the VM copy lacked it, and the
-# rollout failed its health gate).
+# DEPLOY NOTE (updated for issue #230): the CD workflow now ships this file.
+# Each deploy checks that the VM's live copy still renders to the hash recorded
+# as approved (and equals the file committed at the deployed release), backs it
+# up, and atomically switches to this release's copy under the deploy lock
+# (scripts/deploy/deploy.sh). Never edit the VM copy by hand: a drifted copy
+# stops every deploy. Reconcile with the "Production Compose sync" workflow
+# (inspect, then a DevOps-approved apply); that workflow also establishes the
+# first approved record. Background: backend #116, where a hand-maintained copy
+# lacked EVIDENCE_LEDGER_GRPC_ADDR and the rollout failed its health gate.
 # ──────────────────────────────────────────────────────────────────────────────
 # ZoikoNex · Production Docker Compose  (complete, 18 services)
 #
@@ -499,6 +502,34 @@ services:
       TEMPORAL_HOSTPORT:   temporal:7233
       TEMPORAL_TASK_QUEUE: ORDER_TASK_QUEUE
       KAFKA_BROKERS:       kafka:29092
+      # Issue #230: Order Management's own Product Catalogue credentials (one
+      # machine client per brand, scope catalogue:carrier_codes:read only),
+      # read from the read-only mount below. Never the provider-gateway
+      # credentials: the service refuses to start if a client_id is shared.
+      # Unset = not configured: new retail activations are refused (503
+      # CARRIER_VERIFICATION_UNAVAILABLE); nothing else changes.
+      # services/order-management-provisioning/API.INTEGRATION.md §6.5.1.
+      #
+      # Retail SIM activation (issue #230). Fixed internal addresses on the
+      # compose network, verified against each service's HTTP_ADDR and route
+      # table; no external hop. The two credential files are separate by
+      # design (provider-gateway clients vs catalogue clients) and live under
+      # the read-only secrets mount. The deploy pipeline refuses to roll out a
+      # release whose `server preflight` (API.INTEGRATION.md §6.5.1) fails
+      # against these values.
+      ORDERING_IDENTITY_TOKEN_URL:         http://identity-tenancy:8080/oauth/v1/token
+      ORDERING_INTEGRATION_ECOSYSTEM_URL:  http://integration-ecosystem:8097
+      CATALOGUE_URL:                       http://product-catalogue-commercial:8082
+      ORDERING_PROVIDER_CREDENTIALS_FILE:  /run/secrets/ordering/provider-credentials.json
+      ORDERING_CATALOGUE_CREDENTIALS_FILE: /run/secrets/ordering/catalogue-credentials.json
+      # Brands deliberately left without retail activation, as a comma-separated
+      # list of tenant:brand:REASON. Empty = every provisioned brand must be
+      # activation-ready. Only the brand owner may add an entry; the preflight
+      # fails an entry that no longer matches what IE reports.
+      ORDERING_PREFLIGHT_EXCLUDED_BRANDS: ${ORDERING_PREFLIGHT_EXCLUDED_BRANDS:-}
+    volumes:
+      # Populated from the secrets manager on the host, never from git.
+      - ${ORDERING_SECRETS_DIR:-/opt/zoikonex/secrets/ordering}:/run/secrets/ordering:ro
     ports:
       - "8083:8083"
     depends_on:

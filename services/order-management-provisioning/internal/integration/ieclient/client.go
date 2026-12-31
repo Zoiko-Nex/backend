@@ -119,6 +119,10 @@ type activateBody struct {
 	PostalCode       string                   `json:"postal_code"`
 	EmergencyAddress *domain.EmergencyAddress `json:"emergency_address,omitempty"`
 	IdempotencyKey   string                   `json:"idempotency_key"`
+	// Issue #230: the activation's verified snapshot; omitted for a
+	// GRANDFATHERED activation.
+	ExpectedProviderPlan        string `json:"expected_provider_plan,omitempty"`
+	ExpectedProviderBillingCode string `json:"expected_provider_billing_code,omitempty"`
 }
 
 func (c *Client) ActivateSIM(ctx context.Context, tenantID, brandID string, req activationUC.ActivationRequest) (*activationUC.ActivationAccepted, error) {
@@ -133,6 +137,7 @@ func (c *Client) ActivateSIM(ctx context.Context, tenantID, brandID string, req 
 		Subscriber: subscriberRef{ICCID: req.ICCID}, PlanReference: req.PlanReference,
 		BillingReference: req.BillingReference, PostalCode: req.PostalCode,
 		EmergencyAddress: req.EmergencyAddress, IdempotencyKey: req.IdempotencyKey,
+		ExpectedProviderPlan: req.ExpectedProviderPlan, ExpectedProviderBillingCode: req.ExpectedProviderBillingCode,
 	}
 	if err := c.post(ctx, tenantID, brandID, "/v1/providers/provisioning/sims/activate", req.IdempotencyKey, req.CorrelationID, body, &out); err != nil {
 		return nil, err
@@ -140,6 +145,24 @@ func (c *Client) ActivateSIM(ctx context.Context, tenantID, brandID string, req 
 	return &activationUC.ActivationAccepted{
 		ProviderReference: out.Response.ProviderReference, InvocationID: out.InvocationID, Replayed: out.Replayed,
 	}, nil
+}
+
+// ValidateActivationMapping asks the gateway, read-only, whether the brand's
+// connector resolves the references to the expected provider codes (issue
+// #230). No Idempotency-Key: nothing is sent and nothing is claimed.
+func (c *Client) ValidateActivationMapping(ctx context.Context, tenantID, brandID string, req activationUC.MappingCheck) (*activationUC.MappingCheckResult, error) {
+	var out struct {
+		Result           string   `json:"result"`
+		MismatchedFields []string `json:"mismatched_fields"`
+	}
+	body := map[string]string{
+		"plan_reference": req.PlanReference, "billing_reference": req.BillingReference,
+		"expected_provider_plan": req.ExpectedProviderPlan, "expected_provider_billing_code": req.ExpectedProviderBillingCode,
+	}
+	if err := c.post(ctx, tenantID, brandID, "/v1/providers/provisioning/sims/activation-mapping/validate", "", "", body, &out); err != nil {
+		return nil, err
+	}
+	return &activationUC.MappingCheckResult{Result: out.Result, MismatchedFields: out.MismatchedFields}, nil
 }
 
 func (c *Client) ActivationStatus(ctx context.Context, tenantID, brandID, idemKey, iccid string) (*activationUC.ProviderStatus, error) {
@@ -215,12 +238,16 @@ func (c *Client) post(ctx context.Context, tenantID, brandID, path, idemKey, cor
 		Code      string `json:"code"`
 		Message   string `json:"message"`
 		Retryable bool   `json:"retryable"`
+		Details   struct {
+			Reason string `json:"reason"`
+		} `json:"details"`
 	}
 	_ = json.Unmarshal(raw, &envelope)
 	if resp.StatusCode == http.StatusUnauthorized {
 		c.forget(tenantID, brandID)
 	}
-	return &activationUC.GatewayError{HTTPStatus: resp.StatusCode, Code: envelope.Code, Message: envelope.Message, Retryable: envelope.Retryable}
+	return &activationUC.GatewayError{HTTPStatus: resp.StatusCode, Code: envelope.Code, Message: envelope.Message,
+		Retryable: envelope.Retryable, Reason: envelope.Details.Reason}
 }
 
 func (c *Client) forget(tenantID, brandID string) {

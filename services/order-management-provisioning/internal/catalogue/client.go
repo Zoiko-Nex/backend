@@ -32,7 +32,22 @@ var (
 	// ErrSellabilityUnavailable: sellability could not be established, so the
 	// product is refused.
 	ErrSellabilityUnavailable = errors.New("product sellability could not be established with the catalogue")
+	// ErrNotActive (issue #230): the product is sellable but its catalogue
+	// status is not ACTIVE, so no new order item may be created for it.
+	// Provisioning of an order accepted earlier is not affected.
+	ErrNotActive = errors.New("product is not ACTIVE in the catalogue: no new order item may be created for it")
 )
+
+// ProductStatusActive is the only catalogue status a new order item accepts.
+const ProductStatusActive = "ACTIVE"
+
+// OrderabilityChecker reports whether a NEW order item may be created for a
+// product: sellable and ACTIVE (issue #230). It is used only when an order
+// item is added; provisioning keeps SellabilityChecker, so an order accepted
+// before its product was retired is still provisioned.
+type OrderabilityChecker interface {
+	CheckOrderable(ctx context.Context, tenantID, productID string) error
+}
 
 // SellabilityChecker reports whether a product of the tenant may be sold and
 // provisioned. It returns nil only when the catalogue answered sellable.
@@ -65,55 +80,80 @@ func NewHTTPClient(baseURL string, client *http.Client) *HTTPClient {
 
 type sellabilityResponse struct {
 	ProductID string `json:"product_id"`
+	Status    string `json:"status"`
 	Sellable  *bool  `json:"sellable"`
 }
 
 func (c *HTTPClient) CheckSellable(ctx context.Context, tenantID, productID string) error {
+	_, err := c.sellability(ctx, tenantID, productID)
+	return err
+}
+
+// CheckOrderable is CheckSellable plus the product's catalogue status, which
+// must be ACTIVE (issue #230). A missing status refuses.
+func (c *HTTPClient) CheckOrderable(ctx context.Context, tenantID, productID string) error {
+	body, err := c.sellability(ctx, tenantID, productID)
+	if err != nil {
+		return err
+	}
+	switch strings.TrimSpace(body.Status) {
+	case ProductStatusActive:
+		return nil
+	case "":
+		return fmt.Errorf("%w: the catalogue response carries no status", ErrSellabilityUnavailable)
+	default:
+		return ErrNotActive
+	}
+}
+
+// sellability asks the catalogue and returns its answer only when the product
+// is sellable.
+func (c *HTTPClient) sellability(ctx context.Context, tenantID, productID string) (*sellabilityResponse, error) {
 	if c == nil || c.client == nil || c.baseURL == "" || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(productID) == "" {
-		return ErrSellabilityUnavailable
+		return nil, ErrSellabilityUnavailable
 	}
 	verified := customeraccount.VerifiedTenantID(ctx)
 	if verified == "" {
-		return ErrSellabilityUnavailable
+		return nil, ErrSellabilityUnavailable
 	}
 	// The catalogue answers for the token's tenant only. Acting for another
 	// tenant (a platform override) cannot be checked, so it is refused.
 	if !strings.EqualFold(verified, strings.TrimPrefix(tenantID, "ten_")) {
-		return ErrNotInCatalogue
+		return nil, ErrNotInCatalogue
 	}
 	token := customeraccount.BearerToken(ctx)
 	if token == "" {
-		return ErrSellabilityUnavailable
+		return nil, ErrSellabilityUnavailable
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/products/"+url.PathEscape(productID)+"/sellability", nil)
 	if err != nil {
-		return fmt.Errorf("%w: build request", ErrSellabilityUnavailable)
+		return nil, fmt.Errorf("%w: build request", ErrSellabilityUnavailable)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: catalogue request failed", ErrSellabilityUnavailable)
+		return nil, fmt.Errorf("%w: catalogue request failed", ErrSellabilityUnavailable)
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return ErrNotInCatalogue
+		return nil, ErrNotInCatalogue
 	default:
-		return fmt.Errorf("%w: catalogue returned HTTP %d", ErrSellabilityUnavailable, resp.StatusCode)
+		return nil, fmt.Errorf("%w: catalogue returned HTTP %d", ErrSellabilityUnavailable, resp.StatusCode)
 	}
 	var body sellabilityResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body); err != nil {
-		return fmt.Errorf("%w: invalid catalogue response", ErrSellabilityUnavailable)
+		return nil, fmt.Errorf("%w: invalid catalogue response", ErrSellabilityUnavailable)
 	}
 	if body.Sellable == nil || !strings.EqualFold(body.ProductID, productID) {
-		return fmt.Errorf("%w: incomplete catalogue response", ErrSellabilityUnavailable)
+		return nil, fmt.Errorf("%w: incomplete catalogue response", ErrSellabilityUnavailable)
 	}
 	if !*body.Sellable {
-		return ErrNotSellable
+		return nil, ErrNotSellable
 	}
-	return nil
+	return &body, nil
 }
 
 // Check applies a checker, refusing when none is configured.
@@ -124,9 +164,20 @@ func Check(ctx context.Context, c SellabilityChecker, tenantID, productID string
 	return c.CheckSellable(ctx, tenantID, productID)
 }
 
+// CheckOrder applies the new-order-item check (issue #230): the checker must
+// also answer CheckOrderable, or the item is refused.
+func CheckOrder(ctx context.Context, c SellabilityChecker, tenantID, productID string) error {
+	oc, ok := c.(OrderabilityChecker)
+	if c == nil || !ok {
+		return ErrSellabilityUnavailable
+	}
+	return oc.CheckOrderable(ctx, tenantID, productID)
+}
+
 // IsRefusal reports whether err is one of this package's refusals.
 func IsRefusal(err error) bool {
-	return errors.Is(err, ErrNotSellable) || errors.Is(err, ErrNotInCatalogue) || errors.Is(err, ErrSellabilityUnavailable)
+	return errors.Is(err, ErrNotSellable) || errors.Is(err, ErrNotInCatalogue) || errors.Is(err, ErrSellabilityUnavailable) ||
+		errors.Is(err, ErrNotActive)
 }
 
 // blockedManualReferences are internal SKUs of the DriverX Voice Boost

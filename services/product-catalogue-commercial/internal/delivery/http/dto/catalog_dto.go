@@ -78,6 +78,22 @@ type SellabilityResponse struct {
 	MissingConditions   []string `json:"missing_conditions"`
 }
 
+// VerifiedCarrierCodesResponse carries a product's verified carrier and billing
+// codes (issue #230). Only machine callers holding exactly
+// catalogue:carrier_codes:read receive it, and only for a VERIFIED, sellable
+// mapping of their own tenant and brand.
+type VerifiedCarrierCodesResponse struct {
+	ProductID           string `json:"product_id"`
+	BrandID             string `json:"brand_id"`
+	Status              string `json:"status"`
+	CarrierMappingState string `json:"carrier_mapping_state"`
+	CarrierCode         string `json:"carrier_code"`
+	BillingCode         string `json:"billing_code"`
+	MappingVerifiedAt   string `json:"mapping_verified_at"`
+	MappingFingerprint  string `json:"mapping_fingerprint"`
+	FingerprintVersion  int    `json:"fingerprint_version"`
+}
+
 type OfferResponse struct {
 	CatalogBaseResponse
 	ProductID        string     `json:"product_id,omitempty"`

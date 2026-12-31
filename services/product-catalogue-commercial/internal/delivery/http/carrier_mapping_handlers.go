@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"zoikonex/product-catalogue-commercial/internal/delivery/http/mapper"
 	"zoikonex/product-catalogue-commercial/internal/domain/product"
@@ -146,6 +147,65 @@ func (h *HTTPHandler) GetSellability(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.respondJSON(w, http.StatusOK, mapper.MapToSellabilityResponse(p))
+}
+
+// CarrierCodesReadScope is the only grant that reads verified carrier and
+// billing codes (issue #230). It is matched exactly: admin roles and
+// wildcards do not carry it.
+const CarrierCodesReadScope = "catalogue:carrier_codes:read"
+
+// GetVerifiedCarrierCodes godoc
+// GET /v1/products/{id}/verified-carrier-codes  (machine, exactly catalogue:carrier_codes:read)
+//
+// Order Management calls this with its own per-brand catalogue credential
+// before it accepts a retail activation, and stores the answer as the
+// activation's carrier snapshot. The product must belong to the token's tenant
+// (the repository filters on it) and to the token's brand; any other product
+// is "not found". Codes are returned only for a VERIFIED mapping the database
+// also reports sellable; EXEMPT_LEGACY and UNMAPPED products have no verified
+// codes.
+func (h *HTTPHandler) GetVerifiedCarrierCodes(w http.ResponseWriter, r *http.Request) {
+	brandID := GetBrandID(r.Context())
+	if brandID == "" {
+		respondError(w, r, http.StatusForbidden, "BRAND_REQUIRED", "The credential carries no brand.")
+		return
+	}
+	p, err := h.productUC.GetProduct(r.Context(), GetTenantID(r.Context()), r.PathValue("id"))
+	if err != nil {
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "The product could not be read.")
+		return
+	}
+	if p == nil || !strings.EqualFold(strings.TrimSpace(p.BrandID), brandID) {
+		respondError(w, r, http.StatusNotFound, "NOT_FOUND", "Product not found.")
+		return
+	}
+	m := p.Mapping
+	if m.State != product.MappingVerified || m.StoredSellable == nil || !*m.StoredSellable || !m.Sellable() ||
+		m.CarrierCode == "" || m.BillingCode == "" || m.VerifiedAt == nil {
+		respondErrorDetails(w, r, http.StatusUnprocessableEntity, "CARRIER_CODES_NOT_VERIFIED",
+			"The product has no verified, sellable carrier mapping.",
+			map[string]any{"carrier_mapping_state": m.State})
+		return
+	}
+	fp, err := p.MappingFingerprint()
+	if err != nil {
+		respondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "The mapping fingerprint could not be computed.")
+		return
+	}
+	h.respondJSON(w, http.StatusOK, mapper.MapToVerifiedCarrierCodesResponse(p, fp))
+}
+
+// respondErrorDetails is respondError with a details object.
+func respondErrorDetails(w http.ResponseWriter, r *http.Request, code int, errCode, msg string, details map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"code":           errCode,
+		"message":        msg,
+		"details":        details,
+		"correlation_id": GetCorrelationID(r.Context()),
+		"retryable":      false,
+	})
 }
 
 type carrierMappingRequest struct {

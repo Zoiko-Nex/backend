@@ -50,6 +50,7 @@ explain why auth may fail locally, and `ALLOWED_ORIGINS` explains CORS errors.
 | `ORDERING_INTEGRATION_ECOSYSTEM_URL` | No* | *(empty)* | Base URL of the Integration Ecosystem. Retail order activation (§6.4) sends SIM activations and reads their status there. *Required for §6.4: with it, `ORDERING_IDENTITY_TOKEN_URL` or `ORDERING_PROVIDER_CREDENTIALS_FILE` empty, `POST /v1/order-activations` answers `503 ACTIVATION_UNAVAILABLE` and nothing else changes. |
 | `ORDERING_IDENTITY_TOKEN_URL` | No* | *(empty)* | identity-tenancy `POST /oauth/v1/token`. OMP obtains a short-lived token per brand with the client-credentials grant. |
 | `ORDERING_PROVIDER_CREDENTIALS_FILE` | No* | *(empty)* | Path to a mounted secret: a JSON array of `{tenant_id, brand_id, client_id, client_secret}`, one identity service account per brand with scope `integration:provider:invoke`. A token whose `tenant_id`/`brand_id` claims differ from its entry is refused, so one brand's credential can never act for another. Never commit it. |
+| `ORDERING_CATALOGUE_CREDENTIALS_FILE` | No* | *(empty)* | Path to a mounted, read-only secret (compose mounts `ORDERING_SECRETS_DIR` at `/run/secrets/ordering`): a JSON array of `{tenant_id, brand_id, client_id, client_secret}`, one identity service account per brand whose **only** scope is `catalogue:carrier_codes:read` (issue #230, §6.5). Tokens are fetched from `ORDERING_IDENTITY_TOKEN_URL`. A token for another tenant or brand, a non-machine token, or one carrying any other role is refused before use. The service refuses to start if the file is invalid or a `client_id` also appears in `ORDERING_PROVIDER_CREDENTIALS_FILE`. *Required for §6.4: unset, every new retail activation is refused with `503 CARRIER_VERIFICATION_UNAVAILABLE`. Never commit it. |
 | `ORDERING_ACTIVATION_WORKER_INTERVAL` | No | `15s` | How often the activation worker advances due activations (§6.4). |
 | `ORDERING_ALLOW_NOOP_EVIDENCE` | No | `false` | Local development only: with no ledger address, complete manual tasks against the platform NoOp evidence client, which records nothing. Never enable outside isolated local/test. |
 
@@ -190,6 +191,21 @@ Consequences:
   registered. An activation that already holds one fails with
   `failure_code: PLAN_MAPPING_INVALID` before anything is sent, and its SIM
   returns to verified stock.
+
+### 3.4 New order items need an ACTIVE product (issue #230)
+
+`POST /v1/orders/{id}/items` and gRPC `AddOrderItem`, and so every retail
+activation (§6.4), also require the product's catalogue `status` (from the same
+sellability answer) to be `ACTIVE`:
+
+| Outcome | HTTP | gRPC |
+|---|---|---|
+| Product sellable but not `ACTIVE` (for example `DRAFT` or `RETIRED`) | `422 PRODUCT_NOT_ACTIVE` | `FailedPrecondition` |
+| The catalogue's answer carries no status | `503 CATALOGUE_UNAVAILABLE` | `Unavailable` |
+
+Provisioning is unchanged: `POST /v1/provisioning` checks sellability only, so
+an item ordered while its product was `ACTIVE` can still be provisioned after
+the product is retired.
 
 ## 4. Error envelope
 
@@ -803,15 +819,303 @@ Errors (envelope §4): `400 INVALID_INPUT`/`INVALID_JSON`/`MISSING_IDEMPOTENCY_K
 `422 PAYMENT_AMOUNT_MISMATCH`, `422 PLAN_MAPPING_INVALID`,
 `422 CUSTOMER_ACCOUNT_NOT_OWNED`, `503 ACTIVATION_UNAVAILABLE`,
 `503 OWNERSHIP_LOOKUP_UNAVAILABLE`, `422 PRODUCT_NOT_SELLABLE`,
-`422 PRODUCT_NOT_IN_CATALOGUE`, `503 CATALOGUE_UNAVAILABLE` (§3.3), plus the §6.3
+`422 PRODUCT_NOT_IN_CATALOGUE`, `503 CATALOGUE_UNAVAILABLE` (§3.3),
+`422 PRODUCT_NOT_ACTIVE` (§3.4), `422 PRODUCT_CARRIER_CODES_NOT_VERIFIED`,
+`422 PROVIDER_MAPPING_MISMATCH`, `422 PROVIDER_BILLING_UNVERIFIABLE`,
+`503 CARRIER_VERIFICATION_UNAVAILABLE` (§6.5), plus the §6.3
 routing errors. A route whose plan or billing reference is `DXT0001` or
 `DXT0002` is refused with `422 PLAN_MAPPING_INVALID`.
 `failure_code` on a `FAILED` activation: `PROVIDER_REJECTED`,
-`PLAN_MAPPING_INVALID`, `PROVIDER_REQUEST_INVALID`.
+`PLAN_MAPPING_INVALID`, `PROVIDER_REQUEST_INVALID`, `CARRIER_CODE_MISMATCH`
+(§6.5).
 
 Events (outbox): `ordering.order_activation.{accepted,submitted,activated,failed,attention_required}.v1`
 (MSISDN as last four digits only), alongside the existing order, provisioning
 and `sim.record.{assigned,activated,released}.v1` events.
+
+### 6.5 Carrier-code verification for retail activations (issue #230)
+
+A new retail activation is accepted only when the product's carrier codes are
+verified, and it is sent only with those codes.
+
+**At submission** (`POST /v1/order-activations`), after the payment and route
+checks and **before anything is written**:
+
+1. OMP reads `GET /v1/products/{product_id}/verified-carrier-codes` from Product
+   Catalogue with **its own** per-brand machine credential
+   (`ORDERING_CATALOGUE_CREDENTIALS_FILE`), never the caller's token. The
+   catalogue answers only for a `VERIFIED` mapping whose stored `sellable` is
+   true, and returns the carrier code, billing code, `mapping_verified_at` and
+   the mapping fingerprint (version 1). An `EXEMPT_LEGACY` or `UNMAPPED` product
+   has no verified codes, so **no new activation is accepted for it**.
+2. OMP checks the answer is for this product and brand, complete, carries no
+   `DXT0001`/`DXT0002`, and has a well-formed fingerprint.
+3. OMP asks the Integration Ecosystem
+   (`POST /v1/providers/provisioning/sims/activation-mapping/validate`, read-only:
+   no Idempotency-Key, no claim, no provider call) whether the route's
+   `plan_reference`/`billing_reference` resolve, through the IE's own adapter
+   mappings, to exactly those codes.
+
+The activation then stores the snapshot (`carrier_verification: VERIFIED`, the
+expected provider plan and billing code, the fingerprint, and both verification
+times; migration `000016`). The snapshot is immutable.
+
+| Refusal (nothing written) | HTTP |
+|---|---|
+| The catalogue has no verified, sellable mapping for the product (or its answer is incomplete, for another product or brand, or carries `DXT0001`/`DXT0002`) | `422 PRODUCT_CARRIER_CODES_NOT_VERIFIED` |
+| The IE's mappings resolve to different codes, or the route's references are not mapped | `422 PROVIDER_MAPPING_MISMATCH` |
+| The provider's billing value is not product-specific, so it cannot be verified (Transatel today) | `422 PROVIDER_BILLING_UNVERIFIABLE` |
+| No catalogue credential for the brand, catalogue or IE unreachable, an IE without the validate route, or an unexpected answer | `503 CARRIER_VERIFICATION_UNAVAILABLE` |
+
+A resubmission of an existing activation (same `external_order_reference`)
+returns it without checking again.
+
+**At dispatch** the worker sends the stored codes as
+`expected_provider_plan`/`expected_provider_billing_code`. The IE compares them
+with what its adapter resolves at that moment, inside the adapter's build and
+before any Idempotency-Key is claimed, and refuses a difference. The activation
+then fails with `failure_code: CARRIER_CODE_MISMATCH`; nothing reached the
+provider, so the SIM returns to verified stock. The worker never calls the
+catalogue and never needs a caller's token. A `VERIFIED` activation whose
+snapshot is incomplete, or an activation with no recognised
+`carrier_verification`, fails the same way without calling the gateway.
+
+**Grandfathered activations.** Activations that exist when migration `000016`
+runs are marked `GRANDFATHERED` and complete as they were accepted: they are
+sent without expected codes. Nothing new can be `GRANDFATHERED`.
+
+**Transatel** fails closed: its billing value is connector-wide, not
+per product, so every Transatel activation is refused
+(`PROVIDER_BILLING_UNVERIFIABLE`) until a product-specific billing mapping
+exists.
+
+#### 6.5.1 Deployment (mandatory order)
+
+Migration `000016` is **not expand-only**: its trigger refuses an activation
+insert without a carrier snapshot, so an Order Management build from before
+this change cannot create activations on it (the insert fails with
+`order_activations insert without carrier snapshot: this Order Management
+version predates migration 000016`, and the whole submission rolls back). Old
+reads, updates and worker claims keep working and never touch the snapshot.
+
+1. **Go/no-go audit (mandatory, production and staging).** Run the read-only
+   queries below and record the results. Do not continue until the owners have
+   accepted them: every product listed in (a) other than `VERIFIED` will refuse
+   new activations, and every activation in (c) will be grandfathered.
+2. Provision each brand's catalogue client and write both credential files
+   (see *Client provisioning* below; currently blocked), and the IE's Vault
+   secrets for every brand's SIM activation connector.
+3. Reconcile the VM's Compose file once with the **Production Compose sync**
+   workflow (`inspect`, then a DevOps-approved `apply`), so an approved record
+   exists.
+4. Let the CD pipeline deploy. It performs steps 4a–4f itself, in one locked
+   session, and refuses to continue when a check fails (*Pipeline* below):
+   - 4a. Product Catalogue and the IE move to the release first, and their routes
+     and the IE's credential store are probed.
+   - 4b. `server preflight` runs from the new OMP image.
+   - 4c. **Every Order Management instance, API and worker is stopped and
+     removed**, and the ordering database has no session left (Recreate, not
+     rolling).
+   - 4d. The migration attempt is recorded, then ordering migration `000016`
+     runs.
+   - 4e. Only the new Order Management build starts, and `server preflight`
+     runs again inside it.
+   - 4f. The release is recorded as approved.
+
+Do not roll the catalogue or the IE back below these routes while this build
+runs: new activations would be refused with `503`. The pipeline never does:
+once 4d has started it rolls nothing back (see *Recovery*).
+
+**Configuration** (production Compose file, OMP service):
+
+| Variable | Value |
+|---|---|
+| `ORDERING_IDENTITY_TOKEN_URL` | `http://identity-tenancy:8080/oauth/v1/token` |
+| `ORDERING_INTEGRATION_ECOSYSTEM_URL` | `http://integration-ecosystem:8097` |
+| `CATALOGUE_URL` | `http://product-catalogue-commercial:8082` |
+| `ORDERING_PROVIDER_CREDENTIALS_FILE` | `/run/secrets/ordering/provider-credentials.json` (provider-gateway clients) |
+| `ORDERING_CATALOGUE_CREDENTIALS_FILE` | `/run/secrets/ordering/catalogue-credentials.json` (catalogue clients, a separate file) |
+| `ORDERING_PREFLIGHT_EXCLUDED_BRANDS` | from `.env.production`; empty by default (below) |
+
+Both files come from the read-only mount of `ORDERING_SECRETS_DIR` and must be
+regular files with no group-write and no other access (`0600` or `0640`). A
+`client_id` may not appear in both.
+
+**Preflight** (`./server preflight`, exit 0 only when every check passes). It
+never opens the ordering database, never activates anything, never sends an
+Idempotency-Key, and prints no secret, token or client ID. It checks:
+
+- every setting above is present, and the URLs are absolute `http(s)` with no
+  credentials in them;
+- both credential files load and do not share a client;
+- the IE's `/health` reports `credential_store` up (Vault);
+- for every brand in the provider credentials file: the provider client gets a
+  token whose issuer, audience, tenant, brand and `integration:provider:invoke`
+  scope are right; the IE's
+  `GET /v1/providers/provisioning/sims/activation-readiness` reports the
+  connector, adapter, code verification and Vault state (token, read
+  permission, secret metadata) as ready; the brand has a catalogue credential
+  whose token is a machine identity with exactly `catalogue:carrier_codes:read`;
+  the catalogue's `verified-carrier-codes` route answers a random product with
+  JSON `404`, a control path with a plain `404`, and the provider token with
+  `403`; the IE's validate route answers dummy references with
+  `UNMAPPED`/`MISMATCH`/`BILLING_UNVERIFIABLE`, a control path with `404`, and
+  the catalogue token with `403`.
+
+**Brand coverage.** A brand whose provider cannot support verified retail
+activation fails the preflight unless the brand owner has excluded it in
+`ORDERING_PREFLIGHT_EXCLUDED_BRANDS` as `tenant:brand:REASON`, where REASON is the
+IE's answer: `ACTIVATION_UNSUPPORTED`, `CODE_VERIFICATION_UNSUPPORTED` or
+`BILLING_CODE_UNVERIFIABLE` (Transatel). An entry fails as stale when the IE
+reports something else (including `SUPPORTED`), or when the brand has no
+provider credential. No exclusion is configured by default. A missing
+connector or adapter, an undeclared verification capability, or a credential
+store problem can never be excluded.
+
+The running service reports `retail_activation` in `/health` as a soft check
+(down = provider gateway or carrier verification not configured; the service
+stays healthy).
+
+**Pipeline** (`.github/workflows/deploy.yml`, `scripts/deploy/deploy.sh`). The
+migration gate job only reads: the deployed release, any pending deployment,
+the previous release's ordering schema range, and whether the target descends
+from a pending target. The deploy job copies a bundle (scripts, the target and
+previous Compose files, the manifest, the migration files) into
+`~/backend/.deploy-incoming/<run>-<attempt>/` and runs `deploy.sh` in **one ssh
+session**. Before anything else, that session takes an exclusive `flock` on
+`~/backend/.deploy_state/lock`. It holds the lock until it exits, so migration
+files, migrations, the Compose switch, containers and deployment state all
+change under it. A second session waits up to 15 minutes, then fails without
+changing anything. If `flock`, `sha256sum` or another required utility is
+missing, the session refuses before any change. Phases:
+
+| Phase | What happens | On failure |
+|---|---|---|
+| P0 | Recover a pending deployment (below) | refuse |
+| P1, P2 | Compose v2 renders the target. The live file's render hash equals the approved hash, and the approved commit is the deployed release whose committed file has that hash | refuse; nothing changed |
+| P3 | Write `pending` (`COMPOSE_SWITCHING`), back up the live file, replace it atomically, verify, set `ROLLING` | roll back |
+| P4 | `compose config`; the OMP secrets directory and both files exist and are not loose | roll back |
+| M | Migrations for every rolling service, then the schema gate. Break-glass covers only a rolling service below `requires_schema`. Ordering must be readable, clean and ≤ `ships_schema`, with no break-glass | roll back |
+| D0–D2 | Pull. Catalogue and IE come up, then the probes and IE credential store run. Then the other services (not OMP) | roll back |
+| G1 | `compose run … order-management-provisioning preflight` on the new image | roll back |
+| D3, D4 | Stop and remove OMP; zero sessions on `ordering_db` | roll back |
+| D5a | `migration_attempted=true`, `schema_before=<n>` written and read back | — |
+| D5b, D6 | `ordering-migrate`; the version must equal `ships_schema` and be clean | stop; no rollback |
+| D7, G2 | Start the new OMP. It must be healthy, have 0 restarts, mount the secrets read-only, and pass `preflight` inside the container | stop and remove the new OMP; no rollback |
+| D8 | `COMPLETING`, write `approved`, `.deployed_sha` and the env file's `IMAGE_TAG`, move `pending` to `history/` | re-run completes it |
+
+Image tags are passed per compose call. The env file is rewritten, atomically,
+only at D8.
+
+**Rollback (before D5a only).** The deploy restores the Compose file from its
+validated backup and returns every service it moved to the previous release.
+It restarts the previous OMP **only if** the ordering schema is clean and
+within the previous release's `requires_schema..ships_schema`. Otherwise OMP
+stays stopped, the pending record is kept, and every later deploy refuses until
+an operator resolves it. Break-glass never overrides this.
+
+**Deployment state** (`~/backend/.deploy_state/`, mode `700`, owned by the
+deploy user; every file `KEY=VALUE` with allowlisted keys and values of
+`[A-Za-z0-9._:-]`, written to a temp file, flushed, renamed, and read back):
+
+| File | Content |
+|---|---|
+| `approved` | `commit`, `compose_hash` of the last completed release (or Compose sync) |
+| `pending` | `run_id`, `attempt`, `target_sha`, `prev_sha`, `phase` (`COMPOSE_SWITCHING`, `ROLLING`, `COMPLETING`), `compose_from_hash`, `compose_to_hash`, `backup_name`, `backup_file_sha256`, `backup_state` (`NONE`, `COMPLETE`, `RESTORED`), `migration_attempted`, `schema_before`, `target_ships`, `prev_requires`, `prev_ships` |
+| `history/<run>-<attempt>` | finished records with `outcome` (`completed`, `rolled_back`, `recovered`, `superseded`) |
+| `backups/compose-<run>-<attempt>-<sha256>.yml` | Compose files saved before a switch, mode `600` |
+| `releases/compose-<sha>.yml` | committed Compose files staged by Compose sync |
+
+A backup is used only if its name matches that pattern, it is a regular file
+(not a link) in `backups/`, it is owned by the deploy user with mode `600`, its
+SHA-256 equals `backup_file_sha256`, and it renders to `compose_from_hash`.
+The Compose hash is the SHA-256 of `docker compose config --no-interpolate
+--no-path-resolution --no-env-resolution --format json`. It ignores comments
+and does not depend on where the file sits.
+
+**Recovery** (automatic, at the next deploy, under the lock):
+
+| Pending state | Action |
+|---|---|
+| `COMPLETING` | Verify the live file has the target hash, ordering is at the target's `ships_schema` and clean, and OMP runs the target image, is healthy and passes `preflight`. Then redo D8. If the gate had read an older release, the run then stops and asks for a re-run. |
+| `migration_attempted=false`, live hash = approved | Nothing to restore. Remove the run's temp files, return services to the previous release, and restart the previous OMP if it is missing and the schema allows. Then continue. |
+| `migration_attempted=false`, live hash = target, valid backup | Restore the backup, then as above |
+| `migration_attempted=false`, backup invalid or missing, or live hash anything else | refuse |
+| `migration_attempted=true` | **Resume.** The target must be the pending target. A descendant is accepted only if the gate verified the ancestry, its Compose hash is the same and its `ships_schema` covers the database. The live hash must be the target's. Ordering must be clean and within `schema_before..target_ships`. Any OMP container must be the target's. The deploy then continues from D0 and migrates only if needed. It never rolls back while resuming. A failure stops and removes the new OMP and keeps the record. |
+
+A dirty ordering schema is never resumed: repair it by hand (with the lock
+held), then re-run the deploy.
+
+**Manual operations on the VM** must hold the same lock, e.g.
+`flock -w 60 ~/backend/.deploy_state/lock docker compose … ps`. Never edit
+`docker-compose.production.yml` on the VM. A drifted file stops every deploy.
+Use the **Production Compose sync** workflow (`.github/workflows/compose-sync.yml`,
+`scripts/deploy/compose_sync.sh`; same concurrency group and lock, and it
+refuses while a deployment is pending):
+
+- `inspect` (read-only) reports the live hash, the hash of the file committed
+  at the deployed release, and the approved record.
+- `apply` (environment `production-compose-sync`, DevOps reviewers) needs
+  `expected_original_hash` = the live hash `inspect` reported. It backs up the
+  live file, replaces it atomically with the committed one, verifies it, and
+  writes `approved`. If it is interrupted before `approved` is written, the
+  deploy refuses on drift: run `inspect` and `apply` again.
+- `restore-approved` (same approval) puts back the file the approved record
+  names, from `releases/` or an intact backup.
+
+**Audit queries (read-only).**
+
+```sql
+-- (a) Product Catalogue (catalogue_db): carrier mapping state of every product.
+SELECT tenant_id, brand_id, product_id, internal_sku, status,
+       carrier_mapping_state, sellable, mapping_verified_at
+  FROM catalogue.products
+ WHERE deleted_at IS NULL
+ ORDER BY tenant_id, brand_id, carrier_mapping_state, product_id;
+
+-- (b) Order Management: API routes that new activations would use.
+SELECT tenant_id, brand_id, product_id, plan_reference, billing_reference
+  FROM ordering.product_fulfilment_routes
+ WHERE fulfilment_route = 'API' AND status = 'ACTIVE' AND deleted_at IS NULL
+ ORDER BY tenant_id, brand_id, product_id;
+
+-- (c) Order Management: activations that will be GRANDFATHERED, by status.
+--     ACTIVE and FAILED are terminal; the others are still in flight.
+SELECT tenant_id, brand_id, status, count(*)
+  FROM ordering.order_activations
+ GROUP BY tenant_id, brand_id, status
+ ORDER BY tenant_id, brand_id, status;
+```
+
+After step 6, `SELECT carrier_verification, status, count(*) FROM
+ordering.order_activations GROUP BY 1, 2` must show only `GRANDFATHERED` for
+rows that existed before, and `VERIFIED` for every new one.
+
+**Rollback.** The `000016` down migration refuses (`restrict_violation`) while
+any `VERIFIED` activation exists, in any status, because dropping the columns
+would destroy that evidence. No archival mechanism exists; after the first
+`VERIFIED` activation, recovery is a roll-forward fix. Before that, the down
+migration removes the columns and keeps every row.
+
+#### 6.5.2 Client provisioning: deployment blocker
+
+Each brand needs a service account and an OAuth client whose
+`allowed_scopes` is exactly `["catalogue:carrier_codes:read"]` (the token's
+roles are the client's scopes). Identity-tenancy creates service accounts and
+OAuth clients only through its MachineIdentity gRPC service
+(`CreateServiceAccount`, `RegisterOAuthClient`); there is no HTTP route, and no
+RPC changes an existing client's scopes, so the provider-gateway client cannot
+be reused or widened.
+
+That gRPC service listens on `127.0.0.1:50051` inside the identity-tenancy
+container and is deliberately unreachable (identity-tenancy
+`API.INTEGRATION.md`, *gRPC containment*). The runtime image has no gRPC client.
+**There is currently no verified, approved procedure for registering these
+clients.** Publishing 50051, setting a non-loopback `GRPC_ADDR`, adding a gRPC
+tool to the image, or attaching to the container's network namespace are not
+acceptable workarounds; any interim procedure needs Security approval. Until
+one exists, no brand has a catalogue credential and every new retail activation
+is refused with `503 CARRIER_VERIFICATION_UNAVAILABLE`.
 
 ## 7. Saga / orchestration
 

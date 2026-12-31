@@ -38,6 +38,22 @@ const (
 	FailurePlanMappingInvalid = "PLAN_MAPPING_INVALID"
 	FailureProviderRejected   = "PROVIDER_REJECTED"
 	FailureRequestInvalid     = "PROVIDER_REQUEST_INVALID"
+	// FailureCarrierCodeMismatch (issue #230): at dispatch the gateway's
+	// resolved provider codes differed from the activation's verified
+	// snapshot, could not be verified (Transatel billing), or the snapshot was
+	// missing. Nothing was sent.
+	FailureCarrierCodeMismatch = "CARRIER_CODE_MISMATCH"
+)
+
+// Carrier verification of an activation (carrier_verification, issue #230).
+const (
+	// CarrierVerified: at submission the catalogue's verified codes were read
+	// and the gateway confirmed its mappings resolve to them. The snapshot is
+	// sent with the activation and checked again before dispatch.
+	CarrierVerified = "VERIFIED"
+	// CarrierGrandfathered: accepted before migration 000016. Completes as it
+	// was accepted, without expected codes. Never set by the application.
+	CarrierGrandfathered = "GRANDFATHERED"
 )
 
 // Provider statuses reported by the Integration Ecosystem's activation status
@@ -76,6 +92,16 @@ var (
 	ErrBrandRequired          = errors.New("a brand-scoped credential is required: the activation is resolved per brand")
 	ErrUnavailable            = errors.New("activation is not available: the provider gateway is not configured for this brand")
 	ErrVersionConflict        = errors.New("order activation changed concurrently")
+
+	// Issue #230: carrier-code verification at submission. Each is returned
+	// before anything is written.
+	ErrCarrierCodesNotVerified = errors.New("the product has no verified carrier and billing codes for this brand in Product Catalogue")
+	ErrProviderMappingMismatch = errors.New("the provider codes the gateway resolves for this product's route differ from its verified carrier codes")
+	// ErrProviderBillingUnverifiable: the brand's provider bills by a value
+	// that is not product-specific (Transatel), so no product's billing code
+	// can be verified. Refused until a product-specific billing mapping exists.
+	ErrProviderBillingUnverifiable    = errors.New("the provider's billing value is not product-specific, so the product's billing code cannot be verified")
+	ErrCarrierVerificationUnavailable = errors.New("carrier-code verification is unavailable: Product Catalogue or the provider gateway could not be asked")
 )
 
 // EmergencyAddress is the optional US E911 address.
@@ -108,6 +134,14 @@ type Activation struct {
 	BillingReference string
 	PostalCode       string
 	EmergencyAddress *EmergencyAddress
+
+	// Carrier snapshot (issue #230). Set once, at submission; immutable.
+	CarrierVerification         string
+	ExpectedProviderPlan        string
+	ExpectedProviderBillingCode string
+	CatalogueMappingFingerprint string
+	CatalogueMappingVerifiedAt  *time.Time
+	CarrierCodesVerifiedAt      *time.Time
 
 	PaymentProvider         string
 	PaymentAuthorizationRef string

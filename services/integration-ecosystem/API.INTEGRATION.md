@@ -273,7 +273,9 @@ change on your side.
 | `POST /v1/providers/tax/calculate` | `integration:provider:invoke` | `{jurisdiction, transaction_type, line_items[{sku, amount}]}` | `200 {total_tax, line_items, rule_version}` |
 | `POST /v1/providers/provisioning/subscribers/lookup` | `integration:provider:invoke` | `{subscriber{msisdn?, iccid?}}` (one required). **No** `Idempotency-Key`: read-only | `200 {response{subscriber{msisdn_last4, iccid_last4}, state, plan_reference?, features?, device?}, provider, contract_version, invocation_id, uat?}` |
 | `POST /v1/providers/provisioning/subscribers/usage` | `integration:provider:invoke` | `{subscriber{msisdn, iccid}}` (Nexus needs both). **No** `Idempotency-Key`: read-only; UAT confined to test subscribers | `200 {response{subscriber{msisdn_last4, iccid_last4}, buckets[{category: DATA|VOICE|SMS, scope: HOME|HOME_AND_DOMESTIC_ROAMING|INTERNATIONAL_ROAMING|UNMAPPED, limit, used, remaining: {amount (exact decimal string), unit}, blocked, auto_renew, expires_at?, provider_reference}], read_at}, provider, contract_version, invocation_id, uat?}`. Amounts stay in the provider's unit; an unknown scope or unit is `UNMAPPED`, never guessed |
-| `POST /v1/providers/provisioning/sims/activate` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}, plan_reference, billing_reference?, postal_code?, emergency_address?}`. **Requires** `Idempotency-Key` (header; also the body key if that is empty) | `202 {response{subscriber{iccid_last4}, state: "PENDING", confirmed: false, provider_reference?}, provider, contract_version, invocation_id, uat?, replayed?}` |
+| `POST /v1/providers/provisioning/sims/activate` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}, plan_reference, billing_reference?, postal_code?, emergency_address?, expected_provider_plan?, expected_provider_billing_code?}` (the two expected codes together or not at all; issue #230). **Requires** `Idempotency-Key` (header; also the body key if that is empty) | `202 {response{subscriber{iccid_last4}, state: "PENDING", confirmed: false, provider_reference?}, provider, contract_version, invocation_id, uat?, replayed?}` |
+| `GET /v1/providers/provisioning/sims/activation-readiness` | `integration:provider:invoke` | none. Read-only: no provider call, no invocation, no Idempotency-Key, no credential value read (issue #230 deployment gate) | `200 {ready, connector: OK\|NO_CONNECTOR\|AMBIGUOUS_CONNECTOR\|CONNECTOR_ERROR, adapter: OK\|NO_ADAPTER\|NOT_CHECKED, activation: SUPPORTED\|BILLING_CODE_UNVERIFIABLE\|ACTIVATION_UNSUPPORTED\|CODE_VERIFICATION_UNSUPPORTED\|CODE_VERIFICATION_UNDECLARED\|NOT_CHECKED, credential_store{backend, token, permission, secret: {status, reason}}, provider, contract_version}`; a not-ready answer is still `200` |
+| `POST /v1/providers/provisioning/sims/activation-mapping/validate` | `integration:provider:invoke` | `{plan_reference, billing_reference, expected_provider_plan, expected_provider_billing_code}` (all required; unknown fields refused). **No** `Idempotency-Key`: read-only, nothing claimed or sent (issue #230) | `200 {result: MATCH\|MISMATCH\|UNMAPPED\|BILLING_UNVERIFIABLE, mismatched_fields[plan\|billing_code], provider, contract_version}` |
 | `POST /v1/providers/provisioning/sims/activation-status` | `integration:provider:invoke` | `{idempotency_key, subscriber{iccid}}`. Read-only, no `Idempotency-Key` | `200 {status, confirmed_by?, msisdn?, subscriber_state?, provider_transaction_id?, provider_result_code?, invocation_id?, uat?, detail?}` |
 | `POST /v1/providers/provisioning/subscribers/change` | `integration:provider:invoke` | `{change: SUSPEND|RESTORE|TERMINATE|CHANGE_SIM|CHANGE_PLAN, subscriber{msisdn, iccid}, new_iccid?, plan_reference?, reason, idempotency_key}`. **Requires** `Idempotency-Key`. Sent at most once per key, after the line's locks were asked for | `202`, as for an activation: accepted, never done |
 | `POST /v1/providers/provisioning/subscribers/change-status` | `integration:provider:invoke` | The same body without `reason`. Read-only | `200` as `activation-status`. `CONFIRMED` only when a subscriber read shows the change on the expected SIM. After a refusal before sending it reads `NOT_SENT`; the reason is only in the answer to `change` |
@@ -371,6 +373,44 @@ it: they call OMP `POST /v1/order-activations`.
   SKUs of the DriverX Voice Boost add-ons, not plan or billing references. As
   `plan_reference` or `billing_reference` (any case) they are refused with
   `400 INVALID_REQUEST` before any mapping lookup or dispatch.
+- **Expected provider codes (issue #230).** A caller that has verified the
+  provider codes elsewhere (OMP, from Product Catalogue) sends them as
+  `expected_provider_plan` and `expected_provider_billing_code`. The adapter
+  compares them with the values it resolves for `plan_reference` and
+  `billing_reference`, inside its build, **before any Idempotency-Key is claimed
+  or anything is sent**. A difference is `400 INVALID_REQUEST` with
+  `details.reason: PROVIDER_CODE_MISMATCH` (the message names the field, never a
+  code value). The codes are not part of the idempotency fingerprint. An
+  adapter that cannot resolve without sending refuses expected codes with
+  `501 UNSUPPORTED_OPERATION`.
+- **Transatel fails closed.** Its billing values (activation profile, rate plan)
+  are connector-wide, not per product, so an expected billing code can never be
+  verified: an activation carrying expected codes is refused with
+  `details.reason: BILLING_CODE_UNVERIFIABLE`, and the validate route answers
+  `BILLING_UNVERIFIABLE`, until a product-specific billing mapping exists.
+- **`activation-mapping/validate`** runs the same resolution and comparison
+  without building, claiming, recording or sending anything. A reference with
+  no registered mapping is `UNMAPPED`. `DXT0001`/`DXT0002` as a reference or
+  expected code are `400 INVALID_REQUEST`. `details.reason` is the one stable
+  field under `details`; branch on it, never on `provider_code` or
+  `provider_message`.
+- **`activation-readiness`** answers, for the caller's tenant, whether a SIM
+  activation could be sent and verified, without sending, recording or reading
+  any credential value. It resolves the connector, classifies a missing or
+  ambiguous connector or a repository error separately (`connector`), checks
+  that the adapter is registered (`adapter`), and reports its declared code
+  verification (`activation`; Nexus `SUPPORTED`, Transatel
+  `BILLING_CODE_UNVERIFIABLE`). For the connector's credential path it checks
+  the credential store (`credential_store`): for Vault, `auth/token/lookup-self`
+  (valid, not expiring within 10 minutes), `sys/capabilities-self` (read
+  permitted on the KV v2 data path), and the secret's **metadata** only
+  (exists; current version not deleted or destroyed). The secret's data is
+  never requested. No path, token or version is reported, and the log line
+  carries statuses only. With development credentials the backend is `dev`
+  and never ready. A shape check of the secret's fields is not performed (it
+  needs Security approval). `ready` is true only when everything is `OK` and
+  `activation` is `SUPPORTED`. Order Management's `server preflight` calls it
+  per brand before a release is activated (its `API.INTEGRATION.md` §6.5.1).
 - **Sent at most once per `Idempotency-Key`** (Stage 1 claim). A repeat with
   the same key never reaches the provider: it answers `202` with
   `replayed: true`. The key is separate from the MVNO-C `partnerTransactionId`,

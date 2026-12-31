@@ -29,6 +29,8 @@ const activationColumns = `
 	a.order_id::text, a.provisioning_id::text, COALESCE(a.sim_id::text, ''), COALESCE(s.iccid, ''),
 	a.customer_id::text, a.account_id::text, a.product_id::text, a.sim_type,
 	a.plan_reference, a.billing_reference, a.postal_code, a.emergency_address,
+	a.carrier_verification, a.expected_provider_plan, a.expected_provider_billing_code,
+	a.catalogue_mapping_fingerprint, a.catalogue_mapping_verified_at, a.carrier_codes_verified_at,
 	a.payment_provider, a.payment_authorization_ref, a.payment_amount_minor, a.payment_currency,
 	a.status, a.provider_status, a.provider_transaction_id, a.provider_result_code, a.confirmed_by,
 	a.msisdn, a.failure_code, a.failure_reason, a.checks, a.next_check_at, a.deadline_at,
@@ -48,6 +50,8 @@ func scanActivation(row pgx.Row) (*activation.Activation, error) {
 		&a.OrderID, &a.ProvisioningID, &a.SIMID, &a.ICCID,
 		&a.CustomerID, &a.AccountID, &a.ProductID, &a.SIMType,
 		&a.PlanReference, &a.BillingReference, &a.PostalCode, &address,
+		&a.CarrierVerification, &a.ExpectedProviderPlan, &a.ExpectedProviderBillingCode,
+		&a.CatalogueMappingFingerprint, &a.CatalogueMappingVerifiedAt, &a.CarrierCodesVerifiedAt,
 		&a.PaymentProvider, &a.PaymentAuthorizationRef, &a.PaymentAmountMinor, &a.PaymentCurrency,
 		&a.Status, &a.ProviderStatus, &a.ProviderTransactionID, &a.ProviderResultCode, &a.ConfirmedBy,
 		&a.MSISDN, &a.FailureCode, &a.FailureReason, &a.Checks, &a.NextCheckAt, &a.DeadlineAt,
@@ -88,7 +92,9 @@ func (r *activationRepository) Create(ctx context.Context, a *activation.Activat
 			payment_provider, payment_authorization_ref, payment_amount_minor, payment_currency,
 			status, next_check_at, deadline_at,
 			country_code, jurisdiction_code, data_residency_region,
-			correlation_id, trace_id, created_by, updated_by, source_system
+			correlation_id, trace_id, created_by, updated_by, source_system,
+			carrier_verification, expected_provider_plan, expected_provider_billing_code,
+			catalogue_mapping_fingerprint, catalogue_mapping_verified_at, carrier_codes_verified_at
 		) VALUES (
 			$1::uuid, $2::uuid, $3::uuid, $4, $5,
 			$6::uuid, $7::uuid, NULLIF($8,'')::uuid, $9::uuid, $10::uuid, $11::uuid, $12,
@@ -96,7 +102,9 @@ func (r *activationRepository) Create(ctx context.Context, a *activation.Activat
 			$17, $18, $19, $20,
 			$21, $22, $23,
 			$24, $25, $26,
-			$27, $28, $29, $29, 'RETAIL_ORDER_ACTIVATION'
+			$27, $28, $29, $29, 'RETAIL_ORDER_ACTIVATION',
+			NULLIF($30, ''), $31, $32,
+			$33, $34, $35
 		) RETURNING version, created_at, updated_at`,
 		a.ActivationID, a.TenantID, a.BrandID, a.ExternalOrderReference, a.RequestFingerprint,
 		a.OrderID, a.ProvisioningID, a.SIMID, a.CustomerID, a.AccountID, a.ProductID, a.SIMType,
@@ -105,6 +113,8 @@ func (r *activationRepository) Create(ctx context.Context, a *activation.Activat
 		a.Status, a.NextCheckAt, a.DeadlineAt,
 		a.CountryCode, a.JurisdictionCode, a.DataResidencyRegion,
 		a.CorrelationID, a.TraceID, a.CreatedBy,
+		a.CarrierVerification, a.ExpectedProviderPlan, a.ExpectedProviderBillingCode,
+		a.CatalogueMappingFingerprint, a.CatalogueMappingVerifiedAt, a.CarrierCodesVerifiedAt,
 	).Scan(&a.Version, &a.CreatedAt, &a.UpdatedAt)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_order_activation_payment_authorization" {

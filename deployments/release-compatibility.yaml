@@ -28,6 +28,14 @@
 #    ships_schema     highest migration file present in the repo for this
 #                     service. CI validates this matches reality, so adding a
 #                     migration without updating this file fails the build.
+#    deploy_strategy  optional: rolling (default) or recreate. rolling services
+#                     migrate before the rollout and must tolerate the previous
+#                     build on the new schema (expand-migrate-contract).
+#                     recreate services are stopped, migrated and restarted
+#                     with no overlap of old and new builds.
+#    deploy_depends_on  required with recreate: comma-separated manifest names
+#                     of services that must run the release before the
+#                     recreate service is migrated.
 #
 #  ── Keeping it honest ──────────────────────────────────────────────────────
 #
@@ -199,8 +207,34 @@ services:
     # 15 adds line_actions, changes to lines asked for on the customer page
     # (closure item 15). requires_schema moves with it: the line-action routes and
     # worker read it. Code from 14 runs unchanged on 15.
-    requires_schema: 15
-    ships_schema: 15
+    #
+    # 16 adds the carrier snapshot on order_activations (issue #230):
+    # carrier_verification (existing rows GRANDFATHERED, then NOT NULL with no
+    # default), the expected provider codes, the catalogue mapping fingerprint
+    # and both verification times, with checks and an immutability trigger.
+    # requires_schema moves with it: the activation repository reads and writes
+    # the new columns. NOT expand-only: the trigger refuses an insert without a
+    # carrier snapshot, so a schema-15 build's activation inserts fail on 16
+    # (explicitly, rolling back the whole submission). Old and new Order
+    # Management must never overlap: stop every old instance and worker, run
+    # 16, then start only the new build (Recreate; API.INTEGRATION.md §6.5.1).
+    # The new build also needs Integration Ecosystem's
+    # POST /v1/providers/provisioning/sims/activation-mapping/validate and
+    # Product Catalogue's GET /v1/products/{id}/verified-carrier-codes; do not
+    # roll either service back below them. The 16 down migration refuses while
+    # any VERIFIED activation exists.
+    requires_schema: 16
+    ships_schema: 16
+    # How the pipeline rolls this service out (scripts/deploy/deploy.sh).
+    # recreate: its migrations are not run with the rolling services; the
+    # deploy first moves the services named in deploy_depends_on (by manifest
+    # name) to the release, runs `server preflight` from the new image, stops
+    # and removes every old instance, waits for its database sessions to end,
+    # records the migration attempt, migrates, then starts only the new build.
+    # Once the attempt is recorded the previous build is never restarted, and
+    # the depended-on services stay on the release.
+    deploy_strategy: recreate
+    deploy_depends_on: catalogue,integration
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:
