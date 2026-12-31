@@ -99,8 +99,10 @@ services:
     #
     # 27 adds notification_reads, which the console bell reads on every page.
     # 28 adds a permission to the catalog only.
-    requires_schema: 27
-    ships_schema: 28
+    #
+    # 29 adds brand_selling_rules, which every new sale reads.
+    requires_schema: 29
+    ships_schema: 29
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:

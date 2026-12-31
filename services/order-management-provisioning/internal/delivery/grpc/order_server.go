@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"zoikonex/order-management-provisioning/internal/brandselling"
 	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
 	"zoikonex/order-management-provisioning/internal/domain/fulfilmentroute"
@@ -171,6 +172,12 @@ func (s *orderGRPCServer) ListOrderItems(ctx context.Context, req *pb.ListOrderI
 
 func grpcErr(err error) error {
 	switch {
+	case errors.Is(err, brandselling.ErrSetupIncomplete):
+		return status.Error(codes.FailedPrecondition, brandselling.ErrSetupIncomplete.Error())
+	case errors.Is(err, brandselling.ErrBrandNotFound):
+		return status.Error(codes.FailedPrecondition, brandselling.ErrBrandNotFound.Error())
+	case errors.Is(err, brandselling.ErrUnavailable):
+		return status.Error(codes.Unavailable, brandselling.ErrUnavailable.Error())
 	case errors.Is(err, catalogue.ErrNotSellable):
 		return status.Error(codes.FailedPrecondition, catalogue.ErrNotSellable.Error())
 	case errors.Is(err, catalogue.ErrNotInCatalogue):

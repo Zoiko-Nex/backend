@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"zoikonex/order-management-provisioning/internal/brandselling"
 	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/customeraccount"
 	"zoikonex/order-management-provisioning/internal/domain/manualtask"
@@ -126,6 +127,17 @@ type orderUsecase struct {
 	// #226), attached with WithSellability. Nil refuses every item: an item
 	// is added only when the catalogue answers sellable.
 	sellability catalogue.SellabilityChecker
+	// selling asks whether the brand may make a new sale (closure item 40).
+	// Production always sets it (cmd/server/main.go).
+	selling brandselling.Checker
+}
+
+// WithSellingCheck refuses new sales of a brand that waits for its setup.
+func WithSellingCheck(u OrderUsecase, c brandselling.Checker) OrderUsecase {
+	if ou, ok := u.(*orderUsecase); ok {
+		ou.selling = c
+	}
+	return u
 }
 
 // WithSellability attaches the catalogue sellability check to a usecase built
@@ -205,6 +217,11 @@ func (u *orderUsecase) CreateOrder(ctx context.Context,
 	}
 	if err := u.ownership.ValidateOwnership(ctx, tenantID, customerID, accountID); err != nil {
 		return nil, err
+	}
+	if u.selling != nil && order.Sells(orderType) {
+		if err := u.selling.CheckSelling(ctx, tenantID, brandID); err != nil {
+			return nil, err
+		}
 	}
 
 	var created *order.Order

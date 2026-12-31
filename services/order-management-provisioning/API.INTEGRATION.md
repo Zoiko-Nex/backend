@@ -238,11 +238,14 @@ the product is retired.
 | 422 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used with a different request |
 | 422 | `PRODUCT_NOT_SELLABLE` | The catalogue says the product may not be sold yet: its carrier mapping, carrier proof, end-to-end test and commercial approval are not all recorded. Nothing was written (§3.3) |
 | 422 | `PRODUCT_NOT_IN_CATALOGUE` | The product does not exist in the caller's catalogue (or belongs to another tenant). Nothing was written (§3.3) |
+| 422 | `BRAND_SETUP_INCOMPLETE` | The brand chose not to sell until its setup is complete, and it is not (identity-tenancy, Brand setup). Applies to a new order or activation of type `NEW_SERVICE`, `ADD_ON`, `UPGRADE`, `PORT_IN` or `ESIM_ACTIVATION`; changes, replacements, renewals and cancellations go on. Nothing was written |
+| 422 | `BRAND_NOT_OWNED` | The brand of a new sale does not belong to the caller's tenant. Nothing was written |
 | 409 | `IDEMPOTENCY_OUTCOME_UNKNOWN` | The first request with this `Idempotency-Key` never finished (its process stopped) and may have taken effect. Read the order's state before retrying with a new key |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) |
 | 503 | `EVIDENCE_UNAVAILABLE` | Manual completion could not be recorded in the Evidence Ledger. Nothing changed; retry (`retryable:true`) |
 | 502 | `API_FULFILMENT_FAILED` | `START` of a policy-routed API record: the provider gateway returned an error or no usable confirmation. The record is unchanged (§6.3) |
 | 503 | `MANUAL_QUEUE_UNAVAILABLE` | MANUAL routing requested but the queue is not configured |
+| 503 | `BRAND_CHECK_UNAVAILABLE` | Identity-tenancy could not say whether the brand may sell, so the sale was refused. Nothing was written; retry |
 | 503 | `CATALOGUE_UNAVAILABLE` | Product sellability could not be established with the catalogue, so the product was refused. Nothing was written (§3.3) |
 | 503 | `API_FULFILMENT_UNAVAILABLE` | `START` of a policy-routed API record: no provider gateway client is configured (true of every deployment today). Nothing was sent; the record stays `PENDING` (§6.3) |
 | 503 | `FULFILMENT_ROUTING_UNAVAILABLE` | Product routing could not be resolved, or the order activation check could not be evaluated (policy, item, provisioning or task lookup unavailable). Nothing was written |

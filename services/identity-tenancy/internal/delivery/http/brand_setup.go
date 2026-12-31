@@ -70,6 +70,37 @@ func (h *HTTPHandler) decideBrandSetup(approve bool) http.HandlerFunc {
 	}
 }
 
+// GET /v1/brands/{id}/selling answers for the tenant of the caller's token.
+func (h *HTTPHandler) getBrandSelling(w http.ResponseWriter, r *http.Request) {
+	if !h.isBrandID(w, r) {
+		return
+	}
+	c := GetClaims(r.Context())
+	if c == nil || !isUUID(c.TenantID) {
+		respondMiddlewareError(w, r, http.StatusForbidden, "FORBIDDEN", "The token does not name a tenant.")
+		return
+	}
+	ok, err := h.brandSetup.CanSell(r.Context(), c.TenantID, r.PathValue("id"))
+	h.answerSetup(w, r, http.StatusOK, map[string]bool{"can_sell": ok}, err)
+}
+
+// POST /v1/brands/{id}/selling
+func (h *HTTPHandler) putBrandSelling(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SetupRequired *bool  `json:"setup_required"`
+		Reason        string `json:"reason"`
+	}
+	if !h.isBrandID(w, r) || !decodeSetup(w, r, &req) {
+		return
+	}
+	if req.SetupRequired == nil {
+		respondMiddlewareError(w, r, http.StatusBadRequest, "INVALID_INPUT", "setup_required is needed.")
+		return
+	}
+	err := h.brandSetup.SetSelling(r.Context(), setupActor(r), r.PathValue("id"), *req.SetupRequired, req.Reason)
+	h.answerSetup(w, r, http.StatusOK, map[string]bool{"setup_required": *req.SetupRequired}, err)
+}
+
 // POST /v1/brand-setup-rule
 func (h *HTTPHandler) putBrandSetupRule(w http.ResponseWriter, r *http.Request) {
 	var req struct {

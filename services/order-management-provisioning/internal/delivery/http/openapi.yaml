@@ -720,7 +720,7 @@ paths:
         "422":
           description: >-
             `PAYMENT_NOT_AUTHORIZED`, `PAYMENT_AMOUNT_MISMATCH`, `PLAN_MAPPING_INVALID`,
-            `CUSTOMER_ACCOUNT_NOT_OWNED`, `IDEMPOTENCY_KEY_REUSED`, `PRODUCT_NOT_SELLABLE`,
+            `CUSTOMER_ACCOUNT_NOT_OWNED`, `IDEMPOTENCY_KEY_REUSED`, `PRODUCT_NOT_SELLABLE`, `BRAND_SETUP_INCOMPLETE`, `BRAND_NOT_OWNED`,
             `PRODUCT_NOT_IN_CATALOGUE` (issue #226), and the product-routing errors.
             `PLAN_MAPPING_INVALID` also covers a route whose plan or billing reference is
             DXT0001 or DXT0002. Nothing was created.

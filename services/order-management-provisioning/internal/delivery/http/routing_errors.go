@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"zoikonex/order-management-provisioning/internal/brandselling"
 	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/domain/fulfilmentroute"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
@@ -18,6 +19,13 @@ import (
 // joined cause is echoed.
 func respondRoutingError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
+	// Closure item 40: the brand sells only when its setup allows it.
+	case errors.Is(err, brandselling.ErrSetupIncomplete):
+		writeErrorReq(w, r, http.StatusUnprocessableEntity, "BRAND_SETUP_INCOMPLETE", brandselling.ErrSetupIncomplete.Error())
+	case errors.Is(err, brandselling.ErrBrandNotFound):
+		writeErrorReq(w, r, http.StatusUnprocessableEntity, "BRAND_NOT_OWNED", brandselling.ErrBrandNotFound.Error())
+	case errors.Is(err, brandselling.ErrUnavailable):
+		writeErrorReq(w, r, http.StatusServiceUnavailable, "BRAND_CHECK_UNAVAILABLE", brandselling.ErrUnavailable.Error())
 	// Issue #226: the catalogue decides whether a product may be sold.
 	case errors.Is(err, catalogue.ErrNotSellable):
 		writeErrorReq(w, r, http.StatusUnprocessableEntity, "PRODUCT_NOT_SELLABLE", catalogue.ErrNotSellable.Error())

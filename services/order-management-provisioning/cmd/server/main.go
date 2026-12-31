@@ -20,6 +20,7 @@ import (
 	googlegrpc "google.golang.org/grpc"
 
 	"zoikonex/order-management-provisioning/internal/billing"
+	"zoikonex/order-management-provisioning/internal/brandselling"
 	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/config"
 	"zoikonex/order-management-provisioning/internal/customeraccount"
@@ -164,6 +165,13 @@ func main() {
 	sellabilityClient := catalogue.NewHTTPClient(cfg.CatalogueURL, nil)
 	orderUsecase = orderUC.WithSellability(orderUsecase, sellabilityClient)
 	provUsecase = provUC.WithSellability(provUsecase, sellabilityClient)
+	// A brand can stop its new sales until its setup is complete (closure item 40).
+	brandSelling, err := brandselling.New(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("the check that a brand may sell cannot be set up", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	orderUsecase = orderUC.WithSellingCheck(orderUsecase, brandSelling)
 	manualUsecase := manualtaskuc.New(manualtaskuc.Deps{
 		Tasks: manualTaskRepo, Orders: orderRepo, Provisioning: provRepo,
 		Outbox: outboxRepo, Tx: txManager, Evidence: evClient,

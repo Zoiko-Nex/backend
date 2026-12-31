@@ -150,6 +150,9 @@ func (h *HTTPHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		req.CountryCode, req.CurrencyCode, correlationID, req.TraceID,
 	)
 	if err != nil {
+		if respondRoutingError(w, r, err) {
+			return
+		}
 		respondError(w, r, http.StatusUnprocessableEntity, "BUSINESS_RULE_VIOLATION", err.Error())
 		return
 	}

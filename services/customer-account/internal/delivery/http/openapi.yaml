@@ -458,6 +458,23 @@ paths:
         "403": { description: Not the platform service identity }
         "404": { description: "NO_ALERT_CONTACT: no verified email, or the customer was erased" }
 
+  /v1/customers/{id}/language:
+    post:
+      summary: "The language the customer asked to be written to in"
+      description: Scope customer:contact:manage. An empty language goes back to the brand's own.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [language], properties: { language: { type: string, example: es-US } } }
+      responses:
+        "200": { description: Saved }
+        "400": { description: Not a language }
+        "410": { description: The customer was erased }
+
   /v1/customers/{id}/record:
     get:
       summary: "The customer page; its record is null until the identity check passed"
