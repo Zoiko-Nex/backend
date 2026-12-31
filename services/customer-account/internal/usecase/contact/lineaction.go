@@ -12,6 +12,8 @@ import (
 type Lines interface {
 	Line(ctx context.Context, tenantID, customerID, simID string) (*record.LineFacts, error)
 	LinePlan(ctx context.Context, tenantID, customerID string, references []string, productID, priceRuleID string) (*record.LinePlan, error)
+	LineUsage(ctx context.Context, tenantID, customerID, simID string) (*record.LineUsage, error)
+	ESIMCode(ctx context.Context, tenantID, customerID, simID string, c *record.Check, actor string) (*record.ESIMCode, error)
 	ChangeLine(ctx context.Context, tenantID, customerID string, r record.LineRequest) error
 	CloseLineAction(ctx context.Context, tenantID, customerID, actionID, reason, actor string) error
 }
@@ -44,6 +46,28 @@ func (i *Identity) LineQuote(ctx context.Context, who Who, simID, productID, pri
 		return nil, err
 	}
 	return i.linePlan(ctx, who, simID, productID, priceRuleID)
+}
+
+// LineUsage answers what the carrier counts on a line now, on this member of
+// staff's open check.
+func (i *Identity) LineUsage(ctx context.Context, who Who, simID string) (*record.LineUsage, error) {
+	if _, err := i.openCheck(ctx, who); err != nil {
+		return nil, err
+	}
+	return i.lines.LineUsage(ctx, who.TenantID, who.CustomerID, simID)
+}
+
+// ESIMCode answers the code of the line's eSIM. Whoever has it can take the
+// line, so the customer must have proved who they are.
+func (i *Identity) ESIMCode(ctx context.Context, who Who, simID string) (*record.ESIMCode, error) {
+	c, err := i.openCheck(ctx, who)
+	if err != nil {
+		return nil, err
+	}
+	if c.Method == record.WithoutCustomer {
+		return nil, record.ErrNeedsCustomer
+	}
+	return i.lines.ESIMCode(ctx, who.TenantID, who.CustomerID, simID, c, who.Actor)
 }
 
 func (i *Identity) linePlan(ctx context.Context, who Who, simID, productID, priceRuleID string) (*record.LinePlan, error) {

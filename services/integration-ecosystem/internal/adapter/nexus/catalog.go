@@ -83,7 +83,8 @@ type CatalogEntry struct {
 	// Such a call is sent only after the line's SIM-change lock is checked
 	// (D08, backend #196).
 	ChangesSIM bool
-	// CancelsLine marks an operation that cancels one or more existing lines.
+	// CancelsLine marks an operation that cancels one or more existing lines, or
+	// gives up their numbers.
 	// Such a call is sent only after each line's account lock is checked (47
 	// CFR 64.6402(k)).
 	CancelsLine bool
@@ -142,7 +143,7 @@ var catalog = []CatalogEntry{
 	},
 	{
 		Name: "nexus_esim_qr", Method: "POST", Path: "/esim/qr",
-		Effect: EffectRead,
+		Effect: EffectRead, CanonicalOp: pc.OpESIMCode,
 		Description: "QR code for an ICCID. Read-only, but the response is HIGHLY_RESTRICTED: " +
 			"a QR encodes activation material (INT-TEL-009), so it is never logged.",
 	},
@@ -258,8 +259,10 @@ var catalog = []CatalogEntry{
 		Description: "Reactivate a deactivated subscriber onto a plan. Commercially material: it starts billing.",
 	},
 	{
-		Name: "nexus_subscriber_msisdn_change", Method: "PUT", Path: "/subscriber/msisdn_change",
-		Effect:      EffectIrreversible,
+		Name: opSubscriberMSISDNChange, Method: "PUT", Path: "/subscriber/msisdn_change",
+		Effect: EffectIrreversible, CanonicalOp: pc.OpSubscriberChangeNumber,
+		// The old number is given up, so the line's account lock is asked for.
+		CancelsLine: true,
 		Description: "Change a subscriber's MSISDN by ZIP. The old number is not recoverable, and an external identifier mapping must be re-registered (§7).",
 	},
 	{

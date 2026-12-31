@@ -22,9 +22,9 @@ func (f *fakeTxManager) WithinTransaction(ctx context.Context, fn func(ctx conte
 // implementing just enough behavior (including optimistic-lock version
 // checking) to exercise usecase-level orchestration and error paths.
 type fakeInvoiceRepository struct {
-	invoices   map[string]*billing.Invoice // key: tenantID+"/"+invoiceID
-	lineItems  map[string][]*postgres.InvoiceLineItem
-	billCycles map[string]*billing.BillCycle
+	invoices    map[string]*billing.Invoice // key: tenantID+"/"+invoiceID
+	lineItems   map[string][]*postgres.InvoiceLineItem
+	billCycles  map[string]*billing.BillCycle
 	creditNotes map[string][]*billing.CreditNote
 	debitNotes  map[string][]*billing.DebitNote
 	outbox      []outboxEntry

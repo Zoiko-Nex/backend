@@ -464,7 +464,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object, required: [account_id, customer_id, line_reference, product_id, price_rule_id], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, customer_id: { type: string, format: uuid }, line_reference: { type: string }, product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid } } }
+            schema: { type: object, required: [account_id, customer_id, line_reference, product_id, price_rule_id], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, customer_id: { type: string, format: uuid }, line_reference: { type: string }, product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid }, first_bill_on: { type: string, format: date } } }
       responses:
         "201": { description: OK }
   /v1/subscriptions/{id}:
@@ -725,6 +725,18 @@ paths:
         "200": { description: "{customer_ids}" }
         "400": { description: "No bill number" }
         "403": { description: "Not a platform service with the scope" }
+  /v1/billing-figures:
+    get:
+      summary: "A brand's sums per month and currency, and how it stands now"
+      operationId: getBillingFigures
+      tags: [Monthly billing]
+      parameters:
+        - { name: brand_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, example: "2026-11" } }
+        - { name: to, in: query, required: true, schema: { type: string, example: "2026-12" } }
+      responses:
+        "200": { description: "{months, now}" }
+        "400": { description: "Not months, or more than 24" }
   /v1/issued-bills/{id}/pdf:
     get:
       summary: "The PDF of an issued bill (platform service only, scope platform:billing:issued-bill)"
@@ -737,6 +749,19 @@ paths:
         "200": { description: OK, content: { application/pdf: { schema: { type: string, format: binary } } } }
         "403": { description: "Not a platform service with the scope" }
         "404": { description: "Not issued, or cancelled" }
+  /v1/issued-bills/{id}/credit-notes/{note_id}/pdf:
+    get:
+      summary: "The PDF of a credit note (platform service only, scope platform:billing:issued-bill)"
+      operationId: getIssuedCreditNotePDF
+      tags: [Monthly billing]
+      parameters:
+        - { $ref: "#/components/parameters/PathID" }
+        - { name: note_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        "403": { description: "Not a platform service with the scope" }
+        "404": { description: "Not a credit note of this bill, or cancelled" }
   /v1/invoices/{id}/pdf:
     get:
       summary: "The bill as a PDF. An issued bill's is made once and never changes; others are marked copies"

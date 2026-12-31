@@ -48,6 +48,7 @@ func mapEventName(eventType string) string {
 		"ContactVerified":         "customer.contact.verified.v1",
 		"CustomerDetailsErased":   "customer.customer.details_erased.v1",
 		"CustomerConsentRecorded": "customer.consent.recorded.v1",
+		"CustomerLanguageChosen":  "customer.customer.language_chosen.v1",
 
 		"PrivacyRequestOpened":   "customer.privacy_request.opened.v1",
 		"PrivacyRequestVerified": "customer.privacy_request.verified.v1",

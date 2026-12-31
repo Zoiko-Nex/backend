@@ -91,6 +91,8 @@ type Usecase interface {
 	GetSubscriber(ctx context.Context, req *pc.SubscriberGetRequest) (*Result, error)
 	// GetSubscriberUsage reads a line's allowance buckets (provisioning.subscriber.usage).
 	GetSubscriberUsage(ctx context.Context, req *pc.SubscriberUsageRequest) (*Result, error)
+	// GetESIMCode reads the code a phone scans to install one eSIM.
+	GetESIMCode(ctx context.Context, req *pc.ESIMCodeRequest) (*Result, error)
 	// GetDevice reads a device's network capabilities. Read-only.
 	GetDevice(ctx context.Context, req *pc.DeviceGetRequest) (*Result, error)
 	// ActivateSIM sends a SIM activation, once per Idempotency-Key. Its answer
@@ -214,6 +216,21 @@ func (u *usecase) GetSubscriberUsage(ctx context.Context, req *pc.SubscriberUsag
 		if _, ok := resp.(*pc.SubscriberUsageResponse); !ok {
 			return pc.NewError(pc.ErrCodeUnmapped,
 				fmt.Sprintf("adapter returned %T for a usage read", resp), "", "")
+		}
+		return nil
+	})
+}
+
+func (u *usecase) GetESIMCode(ctx context.Context, req *pc.ESIMCodeRequest) (*Result, error) {
+	if req == nil {
+		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "an eSIM code read requires a request body", "", "")
+	}
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return u.dispatch(ctx, pc.OpESIMCode, req, func(resp any) error {
+		if _, ok := resp.(*pc.ESIMCode); !ok {
+			return pc.NewError(pc.ErrCodeUnmapped, fmt.Sprintf("adapter returned %T for an eSIM code", resp), "", "")
 		}
 		return nil
 	})
@@ -688,7 +705,7 @@ func sameID(a, b string) bool {
 // An activation names exactly one SIM, by ICCID; a line change names the line's
 // number and SIM and, for a SIM change, the new SIM as well.
 func uatVerifiable(op pc.Operation) bool {
-	return op == pc.OpSubscriberGet || op == pc.OpSubscriberUsage || op == pc.OpSIMActivate || pc.IsLineChange(op)
+	return op == pc.OpSubscriberGet || op == pc.OpSubscriberUsage || op == pc.OpESIMCode || op == pc.OpSIMActivate || pc.IsLineChange(op)
 }
 
 // classifyTransport maps a gateway-level failure onto the canonical taxonomy, so

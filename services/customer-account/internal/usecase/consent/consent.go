@@ -4,12 +4,14 @@ package consent
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 
 	dom "zoikonex/customer-account/internal/domain/consent"
 	"zoikonex/customer-account/internal/domain/contact"
+	"zoikonex/customer-account/internal/domain/message"
 	"zoikonex/customer-account/internal/repository/postgres"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 	"zoikonex/customer-account/internal/usecase/facts"
@@ -51,6 +53,8 @@ type View struct {
 	Terms       *dom.Terms   `json:"terms"`
 	Outstanding []string     `json:"outstanding"`
 	Records     []dom.Record `json:"records"`
+	// Language is what the customer asked to be written to in; "" is the brand's.
+	Language string `json:"language"`
 }
 
 func (u *Usecase) holder(ctx context.Context, who contactUC.Who) (h *contact.Holder, err error) {
@@ -73,10 +77,38 @@ func (u *Usecase) View(ctx context.Context, who contactUC.Who) (*View, error) {
 	if v.Records, err = u.repo.List(ctx, who.TenantID, who.CustomerID); err != nil {
 		return nil, err
 	}
+	if v.Language, err = u.repo.Language(ctx, who.TenantID, who.CustomerID); err != nil {
+		return nil, err
+	}
 	if t, err := u.Terms(ctx, who.TenantID, h.BrandID); err == nil {
 		v.Terms, v.Outstanding = &t, dom.Outstanding(t, v.Records)
 	}
 	return v, nil
+}
+
+// SetLanguage keeps the language the customer asked to be written to in; "" goes
+// back to the brand's own.
+func (u *Usecase) SetLanguage(ctx context.Context, who contactUC.Who, locale string) error {
+	if locale != "" && message.Locale(locale) != nil {
+		return fmt.Errorf("%w: the language must look like es-US", dom.ErrInvalid)
+	}
+	if uuid.Validate(who.CustomerID) != nil {
+		return contact.ErrNotFound
+	}
+	return u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		h, err := u.customers.Lock(ctx, who.TenantID, who.CustomerID)
+		if err != nil {
+			return err
+		}
+		if h.Erased {
+			return contact.ErrErased
+		}
+		if _, err := u.facts.Record(ctx, "Customer", h.CustomerID, "CustomerLanguageChosen", h.TenantID, h.BrandID,
+			map[string]any{"customer_id": h.CustomerID, "actor": who.Actor, "language": locale}); err != nil {
+			return err
+		}
+		return u.repo.SetLanguage(ctx, h.TenantID, h.CustomerID, locale, who.Actor)
+	})
 }
 
 // Record keeps what the customer said. A document counts only in the version in

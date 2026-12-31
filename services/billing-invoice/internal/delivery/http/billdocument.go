@@ -1,11 +1,11 @@
 package http
 
 import (
-	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/dto"
 	"encoding/json"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http/dto"
 	"net/http"
-	"strings"
 	"strconv"
+	"strings"
 
 	dom "github.com/zoiko/zoikonex/services/billing-invoice/internal/domain/recurring"
 )
@@ -48,6 +48,7 @@ func (h *RecurringHandler) PublishBillDetails(w http.ResponseWriter, r *http.Req
 		SupportEmail string `json:"support_email"`
 		Website      string `json:"website"`
 		Note         string `json:"note"`
+		Logo         []byte `json:"logo"`
 		Reason       string `json:"reason"`
 	}
 	if !decode(w, r, &b) {
@@ -59,7 +60,7 @@ func (h *RecurringHandler) PublishBillDetails(w http.ResponseWriter, r *http.Req
 	}
 	d, err := h.uc.PublishBillDetails(r.Context(), dom.BillDetails{TenantID: tenantID(r), BrandID: brand, BrandName: b.BrandName,
 		LegalName: b.LegalName, Address: b.Address, SupportPhone: b.SupportPhone, SupportEmail: b.SupportEmail, Website: b.Website,
-		Note: b.Note, Reason: b.Reason, PublishedBy: person(r)})
+		Note: b.Note, Logo: b.Logo, Reason: b.Reason, PublishedBy: person(r)})
 	reply(w, http.StatusCreated, d, err)
 }
 
@@ -94,6 +95,17 @@ func (h *RecurringHandler) IssuedBillPDF(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	pdf, number, err := h.uc.IssuedBillPDF(r.Context(), tenantID(r), id)
+	writePDF(w, pdf, number, err)
+}
+
+// IssuedCreditNotePDF answers GET /v1/issued-bills/{id}/credit-notes/{note_id}/pdf,
+// for the service that emails it. A cancelled credit note is 404.
+func (h *RecurringHandler) IssuedCreditNotePDF(w http.ResponseWriter, r *http.Request) {
+	id, note := r.PathValue("id"), r.PathValue("note_id")
+	if !ids(w, map[string]string{"id": id, "note_id": note}) {
+		return
+	}
+	pdf, number, err := h.uc.IssuedCreditNotePDF(r.Context(), tenantID(r), id, note)
 	writePDF(w, pdf, number, err)
 }
 

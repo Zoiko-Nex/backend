@@ -3,7 +3,10 @@ package recurring
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +117,53 @@ type mailbox struct {
 func (m *mailbox) SendBill(_ context.Context, inv *billing.Invoice) (dom.BillEmail, error) {
 	m.asked = append(m.asked, inv.InvoiceID)
 	return m.answer, m.err
+}
+
+func (m *mailbox) SendCreditNote(_ context.Context, _ *billing.Invoice, n *billing.Note) (dom.BillEmail, error) {
+	m.asked = append(m.asked, n.ID)
+	return m.answer, m.err
+}
+
+// A credit note is asked about until its email has left; a cancelled one is not.
+func TestDBCreditNotesAreEmailed(t *testing.T) {
+	b := newBench(t, true)
+	account := uuid.NewString()
+	b.plan(b.product(2000), account, uuid.NewString())
+	b.bill(2)
+	inv := b.bill1(account, 2)
+	add := func(number string) (id string) {
+		b.must(b.Tx.WithinTransaction(b.ctx, func(ctx context.Context) (err error) {
+			id, err = b.credit(ctx, inv, number, "REFUND_OTHER", "staff words", "ev", 100, true)
+			return err
+		}))
+		return id
+	}
+	stands, cancelled := add("CN-1"), add("CN-2")
+	_, err := b.pool.Exec(b.ctx, `UPDATE billing.credit_notes SET status = 'VOIDED' WHERE credit_note_id = $1`, cancelled)
+	b.must(err)
+	b.now = time.Now().UTC()
+	box := &mailbox{answer: dom.BillEmail{MessageID: uuid.NewString(), Status: dom.EmailQueued}}
+	b.Emails = box
+	send := func(want int, moving bool) {
+		t.Helper()
+		box.asked = nil
+		got, err := b.EmailCreditNotes(b.ctx, b.tenant, b.brand)
+		if err != nil || got != moving || len(box.asked) != want || (want == 1 && box.asked[0] != stands) {
+			t.Fatalf("asked %v, moving %v, %v", box.asked, got, err)
+		}
+	}
+	send(1, true)
+	send(1, false)
+	box.answer.Status = dom.EmailAccepted
+	send(1, false)
+	send(0, false)
+
+	pdf, number, err := b.IssuedCreditNotePDF(b.ctx, b.tenant, inv.InvoiceID, stands)
+	if b.must(err); number != "CN-1" || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		t.Fatalf("number %q", number)
+	}
+	_, _, err = b.IssuedCreditNotePDF(b.ctx, b.tenant, inv.InvoiceID, cancelled)
+	b.wants("a cancelled one", err, dom.ErrNotFound)
 }
 
 // Every issued bill is asked about until its email has left, for a week.
@@ -271,4 +321,28 @@ func TestDBDraftBillPDFIsNotKept(t *testing.T) {
 	if kept != nil {
 		t.Fatal("a copy of an unapproved bill was kept")
 	}
+}
+
+// The logo is kept with its version, cleaned, and the event does not carry it.
+func TestDBBillLogo(t *testing.T) {
+	b := newBench(t, true)
+	var raw bytes.Buffer
+	b.must(png.Encode(&raw, image.NewGray(image.Rect(0, 0, 30, 10))))
+	d := dom.BillDetails{TenantID: b.tenant, BrandID: b.brand, BrandName: "Example Mobile", LegalName: "Example Inc.",
+		Address: "1 Example Street", SupportEmail: "help@example.com", PublishedBy: "owner", Reason: "logo", Logo: raw.Bytes()}
+	_, err := b.PublishBillDetails(b.ctx, d)
+	b.must(err)
+	list, err := b.BillDetails(b.ctx, b.tenant, b.brand)
+	b.must(err)
+	if _, err := png.Decode(bytes.NewReader(list[0].Logo)); err != nil {
+		t.Fatalf("the kept logo: %v", err)
+	}
+	var payload string
+	b.must(b.pool.QueryRow(b.ctx, `SELECT payload_json::text FROM billing.outbox WHERE aggregate_id = $1`, list[0].ID).Scan(&payload))
+	if !strings.Contains(payload, `"logo_sha256"`) || strings.Contains(payload, base64.StdEncoding.EncodeToString(list[0].Logo)) {
+		t.Fatalf("event: %s", payload)
+	}
+	d.Logo = []byte("not a picture")
+	_, err = b.PublishBillDetails(b.ctx, d)
+	b.wants("a text as logo", err, dom.ErrInvalid)
 }

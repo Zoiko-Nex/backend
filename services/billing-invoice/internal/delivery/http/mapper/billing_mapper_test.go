@@ -12,29 +12,29 @@ import (
 // to verify that sensitive Class A data NEVER leaks to the API surface.
 func TestInvoicingDTO_ForbiddenFieldsAbsent(t *testing.T) {
 	now := time.Now().UTC()
-	
+
 	// 1. Setup fully populated domain Invoice with sensitive Class A data
 	invoice := &billing.Invoice{
-		InvoiceID:            "inv-123",
-		TenantID:             "tenant-888",
-		BrandID:              "brand-999",
-		AccountID:            "acc-456",
-		InvoiceNumber:        "INV-2026-001",
-		Status:               billing.StatusIssued,
-		SubtotalMinorUnits:   1000,
-		TaxAmountMinorUnits:  200,
-		TotalMinorUnits:      1200,
-		CurrencyCode:         "USD",
-		TaxDecisionID:        "tax-dec-777", // FORBIDDEN
-		LedgerEntryID:        "ledger-555",  // FORBIDDEN
-		EvidenceID:           "evid-444",    // FORBIDDEN
-		WorkflowID:           "wf-333",      // FORBIDDEN
-		ApprovalID:           "app-222",     // FORBIDDEN
-		CausationID:          "caus-111",    // FORBIDDEN
-		TraceID:              "trace-000",   // FORBIDDEN
-		Version:              5,             // FORBIDDEN
-		CreatedAt:            now,
-		UpdatedAt:            now,
+		InvoiceID:           "inv-123",
+		TenantID:            "tenant-888",
+		BrandID:             "brand-999",
+		AccountID:           "acc-456",
+		InvoiceNumber:       "INV-2026-001",
+		Status:              billing.StatusIssued,
+		SubtotalMinorUnits:  1000,
+		TaxAmountMinorUnits: 200,
+		TotalMinorUnits:     1200,
+		CurrencyCode:        "USD",
+		TaxDecisionID:       "tax-dec-777", // FORBIDDEN
+		LedgerEntryID:       "ledger-555",  // FORBIDDEN
+		EvidenceID:          "evid-444",    // FORBIDDEN
+		WorkflowID:          "wf-333",      // FORBIDDEN
+		ApprovalID:          "app-222",     // FORBIDDEN
+		CausationID:         "caus-111",    // FORBIDDEN
+		TraceID:             "trace-000",   // FORBIDDEN
+		Version:             5,             // FORBIDDEN
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 
 	// 2. Map and marshal to JSON
@@ -72,22 +72,22 @@ func TestInvoicingDTO_ForbiddenFieldsAbsent(t *testing.T) {
 	}
 }
 
-// TestCorrectionNotesDTO_ForbiddenFieldsAbsent verifies that internal 
+// TestCorrectionNotesDTO_ForbiddenFieldsAbsent verifies that internal
 // escalation and audit data are redlined from credit/debit notes.
 func TestCorrectionNotesDTO_ForbiddenFieldsAbsent(t *testing.T) {
 	// 1. Setup fully populated domain CreditNote
 	cn := &billing.CreditNote{
-		CreditNoteID:         "cn-123",
-		TenantID:             "tenant-888",
-		BrandID:              "brand-999",
-		InvoiceID:            "inv-123",
-		CreditNoteNumber:     "CN-2026-001",
-		Status:               billing.NoteIssued,
+		CreditNoteID:          "cn-123",
+		TenantID:              "tenant-888",
+		BrandID:               "brand-999",
+		InvoiceID:             "inv-123",
+		CreditNoteNumber:      "CN-2026-001",
+		Status:                billing.NoteIssued,
 		TotalCreditMinorUnits: 500,
-		CurrencyCode:         "USD",
-		EvidenceID:           "evid-444",    // FORBIDDEN
-		Version:              2,             // FORBIDDEN
-		IssuedAt:             time.Now().UTC(),
+		CurrencyCode:          "USD",
+		EvidenceID:            "evid-444", // FORBIDDEN
+		Version:               2,          // FORBIDDEN
+		IssuedAt:              time.Now().UTC(),
 	}
 
 	// 2. Map and marshal to JSON

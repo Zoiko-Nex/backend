@@ -19,6 +19,16 @@ tags:
     description: SIM and eSIM inventory management
 
 paths:
+  /v1/order-figures:
+    get:
+      summary: "A brand's orders and new lines per month, and its lines and SIM stock now"
+      parameters:
+        - { name: brand_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, example: "2026-11" } }
+        - { name: to, in: query, required: true, schema: { type: string, example: "2026-12" } }
+      responses:
+        "200": { description: "{months, lines_active, lines_suspended, sims_in_stock}" }
+        "400": { description: "Not months, or more than 24" }
   /v1/customer-records/{id}/lines/{sim}:
     get:
       summary: "One line of a customer (platform service only, scope platform:order:line-action)"
@@ -29,6 +39,113 @@ paths:
       responses:
         "200": { description: OK }
         "404": { description: Not a line of this customer }
+  /v1/customer-records/{id}/lines/{sim}/usage:
+    get:
+      summary: "What the carrier counts on a customer's line now (platform service only, scope platform:order:line-action)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sim, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: Not a line of this customer }
+        "409": { description: The line is not in service }
+        "502": { description: The carrier could not be read }
+  /v1/customer-records/{id}/shipments:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: "SIM cards sent to a customer (platform service only, scope platform:order:line-action)"
+      responses:
+        "200": { description: "{shipments}, newest first" }
+    post:
+      summary: "Ask for a SIM card to be sent (platform service only, scope platform:order:line-action)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [brand_id, request_key, address_id, reason, check_id, check_method, actor]
+              properties:
+                brand_id: { type: string, format: uuid }
+                request_key: { type: string, maxLength: 255 }
+                address_id: { type: string, format: uuid }
+                area: { type: string, maxLength: 60 }
+                country_code: { type: string }
+                reason: { type: string, maxLength: 500 }
+                check_id: { type: string, format: uuid }
+                check_method: { type: string }
+                actor: { type: string }
+      responses:
+        "200": { description: "The shipment, TO_PACK" }
+        "503": { description: EVIDENCE_UNAVAILABLE }
+  /v1/customer-records/{id}/shipments/{shipment}:
+    get:
+      summary: "One SIM card sent to a customer (platform service only, scope platform:order:line-action)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: shipment, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: Not a shipment of this customer }
+  /v1/sim-shipments:
+    get:
+      summary: The brand's SIM cards to pack, on their way or finished (scope order:sim-inventory)
+      parameters:
+        - { name: status, in: query, required: true, schema: { type: string, enum: [TO_PACK, SENT, DELIVERED, RETURNED, LOST, CANCELLED] } }
+      responses:
+        "200": { description: "{shipments}, at most 100" }
+  /v1/sim-shipments/{shipment}/move:
+    post:
+      summary: Record what happened to a parcel (scope order:sim-inventory)
+      parameters:
+        - { name: shipment, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, version]
+              properties:
+                status: { type: string, enum: [SENT, DELIVERED, RETURNED, LOST, CANCELLED] }
+                version: { type: integer }
+                iccid: { type: string, description: Needed for SENT }
+                courier: { type: string, maxLength: 60, description: Needed for SENT }
+                tracking_number: { type: string, maxLength: 100 }
+                note: { type: string, maxLength: 500, description: "Needed for RETURNED, LOST and CANCELLED" }
+      responses:
+        "200": { description: The shipment }
+        "409": { description: "SHIPMENT_NOT_POSSIBLE or STALE_VERSION" }
+  /v1/customer-records/{id}/lines/{sim}/esim-code:
+    post:
+      summary: "The code a phone scans to install the line's eSIM (platform service only, scope platform:order:line-action)"
+      description: Read from the carrier now and never stored. Who asked is recorded in the Evidence Ledger first.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sim, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [check_id, check_method, actor]
+              properties:
+                check_id: { type: string, format: uuid }
+                check_method: { type: string }
+                actor: { type: string }
+      responses:
+        "200": { description: "{media_type, image_base64}, no-store" }
+        "404": { description: Not a line of this customer }
+        "409": { description: NO_ESIM }
+        "502": { description: The carrier could not give the code }
+        "503": { description: "NOT_CONFIGURED or EVIDENCE_UNAVAILABLE" }
   /v1/customer-records/{id}/line-actions:
     get:
       summary: "Changes to a customer's lines, newest first (platform service only, scope platform:order:line-action)"
@@ -52,10 +169,11 @@ paths:
               properties:
                 request_key: { type: string, maxLength: 255 }
                 sim_id: { type: string, format: uuid }
-                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, TURN_OFF] }
+                kind: { type: string, enum: [SUSPEND, RESUME, CHANGE_SIM, CHANGE_PLAN, CHANGE_NUMBER, TURN_OFF] }
                 reason: { type: string, maxLength: 500 }
                 new_sim_type: { type: string, enum: [PHYSICAL, ESIM] }
                 new_iccid: { type: string }
+                postal_code: { type: string, pattern: "^[0-9]{5}$", description: "CHANGE_NUMBER: the area the carrier picks the number from" }
                 product_id: { type: string, format: uuid }
                 price_rule_id: { type: string, format: uuid }
                 plan_name: { type: string }
@@ -602,7 +720,7 @@ paths:
         "422":
           description: >-
             `PAYMENT_NOT_AUTHORIZED`, `PAYMENT_AMOUNT_MISMATCH`, `PLAN_MAPPING_INVALID`,
-            `CUSTOMER_ACCOUNT_NOT_OWNED`, `IDEMPOTENCY_KEY_REUSED`, `PRODUCT_NOT_SELLABLE`,
+            `CUSTOMER_ACCOUNT_NOT_OWNED`, `IDEMPOTENCY_KEY_REUSED`, `PRODUCT_NOT_SELLABLE`, `BRAND_SETUP_INCOMPLETE`, `BRAND_NOT_OWNED`,
             `PRODUCT_NOT_IN_CATALOGUE` (issue #226), and the product-routing errors.
             `PLAN_MAPPING_INVALID` also covers a route whose plan or billing reference is
             DXT0001 or DXT0002. Nothing was created.
@@ -890,6 +1008,156 @@ paths:
         "200": { description: "{data: [{line_number, submitted_iccid, iccid, outcome}]}" }
         "400": { description: "BRAND_REQUIRED, or INVALID_INPUT for an unknown outcome" }
         "404": { description: "Not found: no such count, or another tenant's or brand's count." }
+  /v1/line-adoptions:
+    post:
+      summary: Stage a carrier line report for review (issue #193)
+      operationId: stageLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_account, line_report, lines]
+              properties:
+                source_account: { type: string }
+                line_report: { type: object }
+                lines: { type: array, maxItems: 5000, items: { type: object } }
+      responses:
+        "201": { description: The batch with its lines. }
+        "409": { description: Not possible now; the message says why. }
+    get:
+      summary: List the brand's line reports, newest first
+      operationId: listLineAdoptions
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: The batches without their lines. }
+  /v1/line-adoptions/{id}:
+    get:
+      summary: Read a line report with every line
+      operationId: getLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+  /v1/line-adoptions/{id}/check:
+    post:
+      summary: Read the next lines at the carrier; nothing is changed there
+      operationId: checkLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                row_id: { type: string, format: uuid }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
+        "503": { description: The carrier could not be read. }
+  /v1/line-adoptions/{id}/lines:
+    post:
+      summary: Set the owner of lines, or answer exceptions
+      operationId: setLineAdoptionLines
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [row_ids]
+              properties:
+                row_ids: { type: array, items: { type: string, format: uuid } }
+                account_id: { type: string, format: uuid }
+                product_id: { type: string, format: uuid }
+                sim_type: { type: string, enum: [PHYSICAL, ESIM] }
+                answer: { type: string }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
+  /v1/line-adoptions/{id}/adopt:
+    post:
+      summary: Record every ready line, all or none
+      operationId: adoptLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, note]
+              properties:
+                version: { type: integer }
+                note: { type: string }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
+  /v1/line-adoptions/{id}/reject:
+    post:
+      summary: Close the report; nothing is recorded
+      operationId: rejectLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, note]
+              properties:
+                version: { type: integer }
+                note: { type: string }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
+  /v1/line-adoptions/{id}/undo:
+    post:
+      summary: Take the recorded lines back out
+      operationId: undoLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, note]
+              properties:
+                version: { type: integer }
+                note: { type: string }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
   /v1/sim-inventory/batches:
     post:
       summary: Stage a carrier SIM export as a batch (issue #192); nothing enters stock until approval

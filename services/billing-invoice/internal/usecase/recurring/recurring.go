@@ -162,6 +162,24 @@ func (u *Usecase) SignupQuote(ctx context.Context, tenantID, brandID, productID,
 // Start is a new running plan.
 type Start struct {
 	TenantID, BrandID, AccountID, CustomerID, LineReference, ProductID, PriceRuleID, Actor string
+	// FirstBillOn is the 1st of the month billed first, "" for the next one. A
+	// line moved to ZoikoNex may start later; never earlier.
+	FirstBillOn string
+}
+
+// maxBillsAhead is how many months ahead a first bill may be set.
+const maxBillsAhead = 12
+
+func firstBill(on string, today time.Time) (time.Time, error) {
+	next := dom.FirstOfNextMonth(today)
+	if on == "" {
+		return next, nil
+	}
+	day, err := time.ParseInLocation(time.DateOnly, on, next.Location())
+	if err != nil || day.Day() != 1 || day.Before(next) || day.After(next.AddDate(0, maxBillsAhead, 0)) {
+		return next, dom.Invalid("first_bill_on must be the 1st of a month, from %s and within a year", next.Format(time.DateOnly))
+	}
+	return day, nil
 }
 
 // StartPlan begins a line's plan. Its first monthly bill is the next 1st: the
@@ -177,6 +195,10 @@ func (u *Usecase) StartPlan(ctx context.Context, in Start) (*dom.Subscription, e
 	if err != nil {
 		return nil, err
 	}
+	first, err := firstBill(in.FirstBillOn, today)
+	if err != nil {
+		return nil, err
+	}
 	jurisdiction, region, err := u.Accounts.AccountLocation(ctx, in.AccountID, in.CustomerID)
 	if err != nil {
 		return nil, err
@@ -187,7 +209,7 @@ func (u *Usecase) StartPlan(ctx context.Context, in Start) (*dom.Subscription, e
 	}
 	s := &dom.Subscription{ID: uuid.NewString(), TenantID: in.TenantID, BrandID: in.BrandID, DataResidencyRegion: region,
 		JurisdictionCode: jurisdiction, AccountID: in.AccountID, CustomerID: in.CustomerID, LineReference: in.LineReference,
-		Price: price, Status: dom.SubActive, StartedOn: today, NextBillOn: dom.FirstOfNextMonth(today), Version: 1,
+		Price: price, Status: dom.SubActive, StartedOn: today, NextBillOn: first, Version: 1,
 		CorrelationID: correlation(ctx), CreatedBy: in.Actor, UpdatedBy: in.Actor}
 	err = u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		if err := u.Repo.CreateSubscription(ctx, s); err != nil {

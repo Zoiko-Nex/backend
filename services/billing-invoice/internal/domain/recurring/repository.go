@@ -10,6 +10,8 @@ import (
 // Repository stores monthly billing. Every method is scoped to a tenant, except
 // EnabledSettings, which the scheduler uses to find the brands to bill.
 type Repository interface {
+	// Figures sums a brand's months from start up to end, and how it stands on today.
+	Figures(ctx context.Context, tenantID, brandID string, start, end, today time.Time) (*Figures, error)
 	// BillHolders answers the ids of the customers of the bill with this number.
 	BillHolders(ctx context.Context, tenantID, number string) ([]string, error)
 	// CustomerBills and CustomerPlans are the customer's, newest first, limit at most.
@@ -115,6 +117,9 @@ type Repository interface {
 	// id after the one given.
 	BillsToEmail(ctx context.Context, tenantID, brandID string, since time.Time, after string, limit int) ([]EmailDue, error)
 	SaveBillEmail(ctx context.Context, tenantID, region, invoiceID, askedBy string, e BillEmail) error
+	// CreditNotesToEmail and SaveCreditNoteEmail do the same for credit notes.
+	CreditNotesToEmail(ctx context.Context, tenantID, brandID string, since time.Time, after string, limit int) ([]EmailDue, error)
+	SaveCreditNoteEmail(ctx context.Context, tenantID, region, noteID, askedBy string, e BillEmail) error
 
 	AddRefundPolicy(ctx context.Context, p *RefundPolicy) error
 	// RefundPolicies lists a brand's versions, newest first.

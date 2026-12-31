@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"strings"
 	"testing"
@@ -10,9 +11,9 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/domain/contact"
 	"zoikonex/customer-account/internal/domain/record"
-	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 	contactUC "zoikonex/customer-account/internal/usecase/contact"
 )
@@ -22,7 +23,9 @@ type careVault struct{ *memVault }
 
 func (v careVault) Read(ctx context.Context, tenant, token, purpose string) (map[string]string, error) {
 	if purpose == piivault.PurposeCustomerCare {
-		return map[string]string{"first_name": "Testname", "last_name": "Person"}, nil
+		f := map[string]string{"first_name": "Testname", "last_name": "Person"}
+		maps.Copy(f, v.held[token])
+		return f, nil
 	}
 	return v.memVault.Read(ctx, tenant, token, purpose)
 }
@@ -37,7 +40,15 @@ func (e *elsewhere) Fill(_ context.Context, _, _ string, accounts []string, _ bo
 // lines answers for ordering and billing.
 type lines struct {
 	sent []record.LineRequest
+	box  *record.Shipment
 	plan record.LinePlan
+}
+
+func (l *lines) ESIMCode(_ context.Context, _, _, _ string, c *record.Check, _ string) (*record.ESIMCode, error) {
+	return &record.ESIMCode{MediaType: c.Method}, nil
+}
+func (l *lines) LineUsage(context.Context, string, string, string) (*record.LineUsage, error) {
+	return &record.LineUsage{Allowances: []record.Allowance{{Category: "DATA"}}}, nil
 }
 
 func (l *lines) Line(context.Context, string, string, string) (*record.LineFacts, error) {
@@ -53,6 +64,13 @@ func (l *lines) LinePlan(_ context.Context, _, _ string, refs []string, product,
 func (l *lines) ChangeLine(_ context.Context, _, _ string, r record.LineRequest) error {
 	l.sent = append(l.sent, r)
 	return nil
+}
+func (l *lines) RequestShipment(_ context.Context, _, _ string, r record.ShipmentRequest) error {
+	l.box = &record.Shipment{AddressID: r.AddressID, Area: r.Area, Status: record.ToPack, Reason: r.CheckMethod}
+	return nil
+}
+func (l *lines) Shipment(context.Context, string, string, string) (*record.Shipment, error) {
+	return l.box, nil
 }
 func (l *lines) CloseLineAction(context.Context, string, string, string, string, string) error {
 	return nil
@@ -151,6 +169,15 @@ func TestCustomerPageOpensAfterTheCheck(t *testing.T) {
 	if _, err := u.LineQuote(ctx, who("b"), "s", "", ""); !errors.Is(err, record.ErrNotOpen) {
 		t.Fatalf("a quote without a check: %v", err)
 	}
+	if _, err := u.LineUsage(ctx, who("b"), "s"); !errors.Is(err, record.ErrNotOpen) {
+		t.Fatalf("usage without a check: %v", err)
+	}
+	if _, err := u.ESIMCode(ctx, who("b"), "s"); !errors.Is(err, record.ErrNotOpen) {
+		t.Errorf("eSIM code without a check: %v", err)
+	}
+	if got, err := u.LineUsage(ctx, who("a"), "s"); err != nil || len(got.Allowances) != 1 {
+		t.Fatalf("usage: %+v, %v", got, err)
+	}
 	wants("closing without a check", u.CloseLineAction(ctx, who("b"), "x", "looked at it"), record.ErrNotOpen)
 	wants("no reason", ask("a", record.LineSuspend, func(r *record.LineRequest) { r.Reason = " " }), record.ErrInvalid)
 	toPlan := func(price int64) func(*record.LineRequest) {
@@ -171,6 +198,29 @@ func TestCustomerPageOpensAfterTheCheck(t *testing.T) {
 	svc.plan = record.LinePlan{}
 	wants("plan change without a plan in billing", ask("a", record.LineChangePlan, toPlan(3000)), record.ErrLineChange)
 	wants("suspend without a plan in billing", ask("a", record.LineSuspend, nil), nil)
+
+	// A SIM card goes to an address of the customer, on the same check.
+	home, err := contacts.SaveAddress(ctx, who("a"), contact.AddressInput{Type: "BUSINESS", Line1: "1 Test St", City: "New York", State: "NY",
+		PostalCode: "10010", CountryCode: "US"}, contactUC.Replaced{})
+	wants("add an address", err, nil)
+	box := record.ShipmentRequest{RequestKey: "k", AddressID: home.ID, Reason: "lost the old card"}
+	wants("sending not set up", u.SendSIM(ctx, who("a"), box), record.ErrLineService)
+	u.SetShipments(svc)
+	wants("sending without a check", u.SendSIM(ctx, who("b"), box), record.ErrNotOpen)
+	elsewhereTo := box
+	elsewhereTo.AddressID = uuid.NewString()
+	wants("an address that is not theirs", u.SendSIM(ctx, who("a"), elsewhereTo), record.ErrNoAddress)
+	wants("send a SIM", u.SendSIM(ctx, who("a"), box), nil)
+	if svc.box == nil || svc.box.Area != "NY 10010 US" || svc.box.Reason != record.ByEmailCode {
+		t.Fatalf("asked for %+v", svc.box)
+	}
+	label, err := u.ShippingLabel(ctx, who("packer"), "parcel")
+	if err != nil || label.Name != "Testname Person" || label.Line1 != "1 Test St" || label.City != "New York" || label.PostalCode != "10010" {
+		t.Fatalf("label %+v, %v", label, err)
+	}
+	svc.box.Status = "SENT"
+	_, err = u.ShippingLabel(ctx, who("packer"), "parcel")
+	wants("the address of a parcel already sent", err, record.ErrNotToPack)
 
 	wants("close", u.Close(ctx, who("a")), nil)
 	page("a", false)
@@ -201,6 +251,7 @@ func TestCustomerPageOpensAfterTheCheck(t *testing.T) {
 	wants("with a reason", u.OpenWithout(ctx, who("c"), true, "billing query"), nil)
 	page("c", true)
 	wants("a new SIM without the customer", ask("c", record.LineChangeSIM, nil), record.ErrNeedsCustomer)
+	wants("a SIM card without the customer", u.SendSIM(ctx, who("c"), box), record.ErrNeedsCustomer)
 	wants("suspend without the customer", ask("c", record.LineSuspend, nil), nil)
 	exec(`UPDATE customer.identity_checks SET open_until = NOW() - interval '1 second' WHERE tenant_id = $1 AND staff = 'c'`, tenant)
 	page("c", false)

@@ -191,4 +191,7 @@ type Repository interface {
 	Decide(ctx context.Context, s *Setup) error
 	Rule(ctx context.Context, tenantID string) (Rule, error)
 	PutRule(ctx context.Context, tenantID string, r Rule) error
+	// SellingRule returns ErrBrandNotFound when the brand is not the tenant's.
+	SellingRule(ctx context.Context, tenantID, brandID string) (SellingRule, error)
+	PutSellingRule(ctx context.Context, tenantID, brandID string, r SellingRule) error
 }

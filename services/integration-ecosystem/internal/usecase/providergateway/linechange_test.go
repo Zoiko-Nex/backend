@@ -1,6 +1,7 @@
 package providergateway
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,6 +22,8 @@ func change(c pc.LineChange) *pc.LineChangeRequest {
 		r.NewICCID = otherICCID
 	case pc.LineChangePlan:
 		r.PlanReference = "zm-unlimited"
+	case pc.LineChangeNumber:
+		r.PostalCode = "10001"
 	}
 	return r
 }
@@ -33,6 +36,8 @@ func TestChangeLineSendsTheCarriersOwnRequestOnce(t *testing.T) {
 		pc.LineTerminate:  {"nexus_subscriber_deactivate", "{" + pair + "}"},
 		pc.LineChangeSIM:  {"nexus_subscriber_sim_change", "{" + pair + `,"newIccid":"` + otherICCID + `"}`},
 		pc.LineChangePlan: {"nexus_subscriber_plan_change", "{" + pair + `,"newPlanId":"ZM_PLAN_1"}`},
+
+		pc.LineChangeNumber: {"nexus_subscriber_msisdn_change", "{" + pair + `,"newZip":"10001"}`},
 	} {
 		// Answered as done at once: still only accepted. UAT on production too.
 		for _, rows := range [][]connector.Connector{brandConnectors(),
@@ -63,6 +68,9 @@ func TestChangeLineRefusesBeforeSending(t *testing.T) {
 		"no new SIM":         func(r *pc.LineChangeRequest) { r.Change = pc.LineChangeSIM },
 		"the same SIM":       func(r *pc.LineChangeRequest) { r.Change, r.NewICCID = pc.LineChangeSIM, actICCID },
 		"SIM on a suspend":   func(r *pc.LineChangeRequest) { r.NewICCID = otherICCID },
+		"no area":            func(r *pc.LineChangeRequest) { r.Change = pc.LineChangeNumber },
+		"not a US area":      func(r *pc.LineChangeRequest) { r.Change, r.PostalCode = pc.LineChangeNumber, "SW1A" },
+		"area on a suspend":  func(r *pc.LineChangeRequest) { r.PostalCode = "10001" },
 		"no plan":            func(r *pc.LineChangeRequest) { r.Change = pc.LineChangePlan },
 		"internal SKU":       func(r *pc.LineChangeRequest) { r.Change, r.PlanReference = pc.LineChangePlan, "dxt0001" },
 		"other brand's plan": func(r *pc.LineChangeRequest) { r.Change, r.PlanReference = pc.LineChangePlan, "dx-unlimited" },
@@ -118,14 +126,21 @@ func TestLineChangeStatusIsConfirmedOnlyByAReadThatShowsIt(t *testing.T) {
 		"new SIM not named":      {pc.LineChangeSIM, line("", actMSISDN, "ACTIVE", ""), pc.ActivationPending},
 		"another line suspended": {pc.LineSuspend, line(otherICCID, actMSISDN, "SUSPEND", ""), pc.ActivationPending},
 		"plan not mapped back":   {pc.LineChangePlan, line(actICCID, actMSISDN, "ACTIVE", "OTHER"), pc.ActivationPending},
+		"new number":             {pc.LineChangeNumber, line(actICCID, "2065550999", "ACTIVE", ""), pc.ActivationConfirmed},
+		"still the old number":   {pc.LineChangeNumber, line(actICCID, "1"+actMSISDN, "ACTIVE", ""), pc.ActivationPending},
+		"a SIM not named":        {pc.LineChangeNumber, line("", "2065550999", "ACTIVE", ""), pc.ActivationPending},
 		"new plan":               {pc.LineChangePlan, line(actICCID, actMSISDN, "ACTIVE", "ZM_PLAN_1"), pc.ActivationConfirmed},
 	} {
 		h := newActivationHarness(t, brandConnectors(), scripted{res: interpreted(c.read, "SUCCESS", "100", "")})
 		h.record(tenantZM, connZM, &invocation.Operation{ConnectorID: connZM, ClaimState: invocation.KeyCompleted, Outcome: invocation.OutcomeSuccess, ClaimedAt: time.Now()})
 		r := change(c.change)
 		got, err := h.gw.LineChangeStatus(ctxFor(tenantZM), &pc.LineChangeStatusRequest{Change: r.Change, Subscriber: r.Subscriber,
-			NewICCID: r.NewICCID, PlanReference: r.PlanReference, IdempotencyKey: actKey})
-		if err != nil || got.Status != c.want || got.MSISDN != "" {
+			NewICCID: r.NewICCID, PlanReference: r.PlanReference, PostalCode: r.PostalCode, IdempotencyKey: actKey})
+		number := ""
+		if name == "new number" {
+			number = "2065550999"
+		}
+		if err != nil || got.Status != c.want || got.MSISDN != number {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
@@ -135,5 +150,24 @@ func TestLineChangeStatusIsConfirmedOnlyByAReadThatShowsIt(t *testing.T) {
 		Subscriber: change(pc.LineSuspend).Subscriber, IdempotencyKey: actKey})
 	if err != nil || got.Status != pc.ActivationNotSent {
 		t.Errorf("not sent: %+v, %v", got, err)
+	}
+}
+
+func TestESIMCodeIsReadAsAPicture(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("\x00", 32))
+	for body, ok := range map[string]bool{base64.StdEncoding.EncodeToString(png): true, `{"resultCode":{"code":"00"}}`: false} {
+		h := newActivationHarness(t, brandConnectors(), scripted{res: interpreted(body, "SUCCESS", "", "")})
+		res, err := h.gw.GetESIMCode(ctxFor(tenantZM), &pc.ESIMCodeRequest{ICCID: actICCID})
+		if (err == nil) != ok {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if got := h.invoker.gotRequests[0]; got.Operation != "nexus_esim_qr" || string(got.Body) != `{"iccid":"`+actICCID+`","outputFileBase64Flag":"B"}` {
+			t.Errorf("sent %+v", got)
+		}
+		if ok {
+			if c := res.Response.(*pc.ESIMCode); c.MediaType != "image/png" || string(c.Image) != string(png) {
+				t.Errorf("read %+v", c)
+			}
+		}
 	}
 }

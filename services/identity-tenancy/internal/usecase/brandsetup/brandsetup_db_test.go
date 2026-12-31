@@ -91,8 +91,54 @@ func TestBrandSetupNeedsASecondPersonAndKeepsEveryVersion(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE tenancy.brand_setups SET content = '{}' WHERE setup_id = $1::uuid`, first.ID); err == nil || !strings.Contains(err.Error(), "never changed") {
 		t.Fatalf("an old version was changed: %v", err)
 	}
+	sells := func(want bool, when string) {
+		t.Helper()
+		if ok, err := uc.CanSell(ctx, tenant, brand); err != nil || ok != want {
+			t.Fatalf("%s: can sell = %v, %v", when, ok, err)
+		}
+	}
+	sells(true, "nothing chosen")
+	if _, err := uc.CanSell(ctx, uuid.NewString(), brand); !errors.Is(err, dom.ErrBrandNotFound) {
+		t.Fatalf("another tenant asked: %v", err)
+	}
+	if err := uc.SetSelling(ctx, brandsetup.Who{TenantID: uuid.NewString(), Actor: ann.Actor}, brand, true, "r"); !errors.Is(err, dom.ErrBrandNotFound) {
+		t.Fatalf("another tenant chose: %v", err)
+	}
+	if err := uc.SetSelling(ctx, ann, brand, true, "launch rule"); err != nil {
+		t.Fatal(err)
+	}
+	sells(false, "setup not complete")
+	full := func(from string) dom.Content {
+		c := dom.Content{Companies: map[string]dom.Company{}, Contacts: map[string]dom.Contact{}, Documents: map[string]dom.Document{}}
+		for _, k := range dom.Roles {
+			c.Companies[k] = dom.Company{LegalName: "A", Address: "B", Proof: "C"}
+		}
+		for _, k := range dom.ContactKinds {
+			c.Contacts[k] = dom.Contact{Email: "a@example.com"}
+		}
+		for _, k := range dom.DocumentKinds {
+			c.Documents[k] = dom.Document{Version: "1", URL: "https://a.example", EffectiveFrom: from}
+		}
+		return c
+	}
+	for _, step := range []struct {
+		from string
+		want bool
+	}{{"2999-01-01", false}, {"2026-01-01", true}} {
+		s, err := uc.Propose(ctx, ann, brand, full(step.from), "complete")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := uc.Decide(ctx, ann, brand, s.ID, true, ""); err != nil {
+			t.Fatal(err)
+		}
+		sells(step.want, "terms from "+step.from)
+	}
+	if v, err := uc.View(ctx, tenant, brand); err != nil || !v.Selling.SetupRequired || len(v.Selling.NotReady) != 0 {
+		t.Fatalf("%+v %v", v, err)
+	}
 	var entries int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit.audit_trails WHERE tenant_id = $1::uuid`, tenant).Scan(&entries); err != nil || entries != 5 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit.audit_trails WHERE tenant_id = $1::uuid`, tenant).Scan(&entries); err != nil || entries != 10 {
 		t.Fatalf("audit entries = %d, %v", entries, err)
 	}
 }

@@ -167,6 +167,7 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// in service (closure item 15) follow the same rule.
 	mux.Handle("POST /v1/providers/provisioning/sims/activate", idem(scoped("integration:provider:invoke", handler.ActivateSIM)))
 	mux.Handle("POST /v1/providers/provisioning/sims/activation-status", scoped("integration:provider:invoke", handler.GetSIMActivationStatus))
+	mux.Handle("POST /v1/providers/provisioning/esims/code", scoped("integration:provider:invoke", handler.GetESIMCode))
 	mux.Handle("POST /v1/providers/provisioning/subscribers/change", idem(scoped("integration:provider:invoke", handler.ChangeLine)))
 	mux.Handle("POST /v1/providers/provisioning/subscribers/change-status", scoped("integration:provider:invoke", handler.GetLineChangeStatus))
 	// Read-only check of an activation's provider codes (issue #230): no

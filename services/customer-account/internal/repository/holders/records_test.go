@@ -21,6 +21,7 @@ func TestFill(t *testing.T) {
 			"/v1/customer-records/c/orders":       `{"items":[{"id":"o1","order_type":"NEW_SERVICE","status":"FAILED","failure_reason":"raw carrier text"}]}`,
 			"/v1/customer-records/c/sims":         `{"items":[{"id":"s1","iccid":"8901240100000001234","msisdn":"16465550100","status":"ACTIVATED","imsi":"310"}]}`,
 			"/v1/customer-records/c/line-actions": `{"line_actions":[{"line_action_id":"a1","kind":"CHANGE_SIM","iccid":"8901240100000001234","new_iccid":"8901240100000005678","status":"SENT"}]}`,
+			"/v1/customer-records/c/shipments":    `{"shipments":[{"shipment_id":"b1","iccid":"8901240100000009999","status":"SENT","customer_id":"c"}]}`,
 			"/v1/customer-records/c":              `{"bills":[{"invoice_number":"INV-1","outstanding_minor_units":500}],"plans":[{"plan_name":"Flex"}]}`,
 			"/v1/customer-records/payments":       `{"data":[{"payment_intent_id":"` + r.URL.Query().Get("account_id") + `","created_at":"2026-12-0` + r.URL.Query().Get("account_id") + `T00:00:00Z","payment_method_token":"secret"}]}`,
 			"/v1/customer-records/c/fraud-cases":  `{"cases":[{"id":"f1","case_type":"SIM_SWAP_FRAUD","status":"OPEN"}]}`,
@@ -42,7 +43,7 @@ func TestFill(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := string(b)
-	for _, want := range []string{`"masked_iccid":"***1234"`, `"msisdn":"16465550100"`, `"sim_id":"s1"`, `"new_masked_iccid":"***5678"`, `"invoice_number":"INV-1"`, `"plan_name":"Flex"`, `"SIM_SWAP_FRAUD"`, `"missing":[]`, `"requests":[]`} {
+	for _, want := range []string{`"masked_iccid":"***1234"`, `"msisdn":"16465550100"`, `"sim_id":"s1"`, `"new_masked_iccid":"***5678"`, `"masked_iccid":"***9999"`, `"invoice_number":"INV-1"`, `"plan_name":"Flex"`, `"SIM_SWAP_FRAUD"`, `"missing":[]`, `"requests":[]`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %s in %s", want, out)
 		}

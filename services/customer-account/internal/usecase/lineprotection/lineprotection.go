@@ -14,10 +14,10 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/domain/account"
 	dom "zoikonex/customer-account/internal/domain/lineprotection"
 	"zoikonex/customer-account/internal/domain/outbox"
-	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 )
 
@@ -75,6 +75,14 @@ type Usecase interface {
 	// ProtectionFor returns the id of the active protection for a number, or
 	// "" when the number is not a protected line.
 	ProtectionFor(ctx context.Context, tenantID, msisdn string) (string, error)
+	// NumberChanged moves the locks and PIN of a customer's line to its new
+	// number. Repeating it, or a line without protection, changes nothing.
+	NumberChanged(ctx context.Context, in NumberChange) error
+}
+
+// NumberChange is a number the carrier replaced.
+type NumberChange struct {
+	TenantID, CustomerID, OldMSISDN, NewMSISDN, Actor string
 }
 
 // RetireMeasureInput ends a measure. Version is the version the caller read.
@@ -444,6 +452,26 @@ func (u *usecase) ChangeProtection(ctx context.Context, in ChangeProtectionInput
 		return u.publish(ctx, "LineProtection", p.ProtectionID, "customer.line_protection.changed.v1", protectionEvent(p, changes))
 	})
 	return out, err
+}
+
+func (u *usecase) NumberChanged(ctx context.Context, in NumberChange) error {
+	old, err := dom.NormalizeMSISDN(in.OldMSISDN)
+	if err != nil {
+		return err
+	}
+	msisdn, err := dom.NormalizeMSISDN(in.NewMSISDN)
+	if err != nil {
+		return err
+	}
+	return u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		p, err := u.repo.MoveNumber(ctx, in.TenantID, in.CustomerID, old, msisdn, in.Actor)
+		if err != nil || p == nil {
+			return err
+		}
+		event := protectionEvent(p, changeSet{})
+		event["old_msisdn_masked"] = dom.MaskMSISDN(old)
+		return u.publish(ctx, "LineProtection", p.ProtectionID, "customer.line_protection.number_changed.v1", event)
+	})
 }
 
 type changeSet struct{ pin, portOut, simChange bool }

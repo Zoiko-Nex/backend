@@ -1005,6 +1005,156 @@ paths:
         "200": { description: "{data: [{line_number, submitted_iccid, iccid, outcome}]}" }
         "400": { description: "BRAND_REQUIRED, or INVALID_INPUT for an unknown outcome" }
         "404": { description: "Not found: no such count, or another tenant's or brand's count." }
+  /v1/line-adoptions:
+    post:
+      summary: Stage a carrier line report for review (issue #193)
+      operationId: stageLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_account, line_report, lines]
+              properties:
+                source_account: { type: string }
+                line_report: { type: object }
+                lines: { type: array, maxItems: 5000, items: { type: object } }
+      responses:
+        "201": { description: The batch with its lines. }
+        "409": { description: Not possible now; the message says why. }
+    get:
+      summary: List the brand's line reports, newest first
+      operationId: listLineAdoptions
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      responses:
+        "200": { description: The batches without their lines. }
+  /v1/line-adoptions/{id}:
+    get:
+      summary: Read a line report with every line
+      operationId: getLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+  /v1/line-adoptions/{id}/check:
+    post:
+      summary: Read the next lines at the carrier; nothing is changed there
+      operationId: checkLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                row_id: { type: string, format: uuid }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
+        "503": { description: The carrier could not be read. }
+  /v1/line-adoptions/{id}/lines:
+    post:
+      summary: Set the owner of lines, or answer exceptions
+      operationId: setLineAdoptionLines
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [row_ids]
+              properties:
+                row_ids: { type: array, items: { type: string, format: uuid } }
+                account_id: { type: string, format: uuid }
+                product_id: { type: string, format: uuid }
+                sim_type: { type: string, enum: [PHYSICAL, ESIM] }
+                answer: { type: string }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
+  /v1/line-adoptions/{id}/adopt:
+    post:
+      summary: Record every ready line, all or none
+      operationId: adoptLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, note]
+              properties:
+                version: { type: integer }
+                note: { type: string }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
+  /v1/line-adoptions/{id}/reject:
+    post:
+      summary: Close the report; nothing is recorded
+      operationId: rejectLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, note]
+              properties:
+                version: { type: integer }
+                note: { type: string }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
+  /v1/line-adoptions/{id}/undo:
+    post:
+      summary: Take the recorded lines back out
+      operationId: undoLineAdoption
+      tags: [Retail activation]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, note]
+              properties:
+                version: { type: integer }
+                note: { type: string }
+      responses:
+        "200": { description: The batch with its lines. }
+        "404": { description: Not found for the caller's brand. }
+        "409": { description: Not possible now; the message says why. }
   /v1/sim-inventory/batches:
     post:
       summary: Stage a carrier SIM export as a batch (issue #192); nothing enters stock until approval

@@ -44,6 +44,13 @@ type View struct {
 	Earlier  []dom.Setup `json:"earlier"`
 	Missing  []string    `json:"missing"`
 	Rule     dom.Rule    `json:"rule"`
+	Selling  Selling     `json:"selling"`
+}
+
+// Selling is the brand's choice and what is not ready today, chosen or not.
+type Selling struct {
+	dom.SellingRule
+	NotReady []string `json:"not_ready"`
 }
 
 func (u *Usecase) View(ctx context.Context, tenantID, brandID string) (*View, error) {
@@ -66,6 +73,10 @@ func (u *Usecase) View(ctx context.Context, tenantID, brandID string) (*View, er
 				v.Earlier = append(v.Earlier, list[i])
 			}
 		}
+		v.Selling.NotReady = dom.NotReady(onceApproved(list), time.Now())
+		if v.Selling.SellingRule, err = u.repo.SellingRule(ctx, tenantID, brandID); err != nil {
+			return err
+		}
 		v.Rule, err = u.repo.Rule(ctx, tenantID)
 		return err
 	})
@@ -86,8 +97,47 @@ func (u *Usecase) Terms(ctx context.Context, tenantID, brandID string) (dom.Term
 	if err != nil {
 		return dom.Terms{}, err
 	}
-	approved := slices.DeleteFunc(list, func(s dom.Setup) bool { return s.Status != dom.Approved && s.Status != dom.Replaced })
-	return dom.TermsOn(approved, time.Now()), nil
+	return dom.TermsOn(onceApproved(list), time.Now()), nil
+}
+
+// CanSell says whether the brand may make a new sale now.
+func (u *Usecase) CanSell(ctx context.Context, tenantID, brandID string) (bool, error) {
+	rule, err := u.repo.SellingRule(ctx, tenantID, brandID)
+	if err != nil || !rule.SetupRequired {
+		return err == nil, err
+	}
+	list, err := u.repo.List(ctx, tenantID, brandID)
+	if err != nil {
+		return false, err
+	}
+	return len(dom.NotReady(onceApproved(list), time.Now())) == 0, nil
+}
+
+func (u *Usecase) SetSelling(ctx context.Context, who Who, brandID string, setupRequired bool, reason string) error {
+	if reason = strings.TrimSpace(reason); reason == "" {
+		return dom.Invalid("a reason is needed")
+	}
+	return u.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		if err := u.repo.Lock(ctx, who.TenantID, brandID); err != nil {
+			return err
+		}
+		if err := u.repo.PutSellingRule(ctx, who.TenantID, brandID, dom.SellingRule{SetupRequired: setupRequired, Reason: reason, UpdatedBy: who.Actor}); err != nil {
+			return err
+		}
+		body, err := json.Marshal(map[string]any{"tenant_id": who.TenantID, "brand_id": brandID, "setup_required": setupRequired, "reason": reason, "actor_id": who.Actor})
+		if err != nil {
+			return err
+		}
+		if err := u.outbox.Create(ctx, &audit.Outbox{AggregateType: "Brand", AggregateID: brandID, EventType: "identity.brand_selling_rule.changed.v1", PayloadJSON: string(body), Status: "PENDING"}); err != nil {
+			return err
+		}
+		_, err = u.audit.CreateAuditTrail(ctx, uuid.NewString(), who.TenantID, "BRAND_SELLING_RULE_CHANGED", who.Actor, "User", "", "", string(body))
+		return err
+	})
+}
+
+func onceApproved(list []dom.Setup) []dom.Setup {
+	return slices.DeleteFunc(slices.Clone(list), func(s dom.Setup) bool { return s.Status != dom.Approved && s.Status != dom.Replaced })
 }
 
 func (u *Usecase) Propose(ctx context.Context, who Who, brandID string, c dom.Content, reason string) (*dom.Setup, error) {

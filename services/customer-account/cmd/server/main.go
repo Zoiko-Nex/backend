@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -12,8 +13,8 @@ import (
 	"zoikonex/customer-account/internal/repository/holders"
 	"zoikonex/customer-account/internal/usecase/facts"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
-	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 	privacyUC "zoikonex/customer-account/internal/usecase/privacy"
+	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 	searchUC "zoikonex/customer-account/internal/usecase/search"
 	ticketUC "zoikonex/customer-account/internal/usecase/ticket"
 
@@ -21,12 +22,14 @@ import (
 	"github.com/joho/godotenv"
 	googlegrpc "google.golang.org/grpc"
 
+	"github.com/zoiko/zoikonex/packages/platform/eventfeed"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/config"
 	grpcDelivery "zoikonex/customer-account/internal/delivery/grpc"
 	"zoikonex/customer-account/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/customer-account/internal/delivery/http"
+	kafkaDelivery "zoikonex/customer-account/internal/delivery/kafka"
 	"zoikonex/customer-account/internal/domain/outbox"
 	"zoikonex/customer-account/internal/repository/bills"
 	"zoikonex/customer-account/internal/repository/brandterms"
@@ -136,19 +139,22 @@ func main() {
 	var held searchUC.Holders
 	var elsewhere contactUC.Elsewhere
 	var lines contactUC.Lines
+	var shipments contactUC.Shipments
 	var terms consentUC.Terms
 	messageDeps := messageUC.Deps{Repo: pgstore.NewMessageRepository(pool), Evidence: lineEvidence, Outbox: outboxRepo, Tx: txManager}
 	if cfg.Vault.Complete() {
 		c := piivault.New(cfg.Vault, nil)
 		vault, details, finder, messageDeps.Vault = c, c, c, c
-		at := func(url string) *serviceclient.Client {
+		waiting := func(url string, client *http.Client) *serviceclient.Client {
 			account := cfg.Vault
 			account.BaseURL = url
-			return serviceclient.New(account, nil)
+			return serviceclient.New(account, client)
 		}
-		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL)}
+		at := func(url string) *serviceclient.Client { return waiting(url, nil) }
+		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL),
+			Carrier: waiting(cfg.OrderingURL, &http.Client{Timeout: 9 * time.Second})}
 		messageDeps.Bills = bills.Client{Service: others.Billing}
-		held, elsewhere, lines = others, others, others
+		held, elsewhere, lines, shipments = others, others, others, others
 		terms = brandterms.Client{Service: at(cfg.Vault.BaseURL)}
 	} else {
 		logger.Warn("personal data vault OFF: set IDENTITY_URL, IDENTITY_TOKEN_URL, PII_CLIENT_ID and PII_CLIENT_SECRET; until then contact details cannot be stored, no alert email is found, customers are found by account only and erasure is REFUSED")
@@ -187,6 +193,7 @@ func main() {
 	httpHandler.SetConsents(consentUC.New(pgstore.NewConsentRepository(pool), pgstore.NewContactRepository(pool), terms, recorder, txManager))
 	identity := contactUC.NewIdentity(contacts, pgstore.NewRecordRepository(pool), elsewhere)
 	identity.SetLines(lines)
+	identity.SetShipments(shipments)
 	httpHandler.SetIdentity(identity)
 	tickets := ticketUC.New(ticketUC.Deps{Repo: pgstore.NewTicketRepository(pool), Checks: pgstore.NewRecordRepository(pool), Messages: messages,
 		Elsewhere: elsewhere, Facts: recorder, Tx: txManager})
@@ -247,6 +254,9 @@ func main() {
 	go relay.Start(outboxCtx)
 	if messages.Ready() {
 		go messages.Start(outboxCtx, 15*time.Second, logger)
+	}
+	if len(cfg.KafkaBrokers) > 0 {
+		go eventfeed.Run(outboxCtx, cfg.KafkaBrokers, kafkaDelivery.NumberChanges(lineProtectionUsecase), logger)
 	}
 	go tickets.Start(outboxCtx, time.Minute, logger)
 	// 64.6401(d): submitted detail is disposed of within 90 days of receipt.

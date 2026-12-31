@@ -132,26 +132,28 @@ func (r *activationRepository) Get(ctx context.Context, tenantID, activationID s
 		 WHERE a.tenant_id = $1::uuid AND a.activation_id = $2::uuid`, tenantID, activationID))
 }
 
-// ListActive pages through the tenant's ACTIVE activations, ordered by id
-// (the live lines ZoikoNex bills; not one since turned off), for reconciliation against the carrier.
+// ListActive pages through the tenant's live lines, ordered by id, for
+// reconciliation against the carrier: those ZoikoNex activated and those it
+// adopted (000016), not one since turned off. Only what identifies the line and
+// its plan is filled in.
 func (r *activationRepository) ListActive(ctx context.Context, tenantID, afterID string, limit int) ([]*activation.Activation, error) {
-	rows, err := GetQueryer(ctx, r.pool).Query(ctx,
-		`SELECT `+activationColumns+activationFrom+`
-		 WHERE a.tenant_id = $1::uuid AND a.status = 'ACTIVE' AND s.status IS DISTINCT FROM 'TERMINATED' AND ($2 = '' OR a.activation_id > $2::uuid)
-		 ORDER BY a.activation_id LIMIT $3`, tenantID, afterID, limit)
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
+		SELECT id::text, tenant_id::text, brand_id::text, msisdn, iccid, plan_reference, since FROM (
+			SELECT a.activation_id AS id, a.tenant_id, a.brand_id, a.msisdn, COALESCE(s.iccid, '') AS iccid, a.plan_reference, a.confirmed_at AS since`+activationFrom+`
+			 WHERE a.tenant_id = $1::uuid AND a.status = 'ACTIVE' AND s.status IS DISTINCT FROM 'TERMINATED'
+			UNION ALL
+			SELECT l.adopted_line_id, l.tenant_id, l.brand_id, s.msisdn, s.iccid, l.plan_reference, COALESCE(l.activated_on::timestamptz, l.created_at)
+			  FROM ordering.adopted_lines l JOIN ordering.sim_records s ON s.tenant_id = l.tenant_id AND s.sim_id = l.sim_id
+			 WHERE l.tenant_id = $1::uuid AND l.status = 'ACTIVE' AND s.status <> 'TERMINATED'
+		) lines WHERE ($2 = '' OR id > NULLIF($2, '')::uuid) ORDER BY id LIMIT $3`, tenantID, afterID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list active activations: %w", err)
+		return nil, fmt.Errorf("list live lines: %w", err)
 	}
-	defer rows.Close()
-	var out []*activation.Activation
-	for rows.Next() {
-		a, err := scanActivation(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (*activation.Activation, error) {
+		var a activation.Activation
+		err := row.Scan(&a.ActivationID, &a.TenantID, &a.BrandID, &a.MSISDN, &a.ICCID, &a.PlanReference, &a.ConfirmedAt)
+		return &a, err
+	})
 }
 
 func (r *activationRepository) GetByExternalReference(ctx context.Context, tenantID, brandID, ref string) (*activation.Activation, error) {
@@ -268,6 +270,10 @@ func (r *activationRepository) ReserveSIM(ctx context.Context, res activation.SI
 		          -- may already be with them (shipped, activated later).
 		          AND (custody_state IN ('UNRECORDED','IN_STOCK')
 		               OR ($4 <> '' AND custody_state IN ('DISPATCHED','WITH_CUSTOMER')))
+		          -- A SIM sent to one customer is never put on another's line.
+		          AND NOT EXISTS (SELECT 1 FROM ordering.sim_shipments p
+		                           WHERE p.tenant_id = $1::uuid AND p.sim_id = sim_records.sim_id
+		                             AND p.status IN ('SENT','DELIVERED') AND p.customer_id <> $7::uuid)
 		        ORDER BY created_at, sim_id
 		        LIMIT 1
 		          FOR UPDATE SKIP LOCKED)
@@ -472,6 +478,29 @@ func (r *activationRepository) VerifySIM(ctx context.Context, tenantID, brandID 
 		return false, fmt.Errorf("record SIM verification: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+func (r *activationRepository) Figures(ctx context.Context, tenantID, brandID string, start, end time.Time) (*activation.Figures, error) {
+	f := &activation.Figures{}
+	if err := GetQueryer(ctx, r.pool).QueryRow(ctx, `
+		SELECT COUNT(*) FILTER (WHERE status = 'ACTIVATED'), COUNT(*) FILTER (WHERE status = 'SUSPENDED'), COUNT(*) FILTER (WHERE status = 'INVENTORY')
+		  FROM ordering.sim_records WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND deleted_at IS NULL`,
+		tenantID, brandID).Scan(&f.LinesActive, &f.LinesSuspended, &f.SIMsInStock); err != nil {
+		return nil, fmt.Errorf("count lines: %w", err)
+	}
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
+		SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM'), SUM(orders)::bigint, SUM(new_lines)::bigint FROM (
+			SELECT created_at AS at, 1 AS orders, 0 AS new_lines FROM ordering.orders WHERE tenant_id = $1::uuid AND brand_id = $2::uuid
+			UNION ALL
+			SELECT confirmed_at, 0, 1 FROM ordering.order_activations WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ACTIVE'
+		) facts WHERE at >= $3 AND at < $4 GROUP BY 1 ORDER BY 1`, tenantID, brandID, start, end)
+	if err != nil {
+		return nil, fmt.Errorf("count orders by month: %w", err)
+	}
+	f.Months, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (m activation.MonthOrders, err error) {
+		return m, row.Scan(&m.Month, &m.Orders, &m.NewLines)
+	})
+	return f, err
 }
 
 func (r *activationRepository) InventorySummary(ctx context.Context, tenantID, brandID string) ([]activation.InventorySummary, error) {

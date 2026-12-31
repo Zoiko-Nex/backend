@@ -16,10 +16,11 @@ const (
 // brandReasons stop every bill of the brand, not only the one asked about.
 var brandReasons = map[string]bool{"SENDER_NOT_READY": true, "NO_APPROVED_WORDING": true, "MAIL_SERVER_NOT_SET": true}
 
-// EmailDue is a bill whose email has not left. Status is the last answer, or "".
-type EmailDue struct{ InvoiceID, Status string }
+// EmailDue is a bill, or a credit note on it when NoteID is set, whose email has
+// not left. Status is the last answer, or "".
+type EmailDue struct{ InvoiceID, NoteID, Status string }
 
-// BillEmail is how the email of a bill stands, as customer-account last said.
+// BillEmail is how the email of a bill or a credit note stands, as customer-account last said.
 type BillEmail struct {
 	MessageID  string     `json:"message_id"`
 	Status     string     `json:"status"`
@@ -27,5 +28,5 @@ type BillEmail struct {
 	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
 }
 
-// StopsBrand reports whether asking for the brand's other bills is pointless.
+// StopsBrand reports whether asking for the brand's others is pointless.
 func (e BillEmail) StopsBrand() bool { return brandReasons[e.Reason] }

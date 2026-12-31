@@ -52,7 +52,7 @@ these, but they explain the auth/CORS behaviour described below.
 | `ORDERING_URL` | For the customer search | `http://order-management-provisioning:8083` | Whose SIM, line or order it is. Scope `platform:order:holder` on the same service account. |
 | `ORDERING_URL`, `BILLING_URL`, `PAYMENTS_URL`, `FRAUD_RISK_URL` | For the customer page | the last two: `http://payments:8096`, `http://fraud-risk:8090` | What a customer has in each service. Scopes `platform:order:customer-record`, `platform:billing:customer-record`, `platform:order:line-action` and `platform:billing:line-plan` (changes to lines), `platform:payments:customer-record` and `platform:fraud:customer-record` on the same service account. |
 | `SMTP_HOST`, `SMTP_FROM_ADDRESS` (and `SMTP_*`) | For email | *(empty)* | Mail server for verification codes and customer messages. Unset: none is sent. |
-| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated brokers for the transactional outbox relay. Empty disables publishing. |
+| `KAFKA_BROKERS` | No | *(empty)* | Comma-separated brokers for the transactional outbox relay. Empty disables publishing, and reading `ordering-events` (group `customer-account-number-changes`): a finished number change moves the line's locks and PIN to the new number. Alert `LINE_LOCK_NOT_MOVED` means one could not be moved; the new number stays held until a person fixes it. |
 
 ---
 
@@ -248,8 +248,12 @@ in bodies must be **UUIDs**.
 | `POST …/record/confirm-code`, `…/confirm-pin` | `{code}` or `{pin}` | 200 the page, open / 422 `WRONG_ANSWER` / 429 `TOO_MANY_WRONG`: 5 wrong answers in an hour for one customer, from all staff together. The PIN is that of any line of the customer, except one that the person who asks set in the last 30 days |
 | `POST …/record/open-without-check` | `{reason}` | 200 the page, open / 403. For work without the customer present. Scope `customer:record:without-check` as well |
 | `POST …/record/close` | – | 200 the page, closed |
+| `POST …/record/line-usage` | `{sim_id}` | 200 `{read_at, buckets[{category, scope, limit, used, remaining: {amount, unit}, blocked, expires_at?}]}`: what the carrier counts on the line now, in its own units, on an open check. For answering the customer; nothing is charged from it. `409 NOT_POSSIBLE` (not in service) / `503 USAGE_UNAVAILABLE` |
 | `POST …/record/line-quote` | `{sim_id, product_id?, price_rule_id?}` | 200 `{plan, new_plan, suspended_for_missed_payment}`: the line's plan in billing, and the new monthly price before tax. Scope `customer:line:change` as well, on an open check |
-| `POST …/record/line-actions` | `{request_key, sim_id, kind, reason, new_sim_type?, new_iccid?, product_id?, price_rule_id?, told_monthly_minor_units?, told_currency_code?}` | 200 the page; `line_actions` shows how the change stands / 409 `CHECK_ENDED`, `CUSTOMER_NEEDED` (a new SIM or plan after opening without the customer), `NOT_POSSIBLE` with the reason, also when the price is no longer what the customer was told. Same scopes |
+| `POST …/record/line-actions` | `{request_key, sim_id, kind, reason, new_sim_type?, new_iccid?, postal_code? (CHANGE_NUMBER), product_id?, price_rule_id?, told_monthly_minor_units?, told_currency_code?}` | 200 the page; `line_actions` shows how the change stands / 409 `CHECK_ENDED`, `CUSTOMER_NEEDED` (a new SIM, plan or number after opening without the customer), `NOT_POSSIBLE` with the reason, also when the price is no longer what the customer was told. Same scopes |
+| `POST …/record/shipments` | `{request_key, address_id, reason}` | 200 the page; a SIM card is asked for, to a saved address / 409 `CHECK_ENDED`, `CUSTOMER_NEEDED`, `NO_ADDRESS`. Same scopes as line-actions. Nothing is charged |
+| `POST /v1/customers/{id}/shipping-label` | `{shipment_id}` | 200 `{name, address_line_1, address_line_2, city, state, postal_code, country_code}`, `no-store` / 409 `NOT_TO_PACK`, `NO_ADDRESS`. Scope `order:sim-inventory`, no identity check: only for a parcel that waits to be packed, and each reading is recorded (`customer.address.read_for_shipment.v1`) |
+| `POST …/record/esim-code` | `{sim_id}` | 200 `{media_type, image_base64}`, `no-store` / 409 `CHECK_ENDED`, `CUSTOMER_NEEDED`, `NOT_POSSIBLE` / 503 `CODE_UNAVAILABLE`. Same scopes as line-actions. Each request is recorded |
 | `POST …/record/line-actions/{action}/close` | `{reason}` | 200 the page. For a change the carrier never answered clearly. Same scopes |
 | `GET /v1/customers/{id}/contact-details` | – | 200 `{contact_methods:[…], addresses:[…]}`, masked, earlier ones included (`status` ACTIVE, REPLACED, ERASED). Scope `customer:contact:read` |
 | `POST /v1/customers/{id}/contact-methods` | `{contact_type, value}` | 201 / 409 `CONFLICT` one of this type exists / 409 `NOTICE_REQUIRED` / 410 `ERASED`. `contact_type` EMAIL, MOBILE, PHONE or WHATSAPP; numbers as `+16465550100`. Scope `customer:contact:manage` |
@@ -259,10 +263,11 @@ in bodies must be **UUIDs**.
 | `POST /v1/customers/{id}/addresses` | `{address_type, address_line_1, address_line_2?, city, state, postal_code, country_code}` | 201 / 409, as for contacts. A US address needs a two-letter state and a ZIP code. Same scope |
 | `POST /v1/customers/{id}/addresses/{address_id}/replace` | the same with `version` | 201 / 409. Same scope |
 | `GET /v1/consent-terms` | – | 200 `{seller, documents}`: the terms of the token's brand that apply today, by `TERMS`, `PRIVACY_NOTICE`, `REFUND_POLICY`, `ACCEPTABLE_USE` / 503 `TERMS_UNAVAILABLE`. Scope `customer:contact:read` |
-| `GET /v1/customers/{id}/consents` | – | 200 `{terms, outstanding, records}`, newest first. `outstanding`: documents in use whose version the customer has no record of. `terms` is null when they cannot be read. Scope `customer:contact:read` |
+| `GET /v1/customers/{id}/consents` | – | 200 `{terms, outstanding, records, language}`, newest first. `outstanding`: documents in use whose version the customer has no record of. `terms` is null when they cannot be read. Scope `customer:contact:read` |
 | `POST /v1/customers/{id}/consents` | `{how, proof?, choices: [{topic, action, version?}]}` | 201 `{records}` / 409 `TERMS_CHANGED` / 410 / 503. See Consent below. Scope `customer:contact:manage` |
+| `POST /v1/customers/{id}/language` | `{language}`: such as `es-US`, or `""` for the brand's own | 200 / 400 / 410 / 503. Messages use it as soon as the brand has an approved wording in it, and the brand's language until then. Scope `customer:contact:manage` |
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
-| `GET /v1/accounts/{id}` | – | 200 / 404 |
+| `GET /v1/accounts/{id}` | `?brand_id` (optional) | 200 / 404, also when `brand_id` is given and the account is of another brand (`ACCOUNT_OF_ANOTHER_BRAND`). The account's brand itself is not returned |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 409 `ACCOUNT_LOCKED` (`CLOSE` only: the account is locked for now) / 422 |
 | `POST /v1/accounts/{id}/line-protections` | `{msisdn, pin?, port_out_lock?: {locked, reason}, sim_change_lock?: {locked, reason}}` | 201 / 404 account / 409 number already protected. Scope `customer:line-protection:manage`. A lock turned on here also needs `customer:line-protection:lock` |
 | `GET /v1/accounts/{id}/line-protections` | – | 200 `{data:[…]}`. Scope `customer:line-protection:read` |
@@ -359,6 +364,7 @@ What a customer agreed to is only ever added; the newest record of a topic count
 - A document needs the `version` shown to the customer, and it must be the one in use, or the answer is 409 `TERMS_CHANGED`. The server keeps its address, start date and the seller. `PRIVACY_NOTICE` is `GIVEN`; the others are `AGREED`.
 - `MARKETING_EMAIL`, `MARKETING_TEXT`, `MARKETING_CALL` are `AGREED` or `REFUSED`; no record means no. Agreeing to texts or calls always needs `proof` (47 CFR 64.1200). Service and security messages do not depend on these.
 - Activation does not check consent yet.
+- No message kind sends offers, so no email has an unsubscribe link. The first offer kind must bring one that needs no sign-in and records `MARKETING_EMAIL` as `REFUSED` (15 U.S.C. 7704).
 
 ## Privacy requests
 
@@ -479,11 +485,12 @@ SIM-change record.
 ## Messages to customers
 
 Each brand has its own sender and wording, and every message is logged. billing-invoice
-asks for `BILL_READY`, support tickets for `TICKET_REPLY`, dunning-collections-disputes for the others:
+asks for `BILL_READY` and `CREDIT_NOTE`, support tickets for `TICKET_REPLY`, dunning-collections-disputes for the others:
 
 | Kind | When | Fields the wording must use |
 |---|---|---|
 | `BILL_READY` | a bill was issued; its PDF is attached | `brand_name`, `invoice_number`, `bill_total`, `due_on` |
+| `CREDIT_NOTE` | a credit note was made; its PDF is attached | `brand_name`, `note_number`, `credit_total`, `invoice_number` |
 | `PAYMENT_WARNING` | before a line may be suspended | `brand_name`, `invoice_number`, `amount_due`, `suspend_on` |
 | `LINE_SUSPENDED` | the line was suspended | `brand_name`, `invoice_number`, `amount_due`, `cancel_on` |
 | `LINE_RESTORED` | the line works again | `brand_name`, `invoice_number` |
@@ -531,6 +538,8 @@ wording. Every change needs a signed-in person. A super admin names the tenant i
 | `FAILED` | Refused by the mail server, or five tries over about nine hours failed. A person resends it. |
 | `UNKNOWN` | The connection broke at the end, so it may have been sent. It is not sent again by itself. |
 
+- `CREDIT_NOTE` needs `facts.bill_id` and `facts.note_id`; its PDF follows the same rules as
+  a bill's, with `GET /v1/issued-bills/{id}/credit-notes/{note_id}/pdf`.
 - `BILL_READY` needs `facts.bill_id`. The PDF is read from billing-invoice
   (`GET /v1/issued-bills/{id}/pdf`) at each try and is not kept here. The message never
   leaves without it: `BILL_PDF_UNAVAILABLE` is tried again, `BILL_NOT_AVAILABLE` means the
@@ -544,7 +553,7 @@ wording. Every change needs a signed-in person. A super admin names the tenant i
 - `send_from_reply_address`: false sends from the platform's address under the brand's
   name, with replies going to the brand. Set it to true only when the mail server may send
   for the brand's domain; the code email goes the same way, so it shows whether that works.
-- Screen: tenant console, Customer Messages. Not built: text messages and a language per customer. The SIM-change and
+- Screen: tenant console, Customer Messages. Not built: text messages. The SIM-change and
   port-out alerts are sent and logged by integration-ecosystem, not here.
 
 **Lesson (2026-12-29), a message accepted by the mail server could be reported as failed:**

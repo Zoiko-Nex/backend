@@ -12,17 +12,18 @@ import (
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/config"
 	delivery "github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/http"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/delivery/kafka"
-	pgrepo "github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/catalogue"
-	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/checks"
+	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/customeraccount"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/emails"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/payments"
+	pgrepo "github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/postgres"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/repository/tax"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/billing"
 	"github.com/zoiko/zoikonex/services/billing-invoice/internal/usecase/recurring"
 
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/eventfeed"
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
 	"github.com/zoiko/zoikonex/packages/platform/idempotency"
@@ -163,7 +164,7 @@ func main() {
 	if len(cfg.KafkaBrokers) > 0 {
 		for _, feed := range []kafka.Feed{kafka.Settlements(monthly), kafka.MissedPayments(monthly), kafka.Refunds(monthly), kafka.Reversals(monthly),
 			kafka.LineActions(monthly)} {
-			go kafka.Run(outboxCtx, cfg.KafkaBrokers, feed, logger)
+			go eventfeed.Run(outboxCtx, cfg.KafkaBrokers, feed, logger)
 		}
 	} else {
 		logger.Error("KAFKA_BROKERS not set: payments are not recorded on invoices")

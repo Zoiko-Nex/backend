@@ -268,8 +268,8 @@ func TestCoverageIsReportedHonestly(t *testing.T) {
 		t.Errorf("reads (%d) + mutating (%d) != total (%d)",
 			summary.Reads, summary.Mutating, summary.Total)
 	}
-	if summary.WithCanonical != 9 {
-		t.Errorf("want 9 operations with a canonical contract (subscriber usage added 2026-12-18), got %d", summary.WithCanonical)
+	if summary.WithCanonical != 11 {
+		t.Errorf("want 11 operations with a canonical contract, got %d", summary.WithCanonical)
 	}
 	if summary.WithCanonical >= summary.Total {
 		t.Error("coverage claims a canonical contract for everything")

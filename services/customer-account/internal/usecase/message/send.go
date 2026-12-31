@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 
-	dom "zoikonex/customer-account/internal/domain/message"
 	"github.com/zoiko/zoikonex/packages/platform/piivault"
+	dom "zoikonex/customer-account/internal/domain/message"
 )
 
 // FailedAlert marks a message that will not be tried again by itself, so a
@@ -32,8 +32,11 @@ func (u *Usecase) Request(ctx context.Context, m dom.Message) (*dom.Message, err
 	if _, err := m.Facts.Values(k, "en-US", "-"); err != nil {
 		return nil, err
 	}
-	if k.Attachment == dom.BillPDF && uuid.Validate(m.Facts.BillID) != nil {
+	if k.Attachment != "" && uuid.Validate(m.Facts.BillID) != nil {
 		return nil, dom.Invalid("bill_id must be a UUID for %s", k.Code)
+	}
+	if k.Attachment == dom.CreditNotePDF && uuid.Validate(m.Facts.NoteID) != nil {
+		return nil, dom.Invalid("note_id must be a UUID for %s", k.Code)
 	}
 	m.Channel = dom.ChannelEmail
 	out := &m
@@ -96,14 +99,21 @@ func (u *Usecase) stop(ctx context.Context, m *dom.Message, t *dom.Target) (stri
 	if !s.Ready() {
 		return dom.SenderNotReady, nil, nil, nil
 	}
-	w, err := u.Repo.InForce(ctx, m.TenantID, m.BrandID, m.Kind, s.Locale)
-	if err != nil {
-		return "", nil, nil, err
+	// The customer's own language first. A message about their service is never
+	// held back because nobody wrote it in that language yet.
+	for _, locale := range []string{t.Locale, s.Locale} {
+		if locale == "" {
+			continue
+		}
+		w, err := u.Repo.InForce(ctx, m.TenantID, m.BrandID, m.Kind, locale)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if w != nil {
+			return "", s, w, nil
+		}
 	}
-	if w == nil {
-		return dom.NoTemplate, nil, nil, nil
-	}
-	return "", s, w, nil
+	return dom.NoTemplate, nil, nil, nil
 }
 
 func (u *Usecase) Messages(ctx context.Context, tenantID string, f dom.Filter) ([]dom.Message, error) {
@@ -312,11 +322,17 @@ func (u *Usecase) attachment(ctx context.Context, m *dom.Message) (*mailer.Attac
 	if u.Bills == nil {
 		return nil, errors.New("the billing service is not set")
 	}
-	pdf, err := u.Bills.PDF(ctx, m.TenantID, m.Facts.BillID)
+	number := m.Facts.InvoiceNumber
+	read := func() ([]byte, error) { return u.Bills.PDF(ctx, m.TenantID, m.Facts.BillID) }
+	if k.Attachment == dom.CreditNotePDF {
+		number = m.Facts.NoteNumber
+		read = func() ([]byte, error) { return u.Bills.CreditNotePDF(ctx, m.TenantID, m.Facts.BillID, m.Facts.NoteID) }
+	}
+	pdf, err := read()
 	if err != nil {
 		return nil, err
 	}
-	return &mailer.Attachment{Name: m.Facts.InvoiceNumber + ".pdf", ContentType: "application/pdf", Body: pdf}, nil
+	return &mailer.Attachment{Name: number + ".pdf", ContentType: "application/pdf", Body: pdf}, nil
 }
 
 // settle saves how a try ended, with its line in the log and its event.

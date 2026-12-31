@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
 	domain "zoikonex/order-management-provisioning/internal/domain/activation"
 	ucactivation "zoikonex/order-management-provisioning/internal/usecase/activation"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
@@ -226,6 +228,29 @@ func (h *HTTPHandler) RecordSIMVerifications(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	respondJSON(w, http.StatusOK, out)
+}
+
+// GetOrderFigures answers GET /v1/order-figures?brand_id=&from=&to=: counts only,
+// no customer's own data.
+func (h *HTTPHandler) GetOrderFigures(w http.ResponseWriter, r *http.Request) {
+	if !h.activationsReady(w, r) {
+		return
+	}
+	q := r.URL.Query()
+	brand := q.Get("brand_id")
+	if brand == "" {
+		brand = GetBrandID(r.Context())
+	}
+	if uuid.Validate(brand) != nil {
+		writeErrorReq(w, r, http.StatusBadRequest, "INVALID_INPUT", "brand_id must be a UUID.")
+		return
+	}
+	f, err := h.activationUC.Figures(r.Context(), GetTenantID(r.Context()), brand, q.Get("from"), q.Get("to"))
+	if err != nil {
+		h.respondActivationError(w, r, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, f)
 }
 
 // GetSIMInventorySummary godoc

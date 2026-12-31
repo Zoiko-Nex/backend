@@ -13,10 +13,10 @@ import (
 	"github.com/zoiko/zoikonex/packages/platform/evidenceclient"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 
+	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/domain/emailcode"
 	dom "zoikonex/customer-account/internal/domain/message"
 	"zoikonex/customer-account/internal/domain/outbox"
-	"github.com/zoiko/zoikonex/packages/platform/piivault"
 	"zoikonex/customer-account/internal/repository/postgres"
 	"zoikonex/customer-account/internal/usecase/facts"
 )
@@ -32,10 +32,11 @@ type Vault interface {
 	Read(ctx context.Context, tenantID, token, purpose string) (map[string]string, error)
 }
 
-// Bills reads the PDF of an issued bill. It answers domain ErrNotFound when the
+// Bills reads the PDF of an issued bill or of a credit note on it. It answers domain ErrNotFound when the
 // bill cannot be sent, for example because it was cancelled.
 type Bills interface {
 	PDF(ctx context.Context, tenantID, billID string) ([]byte, error)
+	CreditNotePDF(ctx context.Context, tenantID, billID, noteID string) ([]byte, error)
 }
 
 type Deps struct {

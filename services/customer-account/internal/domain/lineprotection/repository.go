@@ -43,6 +43,9 @@ type Repository interface {
 	// UpdateProtection writes PIN and both locks when the stored version still
 	// equals p.Version, and bumps it. ErrVersionConflict otherwise.
 	UpdateProtection(ctx context.Context, p *Protection) error
+	// MoveNumber gives the customer's active protection of oldMSISDN the number
+	// msisdn, and returns it. nil when the customer has none under the old number.
+	MoveNumber(ctx context.Context, tenantID, customerID, oldMSISDN, msisdn, actor string) (*Protection, error)
 
 	// AlertEmailToken returns the vault token of the verified email of the
 	// customer holding an active protected line, or "" when there is none (or

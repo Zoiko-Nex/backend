@@ -182,15 +182,20 @@ const opESIMQR = "nexus_esim_qr"
 
 // isImage reports whether body is a PNG or JPEG, raw or base64-encoded.
 func isImage(body []byte) bool {
-	body = bytes.TrimSpace(body)
-	if decoded, err := base64.StdEncoding.DecodeString(string(body)); err == nil {
+	_, mediaType := readImage(body)
+	return mediaType != ""
+}
+
+// readImage reads such a picture; mediaType is "" when body is not one.
+func readImage(body []byte) (image []byte, mediaType string) {
+	if decoded, err := base64.StdEncoding.DecodeString(string(bytes.TrimSpace(body))); err == nil {
 		body = decoded
 	}
-	switch http.DetectContentType(body) {
+	switch t := http.DetectContentType(body); t {
 	case "image/png", "image/jpeg":
-		return true
+		return body, t
 	}
-	return false
+	return nil, ""
 }
 
 // ExtractResults pulls every result Nexus reported out of a response body.

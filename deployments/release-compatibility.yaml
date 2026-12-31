@@ -99,8 +99,10 @@ services:
     #
     # 27 adds notification_reads, which the console bell reads on every page.
     # 28 adds a permission to the catalog only.
-    requires_schema: 27
-    ships_schema: 28
+    #
+    # 29 adds brand_selling_rules, which every new sale reads.
+    requires_schema: 29
+    ships_schema: 29
 
   # ── Domain 2 ──────────────────────────────────────────────────────────────
   customer-account:
@@ -128,8 +130,10 @@ services:
     # late ones and customer erasure read them.
     # 000018 adds the consent records; the consent routes read them.
     # 000019 adds the privacy requests and legal holds; erasure needs them.
-    requires_schema: 19
-    ships_schema: 19
+    # 000020 adds the customer's language; every message reads it. Code from 19
+    # runs unchanged on 20.
+    requires_schema: 20
+    ships_schema: 20
 
   # ── Domain 3 ──────────────────────────────────────────────────────────────
   catalogue:
@@ -232,8 +236,19 @@ services:
     # Product Catalogue's GET /v1/products/{id}/verified-carrier-codes; do not
     # roll either service back below them. The 16 down migration refuses while
     # any VERIFIED activation exists.
-    requires_schema: 16
-    ships_schema: 16
+    #
+    # 17 adds the adoption of lines live before ZoikoNex (#193). requires_schema
+    # moves with it: the line reads and the live-line list include adopted
+    # lines. Code from 16 runs unchanged on 17.
+    #
+    # 18 adds a new number for a line in service (postal_code, new_msisdn on
+    # line_actions). The line reads name both columns, so requires_schema moves
+    # with it. Code from 17 runs unchanged on 18.
+    #
+    # 19 adds the SIM cards sent to customers. Reserving a SIM reads that table,
+    # so requires_schema moves with it. Code from 18 runs unchanged on 19.
+    requires_schema: 19
+    ships_schema: 19
     # How the pipeline rolls this service out (scripts/deploy/deploy.sh).
     # recreate: its migrations are not run with the rolling services; the
     # deploy first moves the services named in deploy_depends_on (by manifest
@@ -286,8 +301,10 @@ services:
     # 000013 adds the kept PDF of each credit and debit note.
     # 000014 adds the line changes taken over from ordering; the event feed
     # reads it.
-    requires_schema: 14
-    ships_schema: 14
+    # 000015 adds how the email of each credit note stands.
+    # 000016 adds the logo to the bill details; every bill reads it.
+    requires_schema: 16
+    ships_schema: 16
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

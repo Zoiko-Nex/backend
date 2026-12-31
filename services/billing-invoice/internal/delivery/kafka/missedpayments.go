@@ -20,7 +20,7 @@ type Plans interface {
 // when the event arrives, so billing only records it.
 func MissedPayments(p Plans) Feed {
 	return Feed{Topic: "dunning-events", Group: "billing-invoice-missed-payments", Alert: "MISSED_PAYMENT_NOT_APPLIED",
-		Handle: func(ctx context.Context, value []byte) error { return handleMissedPayment(ctx, p, value) }}
+		Handle: func(ctx context.Context, value []byte) error { return handleMissedPayment(ctx, p, value) }, Final: final}
 }
 
 func handleMissedPayment(ctx context.Context, p Plans, value []byte) error {

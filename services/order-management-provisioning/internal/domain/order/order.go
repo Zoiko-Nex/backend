@@ -41,6 +41,16 @@ const (
 	TypeRenewal        = "RENEWAL"
 )
 
+// Sells reports whether the order type sells something new. The others change,
+// replace, renew or end what the customer already has.
+func Sells(orderType string) bool {
+	switch orderType {
+	case TypeNewService, TypeAddOn, TypeUpgrade, TypePortIn, TypeESIMActivation:
+		return true
+	}
+	return false
+}
+
 var validOrderTypes = map[string]bool{
 	TypeNewService: true, TypeAddOn: true, TypeUpgrade: true,
 	TypeDowngrade: true, TypeCancellation: true, TypePortIn: true,

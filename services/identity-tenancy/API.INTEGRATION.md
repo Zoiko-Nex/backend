@@ -223,6 +223,8 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/brands/{id}/setup` | `tenant:brand:write` |
 | `POST /v1/brands/{id}/setup/{setup_id}/approve`, `/reject` | `tenant:brand:approve` |
 | `POST /v1/brand-setup-rule` | `tenant:brand:approve` |
+| `GET /v1/brands/{id}/selling` | any valid token of the tenant |
+| `POST /v1/brands/{id}/selling` | `tenant:brand:approve` |
 | `POST /v1/users` | `tenant:user:create` |
 | `POST /v1/users/invite` | `tenant:user:create` |
 | `GET /v1/users` | `tenant:user:read` |
@@ -326,11 +328,13 @@ The companies, contacts and terms behind a brand. Each change is a new version a
 
 | Method & Path | Body | Answer |
 |---|---|---|
-| `GET /v1/brands/{id}/setup` | – | 200 `{in_force, proposed, earlier, missing, rule}` |
+| `GET /v1/brands/{id}/setup` | – | 200 `{in_force, proposed, earlier, missing, rule, selling}` |
 | `POST /v1/brands/{id}/setup` | `{content: {companies, contacts, documents}, reason}` | 201 the proposal · 409 when another waits |
 | `POST /v1/brands/{id}/setup/{setup_id}/approve` | `{note}` | 200 · 403 `SECOND_PERSON_REQUIRED` · 409 when decided |
 | `POST /v1/brands/{id}/setup/{setup_id}/reject` | `{note}` (needed) | 200 |
 | `POST /v1/brand-setup-rule` | `{second_person_required, reason}` | 200. For the whole tenant; `true` until it is set |
+| `GET /v1/brands/{id}/selling` | – | 200 `{can_sell}`. Any valid token of the brand's tenant; the tenant is the token's |
+| `POST /v1/brands/{id}/selling` | `{setup_required, reason}` | 200. Scope `tenant:brand:approve`. `false` until it is set |
 
 - `GET /v1/brands/{id}/terms` is for services only: scope `platform:brand-terms:read` and `X-Tenant-ID`. It answers
   `{seller, documents}`, the documents that apply today (UTC). A version approved for a later day leaves the earlier one in use.
@@ -338,7 +342,10 @@ The companies, contacts and terms behind a brand. Each change is a new version a
   They are separate on purpose: the company that signed with the carrier is not assumed to be the seller.
 - `contacts`: `SUPPORT`, `BILLING`, `LEGAL_NOTICES`, `PRIVACY`, each `{phone, email}`.
 - `documents`: `TERMS`, `PRIVACY_NOTICE`, `REFUND_POLICY`, `ACCEPTABLE_USE`, each `{version, url, effective_from}`.
-- `missing` lists what the setup in force lacks, such as `company:MERCHANT`. Nothing stops selling by itself yet.
+- `missing` lists what the setup in force lacks, such as `company:MERCHANT`.
+- With `setup_required: true`, `can_sell` is `false` until `selling.not_ready` in the setup is empty: nothing is missing and every
+  document already applies today. Ordering asks before each new sale. Bill details, the email sender and the carrier connection are
+  kept by other services and are not part of this check.
 - A platform super admin approves alone. Every step is in the audit trail with its content.
 - Bills take the seller from billing's bill details, not from here. The console warns when the two differ.
 

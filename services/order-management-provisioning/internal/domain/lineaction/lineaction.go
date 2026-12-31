@@ -1,5 +1,6 @@
 // Package lineaction is a change to a line in service, asked for by staff on
-// the customer page: suspend, resume, change SIM, change plan or turn off.
+// the customer page: suspend, resume, change SIM, change plan,
+// change number or turn off.
 package lineaction
 
 import (
@@ -14,6 +15,8 @@ const (
 	ChangeSIM  = "CHANGE_SIM"
 	ChangePlan = "CHANGE_PLAN"
 	TurnOff    = "TURN_OFF"
+
+	ChangeNumber = "CHANGE_NUMBER"
 )
 
 const (
@@ -37,6 +40,10 @@ var (
 	ErrConflict     = errors.New("not possible now")
 	ErrOpenAction   = errors.New("another change to this line is not finished")
 	ErrUnavailable  = errors.New("line changes are not set up for this brand")
+	ErrNoUsage      = errors.New("the line is not in service, so the carrier counts nothing on it")
+	ErrUsageUnread  = errors.New("the carrier could not say what the line used")
+	ErrNoESIM       = errors.New("the line has no eSIM in service")
+	ErrCodeUnread   = errors.New("the carrier could not give the eSIM code")
 	ErrStaleVersion = errors.New("the line action changed meanwhile")
 )
 
@@ -58,6 +65,8 @@ type Action struct {
 	PriceRuleID    string     `json:"price_rule_id,omitempty"`
 	PlanName       string     `json:"plan_name,omitempty"`
 	PlanReference  string     `json:"-"`
+	PostalCode     string     `json:"postal_code,omitempty"`
+	NewMSISDN      string     `json:"new_msisdn,omitempty"`
 	SubscriptionID string     `json:"subscription_id,omitempty"`
 	CheckID        string     `json:"check_id"`
 	CheckMethod    string     `json:"check_method"`
@@ -109,6 +118,37 @@ type Line struct {
 	OpenAction string `json:"open_action,omitempty"`
 }
 
+// Quantity is an exact decimal amount in the carrier's own unit.
+type Quantity struct {
+	Amount string `json:"amount"`
+	Unit   string `json:"unit"`
+}
+
+// Allowance is one allowance of a line as the carrier counts it.
+type Allowance struct {
+	Category  string     `json:"category"`
+	Scope     string     `json:"scope"`
+	Limit     Quantity   `json:"limit"`
+	Used      Quantity   `json:"used"`
+	Remaining Quantity   `json:"remaining"`
+	Blocked   bool       `json:"blocked"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// Usage is what the carrier counted on a line at ReadAt. It is shown to staff,
+// never charged from.
+type Usage struct {
+	ReadAt     time.Time   `json:"read_at"`
+	Allowances []Allowance `json:"buckets"`
+}
+
+// ESIMCode is the picture a phone scans to install the line's eSIM. It is shown
+// once to staff and never kept.
+type ESIMCode struct {
+	MediaType string `json:"media_type"`
+	Image     []byte `json:"image_base64"`
+}
+
 type Repository interface {
 	// Line reads a customer's line; lock holds its SIM until the transaction ends.
 	Line(ctx context.Context, tenantID, customerID, simID string, lock bool) (*Line, error)
@@ -124,4 +164,6 @@ type Repository interface {
 	// new plan. Lines without one are left as they are.
 	MoveActivation(ctx context.Context, tenantID, simID, newSIMID, actor string) error
 	SetPlan(ctx context.Context, tenantID, simID, productID, planReference, actor string) error
+	// SetNumber writes the line's new number to its activation.
+	SetNumber(ctx context.Context, tenantID, simID, msisdn, actor string) error
 }

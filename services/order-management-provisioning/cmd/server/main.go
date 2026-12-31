@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 	custodyUC "zoikonex/order-management-provisioning/internal/usecase/custody"
+	shipmentUC "zoikonex/order-management-provisioning/internal/usecase/shipment"
 	simimportUC "zoikonex/order-management-provisioning/internal/usecase/simimport"
 	stockcountUC "zoikonex/order-management-provisioning/internal/usecase/stockcount"
 
@@ -18,6 +19,8 @@ import (
 	"go.temporal.io/sdk/worker"
 	googlegrpc "google.golang.org/grpc"
 
+	"zoikonex/order-management-provisioning/internal/billing"
+	"zoikonex/order-management-provisioning/internal/brandselling"
 	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/config"
 	"zoikonex/order-management-provisioning/internal/customeraccount"
@@ -31,6 +34,7 @@ import (
 	activationUC "zoikonex/order-management-provisioning/internal/usecase/activation"
 	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
 	lineactionUC "zoikonex/order-management-provisioning/internal/usecase/lineaction"
+	lineadoptionUC "zoikonex/order-management-provisioning/internal/usecase/lineadoption"
 	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -161,6 +165,13 @@ func main() {
 	sellabilityClient := catalogue.NewHTTPClient(cfg.CatalogueURL, nil)
 	orderUsecase = orderUC.WithSellability(orderUsecase, sellabilityClient)
 	provUsecase = provUC.WithSellability(provUsecase, sellabilityClient)
+	// A brand can stop its new sales until its setup is complete (closure item 40).
+	brandSelling, err := brandselling.New(cfg.IdentityJWKSURL)
+	if err != nil {
+		logger.Error("the check that a brand may sell cannot be set up", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+	orderUsecase = orderUC.WithSellingCheck(orderUsecase, brandSelling)
 	manualUsecase := manualtaskuc.New(manualtaskuc.Deps{
 		Tasks: manualTaskRepo, Orders: orderRepo, Provisioning: provRepo,
 		Outbox: outboxRepo, Tx: txManager, Evidence: evClient,
@@ -244,8 +255,14 @@ func main() {
 		Outbox: outboxRepo, Tx: txManager,
 	})
 
+	// Lines live at the carrier before ZoikoNex (#193): read and recorded.
+	lineAdoption := lineadoptionUC.New(lineadoptionUC.Deps{Repo: pgstore.NewLineAdoptionRepository(pool), Carrier: gateway,
+		Accounts: ownershipClient, Billing: billing.New(cfg.BillingURL), Evidence: evClient, Outbox: outboxRepo, Tx: txManager})
+
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).
-		WithActivations(activationUsecase).WithLineActions(lineActions).WithSIMImports(simImportUsecase).
+		WithActivations(activationUsecase).WithLineActions(lineActions).WithSIMImports(simImportUsecase).WithLineAdoption(lineAdoption).
+		WithShipments(shipmentUC.New(shipmentUC.Deps{Repo: pgstore.NewShipmentRepository(pool), Custody: pgstore.NewCustodyRepository(pool),
+			Evidence: evClient, Outbox: outboxRepo, Tx: txManager})).
 		WithCustody(custodyUC.New(pgstore.NewCustodyRepository(pool), outboxRepo, txManager)).
 		// Physical stock counts (#192): reconciled in one REPEATABLE READ
 		// snapshot; SIMs are only read.

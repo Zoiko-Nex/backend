@@ -43,12 +43,25 @@ func (u *Usecase) PublishBillDetails(ctx context.Context, d dom.BillDetails) (*d
 	if err := billpdf.CheckText(d.BrandName, d.LegalName, d.Address, d.SupportPhone, d.SupportEmail, d.Website, d.Note); err != nil {
 		return nil, dom.Invalid("%v", err)
 	}
+	if len(d.Logo) > 0 {
+		logo, err := billpdf.CleanLogo(d.Logo)
+		if err != nil {
+			return nil, dom.Invalid("%v", err)
+		}
+		d.Logo = logo
+	}
 	err := u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		if err := u.Repo.AddBillDetails(ctx, &d); err != nil {
 			return err
 		}
+		// The event names the logo by its hash; the picture stays here.
+		told, logo := d, ""
+		if told.Logo = nil; len(d.Logo) > 0 {
+			sum := sha256.Sum256(d.Logo)
+			logo = hex.EncodeToString(sum[:])
+		}
 		return u.emit(ctx, "BillDetails", d.ID, "billing.bill_details.published.v1", d.TenantID, d.BrandID, map[string]any{
-			"tenant_id": d.TenantID, "bill_details": d, "correlation_id": correlation(ctx), "timestamp": u.Now().UTC()})
+			"tenant_id": d.TenantID, "bill_details": told, "logo_sha256": logo, "correlation_id": correlation(ctx), "timestamp": u.Now().UTC()})
 	})
 	return &d, err
 }
@@ -200,7 +213,7 @@ func (u *Usecase) note(ctx context.Context, tenantID, invoiceID, kind, noteID st
 // blank is a document from the brand about the bill's account, with no amounts.
 func blank(inv *billing.Invoice, from *dom.BillDetails, made time.Time) *billpdf.Bill {
 	return &billpdf.Bill{BrandName: from.BrandName, LegalName: from.LegalName, Address: from.Address, SupportPhone: from.SupportPhone,
-		SupportEmail: from.SupportEmail, Website: from.Website, Note: from.Note, Account: inv.AccountID, Language: inv.InvoiceLanguageCode,
+		SupportEmail: from.SupportEmail, Website: from.Website, Note: from.Note, Logo: from.Logo, Account: inv.AccountID, Language: inv.InvoiceLanguageCode,
 		Currency: inv.CurrencyCode, Jurisdiction: inv.JurisdictionCode, Made: made}
 }
 

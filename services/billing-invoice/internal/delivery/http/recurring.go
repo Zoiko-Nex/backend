@@ -227,6 +227,7 @@ func (h *RecurringHandler) StartPlan(w http.ResponseWriter, r *http.Request) {
 		LineReference string `json:"line_reference"`
 		ProductID     string `json:"product_id"`
 		PriceRuleID   string `json:"price_rule_id"`
+		FirstBillOn   string `json:"first_bill_on"`
 	}
 	if !decode(w, r, &b) {
 		return
@@ -237,7 +238,7 @@ func (h *RecurringHandler) StartPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := h.uc.StartPlan(r.Context(), uc.Start{TenantID: tenantID(r), BrandID: b.BrandID, AccountID: b.AccountID,
-		CustomerID: b.CustomerID, LineReference: b.LineReference, ProductID: b.ProductID, PriceRuleID: b.PriceRuleID, Actor: subject(r)})
+		CustomerID: b.CustomerID, LineReference: b.LineReference, ProductID: b.ProductID, PriceRuleID: b.PriceRuleID, FirstBillOn: b.FirstBillOn, Actor: subject(r)})
 	replyPlan(w, http.StatusCreated, s, err)
 }
 

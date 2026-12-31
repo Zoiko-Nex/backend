@@ -238,11 +238,14 @@ the product is retired.
 | 422 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used with a different request |
 | 422 | `PRODUCT_NOT_SELLABLE` | The catalogue says the product may not be sold yet: its carrier mapping, carrier proof, end-to-end test and commercial approval are not all recorded. Nothing was written (§3.3) |
 | 422 | `PRODUCT_NOT_IN_CATALOGUE` | The product does not exist in the caller's catalogue (or belongs to another tenant). Nothing was written (§3.3) |
+| 422 | `BRAND_SETUP_INCOMPLETE` | The brand chose not to sell until its setup is complete, and it is not (identity-tenancy, Brand setup). Applies to a new order or activation of type `NEW_SERVICE`, `ADD_ON`, `UPGRADE`, `PORT_IN` or `ESIM_ACTIVATION`; changes, replacements, renewals and cancellations go on. Nothing was written |
+| 422 | `BRAND_NOT_OWNED` | The brand of a new sale does not belong to the caller's tenant. Nothing was written |
 | 409 | `IDEMPOTENCY_OUTCOME_UNKNOWN` | The first request with this `Idempotency-Key` never finished (its process stopped) and may have taken effect. Read the order's state before retrying with a new key |
 | 500 | `INTERNAL_ERROR` | Transient (`retryable:true`) |
 | 503 | `EVIDENCE_UNAVAILABLE` | Manual completion could not be recorded in the Evidence Ledger. Nothing changed; retry (`retryable:true`) |
 | 502 | `API_FULFILMENT_FAILED` | `START` of a policy-routed API record: the provider gateway returned an error or no usable confirmation. The record is unchanged (§6.3) |
 | 503 | `MANUAL_QUEUE_UNAVAILABLE` | MANUAL routing requested but the queue is not configured |
+| 503 | `BRAND_CHECK_UNAVAILABLE` | Identity-tenancy could not say whether the brand may sell, so the sale was refused. Nothing was written; retry |
 | 503 | `CATALOGUE_UNAVAILABLE` | Product sellability could not be established with the catalogue, so the product was refused. Nothing was written (§3.3) |
 | 503 | `API_FULFILMENT_UNAVAILABLE` | `START` of a policy-routed API record: no provider gateway client is configured (true of every deployment today). Nothing was sent; the record stays `PENDING` (§6.3) |
 | 503 | `FULFILMENT_ROUTING_UNAVAILABLE` | Product routing could not be resolved, or the order activation check could not be evaluated (policy, item, provisioning or task lookup unavailable). Nothing was written |
@@ -295,11 +298,14 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `POST /v1/sims` | ✅ | ✅ | `{iccid, eid, imsi, msisdn, sim_type, jurisdiction_code, trace_id}` | 201 SIM |
 | `GET /v1/sims/{id}` | ✅ | – | – | 200 SIM / 404 |
 | `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}`. `ASSIGN` requires `order_id`, and its parties must match the order (§6.1) | 200 `{id, status, updated_at, msisdn}` / 400 / 404 / 422 / 503 |
+| `GET /v1/order-figures` | ✅ | – | query `brand_id,from,to` | 200 `{months[{month, orders, new_lines}], lines_active, lines_suspended, sims_in_stock}`. Months are `YYYY-MM` in UTC, 24 at most; `new_lines` are activations the carrier confirmed |
 | `POST /v1/holder-lookups` | – | – | `{by: SIM\|PHONE\|ORDER, value}`: ICCID, line number (live lines only), order id or external reference | 200 `{customer_ids:[…]}`, 50 at most. **Service only**, scope `platform:order:holder`, tenant in `X-Tenant-ID` |
 | `GET /v1/customer-records/{id}/orders`, `…/sims` | – | – | query `limit,offset` | As `/v1/customers/{id}/orders` and `/sims`. **Service only**, scope `platform:order:customer-record`, tenant in `X-Tenant-ID` |
 | `GET /v1/customer-records/{id}/lines/{sim}` | – | – | – | 200 `{sim_id, msisdn, iccid, sim_type, status, product_id?, line_references, open_action?}`. `line_references` is all that billing may have filed the line's plan under, earlier SIMs too. **Service only**, scope `platform:order:line-action` |
+| `GET /v1/customer-records/{id}/lines/{sim}/usage` | – | – | – | 200 `{read_at, buckets[{category, scope, limit, used, remaining: {amount, unit}, blocked, expires_at?}]}`: read from the carrier now, in its own units; nothing is kept or charged from it / 409 `NO_USAGE` (not in service) / 502 `CARRIER_UNAVAILABLE` / 503 `NOT_CONFIGURED`. Same scope |
+| `POST /v1/customer-records/{id}/lines/{sim}/esim-code` | – | – | `{check_id, check_method, actor}` | 200 `{media_type, image_base64}`: the code the phone scans, read from the carrier now and never stored. Who asked is written to the Evidence Ledger first; without it nothing is shown / 409 `NO_ESIM` / 502 `CARRIER_UNAVAILABLE` / 503 `EVIDENCE_UNAVAILABLE`. Same scope |
 | `GET /v1/customer-records/{id}/line-actions` | – | – | – | 200 `{line_actions}`, newest 30. Same scope |
-| `POST /v1/customer-records/{id}/line-actions` | – | in the body | `{request_key, sim_id, kind: SUSPEND\|RESUME\|CHANGE_SIM\|CHANGE_PLAN\|TURN_OFF, reason, new_sim_type?, new_iccid?, product_id?, price_rule_id?, plan_name?, subscription_id?, check_id, check_method, actor}` | 200 the action, `REQUESTED`; the same `request_key` answers the same action / 409 `LINE_ACTION_OPEN`, `LINE_ACTION_NOT_POSSIBLE`, `SIM_NOT_AVAILABLE`, `NO_SIM_AVAILABLE` / 422 `PLAN_MAPPING_INVALID` / 503 `NOT_CONFIGURED`, `EVIDENCE_UNAVAILABLE`. A worker sends it and reads the carrier's record: `SENT`, then `DONE`, `REFUSED` or `NEEDS_ATTENTION`. Same scope; customer-account checks the customer and the member of staff first |
+| `POST /v1/customer-records/{id}/line-actions` | – | in the body | `{request_key, sim_id, kind: SUSPEND\|RESUME\|CHANGE_SIM\|CHANGE_PLAN\|CHANGE_NUMBER\|TURN_OFF, reason, new_sim_type?, new_iccid?, postal_code? (CHANGE_NUMBER: the area the carrier picks from), product_id?, price_rule_id?, plan_name?, subscription_id?, check_id, check_method, actor}` | 200 the action, `REQUESTED`; the same `request_key` answers the same action / 409 `LINE_ACTION_OPEN`, `LINE_ACTION_NOT_POSSIBLE`, `SIM_NOT_AVAILABLE`, `NO_SIM_AVAILABLE` / 422 `PLAN_MAPPING_INVALID` / 503 `NOT_CONFIGURED`, `EVIDENCE_UNAVAILABLE`. A worker sends it and reads the carrier's record: `SENT`, then `DONE`, `REFUSED` or `NEEDS_ATTENTION`. Same scope; customer-account checks the customer and the member of staff first |
 | `POST …/line-actions/{action}/close` | – | – | `{reason, actor}` | 200 the action. Only `NEEDS_ATTENTION`; the carrier's record is read once more first, and must be readable. Same scope |
 | `GET /v1/customers/{id}/sims` | ✅ | – | query `limit,offset` | 200 `{items:[…]}` |
 
@@ -640,6 +646,8 @@ website developers is
 | `GET /v1/sim-inventory/batches/{id}/rows` | `order:sim-inventory` | – | `?outcome=ACCEPTED\|QUARANTINED\|DUPLICATE&page_size&offset` | `200 {data[{row_number, iccid, sim_type, eid, provider_status, outcome, reason}]}` |
 | `POST /v1/sim-inventory/batches/{id}/approve` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch APPROVED with `published_rows`, `already_held_rows`, `refused_other_tenant` / `409` not STAGED or stale version |
 | `POST /v1/sim-inventory/batches/{id}/reject` | `order:sim-inventory` | ✅ | `{version, note}` | `200` batch REJECTED; nothing published |
+| `GET /v1/sim-shipments?status=` | `order:sim-inventory` | – | – | `200 {shipments[]}` of the token's brand, at most 100. Status `TO_PACK`, `SENT`, `DELIVERED`, `RETURNED`, `LOST` or `CANCELLED` |
+| `POST /v1/sim-shipments/{id}/move` | `order:sim-inventory` | ✅ | `{status, version, iccid?, courier?, tracking_number?, note?}`: SENT needs `iccid` and `courier`; CANCELLED, RETURNED and LOST need `note` | `200` the shipment / 409 `SHIPMENT_NOT_POSSIBLE`, `STALE_VERSION` / 503 `EVIDENCE_UNAVAILABLE` |
 | `POST /v1/sim-inventory/custody` | `order:sim-inventory` | ✅ | `{upload_reference, changes[{iccid, custody_state, location?, reason}]}` (1-5000) | `200 {applied, refused, results[{iccid, applied, from_state, to_state, refusal?}]}`: each change stands alone |
 | `GET /v1/sim-inventory/custody/{iccid}` | `order:sim-inventory` | – | – | `200 {data[{from_state, to_state, location, reason, upload_reference, created_at, created_by}]}` (the token's brand only; another brand's SIM gives an empty list) / `400 BRAND_REQUIRED` |
 | `POST /v1/sim-inventory/stock-counts` | `order:sim-inventory` | ✅ | `{count_reference, location_code, counted_by, counted_at, declared_total, iccids[string]}` (1-50,000; body ≤ 2 MiB) | `201` count with totals and finding totals / `200` the stored count (same reference and payload) / `400 BRAND_REQUIRED`, `CONTROL_TOTAL_MISMATCH`, `TOO_MANY_LINES`, `INVALID_INPUT`, `INVALID_JSON` / `409 COUNT_REFERENCE_CONFLICT` / `413 PAYLOAD_TOO_LARGE` |
@@ -691,6 +699,16 @@ quarantines.
 Reconciling against the physical stock register is not built: no register exists
 in ZoikoNex. Events: `ordering.sim_import_batch.staged.v1`, `.approved.v1`,
 `.rejected.v1`.
+
+**SIM cards sent to customers (closure item 27).** customer-account asks for a
+parcel (`POST /v1/customer-records/{id}/shipments`, scope `platform:order:line-action`)
+after the customer's identity check; the lists are `GET` on the same path and
+`…/shipments/{id}`. The street address is never stored here, only its id and area.
+Each move changes the SIM's custody in the same transaction (SENT = DISPATCHED,
+DELIVERED = WITH_CUSTOMER, RETURNED, LOST) and publishes
+`ordering.sim_shipment.{requested,sent,delivered,returned,lost,cancelled}.v1`. Only a
+SIM checked with the carrier can be sent, and a SIM sent to one customer cannot be put
+on another customer's line. Nothing is charged: every fee is off until it is signed.
 
 **SIM custody (MVNO-C business flows sections 4 and 6).** Provider availability
 does not prove the brand holds a SIM or may resell it, so physical custody is kept
@@ -1118,6 +1136,51 @@ tool to the image, or attaching to the container's network namespace are not
 acceptable workarounds; any interim procedure needs Security approval. Until
 one exists, no brand has a catalogue credential and every new retail activation
 is refused with `503 CARRIER_VERIFICATION_UNAVAILABLE`.
+
+### 6.6 Lines live before ZoikoNex (issue #193)
+
+A line that was live at the carrier before ZoikoNex is **recorded as it is**.
+The carrier is only read; no order, payment, charge or customer message is made.
+
+1. Read the newest daily line report: `GET /v1/connectors/{id}/sftp/lines` on the
+   Integration Ecosystem, and post its answer unchanged to `POST /v1/line-adoptions`.
+2. Call `check` until `to_check` is 0. Each call reads up to 12 lines at the carrier.
+3. Say whose each line is (`account_id`), and answer every exception.
+4. Adopt. All ready lines are recorded at once, or none.
+5. Stage the next report: recorded lines must come back as `ALREADY_HELD`.
+
+| Method & Path | Scope | Idempotency-Key? | Body | Success |
+|---|---|:---:|---|---|
+| `POST /v1/line-adoptions` | `order:sim-inventory` + `customer:record:back-office` | ✅ | `{source_account, line_report{path, report_date, sha256}, lines[{msisdn, iccid, state, billing_code, bundle_id, activation_date}]}` (1-5000) | `201` batch with `lines[]`. The same report again gives the batch under review; a newer one replaces it and keeps owners and answers · `409` older than 2 days, or older than the last one |
+| `GET /v1/line-adoptions` | same | – | – | `200 {data[batch]}` newest first, without lines (`to_check` is not worked out) |
+| `GET /v1/line-adoptions/{id}` | same | – | – | `200` batch with `lines[]` / `404` |
+| `POST /v1/line-adoptions/{id}/check` | same | – | `{row_id?}` (one line again) | `200` batch · `502 CARRIER_READ_REFUSED` · `503 CARRIER_NOT_READ`, `NOT_CONFIGURED` |
+| `POST /v1/line-adoptions/{id}/lines` | same | ✅ | `{row_ids[], account_id?, product_id?, sim_type?, answer?}` | `200` batch · `404 ACCOUNT_NOT_FOUND`, also for another brand's account |
+| `POST /v1/line-adoptions/{id}/adopt` | same | ✅ | `{version, note}` | `200` batch ADOPTED; each recorded line has its `sim_id` · `409` open exceptions, a report older than 2 days, a line last read more than 24 hours ago, or `VERSION_CONFLICT` |
+| `POST /v1/line-adoptions/{id}/reject` | same | ✅ | `{version, note}` | `200` batch REJECTED; nothing recorded |
+| `POST /v1/line-adoptions/{id}/undo` | same | ✅ | `{version, note}` | `200` batch UNDONE · `409` a line was changed since, or has a plan in billing · `503 BILLING_NOT_READ` (the caller also needs billing access) |
+
+Every line has one `outcome`, and `adopt_active + adopt_suspended + already_held +
+deactivated + exceptions = total_lines` is held by the database. Reasons for an
+exception: `INVALID_SIM_NUMBER`, `INVALID_PHONE_NUMBER`, `REPEATED_ON_REPORT`,
+`HELD_BY_ANOTHER_TENANT`, `HELD_BY_ANOTHER_BRAND`, `SIM_IN_USE`,
+`NUMBER_ON_ANOTHER_LINE`, `STATE_DIFFERS_FROM_OURS`, `UNKNOWN_STATE`, `NOT_CHECKED`,
+`NOT_FOUND_AT_CARRIER`, `CARRIER_RECORD_DIFFERS`, `PLAN_NOT_REGISTERED`,
+`PLAN_NOT_CHOSEN`, `SIM_TYPE_UNKNOWN`, `NO_OWNER`. An answer counts only for the
+reason it was given for.
+
+- The plan is the carrier's own, read per line and matched to
+  `ordering.product_fulfilment_routes`; the report's bundle is never used for it.
+- While the brand's carrier connection is in UAT on production, only registered test
+  subscribers can be read, so existing lines stay `NOT_CHECKED` until it goes live.
+- An adopted line behaves like any other: it is on the customer page, takes line
+  changes, and is in `GET /v1/order-activations/active` with its `adopted_line_id`.
+- Billing starts separately: `POST /v1/subscriptions` on billing-invoice with
+  `line_reference` = the line's `sim_id` and `first_bill_on`.
+- Events: `ordering.line_adoption.staged|adopted|rejected|undone.v1` and, per line,
+  `ordering.line.adopted.v1`, `ordering.line.adoption_undone.v1`. They are not
+  activations: no consumer may charge or write to the customer because of them.
+- `BILLING_URL` (default `http://billing-invoice:8092`) is asked before an undo.
 
 ## 7. Saga / orchestration
 

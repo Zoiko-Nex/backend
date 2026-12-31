@@ -79,14 +79,7 @@ func (u *Usecase) Record(ctx context.Context, tenantID, brandID, uploadRef, acto
 			}
 			e := &dom.Event{ICCID: sim.ICCID, FromState: sim.Custody, ToState: o.ToState,
 				Location: strings.TrimSpace(c.Location), Reason: strings.TrimSpace(c.Reason), UploadReference: uploadRef, CreatedBy: actor}
-			if err := u.repo.Apply(ctx, tenantID, sim, e); err != nil {
-				return err
-			}
-			payload, _ := json.Marshal(map[string]any{"tenant_id": tenantID, "brand_id": brandID, "sim_id": sim.SIMID,
-				"iccid_last4": last4(sim.ICCID), "from_state": e.FromState, "to_state": e.ToState,
-				"upload_reference": uploadRef, "actor": actor})
-			return u.outbox.Create(ctx, &outbox.Outbox{AggregateType: "SIM", AggregateID: sim.SIMID,
-				EventType: EventChanged, PayloadJSON: string(payload), Status: "PENDING"})
+			return Apply(ctx, u.repo, u.outbox, tenantID, sim, e)
 		})
 		if err != nil {
 			o.Refusal = refusal(err)
@@ -96,6 +89,21 @@ func (u *Usecase) Record(ctx context.Context, tenantID, brandID, uploadRef, acto
 		out = append(out, o)
 	}
 	return out, nil
+}
+
+// Apply stores one checked change and queues its event, in the caller's transaction.
+func Apply(ctx context.Context, repo dom.Repository, ob outbox.OutboxRepository, tenantID string, sim *dom.SIM, e *dom.Event) error {
+	if err := repo.Apply(ctx, tenantID, sim, e); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]any{"tenant_id": tenantID, "brand_id": sim.BrandID, "sim_id": sim.SIMID,
+		"iccid_last4": last4(sim.ICCID), "from_state": e.FromState, "to_state": e.ToState,
+		"upload_reference": e.UploadReference, "actor": e.CreatedBy})
+	if err != nil {
+		return err
+	}
+	return ob.Create(ctx, &outbox.Outbox{AggregateType: "SIM", AggregateID: sim.SIMID,
+		EventType: EventChanged, PayloadJSON: string(payload), Status: "PENDING"})
 }
 
 // History returns the custody changes of the brand's SIM, oldest first. It

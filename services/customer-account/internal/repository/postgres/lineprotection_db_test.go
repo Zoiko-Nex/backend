@@ -143,6 +143,25 @@ func TestLineProtectionAndRequestsRoundTrip(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT COALESCE(pin_set_by, '') FROM customer.line_protections WHERE protection_id = $1`, p.ProtectionID).Scan(&setBy); err != nil || setBy != "agent" {
 		t.Errorf("a lock change says %q set the PIN, %v", setBy, err)
 	}
+	// A new number keeps the PIN and the locks; only the customer's own line moves.
+	var customer string
+	if err := pool.QueryRow(ctx, `SELECT customer_id::text FROM customer.accounts WHERE account_id = $1`, p.AccountID).Scan(&customer); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := repo.MoveNumber(ctx, tenant, other, "6465550100", "6465550177", "agent"); err != nil || m != nil {
+		t.Errorf("another customer's line moved: %+v, %v", m, err)
+	}
+	m, err := repo.MoveNumber(ctx, tenant, customer, "6465550100", "6465550177", "agent")
+	if err != nil || m == nil || m.MSISDN != "6465550177" || !m.SIMChangeLocked || m.PINHash == "" {
+		t.Fatalf("moved: %+v, %v", m, err)
+	}
+	if m, err := repo.MoveNumber(ctx, tenant, customer, "6465550100", "6465550177", "agent"); err != nil || m != nil {
+		t.Errorf("moved twice: %+v, %v", m, err)
+	}
+	if m, err = repo.MoveNumber(ctx, tenant, customer, "6465550177", "6465550100", "agent"); err != nil || m == nil {
+		t.Fatalf("moved back: %v", err)
+	}
+	p.Version = m.Version
 	stale := *p
 	stale.Version = 1
 	if err := repo.UpdateProtection(ctx, &stale); !errors.Is(err, lineprotection.ErrVersionConflict) {

@@ -69,6 +69,7 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	// Orders — mutations require an Idempotency-Key (P1-4); reads do not.
 	mux.Handle("POST /v1/orders", idempotent(handler.CreateOrder))
 	mux.Handle("GET /v1/orders", records(handler.ListOrders))
+	mux.Handle("GET /v1/order-figures", tenant(http.HandlerFunc(handler.GetOrderFigures)))
 	mux.Handle("GET /v1/orders/{id}", records(handler.GetOrder))
 	mux.Handle("PATCH /v1/orders/{id}", idempotent(handler.UpdateOrder))
 	mux.Handle("POST /v1/orders/{id}/items", idempotent(handler.AddOrderItem))
@@ -104,9 +105,14 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 		return standard(AuthMiddleware(verifier)(requirePlatformService(ScopeLineAction, h)))
 	}
 	mux.Handle("GET /v1/customer-records/{id}/lines/{sim}", line(handler.GetLine()))
+	mux.Handle("GET /v1/customer-records/{id}/lines/{sim}/usage", line(handler.GetLineUsage()))
+	mux.Handle("POST /v1/customer-records/{id}/lines/{sim}/esim-code", line(handler.ShowESIMCode))
 	mux.Handle("GET /v1/customer-records/{id}/line-actions", line(handler.ListLineActions()))
 	mux.Handle("POST /v1/customer-records/{id}/line-actions", line(handler.SubmitLineAction))
 	mux.Handle("POST /v1/customer-records/{id}/line-actions/{action}/close", line(handler.CloseLineAction))
+	mux.Handle("POST /v1/customer-records/{id}/shipments", line(handler.RequestShipment()))
+	mux.Handle("GET /v1/customer-records/{id}/shipments", line(handler.ListCustomerShipments()))
+	mux.Handle("GET /v1/customer-records/{id}/shipments/{shipment}", line(handler.GetCustomerShipment()))
 	mux.Handle("GET /v1/customers/{id}/sims", records(handler.ListSIMsByCustomer))
 
 	// Retail order activation (approved 2026-12-18). A brand's retail website
@@ -135,10 +141,27 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("GET /v1/sim-inventory/batches/{id}/rows", inventory(http.HandlerFunc(handler.ListSIMImportRows)))
 	mux.Handle("POST /v1/sim-inventory/batches/{id}/approve", inventory(idemMW(http.HandlerFunc(handler.ApproveSIMImportBatch))))
 	mux.Handle("POST /v1/sim-inventory/batches/{id}/reject", inventory(idemMW(http.HandlerFunc(handler.RejectSIMImportBatch))))
+	// Lines live at the carrier before ZoikoNex (#193): they show customers'
+	// numbers, so the caller must also work on customer records.
+	adoption := func(h http.HandlerFunc) http.Handler { return inventory(seesRecords(h)) }
+	adoptOnce := func(h http.HandlerFunc) http.Handler {
+		return inventory(seesRecords(limitBody(maxReportBody, idemMW(h))))
+	}
+	mux.Handle("POST /v1/line-adoptions", adoptOnce(handler.StageLineAdoption()))
+	mux.Handle("GET /v1/line-adoptions", adoption(handler.ListLineAdoptions()))
+	mux.Handle("GET /v1/line-adoptions/{id}", adoption(handler.GetLineAdoption()))
+	mux.Handle("POST /v1/line-adoptions/{id}/check", adoption(handler.CheckLineAdoption()))
+	mux.Handle("POST /v1/line-adoptions/{id}/lines", adoptOnce(handler.SetLineAdoptionLines()))
+	for _, what := range []string{"adopt", "reject", "undo"} {
+		mux.Handle("POST /v1/line-adoptions/{id}/"+what, adoptOnce(handler.DecideLineAdoption(what)))
+	}
 	// SIM custody (business flows sections 4 and 6): physical custody kept
 	// apart from provider and stock status; lost and returned SIMs quarantined.
 	mux.Handle("POST /v1/sim-inventory/custody", inventory(idemMW(http.HandlerFunc(handler.RecordSIMCustody))))
 	mux.Handle("GET /v1/sim-inventory/custody/{iccid}", inventory(http.HandlerFunc(handler.GetSIMCustodyHistory)))
+	// SIM cards sent to customers: packed and followed by who works the stock.
+	mux.Handle("GET /v1/sim-shipments", inventory(handler.ListShipments()))
+	mux.Handle("POST /v1/sim-shipments/{shipment}/move", inventory(idemMW(handler.MoveShipment())))
 	// Physical stock counts (#192): a complete count of one location,
 	// reconciled read-only against the brand's SIMs and custody. The body
 	// limit applies before the idempotency middleware buffers the body.

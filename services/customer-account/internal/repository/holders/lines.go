@@ -22,6 +22,22 @@ func (c Client) Line(ctx context.Context, tenantID, customerID, simID string) (*
 	return &l, lineError(err)
 }
 
+func (c Client) LineUsage(ctx context.Context, tenantID, customerID, simID string) (*record.LineUsage, error) {
+	var u record.LineUsage
+	err := c.Carrier.Do(ctx, http.MethodGet, tenantID, customerRecord(customerID)+"/lines/"+url.PathEscape(simID)+"/usage", nil, &u)
+	return &u, lineError(err)
+}
+
+func (c Client) ESIMCode(ctx context.Context, tenantID, customerID, simID string, check *record.Check, actor string) (*record.ESIMCode, error) {
+	var code record.ESIMCode
+	err := lineError(c.Carrier.Do(ctx, http.MethodPost, tenantID, customerRecord(customerID)+"/lines/"+url.PathEscape(simID)+"/esim-code",
+		map[string]string{"check_id": check.ID, "check_method": check.Method, "actor": actor}, &code))
+	if errors.Is(err, record.ErrUsage) { // the same refusal, about another read
+		err = record.ErrCode
+	}
+	return &code, err
+}
+
 func (c Client) LinePlan(ctx context.Context, tenantID, customerID string, references []string, productID, priceRuleID string) (*record.LinePlan, error) {
 	var p record.LinePlan
 	err := c.Billing.Do(ctx, http.MethodPost, tenantID, "/v1/line-plans", map[string]any{"customer_id": customerID,
@@ -51,6 +67,10 @@ var lineProblems = map[string]error{
 	"PRICE_UNUSABLE":           fmt.Errorf("%w: this plan has no monthly price that can be charged", record.ErrLineChange),
 	"CONFLICT":                 fmt.Errorf("%w: billing has more than one running plan for this line. End the wrong one in Billing first", record.ErrLineChange),
 	"EVIDENCE_UNAVAILABLE":     record.ErrLineEvidence,
+	"SHIPMENT_NOT_POSSIBLE":    fmt.Errorf("%w: this parcel was already asked for", record.ErrLineChange),
+	"NO_USAGE":                 fmt.Errorf("%w: the line is not in service, so the carrier counts nothing on it", record.ErrLineChange),
+	"NO_ESIM":                  fmt.Errorf("%w: the line has no eSIM in service", record.ErrLineChange),
+	"CARRIER_UNAVAILABLE":      record.ErrUsage,
 }
 
 func lineError(err error) error {

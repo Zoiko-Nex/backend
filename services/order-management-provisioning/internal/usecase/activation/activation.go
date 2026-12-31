@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/zoiko/zoikonex/packages/platform/monthrange"
 
 	"zoikonex/order-management-provisioning/internal/catalogue"
 	domain "zoikonex/order-management-provisioning/internal/domain/activation"
@@ -982,6 +983,16 @@ func (u *Usecase) RecordVerifications(ctx context.Context, tenantID, brandID str
 		return nil, err
 	}
 	return out, nil
+}
+
+// Figures counts a brand's orders and new lines per month, both months named as
+// YYYY-MM and included.
+func (u *Usecase) Figures(ctx context.Context, tenantID, brandID, from, to string) (*domain.Figures, error) {
+	start, end, err := monthrange.Parse(from, to)
+	if err != nil {
+		return nil, invalid("months", err.Error())
+	}
+	return u.d.Repo.Figures(ctx, tenantID, brandID, start, end)
 }
 
 // InventorySummary counts the brand's SIMs.

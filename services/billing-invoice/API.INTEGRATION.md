@@ -155,7 +155,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/billing-settings` | `?brand_id` | `200` · `404` never set |
 | `POST /v1/billing-settings` | `{brand_id, timezone, enabled, auto_issue, reason}` | `200`. The person saving it is the recorded approver. `auto_issue: true` issues each month without a person approving · `503 MONTHLY_BILLING_NOT_CONFIGURED` |
 | `GET /v1/signup-quotes` | `?brand_id&product_id&price_rule_id` | `200 {monthly_minor_units, due_now_minor_units, days_charged, days_in_month, next_bill_on}`, before discount and tax |
-| `POST /v1/subscriptions` | `{brand_id, account_id, customer_id, line_reference, product_id, price_rule_id}` | `201`. The price is read from the catalogue · `409` the line already has a plan · `422 PRICE_UNUSABLE`, also when the plan is not cleared for sale (catalogue `sellable`) |
+| `POST /v1/subscriptions` | `{brand_id, account_id, customer_id, line_reference, product_id, price_rule_id, first_bill_on?}` | `201`. The price is read from the catalogue. The first bill is on the next 1st, or on `first_bill_on` (the 1st of a later month, within a year) for a line moved to ZoikoNex (#193) · `409` the line already has a plan · `422 PRICE_UNUSABLE`, also when the plan is not cleared for sale (catalogue `sellable`) |
 | `GET /v1/subscriptions` | `?account_id&limit&offset` | `200 {data}` |
 | `GET /v1/subscriptions/{id}` | — | `200` with its offers and paid cycles |
 | `POST /v1/subscriptions/{id}/change-plan` | `{product_id, price_rule_id}` | `200`. Billed from the next bill on; earlier bills do not change |
@@ -174,13 +174,15 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/write-offs/{id}/correct` | `{reason, accounting_date?}` | `201` or `202` as for a write-off · `409` not posted, already corrected, or `PERIOD_CLOSED` |
 | `POST /v1/write-offs/{id}/reject` | `{note}` | `200` REJECTED. The bill is unchanged |
 | `GET /v1/bill-details` | `?brand_id` | `200 {data}`, newest version first |
-| `POST /v1/bill-details` | `{brand_id, brand_name, legal_name, address, support_phone?, support_email?, website?, note?, reason}` | `201`. Who bills issued from now on come from. A phone or an email is required. Needs a tenant admin or `billing:bill-details:manage` |
-| `GET /v1/invoices/{id}/pdf` | — | `200 application/pdf` · `409 BILL_DETAILS_MISSING` the brand has none yet · `409 CONFLICT` the lines do not add up, or a character cannot be printed |
+| `POST /v1/bill-details` | `{brand_id, brand_name, legal_name, address, support_phone?, support_email?, website?, note?, logo?, reason}` | `201`. `logo` is a PNG or JPEG in base64, at most 200 KB and 1600 by 800 pixels; leave it out for none. Who bills issued from now on come from. A phone or an email is required. Needs a tenant admin or `billing:bill-details:manage` |
+| `GET /v1/billing-figures?brand_id=&from=&to=` | — | `200 {months[{month, currency_code, bills, billed_, tax_, credited_, debited_, paid_, paid_back_, written_off_minor_units}], now[{currency_code, outstanding_, overdue_minor_units, unpaid_bills, active_plans, active_plans_minor_units}]}`. Months are `YYYY-MM` in UTC, 24 at most. Counted from the bills each time; cancelled bills and voided notes are left out |
+| `GET /v1/invoices/{id}/pdf` | — | `200 application/pdf`, tagged for screen readers · `409 BILL_DETAILS_MISSING` the brand has none yet · `409 CONFLICT` the lines do not add up, or a character cannot be printed |
 | `POST /v1/invoices/{id}/email` | — | `200 {message_id, status, reason?, accepted_at?}`: emails an issued bill now, however old. One already sent is not sent again: resend it in customer-account · `409` not issued · `503 EMAIL_UNAVAILABLE` |
 | `POST /v1/holder-lookups` | `{by: "BILL", value}` | `200 {customer_ids}`: whose bill has this number. **Service only**, scope `platform:billing:holder`, tenant in `X-Tenant-ID` |
 | `GET /v1/customer-records/{id}` | — | `200 {bills, plans}`: the customer's latest 50 of each, bills with what is still owed. **Service only**, scope `platform:billing:customer-record`, tenant in `X-Tenant-ID` |
 | `POST /v1/line-plans` | `{customer_id, line_references, product_id?, price_rule_id?}` | `200 {plan, new_plan, suspended_for_missed_payment}`: the line's running plan (null when billing has none) and, given a plan, its monthly price before tax, the bill it starts with and the offers that end · `409` more than one running plan. **Service only**, scope `platform:billing:line-plan`, tenant in `X-Tenant-ID` |
 | `GET /v1/issued-bills/{id}/pdf` | — | **Service only**, scope `platform:billing:issued-bill`: the PDF for the email. `404` when it is not issued or was cancelled |
+| `GET /v1/issued-bills/{id}/credit-notes/{note_id}/pdf` | — | **Service only**, same scope: the PDF of a credit note for its email. `404` when it was cancelled |
 | `GET /v1/refund-policies` | `?brand_id` | `200 {data}`, newest version first, withdrawn ones too |
 | `POST /v1/refund-policies` | `{brand_id, effective_from, rules, disclosure, terms_reference, second_person_required?, reason}` | `201`. Needs a tenant admin or `billing:refund-policy:manage`; `billing:write` is not enough · `400` when `effective_from` is today or earlier · `409` when a scheduled version starts later |
 | `POST /v1/refund-policies/{id}/withdraw` | `{brand_id, reason}` | `200`. Only before it starts · `409` afterwards |
@@ -394,11 +396,15 @@ tax-jurisdiction gave them, otherwise as one amount.
 **The PDF of a credit or debit note** is made once and kept like a bill's, with the bill
 details in force when the note was issued. It names the bill it corrects. It says
 "Refund" or "Correction"; the staff's own reason is never printed, as it may not be meant
-for the customer. Notes are not emailed yet.
+for the customer.
 
 **Lesson (2026-12-29), a list of notes showed blank rows:** the list answered the internal
 Go fields (`CreditNoteNumber`) while creating one answered `note_number`, which the console
 reads. Lists now use the same DTO. Quick check: `TestNotesAreListedAsTheConsoleReadsThem`.
+
+**Emailing credit notes.** The same is done for credit notes, in the wording
+`CREDIT_NOTE`. A brand without that wording still gets its bills out. Debit notes are
+not emailed.
 
 **Emailing bills.** After each pass billing asks customer-account to email every bill
 issued in the last 7 days whose email has not left, in the brand's own approved

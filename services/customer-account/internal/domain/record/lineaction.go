@@ -3,6 +3,7 @@ package record
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -14,15 +15,19 @@ const (
 	LineChangeSIM  = "CHANGE_SIM"
 	LineChangePlan = "CHANGE_PLAN"
 	LineTurnOff    = "TURN_OFF"
+
+	LineChangeNumber = "CHANGE_NUMBER"
 )
 
 var (
 	ErrNotOpen       = errors.New("the identity check has ended: check the customer again")
 	ErrLinesNo       = errors.New("you may not change lines")
-	ErrNeedsCustomer = errors.New("a new SIM or plan needs the customer: check their identity with an emailed code or a line PIN first")
+	ErrNeedsCustomer = errors.New("a new SIM, plan or number and the eSIM code need the customer: check their identity with an emailed code or a line PIN first")
 	ErrNoLine        = errors.New("the customer has no such line")
 	ErrLineChange    = errors.New("this change is not possible now")
 	ErrLineService   = errors.New("the line could not be read or changed right now")
+	ErrUsage         = errors.New("the carrier could not say what the line used; try again in a few minutes")
+	ErrCode          = errors.New("the carrier could not give the eSIM code; try again in a few minutes")
 	ErrLineEvidence  = errors.New("the change could not be recorded in the evidence ledger, so it was not made")
 )
 
@@ -36,6 +41,7 @@ type LineAction struct {
 	SIM         string     `json:"masked_iccid"`
 	NewSIM      string     `json:"new_masked_iccid,omitempty"`
 	PlanName    string     `json:"plan_name,omitempty"`
+	NewMSISDN   string     `json:"new_msisdn,omitempty"`
 	Status      string     `json:"status"`
 	Note        string     `json:"note,omitempty"`
 	ProviderRef string     `json:"provider_reference,omitempty"`
@@ -51,6 +57,38 @@ type LineFacts struct {
 	OpenAction string   `json:"open_action"`
 	References []string `json:"line_references"`
 }
+
+// Quantity is an exact decimal amount in the carrier's own unit.
+type Quantity struct {
+	Amount string `json:"amount"`
+	Unit   string `json:"unit"`
+}
+
+// Allowance is one allowance of a line as the carrier counts it.
+type Allowance struct {
+	Category  string     `json:"category"`
+	Scope     string     `json:"scope"`
+	Limit     Quantity   `json:"limit"`
+	Used      Quantity   `json:"used"`
+	Remaining Quantity   `json:"remaining"`
+	Blocked   bool       `json:"blocked"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// LineUsage is what the carrier counted on a line at ReadAt.
+type LineUsage struct {
+	ReadAt     time.Time   `json:"read_at"`
+	Allowances []Allowance `json:"buckets"`
+}
+
+// ESIMCode is the picture a phone scans to install the line's eSIM. It is shown
+// to staff once and never kept.
+type ESIMCode struct {
+	MediaType string `json:"media_type"`
+	Image     []byte `json:"image_base64"`
+}
+
+var postalCode = regexp.MustCompile(`^[0-9]{5}$`)
 
 // NewPlan is what the line would pay after a plan change, before tax.
 type NewPlan struct {
@@ -78,6 +116,8 @@ type LineRequest struct {
 	NewICCID    string `json:"new_iccid,omitempty"`
 	ProductID   string `json:"product_id,omitempty"`
 	PriceRuleID string `json:"price_rule_id,omitempty"`
+	// PostalCode is the area a new number is picked from.
+	PostalCode string `json:"postal_code,omitempty"`
 	// ToldMonthly and ToldCurrency are the new price the customer agreed to. The
 	// change is refused when the price is not that any more.
 	ToldMonthly  int64  `json:"told_monthly_minor_units,omitempty"`
@@ -101,11 +141,14 @@ func (r *LineRequest) Allow(c *Check) error {
 	if r.RequestKey == "" {
 		return fmt.Errorf("%w: request_key is required", ErrInvalid)
 	}
-	if (r.Kind == LineChangeSIM || r.Kind == LineChangePlan) && c.Method == WithoutCustomer {
+	if (r.Kind == LineChangeSIM || r.Kind == LineChangePlan || r.Kind == LineChangeNumber) && c.Method == WithoutCustomer {
 		return ErrNeedsCustomer
 	}
 	if r.Kind == LineChangePlan && (r.ProductID == "" || r.PriceRuleID == "") {
 		return fmt.Errorf("%w: choose the new plan", ErrInvalid)
+	}
+	if r.Kind == LineChangeNumber && !postalCode.MatchString(r.PostalCode) {
+		return fmt.Errorf("%w: give the five-digit ZIP code of the area for the new number", ErrInvalid)
 	}
 	return nil
 }

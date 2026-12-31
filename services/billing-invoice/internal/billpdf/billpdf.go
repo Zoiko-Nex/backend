@@ -23,6 +23,7 @@ type Bill struct {
 	BrandName, LegalName, Address       string
 	SupportPhone, SupportEmail, Website string
 	Note                                string
+	Logo                                []byte // from CleanLogo; empty for none
 	Number, Account, Language           string
 	Currency, Jurisdiction              string
 	IssueDate, DueDate                  *time.Time
@@ -188,7 +189,9 @@ const (
 
 type page struct {
 	*fpdf.Fpdf
-	bill *Bill
+	bill   *Bill
+	doc    *node
+	owners [][]*node // per page, whose piece each mark is
 }
 
 func (p *page) font(style string, size float64, grey int) {
@@ -197,8 +200,30 @@ func (p *page) font(style string, size float64, grey int) {
 }
 
 func (p *page) rule() {
-	p.SetDrawColor(200, 200, 200)
-	p.Line(margin, p.GetY(), margin+width, p.GetY())
+	p.ornament(func() {
+		p.SetDrawColor(200, 200, 200)
+		p.Line(margin, p.GetY(), margin+width, p.GetY())
+	})
+}
+
+// cell draws one cell of text as a piece of n. A nil n is skipped by a screen
+// reader.
+func (p *page) cell(n *node, w, h float64, text string, next int, align string) {
+	draw := func() { p.CellFormat(w, h, text, "", next, align, false, 0, "") }
+	if n == nil {
+		p.ornament(draw)
+	} else {
+		p.say(n, draw)
+	}
+}
+
+// text draws a paragraph over the whole width, on as many pages as it needs.
+func (p *page) text(kind string, h float64, s string) {
+	n := p.doc.add(kind, "")
+	for _, line := range p.SplitText(s, width) {
+		p.room(h)
+		p.cell(n, width, h, line, 1, "L")
+	}
 }
 
 // room starts a new page if h more does not fit on this one.
@@ -229,7 +254,7 @@ func Render(b *Bill) ([]byte, error) {
 	if err := b.check(); err != nil {
 		return nil, err
 	}
-	p := &page{Fpdf: fpdf.New("P", "mm", "Letter", ""), bill: b}
+	p := &page{Fpdf: fpdf.New("P", "mm", "Letter", ""), bill: b, doc: &node{kind: "Document"}}
 	p.AddUTF8FontFromBytes("Go", "", goregular.TTF)
 	p.AddUTF8FontFromBytes("Go", "B", gobold.TTF)
 	p.SetMargins(margin, margin, margin)
@@ -244,7 +269,7 @@ func Render(b *Bill) ([]byte, error) {
 	p.SetFooterFunc(func() {
 		p.SetY(-15)
 		p.font("", 8, 110)
-		p.CellFormat(width, 5, b.name()+" "+b.Number+", page "+strconv.Itoa(p.PageNo())+" of {pages}", "", 0, "L", false, 0, "")
+		p.cell(nil, width, 5, b.name()+" "+b.Number+", page "+strconv.Itoa(p.PageNo())+" of {pages}", 0, "L")
 	})
 	p.AddPage()
 	p.head()
@@ -255,82 +280,116 @@ func Render(b *Bill) ([]byte, error) {
 	if err := p.Output(&out); err != nil {
 		return nil, fmt.Errorf("draw bill %s: %w", b.Number, err)
 	}
-	return out.Bytes(), nil
+	pdf, err := addStructure(out.Bytes(), p.doc, p.owners)
+	if err != nil {
+		return nil, fmt.Errorf("name the parts of bill %s: %w", b.Number, err)
+	}
+	return pdf, nil
+}
+
+// logo draws the brand's logo in a box of 60 by 14 mm.
+func (p *page) logo() {
+	if len(p.bill.Logo) == 0 {
+		return
+	}
+	kind := fpdf.ImageOptions{ImageType: "PNG"}
+	info := p.RegisterImageOptionsReader("logo", kind, bytes.NewReader(p.bill.Logo))
+	if p.Err() {
+		return
+	}
+	w, h := info.Extent()
+	scale := min(60/w, 14/h)
+	p.say(p.doc.add("Figure", "/Alt "+pdfText(p.bill.BrandName+" logo")), func() {
+		p.ImageOptions("logo", margin, p.GetY(), w*scale, h*scale, false, kind, 0, "")
+	})
+	p.SetY(p.GetY() + h*scale + 3)
 }
 
 func (p *page) head() {
 	b := p.bill
+	p.logo()
 	if b.Mark != "" {
 		p.SetFillColor(253, 236, 200)
 		p.font("B", 11, 30)
-		p.CellFormat(width, 9, b.Mark, "", 1, "C", true, 0, "")
+		p.say(p.doc.add("P", ""), func() { p.CellFormat(width, 9, b.Mark, "", 1, "C", true, 0, "") })
 		p.Ln(4)
 	}
 	p.font("B", 20, 20)
-	p.MultiCell(width, 9, b.BrandName, "", "L", false)
+	p.text("H1", 9, b.BrandName)
 	p.Ln(1)
 	if b.Corrects != nil {
 		p.font("B", 13, 20)
-		p.CellFormat(width, 7, b.name(), "", 1, "L", false, 0, "")
+		p.text("H2", 7, b.name())
 	}
 	p.font("", 9, 70)
-	p.MultiCell(width, 4.6, "Service sold by "+b.LegalName+"\n"+b.Address, "", "L", false)
+	p.text("P", 4.6, "Service sold by "+b.LegalName+"\n"+b.Address)
 	p.Ln(6)
 
 	p.SetFillColor(243, 245, 248)
 	top := p.GetY()
-	p.Rect(margin, top, width, 27, "F")
+	p.ornament(func() { p.Rect(margin, top, width, 27, "F") })
+	total, facts := p.doc.add("P", ""), p.doc.add("Table", "")
 	p.SetXY(margin+5, top+4)
 	p.font("", 9, 70)
-	p.CellFormat(70, 5, b.totalLabel("Amount due"), "", 2, "L", false, 0, "")
+	p.cell(total, 70, 5, b.totalLabel("Amount due"), 2, "L")
 	p.font("B", 20, 20)
-	p.CellFormat(70, 10, p.money(b.Total), "", 0, "L", false, 0, "")
+	p.cell(total, 70, 10, p.money(b.Total), 0, "L")
 	for i, f := range b.facts() {
+		row := facts.add("TR", "")
 		p.SetXY(margin+80, top+3+float64(i)*5.3)
 		p.font("", 9, 70)
-		p.CellFormat(24, 5, f[0], "", 0, "L", false, 0, "")
+		p.cell(row.add("TH", rowHead), 24, 5, f[0], 0, "L")
 		p.font("B", 9, 20)
 		for size := 9.0; p.GetStringWidth(f[1]) > width-80-24-7 && size > 6; {
 			size -= 0.5 // the number of a refund's note is long
 			p.font("B", size, 20)
 		}
-		p.CellFormat(width-80-24-5, 5, f[1], "", 0, "R", false, 0, "")
+		p.cell(row.add("TD", ""), width-80-24-5, 5, f[1], 0, "R")
 	}
 	p.SetXY(margin, top+33)
 }
 
-func (p *page) columns() {
+// columns draws the headings. They are named once, in row; on the next pages row
+// is nil and they are only drawn.
+func (p *page) columns(row *node) {
+	var what, much *node
+	if row != nil {
+		what, much = row.add("TH", columnHead), row.add("TH", columnHead)
+	}
 	p.font("B", 9, 70)
 	heading := "Charges"
 	if p.bill.Corrects != nil {
 		heading = "What for"
 	}
-	p.CellFormat(width-amount, 6, heading, "", 0, "L", false, 0, "")
-	p.CellFormat(amount, 6, "Amount", "", 1, "R", false, 0, "")
+	p.cell(what, width-amount, 6, heading, 0, "L")
+	p.cell(much, amount, 6, "Amount", 1, "R")
 	p.rule()
 	p.Ln(2)
 }
 
 func (p *page) lines() {
-	p.columns()
+	table := p.doc.add("Table", "")
+	p.columns(table.add("TR", ""))
 	for _, l := range p.bill.Lines {
 		p.font("", 10, 20)
 		text := p.SplitText(l.Description, width-amount-2)
 		h := float64(len(text))*5 + 6
 		if p.room(h) {
-			p.columns()
+			p.columns(nil)
 			p.font("", 10, 20)
 		}
+		row := table.add("TR", "")
+		what, much := row.add("TD", ""), row.add("TD", "")
 		for i, s := range text {
-			p.CellFormat(width-amount, 5, s, "", 0, "L", false, 0, "")
+			p.cell(what, width-amount, 5, s, 0, "L")
 			if i == 0 {
-				p.CellFormat(amount, 5, p.money(l.Amount), "", 0, "R", false, 0, "")
+				p.cell(much, amount, 5, p.money(l.Amount), 0, "R")
 			}
 			p.Ln(5)
 		}
 		if l.Detail != "" {
 			p.font("", 8.5, 110)
-			p.CellFormat(width-amount, 4, l.Detail, "", 1, "L", false, 0, "")
+			p.cell(what, width-amount, 4, l.Detail, 1, "L")
 		}
 		p.Ln(2)
 	}
@@ -341,10 +400,12 @@ func (p *page) totals() {
 	p.room(float64(len(taxes))*5.5 + 26)
 	p.rule()
 	p.Ln(2)
+	table := p.doc.add("Table", "")
 	row := func(label string, n int64, style string, size float64) {
+		r := table.add("TR", "")
 		p.font(style, size, 20)
-		p.CellFormat(width-amount, 5.5, label, "", 0, "R", false, 0, "")
-		p.CellFormat(amount, 5.5, p.money(n), "", 1, "R", false, 0, "")
+		p.cell(r.add("TH", rowHead), width-amount, 5.5, label, 0, "R")
+		p.cell(r.add("TD", ""), amount, 5.5, p.money(n), 1, "R")
 	}
 	row("Total before tax", p.bill.Subtotal, "", 10)
 	if len(taxes) == 1 && taxes[0].Name == unnamedTax {
@@ -373,11 +434,11 @@ func (p *page) foot() {
 	}
 	p.room(16)
 	p.font("B", 9, 20)
-	p.CellFormat(width, 5, "Questions about this "+strings.ToLower(b.name())+"?", "", 1, "L", false, 0, "")
+	p.text("H2", 5, "Questions about this "+strings.ToLower(b.name())+"?")
 	p.font("", 9, 70)
-	p.MultiCell(width, 4.6, "Contact "+b.BrandName+": "+strings.Join(ask, ", "), "", "L", false)
+	p.text("P", 4.6, "Contact "+b.BrandName+": "+strings.Join(ask, ", "))
 	if b.Note != "" {
 		p.Ln(3)
-		p.MultiCell(width, 4.6, b.Note, "", "L", false)
+		p.text("P", 4.6, b.Note)
 	}
 }

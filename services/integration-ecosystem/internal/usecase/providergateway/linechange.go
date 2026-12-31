@@ -35,7 +35,7 @@ func (u *usecase) LineChangeStatus(ctx context.Context, req *pc.LineChangeStatus
 	}
 	out, err := u.writeStatus(ctx, sentWrite{op: req.Change.Operation(), noun: "line change", key: req.IdempotencyKey,
 		iccid: req.SIM(), shows: req.Shows})
-	if out != nil {
+	if out != nil && req.Change != pc.LineChangeNumber {
 		out.MSISDN = "" // the caller named the number itself
 	}
 	return out, err

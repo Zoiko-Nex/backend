@@ -65,3 +65,23 @@ func (r *brandSetupRepository) PutRule(ctx context.Context, tenantID string, rul
 		tenantID, rule.SecondPerson, rule.Reason, rule.UpdatedBy)
 	return err
 }
+
+func (r *brandSetupRepository) SellingRule(ctx context.Context, tenantID, brandID string) (dom.SellingRule, error) {
+	var rule dom.SellingRule
+	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `
+		SELECT COALESCE(s.setup_required, FALSE), COALESCE(s.reason, ''), COALESCE(s.updated_by, ''), COALESCE(s.updated_at, '0001-01-01 00:00:00+00')
+		FROM tenancy.brands b LEFT JOIN tenancy.brand_selling_rules s ON s.brand_id = b.id AND s.tenant_id = b.tenant_id
+		WHERE b.tenant_id = $1::uuid AND b.id = $2::uuid`, tenantID, brandID).
+		Scan(&rule.SetupRequired, &rule.Reason, &rule.UpdatedBy, &rule.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return rule, dom.ErrBrandNotFound
+	}
+	return rule, err
+}
+
+func (r *brandSetupRepository) PutSellingRule(ctx context.Context, tenantID, brandID string, rule dom.SellingRule) error {
+	_, err := GetQueryer(ctx, r.pool).Exec(ctx, `INSERT INTO tenancy.brand_selling_rules (tenant_id, brand_id, setup_required, reason, updated_by) VALUES ($1::uuid, $2::uuid, $3, $4, $5)
+		ON CONFLICT (brand_id) DO UPDATE SET setup_required = EXCLUDED.setup_required, reason = EXCLUDED.reason, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+		tenantID, brandID, rule.SetupRequired, rule.Reason, rule.UpdatedBy)
+	return err
+}

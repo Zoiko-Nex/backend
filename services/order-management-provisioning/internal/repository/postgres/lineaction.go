@@ -41,16 +41,19 @@ func (r *lineActionRepository) Line(ctx context.Context, tenantID, customerID, s
 		SELECT l.sim_id::text, l.tenant_id::text, l.brand_id::text, l.assigned_customer_id::text,
 		       COALESCE(l.assigned_account_id::text, ''), COALESCE(l.assigned_subscriber_id::text, ''),
 		       COALESCE(l.order_id::text, ''), COALESCE(l.provisioning_id::text, ''),
-		       l.msisdn, l.iccid, l.sim_type, l.status, COALESCE(a.product_id::text, ''), COALESCE(a.plan_reference, ''),
+		       l.msisdn, l.iccid, l.sim_type, l.status, COALESCE(a.product_id::text, d.product_id::text, ''), COALESCE(a.plan_reference, d.plan_reference, ''),
 		       l.jurisdiction_code, l.data_residency_region,
 		       array_remove(ARRAY[a.activation_id::text, l.provisioning_id::text, NULLIF(l.msisdn, ''),
 		           CASE WHEN l.msisdn ~ '^[0-9]{10}$' THEN '1' || l.msisdn WHEN l.msisdn ~ '^1[0-9]{10}$' THEN substr(l.msisdn, 2) END]
 		         || (SELECT array_agg(s.sim_id::text) || array_agg(s.iccid) FROM ordering.sim_records s JOIN had USING (sim_id)
-		              WHERE s.tenant_id = $1::uuid), NULL),
+		              WHERE s.tenant_id = $1::uuid)
+		         || (SELECT array_agg(n.msisdn) FROM ordering.line_actions n JOIN had USING (sim_id)  -- numbers it had before
+		              WHERE n.tenant_id = $1::uuid AND n.kind = 'CHANGE_NUMBER' AND n.status = 'DONE'), NULL),
 		       COALESCE((SELECT o.line_action_id::text FROM ordering.line_actions o
 		                  WHERE o.tenant_id = $1::uuid AND o.sim_id = l.sim_id AND o.status IN ('REQUESTED','SENT','NEEDS_ATTENTION')), '')
 		  FROM line l
-		  LEFT JOIN ordering.order_activations a ON a.tenant_id = l.tenant_id AND a.sim_id = l.sim_id AND a.status = 'ACTIVE'`,
+		  LEFT JOIN ordering.order_activations a ON a.tenant_id = l.tenant_id AND a.sim_id = l.sim_id AND a.status = 'ACTIVE'
+		  LEFT JOIN ordering.adopted_lines d ON d.tenant_id = l.tenant_id AND d.sim_id = l.sim_id AND d.status = 'ACTIVE'`,
 		tenantID, customerID, simID).Scan(&l.SIMID, &l.TenantID, &l.BrandID, &l.CustomerID, &l.AccountID, &l.SubscriberID,
 		&l.OrderID, &l.ProvisioningID, &l.MSISDN, &l.ICCID, &l.SIMType, &l.Status, &l.ProductID, &l.PlanReference,
 		&l.Jurisdiction, &l.Region, &l.References, &l.OpenAction)
@@ -65,7 +68,7 @@ func (r *lineActionRepository) Line(ctx context.Context, tenantID, customerID, s
 
 const lineActionColumns = `line_action_id::text, tenant_id::text, brand_id::text, request_key, customer_id::text, sim_id::text, kind, reason,
 	msisdn, iccid, COALESCE(new_sim_id::text, ''), new_iccid, COALESCE(product_id::text, ''), COALESCE(price_rule_id::text, ''), plan_name,
-	plan_reference, COALESCE(subscription_id::text, ''), check_id::text, check_method, status, provider_status, provider_reference,
+	plan_reference, postal_code, new_msisdn, COALESCE(subscription_id::text, ''), check_id::text, check_method, status, provider_status, provider_reference,
 	confirmed_by, note, checks, next_check_at, deadline_at, sent_at, finished_at, jurisdiction_code, data_residency_region, version,
 	correlation_id, evidence_id, created_by, created_at, updated_by`
 
@@ -73,7 +76,7 @@ func scanLineAction(row pgx.CollectableRow) (lineaction.Action, error) {
 	var a lineaction.Action
 	err := row.Scan(&a.ID, &a.TenantID, &a.BrandID, &a.RequestKey, &a.CustomerID, &a.SIMID, &a.Kind, &a.Reason,
 		&a.MSISDN, &a.ICCID, &a.NewSIMID, &a.NewICCID, &a.ProductID, &a.PriceRuleID, &a.PlanName,
-		&a.PlanReference, &a.SubscriptionID, &a.CheckID, &a.CheckMethod, &a.Status, &a.ProviderStatus, &a.ProviderRef,
+		&a.PlanReference, &a.PostalCode, &a.NewMSISDN, &a.SubscriptionID, &a.CheckID, &a.CheckMethod, &a.Status, &a.ProviderStatus, &a.ProviderRef,
 		&a.ConfirmedBy, &a.Note, &a.Checks, &a.NextCheckAt, &a.DeadlineAt, &a.SentAt, &a.FinishedAt, &a.Jurisdiction, &a.Region, &a.Version,
 		&a.CorrelationID, &a.EvidenceID, &a.CreatedBy, &a.CreatedAt, &a.UpdatedBy)
 	return a, err
@@ -92,14 +95,14 @@ func (r *lineActionRepository) Create(ctx context.Context, a *lineaction.Action)
 		INSERT INTO ordering.line_actions (line_action_id, tenant_id, brand_id, request_key, customer_id, sim_id, kind, reason,
 			msisdn, iccid, new_sim_id, new_iccid, product_id, price_rule_id, plan_name, plan_reference, subscription_id,
 			check_id, check_method, status, next_check_at, deadline_at, jurisdiction_code, data_residency_region,
-			correlation_id, evidence_id, created_by, updated_by)
+			correlation_id, evidence_id, created_by, updated_by, postal_code)
 		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7, $8, $9, $10, NULLIF($11, '')::uuid, $12,
 			NULLIF($13, '')::uuid, NULLIF($14, '')::uuid, $15, $16, NULLIF($17, '')::uuid, $18::uuid, $19, $20, $21, $22, $23, $24,
-			$25, $26, $27, $27)
+			$25, $26, $27, $27, $28)
 		RETURNING version, created_at`,
 		a.ID, a.TenantID, a.BrandID, a.RequestKey, a.CustomerID, a.SIMID, a.Kind, a.Reason, a.MSISDN, a.ICCID, a.NewSIMID, a.NewICCID,
 		a.ProductID, a.PriceRuleID, a.PlanName, a.PlanReference, a.SubscriptionID, a.CheckID, a.CheckMethod, a.Status, a.NextCheckAt,
-		a.DeadlineAt, a.Jurisdiction, a.Region, a.CorrelationID, a.EvidenceID, a.CreatedBy).Scan(&a.Version, &a.CreatedAt)
+		a.DeadlineAt, a.Jurisdiction, a.Region, a.CorrelationID, a.EvidenceID, a.CreatedBy, a.PostalCode).Scan(&a.Version, &a.CreatedAt)
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" {
 		return lineaction.ErrOpenAction
@@ -141,12 +144,12 @@ func (r *lineActionRepository) ListByCustomer(ctx context.Context, tenantID, cus
 func (r *lineActionRepository) Update(ctx context.Context, a *lineaction.Action) error {
 	err := GetQueryer(ctx, r.pool).QueryRow(ctx, `
 		UPDATE ordering.line_actions SET status = $3, provider_status = $4, provider_reference = $5, confirmed_by = $6, note = $7,
-			checks = $8, next_check_at = $9, sent_at = $10, finished_at = $11, evidence_id = $12, updated_by = $13,
+			checks = $8, next_check_at = $9, sent_at = $10, finished_at = $11, evidence_id = $12, updated_by = $13, new_msisdn = $15,
 			updated_at = NOW(), version = version + 1
 		 WHERE tenant_id = $1::uuid AND line_action_id = $2::uuid AND version = $14
 		RETURNING version`,
 		a.TenantID, a.ID, a.Status, a.ProviderStatus, a.ProviderRef, a.ConfirmedBy, a.Note, a.Checks, a.NextCheckAt, a.SentAt,
-		a.FinishedAt, a.EvidenceID, a.UpdatedBy, a.Version).Scan(&a.Version)
+		a.FinishedAt, a.EvidenceID, a.UpdatedBy, a.Version, a.NewMSISDN).Scan(&a.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return lineaction.ErrStaleVersion
 	}
@@ -173,11 +176,25 @@ func (r *lineActionRepository) SetPlan(ctx context.Context, tenantID, simID, pro
 	return r.activation(ctx, `product_id = $4::uuid, plan_reference = $5`, tenantID, simID, actor, productID, planReference)
 }
 
-func (r *lineActionRepository) activation(ctx context.Context, set, tenantID, simID, actor string, args ...any) error {
-	_, err := GetQueryer(ctx, r.pool).Exec(ctx, `UPDATE ordering.order_activations SET `+set+`, updated_by = $3, updated_at = NOW(), version = version + 1
-		WHERE tenant_id = $1::uuid AND sim_id = $2::uuid AND status = 'ACTIVE'`, append([]any{tenantID, simID, actor}, args...)...)
+func (r *lineActionRepository) SetNumber(ctx context.Context, tenantID, simID, msisdn, actor string) error {
+	// An adopted line has no number of its own: it is read from the SIM.
+	_, err := GetQueryer(ctx, r.pool).Exec(ctx, `UPDATE ordering.order_activations SET msisdn = $4, updated_by = $3, updated_at = NOW(),
+		version = version + 1 WHERE tenant_id = $1::uuid AND sim_id = $2::uuid AND status = 'ACTIVE'`, tenantID, simID, actor, msisdn)
 	if err != nil {
-		return fmt.Errorf("update the line's activation: %w", err)
+		return fmt.Errorf("update the number of the line's activation: %w", err)
+	}
+	return nil
+}
+
+// activation changes the line's activation, or its adopted line (000016) when
+// it was live before ZoikoNex.
+func (r *lineActionRepository) activation(ctx context.Context, set, tenantID, simID, actor string, args ...any) error {
+	for _, table := range []string{"ordering.order_activations", "ordering.adopted_lines"} {
+		_, err := GetQueryer(ctx, r.pool).Exec(ctx, `UPDATE `+table+` SET `+set+`, updated_by = $3, updated_at = NOW(), version = version + 1
+			WHERE tenant_id = $1::uuid AND sim_id = $2::uuid AND status = 'ACTIVE'`, append([]any{tenantID, simID, actor}, args...)...)
+		if err != nil {
+			return fmt.Errorf("update the line's activation: %w", err)
+		}
 	}
 	return nil
 }

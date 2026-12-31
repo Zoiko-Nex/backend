@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"zoikonex/customer-account/internal/domain/party"
 	"github.com/zoiko/zoikonex/packages/platform/piivault"
+	"zoikonex/customer-account/internal/domain/party"
 )
 
 type fakeVault struct {

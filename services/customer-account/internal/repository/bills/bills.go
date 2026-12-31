@@ -1,4 +1,4 @@
-// Package bills reads issued bills from billing-invoice, as this service's own
+// Package bills reads issued bills and credit notes from billing-invoice, as this service's own
 // platform account.
 package bills
 
@@ -20,8 +20,16 @@ const maxPDF = 10 << 20
 type Client struct{ Service *serviceclient.Client }
 
 func (c Client) PDF(ctx context.Context, tenantID, billID string) ([]byte, error) {
+	return c.read(ctx, tenantID, "/v1/issued-bills/"+url.PathEscape(billID)+"/pdf")
+}
+
+func (c Client) CreditNotePDF(ctx context.Context, tenantID, billID, noteID string) ([]byte, error) {
+	return c.read(ctx, tenantID, "/v1/issued-bills/"+url.PathEscape(billID)+"/credit-notes/"+url.PathEscape(noteID)+"/pdf")
+}
+
+func (c Client) read(ctx context.Context, tenantID, path string) ([]byte, error) {
 	f := serviceclient.File{Max: maxPDF}
-	err := c.Service.Do(ctx, http.MethodGet, tenantID, "/v1/issued-bills/"+url.PathEscape(billID)+"/pdf", nil, &f)
+	err := c.Service.Do(ctx, http.MethodGet, tenantID, path, nil, &f)
 	var se *serviceclient.StatusError
 	switch {
 	// The code tells a bill that is not there from a route that is not there.

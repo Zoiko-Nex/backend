@@ -10,13 +10,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"zoikonex/customer-account/internal/domain/consent"
+	consentUC "zoikonex/customer-account/internal/usecase/consent"
+	contactUC "zoikonex/customer-account/internal/usecase/contact"
+	"zoikonex/customer-account/internal/usecase/facts"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/zoiko/zoikonex/packages/platform/mailer"
 
-	dom "zoikonex/customer-account/internal/domain/message"
 	"github.com/zoiko/zoikonex/packages/platform/piivault"
+	dom "zoikonex/customer-account/internal/domain/message"
 	"zoikonex/customer-account/internal/repository/postgres"
 	uc "zoikonex/customer-account/internal/usecase/message"
 )
@@ -56,6 +60,10 @@ func (p *post) Read(_ context.Context, _, _, purpose string) (map[string]string,
 
 func (p *post) PDF(_ context.Context, tenant, id string) ([]byte, error) {
 	return []byte("%PDF- " + tenant + id), p.bill
+}
+
+func (p *post) CreditNotePDF(_ context.Context, tenant, id, note string) ([]byte, error) {
+	return []byte("%PDF- " + tenant + id + note), p.bill
 }
 
 func (p *post) must(err error) {
@@ -301,6 +309,43 @@ func TestMessageIsSentOnceAndLogged(t *testing.T) {
 	}
 }
 
+func TestMessageUsesTheCustomersLanguage(t *testing.T) {
+	p := newPost(t)
+	p.settings(0, "help@brand.test", true)
+	p.confirm()
+	p.approved(warning)
+	u := consentUC.New(postgres.NewConsentRepository(p.pool), postgres.NewContactRepository(p.pool), nil,
+		facts.Recorder{Evidence: &memLedger{}, Outbox: postgres.NewOutboxRepository(p.pool), Now: time.Now}, postgres.NewTxManager(p.pool))
+	who := contactUC.Who{TenantID: p.tenant, CustomerID: p.customer, Actor: "agent"}
+	p.refused(u.SetLanguage(p.ctx, who, "Spanish"), consent.ErrInvalid)
+	p.must(u.SetLanguage(p.ctx, who, "es-US"))
+	if v, err := u.View(p.ctx, who); err != nil || v.Language != "es-US" {
+		t.Fatalf("%+v, %v", v, err)
+	}
+	last := func(ref string) string {
+		p.sent = nil
+		p.ask(ref, "2027-01-08")
+		p.work()
+		if len(p.sent) != 1 {
+			t.Fatalf("%s: sent %+v", ref, p.sent)
+		}
+		return p.sent[0].Text
+	}
+	if s := last("not written in Spanish yet"); !strings.Contains(s, "January 8, 2027") {
+		t.Errorf("%q", s)
+	}
+	es, err := p.AddTemplate(p.ctx, dom.Template{TenantID: p.tenant, BrandID: p.brand, Kind: dom.PaymentWarning, Locale: "es-US",
+		Subject: "{{brand_name}}: su factura", Body: "Factura {{invoice_number}}: faltan {{amount_due}}. Podemos suspender su línea el {{suspend_on}}.", CreatedBy: "writer"})
+	p.must(err)
+	_, err = p.Test(p.ctx, p.who("writer"), es.ID)
+	p.must(err)
+	_, err = p.Approve(p.ctx, p.who("approver"), es.ID, "")
+	p.must(err)
+	if s := last("Spanish"); !strings.Contains(s, "su línea el 2027-01-08") {
+		t.Errorf("%q", s)
+	}
+}
+
 func TestMessageFailures(t *testing.T) {
 	p := newPost(t)
 	p.settings(0, "help@brand.test", true)
@@ -397,6 +442,37 @@ func TestBillIsEmailedWithItsPDF(t *testing.T) {
 	p.must(err)
 	p.work()
 	p.want(m.ID, "NOT_SENT BILL_NOT_AVAILABLE NOT_SENT")
+}
+
+func TestCreditNoteIsEmailedWithItsPDF(t *testing.T) {
+	p := newPost(t)
+	p.settings(0, "help@brand.test", false)
+	p.confirm()
+	w, err := p.AddTemplate(p.ctx, dom.Template{TenantID: p.tenant, BrandID: p.brand, Kind: dom.CreditNote, Locale: "en-US",
+		Subject: "{{brand_name}}: credit note {{note_number}}", Body: "{{credit_total}} off bill {{invoice_number}}.", CreatedBy: "writer"})
+	p.must(err)
+	_, err = p.Test(p.ctx, p.who("writer"), w.ID)
+	p.must(err)
+	_, err = p.Approve(p.ctx, p.who("writer"), w.ID, "")
+	p.must(err)
+	p.sent = nil
+	ask := func(note string) (*dom.Message, error) {
+		f := dom.Example()
+		f.BillID, f.NoteID = uuid.NewString(), note
+		return p.Request(p.ctx, dom.Message{TenantID: p.tenant, BrandID: p.brand, AccountID: p.account, Kind: dom.CreditNote, Reference: "r" + note, Facts: f, RequestedBy: "billing"})
+	}
+	_, err = ask("")
+	p.refused(err, dom.ErrInvalid)
+	id := uuid.NewString()
+	m, err := ask(id)
+	p.must(err)
+	p.work()
+	if d := p.want(m.ID, "ACCEPTED  ACCEPTED"); d.Text.Body != "USD 25.00 off bill EXAMPLE-0001." {
+		t.Errorf("%q", d.Text.Body)
+	}
+	if a := p.sent[0].Attachment; a == nil || a.Name != "EXAMPLE-CN-0001.pdf" || !strings.HasSuffix(string(a.Body), id) {
+		t.Errorf("attachment %+v", a)
+	}
 }
 
 func TestMessageIsWithheld(t *testing.T) {

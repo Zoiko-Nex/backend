@@ -192,6 +192,9 @@ func (r *fakeRepo) HeldElsewhere(context.Context, string, string, []string) ([]s
 func (r *fakeRepo) VerifySIM(context.Context, string, string, domain.SIMVerification, string) (bool, error) {
 	return false, nil
 }
+func (r *fakeRepo) Figures(context.Context, string, string, time.Time, time.Time) (*domain.Figures, error) {
+	return nil, nil
+}
 func (r *fakeRepo) InventorySummary(context.Context, string, string) ([]domain.InventorySummary, error) {
 	return nil, nil
 }

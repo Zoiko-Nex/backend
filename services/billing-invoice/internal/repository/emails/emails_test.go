@@ -53,4 +53,11 @@ func TestSendBill(t *testing.T) {
 	if want := `ten/v1/message-requests{"account_id":"a","brand_id":"b","facts":{"bill_id":"i","bill_total_minor_units":3217,"currency_code":"USD","due_on":"2027-02-01","invoice_number":"INV-1"},"kind":"BILL_READY","reference":"bill:i"}`; asked != want {
 		t.Errorf("asked %s", asked)
 	}
+	status, answer = 200, `{"message_id":"m","status":"QUEUED"}`
+	if _, err := c.SendCreditNote(context.Background(), inv, &billing.Note{ID: "n", Number: "CN-1", Total: 500}); err != nil {
+		t.Error(err)
+	}
+	if want := `ten/v1/message-requests{"account_id":"a","brand_id":"b","facts":{"bill_id":"i","credit_total_minor_units":500,"currency_code":"USD","invoice_number":"INV-1","note_id":"n","note_number":"CN-1"},"kind":"CREDIT_NOTE","reference":"credit-note:n"}`; asked != want {
+		t.Errorf("asked %s", asked)
+	}
 }

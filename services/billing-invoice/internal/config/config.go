@@ -20,16 +20,16 @@ type Config struct {
 	CatalogueURL            string
 	// The service account the monthly bill run asks tax-jurisdiction with, and
 	// the evidence ledger. Without them monthly billing stays off.
-	IdentityTokenURL        string
-	BillingClientID         string
-	BillingClientSecret     string
-	EvidenceLedgerGRPCAddr  string
+	IdentityTokenURL       string
+	BillingClientID        string
+	BillingClientSecret    string
+	EvidenceLedgerGRPCAddr string
 	// PaymentsURL is where approved refunds are sent. Empty: they wait.
-	PaymentsURL             string
+	PaymentsURL string
 	// DunningURL is asked for an open dispute before every refund.
-	DunningURL              string
+	DunningURL string
 	// FinanceLedgerURL is asked for a closed month before every write-off.
-	FinanceLedgerURL        string
+	FinanceLedgerURL string
 	// AllowFallbackTax permits the NoOp tax client, which invents a flat 10%.
 	// Dev/CI only — there is no insecure default.
 	AllowFallbackTax        bool

@@ -55,6 +55,32 @@ func (h *HTTPHandler) GetLine() http.HandlerFunc {
 	})
 }
 
+// GetLineUsage answers GET /v1/customer-records/{id}/lines/{sim}/usage: what the
+// carrier counts on the line now.
+func (h *HTTPHandler) GetLineUsage() http.HandlerFunc {
+	return h.lineAction(func(r *http.Request, tenant, customer string) (any, error) {
+		if uuid.Validate(r.PathValue("sim")) != nil {
+			return nil, dom.ErrNotFound
+		}
+		return h.lineActions.Usage(r.Context(), tenant, customer, r.PathValue("sim"))
+	})
+}
+
+// ShowESIMCode answers POST /v1/customer-records/{id}/lines/{sim}/esim-code.
+func (h *HTTPHandler) ShowESIMCode(w http.ResponseWriter, r *http.Request) {
+	var in uc.CodeRequest
+	if h.lineActions != nil && !decodeJSON(w, r, &in) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	h.lineAction(func(r *http.Request, tenant, customer string) (any, error) {
+		if uuid.Validate(r.PathValue("sim")) != nil {
+			return nil, dom.ErrNotFound
+		}
+		return h.lineActions.ESIMCode(r.Context(), tenant, customer, r.PathValue("sim"), in)
+	})(w, r)
+}
+
 // ListLineActions answers GET /v1/customer-records/{id}/line-actions.
 func (h *HTTPHandler) ListLineActions() http.HandlerFunc {
 	return h.lineAction(func(r *http.Request, tenant, customer string) (any, error) {
@@ -104,6 +130,8 @@ func (h *HTTPHandler) lineActionError(w http.ResponseWriter, r *http.Request, er
 		{dom.ErrOpenAction, http.StatusConflict, "LINE_ACTION_OPEN"},
 		{dom.ErrConflict, http.StatusConflict, "LINE_ACTION_NOT_POSSIBLE"},
 		{dom.ErrUnavailable, http.StatusServiceUnavailable, "NOT_CONFIGURED"},
+		{dom.ErrNoUsage, http.StatusConflict, "NO_USAGE"},
+		{dom.ErrNoESIM, http.StatusConflict, "NO_ESIM"},
 		{activationdom.ErrSIMNotAvailable, http.StatusConflict, "SIM_NOT_AVAILABLE"},
 		{activationdom.ErrNoSIMAvailable, http.StatusConflict, "NO_SIM_AVAILABLE"},
 		{activationdom.ErrPlanMapping, http.StatusUnprocessableEntity, "PLAN_MAPPING_INVALID"},
@@ -111,6 +139,13 @@ func (h *HTTPHandler) lineActionError(w http.ResponseWriter, r *http.Request, er
 	} {
 		if errors.Is(err, m.err) {
 			writeErrorReq(w, r, m.status, m.code, err.Error())
+			return
+		}
+	}
+	for _, unread := range []error{dom.ErrUsageUnread, dom.ErrCodeUnread} {
+		if errors.Is(err, unread) {
+			slog.WarnContext(r.Context(), "carrier read for a line", "error", err.Error())
+			writeErrorReq(w, r, http.StatusBadGateway, "CARRIER_UNAVAILABLE", unread.Error())
 			return
 		}
 	}

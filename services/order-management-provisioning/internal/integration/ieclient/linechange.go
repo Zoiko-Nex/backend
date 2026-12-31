@@ -9,7 +9,7 @@ import (
 
 // changes maps our kinds of change to the gateway's.
 var changes = map[string]string{lineaction.Suspend: "SUSPEND", lineaction.Resume: "RESTORE", lineaction.TurnOff: "TERMINATE",
-	lineaction.ChangeSIM: "CHANGE_SIM", lineaction.ChangePlan: "CHANGE_PLAN"}
+	lineaction.ChangeSIM: "CHANGE_SIM", lineaction.ChangePlan: "CHANGE_PLAN", lineaction.ChangeNumber: "CHANGE_NUMBER"}
 
 // lineChange is one change, sent under the action's own id.
 func lineChange(a *lineaction.Action) map[string]any {
@@ -19,6 +19,9 @@ func lineChange(a *lineaction.Action) map[string]any {
 	}
 	if a.PlanReference != "" {
 		body["plan_reference"] = a.PlanReference
+	}
+	if a.PostalCode != "" {
+		body["postal_code"] = a.PostalCode
 	}
 	return body
 }
