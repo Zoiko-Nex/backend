@@ -80,6 +80,7 @@ Which routes need what is in the table in §6.
                  ┌─────────────────────────── POST /v1/sessions ──────────────────────────┐
   (email,pwd) ──▶│ 200 → { access_token, refresh_token, session_id, expires_in }          │
    + X-Tenant-ID │ 401 + { error:"MFA_REQUIRED", step_up_token } → go to MFA              │
+                 │ 403 + { code:"MFA_ENROLMENT_REQUIRED", step_up_token } → set one up     │
                  │ 401 → bad credentials                                                   │
                  └────────────────────────────────────────────────────────────────────────┘
                                 │ MFA_REQUIRED
@@ -104,6 +105,23 @@ Which routes need what is in the table in §6.
   token has `platform_tenant: true` as well as a platform role, never for a role name alone.
   You can decode it client-side for display, but **never trust it for authz** — the
   server re-checks scopes on every call.
+
+### Setting up a second factor at sign-in
+
+When the tenant requires a second factor and the person has none, a right password
+gives 403 `MFA_ENROLMENT_REQUIRED` with a `step_up_token` that lasts 15 minutes. It is
+not a session. On the sign-in page:
+
+1. `POST /v1/sessions/mfa/enrol` with the token. Draw `provisioning_uri` as a QR code
+   and show `secret` for typing in by hand. Calling it again makes a new secret, and the
+   earlier one stops working.
+2. `POST /v1/sessions/mfa/activate` with the token and a code from the app. The answer is
+   an ordinary session plus `recovery_codes`. Show them and let the person save them
+   before going on: they are in this answer only.
+
+After five wrong codes the token is dead and the person signs in again. Someone who
+already has a second factor gets 409 `MFA_ALREADY_ENROLLED`, so a password alone never
+replaces an authenticator.
 
 ### Login example
 ```js
@@ -179,6 +197,7 @@ when **`retryable: true`**.
 | 401 | `UNAUTHORIZED` | Token missing/expired/invalid → re-auth or refresh. (Also bad credentials at login.) |
 | 401 | `MFA_REQUIRED` (note: in `error`, not `code`) | Start the MFA step-up flow. |
 | 401 | `MFA_FAILED` | Wrong MFA code. |
+| 403 | `MFA_ENROLMENT_REQUIRED` | Set up an authenticator on the sign-in page, see §3. |
 | 403 | `UNAUTHORIZED` | Authenticated but lacks the required scope. Don't retry. |
 | 404 | `NOT_FOUND` | Resource (e.g. group) doesn't exist. |
 | 423 | `ACCOUNT_LOCKED` | Too many failed logins — tell the user to wait. |
@@ -242,6 +261,8 @@ non-admin users, expect `403` on routes whose scope they lack:
 |---|:---:|:---:|---|---|
 | `POST /v1/sessions` | – | ✅ | `{email, password, device_fingerprint?}` | 200 tokens |
 | `POST /v1/sessions/mfa` | – | – | `{step_up_token, mfa_code}` | 200 tokens |
+| `POST /v1/sessions/mfa/enrol` | – | – | `{step_up_token}` | 200 `{secret, provisioning_uri, issuer, account}` · 401 `MFA_CHALLENGE_EXPIRED` · 403 `ACCOUNT_NOT_ACTIVE`, `TENANT_NOT_ACTIVE` · 409 `MFA_ALREADY_ENROLLED`. See §3 |
+| `POST /v1/sessions/mfa/activate` | – | – | `{step_up_token, code, device_fingerprint?}` | 200 tokens and `recovery_codes` · 401 `MFA_INVALID_CODE`, `MFA_CHALLENGE_EXPIRED` · 409 `MFA_NO_PENDING_ENROLMENT`, `MFA_ALREADY_ENROLLED` · 429 `MFA_TOO_MANY_ATTEMPTS` |
 | `POST /v1/me/step-up` | ✅ | – | `{code, purpose}` | 200 `{step_up_token, expires_in}` · 403 `MFA_INVALID_CODE` · 409 `MFA_NOT_ENROLLED` · 429 after five wrong codes in 15 minutes. Confirms one kind of action (`billing.write-off`, `identity.staff-second-factor`) for five minutes: send the token as `X-Step-Up-Token` to that service. It is not a session |
 | `GET /v1/me/notification-reads` | yes | – | – | 200 `{keys: [...]}`: the notifications the person has read in the last 180 days. The notifications are the open tasks of each domain, read there by the console; this service only keeps their keys |
 | `POST /v1/me/notification-reads` | yes | – | `{keys: [...]}` | 204. 1 to 200 keys of the form `kind:id` or `kind:id:state`. Never put text or personal details in a key: it is refused with 400 |
@@ -259,7 +280,7 @@ non-admin users, expect `403` on routes whose scope they lack:
 | `POST /v1/users/{id}/password-reset` | yes | yes | – | 200 `{status, email, sent_at}`, never the link · 404 · 409 `ACCOUNT_NOT_ACTIVE` · 429 `TOO_MANY_LINKS` · 502 `MAIL_DELIVERY_FAILED` · 503 `EMAIL_NOT_SET_UP`. Needs `tenant:user:create` |
 | `POST /v1/users/{id}/suspend` | yes | yes | `{reason}` | 200 `{user_id, status}`. The person cannot sign in, refresh or use a password link, and this service refuses their access token. Other services accept it until it expires, at most 15 minutes · 400 `REASON_REQUIRED` · 403 `OWN_ACCOUNT`, `ADMINISTRATOR_REQUIRED` (only an administrator may change an administrator) · 404 · 409 `ACCOUNT_STATUS_CHANGED` |
 | `POST /v1/users/{id}/restore` | yes | yes | – | 200 `{user_id, status}`. Sessions from before stay ended. Same errors |
-| `POST /v1/users/{id}/mfa/disable` | yes | yes | – | 200 `{user_id, status}`. For a lost authenticator: removes it and its recovery codes, and ends the person's sessions. Needs `X-Step-Up-Token` for `identity.staff-second-factor` · 403 `STEP_UP_REQUIRED` · 409 `MFA_NOT_ENROLLED`, or `MFA_REQUIRED_BY_TENANT` while the tenant requires a second factor |
+| `POST /v1/users/{id}/mfa/disable` | yes | yes | – | 200 `{user_id, status}`. For a lost authenticator: removes it and its recovery codes, and ends the person's sessions. Needs `X-Step-Up-Token` for `identity.staff-second-factor` · 403 `STEP_UP_REQUIRED` · 409 `MFA_NOT_ENROLLED`. Where the tenant requires a second factor, the person sets up a new one at their next sign-in |
 | `POST /v1/password-resets` | – | yes | `{email}` | 202 always, see *Password links* in §3 |
 | `POST /v1/password-resets/check` | – | – | `{token}` | 200 `{email, needs_code, platform}` · 410 `LINK_INVALID`. Does not use the link up |
 | `POST /v1/password-resets/confirm` | – | – | `{token, password, mfa_code?}` | 200 `{status, platform}` · 400 `PASSWORD_REFUSED` · 401 `MFA_REQUIRED`, `MFA_INVALID_CODE` · 409 `PASSWORD_USED_BEFORE` · 410 `LINK_INVALID` · 429 |

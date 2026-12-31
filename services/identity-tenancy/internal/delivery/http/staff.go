@@ -111,8 +111,6 @@ func (h *HTTPHandler) changeStaff(w http.ResponseWriter, r *http.Request, do fun
 		h.respondError(w, http.StatusForbidden, "OWN_ACCOUNT", err.Error())
 	case errors.Is(err, staffUC.ErrAdministrator):
 		h.respondError(w, http.StatusForbidden, "ADMINISTRATOR_REQUIRED", err.Error())
-	case errors.Is(err, staffUC.ErrFactorRequired):
-		h.respondError(w, http.StatusConflict, "MFA_REQUIRED_BY_TENANT", err.Error())
 	case errors.Is(err, user.ErrInvalidUserState), errors.Is(err, postgres.ErrConcurrencyConflict):
 		h.respondError(w, http.StatusConflict, "ACCOUNT_STATUS_CHANGED", "This account is not in the right state for that. Reload the list and try again.")
 	case errors.Is(err, mfa.ErrNotEnrolled), errors.Is(err, mfa.ErrNoCredential):
