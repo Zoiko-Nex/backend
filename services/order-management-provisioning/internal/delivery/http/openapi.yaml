@@ -19,6 +19,16 @@ tags:
     description: SIM and eSIM inventory management
 
 paths:
+  /v1/order-figures:
+    get:
+      summary: "A brand's orders and new lines per month, and its lines and SIM stock now"
+      parameters:
+        - { name: brand_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, example: "2026-11" } }
+        - { name: to, in: query, required: true, schema: { type: string, example: "2026-12" } }
+      responses:
+        "200": { description: "{months, lines_active, lines_suspended, sims_in_stock}" }
+        "400": { description: "Not months, or more than 24" }
   /v1/customer-records/{id}/lines/{sim}:
     get:
       summary: "One line of a customer (platform service only, scope platform:order:line-action)"

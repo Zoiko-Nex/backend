@@ -271,6 +271,22 @@ type SIMVerification struct {
 	Reference string
 }
 
+// MonthOrders is one month (UTC) of a brand: the orders made, and the lines whose
+// activation the carrier confirmed.
+type MonthOrders struct {
+	Month    string `json:"month"` // YYYY-MM
+	Orders   int64  `json:"orders"`
+	NewLines int64  `json:"new_lines"`
+}
+
+// Figures of a brand. The rest is how it stands now.
+type Figures struct {
+	Months         []MonthOrders `json:"months"`
+	LinesActive    int64         `json:"lines_active"`
+	LinesSuspended int64         `json:"lines_suspended"`
+	SIMsInStock    int64         `json:"sims_in_stock"`
+}
+
 // InventorySummary counts a brand's SIMs by status and verification.
 type InventorySummary struct {
 	Status       string `json:"status"`
@@ -321,5 +337,7 @@ type Repository interface {
 	// VerifySIM records the carrier check of an INVENTORY SIM of the brand.
 	// It returns false when the ICCID is not an unassigned SIM of the brand.
 	VerifySIM(ctx context.Context, tenantID, brandID string, v SIMVerification, actor string) (bool, error)
+	// Figures counts a brand's months from start up to end, and its lines now.
+	Figures(ctx context.Context, tenantID, brandID string, start, end time.Time) (*Figures, error)
 	InventorySummary(ctx context.Context, tenantID, brandID string) ([]InventorySummary, error)
 }

@@ -725,6 +725,18 @@ paths:
         "200": { description: "{customer_ids}" }
         "400": { description: "No bill number" }
         "403": { description: "Not a platform service with the scope" }
+  /v1/billing-figures:
+    get:
+      summary: "A brand's sums per month and currency, and how it stands now"
+      operationId: getBillingFigures
+      tags: [Monthly billing]
+      parameters:
+        - { name: brand_id, in: query, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, example: "2026-11" } }
+        - { name: to, in: query, required: true, schema: { type: string, example: "2026-12" } }
+      responses:
+        "200": { description: "{months, now}" }
+        "400": { description: "Not months, or more than 24" }
   /v1/issued-bills/{id}/pdf:
     get:
       summary: "The PDF of an issued bill (platform service only, scope platform:billing:issued-bill)"

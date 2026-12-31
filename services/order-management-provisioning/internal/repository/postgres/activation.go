@@ -476,6 +476,29 @@ func (r *activationRepository) VerifySIM(ctx context.Context, tenantID, brandID 
 	return tag.RowsAffected() == 1, nil
 }
 
+func (r *activationRepository) Figures(ctx context.Context, tenantID, brandID string, start, end time.Time) (*activation.Figures, error) {
+	f := &activation.Figures{}
+	if err := GetQueryer(ctx, r.pool).QueryRow(ctx, `
+		SELECT COUNT(*) FILTER (WHERE status = 'ACTIVATED'), COUNT(*) FILTER (WHERE status = 'SUSPENDED'), COUNT(*) FILTER (WHERE status = 'INVENTORY')
+		  FROM ordering.sim_records WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND deleted_at IS NULL`,
+		tenantID, brandID).Scan(&f.LinesActive, &f.LinesSuspended, &f.SIMsInStock); err != nil {
+		return nil, fmt.Errorf("count lines: %w", err)
+	}
+	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
+		SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM'), SUM(orders)::bigint, SUM(new_lines)::bigint FROM (
+			SELECT created_at AS at, 1 AS orders, 0 AS new_lines FROM ordering.orders WHERE tenant_id = $1::uuid AND brand_id = $2::uuid
+			UNION ALL
+			SELECT confirmed_at, 0, 1 FROM ordering.order_activations WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ACTIVE'
+		) facts WHERE at >= $3 AND at < $4 GROUP BY 1 ORDER BY 1`, tenantID, brandID, start, end)
+	if err != nil {
+		return nil, fmt.Errorf("count orders by month: %w", err)
+	}
+	f.Months, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (m activation.MonthOrders, err error) {
+		return m, row.Scan(&m.Month, &m.Orders, &m.NewLines)
+	})
+	return f, err
+}
+
 func (r *activationRepository) InventorySummary(ctx context.Context, tenantID, brandID string) ([]activation.InventorySummary, error) {
 	rows, err := GetQueryer(ctx, r.pool).Query(ctx, `
 		SELECT status, provider_verification, sim_type, COUNT(*)

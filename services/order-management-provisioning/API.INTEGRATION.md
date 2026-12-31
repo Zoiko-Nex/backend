@@ -295,6 +295,7 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `POST /v1/sims` | ✅ | ✅ | `{iccid, eid, imsi, msisdn, sim_type, jurisdiction_code, trace_id}` | 201 SIM |
 | `GET /v1/sims/{id}` | ✅ | – | – | 200 SIM / 404 |
 | `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}`. `ASSIGN` requires `order_id`, and its parties must match the order (§6.1) | 200 `{id, status, updated_at, msisdn}` / 400 / 404 / 422 / 503 |
+| `GET /v1/order-figures` | ✅ | – | query `brand_id,from,to` | 200 `{months[{month, orders, new_lines}], lines_active, lines_suspended, sims_in_stock}`. Months are `YYYY-MM` in UTC, 24 at most; `new_lines` are activations the carrier confirmed |
 | `POST /v1/holder-lookups` | – | – | `{by: SIM\|PHONE\|ORDER, value}`: ICCID, line number (live lines only), order id or external reference | 200 `{customer_ids:[…]}`, 50 at most. **Service only**, scope `platform:order:holder`, tenant in `X-Tenant-ID` |
 | `GET /v1/customer-records/{id}/orders`, `…/sims` | – | – | query `limit,offset` | As `/v1/customers/{id}/orders` and `/sims`. **Service only**, scope `platform:order:customer-record`, tenant in `X-Tenant-ID` |
 | `GET /v1/customer-records/{id}/lines/{sim}` | – | – | – | 200 `{sim_id, msisdn, iccid, sim_type, status, product_id?, line_references, open_action?}`. `line_references` is all that billing may have filed the line's plan under, earlier SIMs too. **Service only**, scope `platform:order:line-action` |

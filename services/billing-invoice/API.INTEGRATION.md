@@ -175,6 +175,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/write-offs/{id}/reject` | `{note}` | `200` REJECTED. The bill is unchanged |
 | `GET /v1/bill-details` | `?brand_id` | `200 {data}`, newest version first |
 | `POST /v1/bill-details` | `{brand_id, brand_name, legal_name, address, support_phone?, support_email?, website?, note?, reason}` | `201`. Who bills issued from now on come from. A phone or an email is required. Needs a tenant admin or `billing:bill-details:manage` |
+| `GET /v1/billing-figures?brand_id=&from=&to=` | — | `200 {months[{month, currency_code, bills, billed_, tax_, credited_, debited_, paid_, paid_back_, written_off_minor_units}], now[{currency_code, outstanding_, overdue_minor_units, unpaid_bills, active_plans, active_plans_minor_units}]}`. Months are `YYYY-MM` in UTC, 24 at most. Counted from the bills each time; cancelled bills and voided notes are left out |
 | `GET /v1/invoices/{id}/pdf` | — | `200 application/pdf` · `409 BILL_DETAILS_MISSING` the brand has none yet · `409 CONFLICT` the lines do not add up, or a character cannot be printed |
 | `POST /v1/invoices/{id}/email` | — | `200 {message_id, status, reason?, accepted_at?}`: emails an issued bill now, however old. One already sent is not sent again: resend it in customer-account · `409` not issued · `503 EMAIL_UNAVAILABLE` |
 | `POST /v1/holder-lookups` | `{by: "BILL", value}` | `200 {customer_ids}`: whose bill has this number. **Service only**, scope `platform:billing:holder`, tenant in `X-Tenant-ID` |

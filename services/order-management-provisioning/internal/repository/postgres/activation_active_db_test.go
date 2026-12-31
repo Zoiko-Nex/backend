@@ -78,4 +78,18 @@ func TestListActiveReturnsOnlyTheTenantsActiveLines(t *testing.T) {
 	if after, _ := repo.ListActive(ctx, tenant, active, 10); len(after) != 0 {
 		t.Fatal("the cursor must page past the last line")
 	}
+
+	month := time.Now().UTC()
+	start := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
+	f, err := NewActivationRepository(pool).Figures(ctx, tenant, brand, start, start.AddDate(0, 1, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both SIMs of the tenant are in service; one activation was confirmed.
+	if len(f.Months) != 1 || f.Months[0].NewLines != 1 || f.Months[0].Month != month.Format("2006-01") || f.LinesActive != 2 || f.LinesSuspended != 0 {
+		t.Fatalf("figures %+v", f)
+	}
+	if f, err := NewActivationRepository(pool).Figures(ctx, tenant, brand, start.AddDate(0, -1, 0), start); err != nil || len(f.Months) != 0 {
+		t.Fatalf("the month before %+v, %v", f, err)
+	}
 }
