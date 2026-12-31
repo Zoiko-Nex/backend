@@ -23,6 +23,7 @@ var (
 	ErrNoLine        = errors.New("the customer has no such line")
 	ErrLineChange    = errors.New("this change is not possible now")
 	ErrLineService   = errors.New("the line could not be read or changed right now")
+	ErrUsage         = errors.New("the carrier could not say what the line used; try again in a few minutes")
 	ErrLineEvidence  = errors.New("the change could not be recorded in the evidence ledger, so it was not made")
 )
 
@@ -50,6 +51,29 @@ type LineFacts struct {
 	Status     string   `json:"status"`
 	OpenAction string   `json:"open_action"`
 	References []string `json:"line_references"`
+}
+
+// Quantity is an exact decimal amount in the carrier's own unit.
+type Quantity struct {
+	Amount string `json:"amount"`
+	Unit   string `json:"unit"`
+}
+
+// Allowance is one allowance of a line as the carrier counts it.
+type Allowance struct {
+	Category  string     `json:"category"`
+	Scope     string     `json:"scope"`
+	Limit     Quantity   `json:"limit"`
+	Used      Quantity   `json:"used"`
+	Remaining Quantity   `json:"remaining"`
+	Blocked   bool       `json:"blocked"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// LineUsage is what the carrier counted on a line at ReadAt.
+type LineUsage struct {
+	ReadAt     time.Time   `json:"read_at"`
+	Allowances []Allowance `json:"buckets"`
 }
 
 // NewPlan is what the line would pay after a plan change, before tax.

@@ -40,6 +40,10 @@ type lines struct {
 	plan record.LinePlan
 }
 
+func (l *lines) LineUsage(context.Context, string, string, string) (*record.LineUsage, error) {
+	return &record.LineUsage{Allowances: []record.Allowance{{Category: "DATA"}}}, nil
+}
+
 func (l *lines) Line(context.Context, string, string, string) (*record.LineFacts, error) {
 	return &record.LineFacts{References: []string{"ref"}}, nil
 }
@@ -150,6 +154,12 @@ func TestCustomerPageOpensAfterTheCheck(t *testing.T) {
 	wants("without a check", ask("b", record.LineSuspend, nil), record.ErrNotOpen)
 	if _, err := u.LineQuote(ctx, who("b"), "s", "", ""); !errors.Is(err, record.ErrNotOpen) {
 		t.Fatalf("a quote without a check: %v", err)
+	}
+	if _, err := u.LineUsage(ctx, who("b"), "s"); !errors.Is(err, record.ErrNotOpen) {
+		t.Fatalf("usage without a check: %v", err)
+	}
+	if got, err := u.LineUsage(ctx, who("a"), "s"); err != nil || len(got.Allowances) != 1 {
+		t.Fatalf("usage: %+v, %v", got, err)
 	}
 	wants("closing without a check", u.CloseLineAction(ctx, who("b"), "x", "looked at it"), record.ErrNotOpen)
 	wants("no reason", ask("a", record.LineSuspend, func(r *record.LineRequest) { r.Reason = " " }), record.ErrInvalid)

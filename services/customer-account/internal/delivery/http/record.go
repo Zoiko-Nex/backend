@@ -77,6 +77,24 @@ func (h *HTTPHandler) recordRoutes(handle func(pattern string, next http.Handler
 	handle("POST"+at+"/close", page(func(r *http.Request, by contactUC.Who, _ recordInput) error {
 		return h.identity.Close(r.Context(), by)
 	}))
+	handle("POST"+at+"/line-usage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in record.LineRequest
+		if h.identity == nil {
+			h.recordError(w, record.ErrLineService)
+			return
+		}
+		if !decodeBody(w, r, &in) {
+			h.respondError(w, http.StatusBadRequest, "INVALID_INPUT", "The body is not valid JSON.")
+			return
+		}
+		u, err := h.identity.LineUsage(r.Context(), who(r), in.SIMID)
+		if err != nil {
+			h.recordError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		h.respondJSON(w, http.StatusOK, u)
+	}))
 	change := func(fn func(r *http.Request, by contactUC.Who, in recordInput) error) http.Handler {
 		return page(func(r *http.Request, by contactUC.Who, in recordInput) error {
 			if !allowed(r, ScopeLineChange) {
@@ -134,6 +152,7 @@ func (h *HTTPHandler) recordError(w http.ResponseWriter, err error) {
 		{record.ErrNeedsCustomer, http.StatusConflict, "CUSTOMER_NEEDED"},
 		{record.ErrNoLine, http.StatusNotFound, "NO_SUCH_LINE"},
 		{record.ErrLineChange, http.StatusConflict, "NOT_POSSIBLE"},
+		{record.ErrUsage, http.StatusServiceUnavailable, "USAGE_UNAVAILABLE"},
 		{record.ErrLineEvidence, http.StatusServiceUnavailable, "EVIDENCE_UNAVAILABLE"},
 		{record.ErrNotAllowed, http.StatusForbidden, "FORBIDDEN"},
 		{record.ErrWrong, http.StatusUnprocessableEntity, "WRONG_ANSWER"},

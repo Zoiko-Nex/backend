@@ -37,6 +37,8 @@ var (
 	ErrConflict     = errors.New("not possible now")
 	ErrOpenAction   = errors.New("another change to this line is not finished")
 	ErrUnavailable  = errors.New("line changes are not set up for this brand")
+	ErrNoUsage      = errors.New("the line is not in service, so the carrier counts nothing on it")
+	ErrUsageUnread  = errors.New("the carrier could not say what the line used")
 	ErrStaleVersion = errors.New("the line action changed meanwhile")
 )
 
@@ -107,6 +109,30 @@ type Line struct {
 	References []string `json:"line_references"`
 	// OpenAction is the change that is not finished, or "".
 	OpenAction string `json:"open_action,omitempty"`
+}
+
+// Quantity is an exact decimal amount in the carrier's own unit.
+type Quantity struct {
+	Amount string `json:"amount"`
+	Unit   string `json:"unit"`
+}
+
+// Allowance is one allowance of a line as the carrier counts it.
+type Allowance struct {
+	Category  string     `json:"category"`
+	Scope     string     `json:"scope"`
+	Limit     Quantity   `json:"limit"`
+	Used      Quantity   `json:"used"`
+	Remaining Quantity   `json:"remaining"`
+	Blocked   bool       `json:"blocked"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// Usage is what the carrier counted on a line at ReadAt. It is shown to staff,
+// never charged from.
+type Usage struct {
+	ReadAt     time.Time   `json:"read_at"`
+	Allowances []Allowance `json:"buckets"`
 }
 
 type Repository interface {

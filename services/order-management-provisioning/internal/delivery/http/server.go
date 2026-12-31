@@ -104,6 +104,7 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 		return standard(AuthMiddleware(verifier)(requirePlatformService(ScopeLineAction, h)))
 	}
 	mux.Handle("GET /v1/customer-records/{id}/lines/{sim}", line(handler.GetLine()))
+	mux.Handle("GET /v1/customer-records/{id}/lines/{sim}/usage", line(handler.GetLineUsage()))
 	mux.Handle("GET /v1/customer-records/{id}/line-actions", line(handler.ListLineActions()))
 	mux.Handle("POST /v1/customer-records/{id}/line-actions", line(handler.SubmitLineAction))
 	mux.Handle("POST /v1/customer-records/{id}/line-actions/{action}/close", line(handler.CloseLineAction))

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -12,8 +13,8 @@ import (
 	"zoikonex/customer-account/internal/repository/holders"
 	"zoikonex/customer-account/internal/usecase/facts"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
-	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 	privacyUC "zoikonex/customer-account/internal/usecase/privacy"
+	scUC "zoikonex/customer-account/internal/usecase/safeconnections"
 	searchUC "zoikonex/customer-account/internal/usecase/search"
 	ticketUC "zoikonex/customer-account/internal/usecase/ticket"
 
@@ -141,12 +142,14 @@ func main() {
 	if cfg.Vault.Complete() {
 		c := piivault.New(cfg.Vault, nil)
 		vault, details, finder, messageDeps.Vault = c, c, c, c
-		at := func(url string) *serviceclient.Client {
+		waiting := func(url string, client *http.Client) *serviceclient.Client {
 			account := cfg.Vault
 			account.BaseURL = url
-			return serviceclient.New(account, nil)
+			return serviceclient.New(account, client)
 		}
-		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL)}
+		at := func(url string) *serviceclient.Client { return waiting(url, nil) }
+		others := holders.Client{Orders: at(cfg.OrderingURL), Billing: at(cfg.BillingURL), Payments: at(cfg.PaymentsURL), Fraud: at(cfg.FraudRiskURL),
+			Carrier: waiting(cfg.OrderingURL, &http.Client{Timeout: 9 * time.Second})}
 		messageDeps.Bills = bills.Client{Service: others.Billing}
 		held, elsewhere, lines = others, others, others
 		terms = brandterms.Client{Service: at(cfg.Vault.BaseURL)}

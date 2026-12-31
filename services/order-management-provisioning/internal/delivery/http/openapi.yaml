@@ -29,6 +29,18 @@ paths:
       responses:
         "200": { description: OK }
         "404": { description: Not a line of this customer }
+  /v1/customer-records/{id}/lines/{sim}/usage:
+    get:
+      summary: "What the carrier counts on a customer's line now (platform service only, scope platform:order:line-action)"
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sim, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: X-Tenant-ID, in: header, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: OK }
+        "404": { description: Not a line of this customer }
+        "409": { description: The line is not in service }
+        "502": { description: The carrier could not be read }
   /v1/customer-records/{id}/line-actions:
     get:
       summary: "Changes to a customer's lines, newest first (platform service only, scope platform:order:line-action)"

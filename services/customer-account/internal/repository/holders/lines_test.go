@@ -30,7 +30,7 @@ func TestLines(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := serviceclient.New(serviceclient.Config{BaseURL: srv.URL, TokenURL: srv.URL + "/token", ClientID: "c", ClientSecret: "s"}, nil)
-	c, ctx := Client{Orders: s, Billing: s}, context.Background()
+	c, ctx := Client{Orders: s, Billing: s, Carrier: s}, context.Background()
 
 	l, err := c.Line(ctx, "ten", "cust", "sim")
 	if err != nil || l.Status != "ACTIVATED" || len(l.References) != 1 {
@@ -39,6 +39,9 @@ func TestLines(t *testing.T) {
 	p, err := c.LinePlan(ctx, "ten", "cust", l.References, "", "")
 	if err != nil || p.Plan.ID != "p1" || !p.MissedPayment || p.NewPlan != nil {
 		t.Fatalf("%+v, %v", p, err)
+	}
+	if _, err := c.LineUsage(ctx, "ten", "cust", "sim"); err != nil {
+		t.Fatal(err)
 	}
 	if err := c.ChangeLine(ctx, "ten", "cust", record.LineRequest{Kind: "SUSPEND", ToldMonthly: 5, ToldCurrency: "USD"}); err != nil {
 		t.Fatal(err)
@@ -49,7 +52,7 @@ func TestLines(t *testing.T) {
 	if err := c.CloseLineAction(ctx, "ten", "cust", "act", "why", "me"); err != nil || body["actor"] != "me" {
 		t.Errorf("%v, %v", body, err)
 	}
-	want := []string{"GET /v1/customer-records/cust/lines/sim", "POST /v1/line-plans", "POST /v1/customer-records/cust/line-actions", "POST /v1/customer-records/cust/line-actions/act/close"}
+	want := []string{"GET /v1/customer-records/cust/lines/sim", "POST /v1/line-plans", "GET /v1/customer-records/cust/lines/sim/usage", "POST /v1/customer-records/cust/line-actions", "POST /v1/customer-records/cust/line-actions/act/close"}
 	if fmt.Sprint(calls) != fmt.Sprint(want) {
 		t.Errorf("calls %v", calls)
 	}
@@ -58,7 +61,7 @@ func TestLines(t *testing.T) {
 		code   string
 		want   error
 	}{{409, "LINE_ACTION_OPEN", record.ErrLineChange}, {404, "NOT_FOUND", record.ErrNoLine}, {400, "INVALID_INPUT", record.ErrInvalid},
-		{503, "EVIDENCE_UNAVAILABLE", record.ErrLineEvidence}, {500, "", record.ErrLineService}} {
+		{503, "EVIDENCE_UNAVAILABLE", record.ErrLineEvidence}, {502, "CARRIER_UNAVAILABLE", record.ErrUsage}, {500, "", record.ErrLineService}} {
 		status, code = f.status, f.code
 		if err := c.ChangeLine(ctx, "ten", "cust", record.LineRequest{}); !errors.Is(err, f.want) {
 			t.Errorf("%d %s: %v", f.status, f.code, err)

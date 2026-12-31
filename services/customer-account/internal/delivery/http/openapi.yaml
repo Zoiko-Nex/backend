@@ -583,6 +583,21 @@ paths:
       responses:
         "200": { description: The page }
 
+  /v1/customers/{id}/record/line-usage:
+    post:
+      summary: "What the carrier counts on a line now, on an open identity check"
+      description: Scope customer:record:read.
+      tags: [Customers]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [sim_id], properties: { sim_id: { type: string, format: uuid } } }
+      responses:
+        "200": { description: "{read_at, buckets}" }
+
   /v1/customers/{id}/record/line-quote:
     post:
       summary: "A line's plan in billing and, given a plan, its new price before tax"

@@ -54,6 +54,10 @@ func (b *bench) ChangeLine(_ context.Context, a *dom.Action) (string, error) {
 	return "ZN-1", nil
 }
 
+func (b *bench) LineUsage(_ context.Context, l *dom.Line) (*dom.Usage, error) {
+	return &dom.Usage{Allowances: []dom.Allowance{{Category: l.MSISDN}}}, nil
+}
+
 func (b *bench) LineChangeStatus(context.Context, *dom.Action) (*activation.ProviderStatus, error) {
 	if b.readErr != nil {
 		return nil, b.readErr
@@ -450,5 +454,21 @@ func TestWhatIsNotAccepted(t *testing.T) {
 	b.ledgerDown = false
 	if a := b.step(one, time.Minute); a.Status != dom.Done {
 		t.Errorf("%+v", a)
+	}
+}
+
+func TestUsageIsReadForTheCustomersOwnLineInService(t *testing.T) {
+	b := newBench(t)
+	simID, _ := b.line()
+	u, err := b.Usage(b.ctx, b.tenant, b.customer, simID)
+	if err != nil || len(u.Allowances) != 1 || u.Allowances[0].Category == "" {
+		t.Fatalf("%+v, %v", u, err)
+	}
+	if _, err := b.Usage(b.ctx, b.tenant, uuid.NewString(), simID); !errors.Is(err, dom.ErrNotFound) {
+		t.Errorf("another customer: %v", err)
+	}
+	b.exec(`UPDATE ordering.sim_records SET status = 'TERMINATED' WHERE sim_id = $1`, simID)
+	if _, err := b.Usage(b.ctx, b.tenant, b.customer, simID); !errors.Is(err, dom.ErrNoUsage) {
+		t.Errorf("a line that ended: %v", err)
 	}
 }

@@ -33,6 +33,7 @@ type Gateway interface {
 	Configured(tenantID, brandID string) bool
 	ChangeLine(ctx context.Context, a *dom.Action) (reference string, err error)
 	LineChangeStatus(ctx context.Context, a *dom.Action) (*activation.ProviderStatus, error)
+	LineUsage(ctx context.Context, l *dom.Line) (*dom.Usage, error)
 }
 
 // SIMStock reserves a SIM of the brand's checked stock, and gives it back.
@@ -72,6 +73,7 @@ const (
 	attentionWait = 30 * time.Minute
 	lease         = 5 * time.Minute
 	shown         = 30
+	usageWait     = 8 * time.Second
 )
 
 type Usecase struct {
@@ -167,6 +169,23 @@ func allowed(kind, status string) bool {
 
 func (u *Usecase) Line(ctx context.Context, tenantID, customerID, simID string) (*dom.Line, error) {
 	return u.Repo.Line(ctx, tenantID, customerID, simID, false)
+}
+
+// Usage reads what the carrier counts on the customer's line now.
+func (u *Usecase) Usage(ctx context.Context, tenantID, customerID, simID string) (*dom.Usage, error) {
+	l, err := u.Line(ctx, tenantID, customerID, simID)
+	switch {
+	case err != nil:
+		return nil, err
+	case l.MSISDN == "" || (l.Status != sim.StatusActivated && l.Status != sim.StatusSuspended):
+		return nil, dom.ErrNoUsage
+	case !u.Gateway.Configured(tenantID, l.BrandID):
+		return nil, dom.ErrUnavailable
+	}
+	// Before the caller gives up, so that it gets an answer.
+	ctx, cancel := context.WithTimeout(ctx, usageWait)
+	defer cancel()
+	return u.Gateway.LineUsage(ctx, l)
 }
 
 func (u *Usecase) List(ctx context.Context, tenantID, customerID string) ([]dom.Action, error) {

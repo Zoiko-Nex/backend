@@ -11,7 +11,11 @@ import (
 	"zoikonex/customer-account/internal/domain/search"
 )
 
-type Client struct{ Orders, Billing, Payments, Fraud *serviceclient.Client }
+type Client struct {
+	Orders, Billing, Payments, Fraud *serviceclient.Client
+	// Carrier is ordering too, with more time: it waits for the carrier.
+	Carrier *serviceclient.Client
+}
 
 func (c Client) Holders(ctx context.Context, tenantID, by, value string) ([]string, error) {
 	svc := c.Orders

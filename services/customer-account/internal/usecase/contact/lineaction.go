@@ -12,6 +12,7 @@ import (
 type Lines interface {
 	Line(ctx context.Context, tenantID, customerID, simID string) (*record.LineFacts, error)
 	LinePlan(ctx context.Context, tenantID, customerID string, references []string, productID, priceRuleID string) (*record.LinePlan, error)
+	LineUsage(ctx context.Context, tenantID, customerID, simID string) (*record.LineUsage, error)
 	ChangeLine(ctx context.Context, tenantID, customerID string, r record.LineRequest) error
 	CloseLineAction(ctx context.Context, tenantID, customerID, actionID, reason, actor string) error
 }
@@ -44,6 +45,15 @@ func (i *Identity) LineQuote(ctx context.Context, who Who, simID, productID, pri
 		return nil, err
 	}
 	return i.linePlan(ctx, who, simID, productID, priceRuleID)
+}
+
+// LineUsage answers what the carrier counts on a line now, on this member of
+// staff's open check.
+func (i *Identity) LineUsage(ctx context.Context, who Who, simID string) (*record.LineUsage, error) {
+	if _, err := i.openCheck(ctx, who); err != nil {
+		return nil, err
+	}
+	return i.lines.LineUsage(ctx, who.TenantID, who.CustomerID, simID)
 }
 
 func (i *Identity) linePlan(ctx context.Context, who Who, simID, productID, priceRuleID string) (*record.LinePlan, error) {
