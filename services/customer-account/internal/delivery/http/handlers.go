@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 	lpUC "zoikonex/customer-account/internal/usecase/lineprotection"
 	privacyUC "zoikonex/customer-account/internal/usecase/privacy"
@@ -388,6 +389,11 @@ func (h *HTTPHandler) GetAccount(w http.ResponseWriter, r *http.Request) {
 	a, err := h.accountUC.GetAccount(r.Context(), tenantID, accountID)
 	if err != nil {
 		h.respondError(w, http.StatusNotFound, "INVALID_INPUT", err.Error())
+		return
+	}
+	// The account's brand is never told, only whether it is the one asked for.
+	if brand := r.URL.Query().Get("brand_id"); brand != "" && !strings.EqualFold(brand, a.BrandID) {
+		h.respondError(w, http.StatusNotFound, "ACCOUNT_OF_ANOTHER_BRAND", "The account is of another brand.")
 		return
 	}
 

@@ -208,8 +208,11 @@ services:
     # 15 adds line_actions, changes to lines asked for on the customer page
     # (closure item 15). requires_schema moves with it: the line-action routes and
     # worker read it. Code from 14 runs unchanged on 15.
-    requires_schema: 15
-    ships_schema: 15
+    # 16 adds the adoption of lines live before ZoikoNex (#193). requires_schema
+    # moves with it: the line reads and the live-line list include adopted
+    # lines. Code from 15 runs unchanged on 16.
+    requires_schema: 16
+    ships_schema: 16
 
   # ── Domain 5 ──────────────────────────────────────────────────────────────
   kyc:

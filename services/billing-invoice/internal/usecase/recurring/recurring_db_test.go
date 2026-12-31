@@ -524,3 +524,25 @@ func TestDBOnePlanPerLineAndNoSecondWorker(t *testing.T) {
 		return nil
 	}))
 }
+
+// A line moved to ZoikoNex is billed first from the month agreed, never for
+// the time before.
+func TestFirstBillOn(t *testing.T) {
+	b := newBench(t, true)
+	start := func(on string) (*dom.Subscription, error) {
+		return b.StartPlan(b.ctx, Start{TenantID: b.tenant, BrandID: b.brand, AccountID: uuid.NewString(), CustomerID: uuid.NewString(),
+			LineReference: uuid.NewString(), ProductID: b.product(1000), PriceRuleID: uuid.NewString(), Actor: "agent", FirstBillOn: on})
+	}
+	for on, want := range map[string]string{"": "2027-02-01", "2027-02-01": "2027-02-01", "2027-04-01": "2027-04-01"} {
+		s, err := start(on)
+		b.must(err)
+		if got := s.NextBillOn.Format(time.DateOnly); got != want {
+			t.Errorf("%q: first bill on %s, want %s", on, got, want)
+		}
+	}
+	for _, on := range []string{"2027-01-01", "2027-03-15", "2028-06-01", "soon"} {
+		if _, err := start(on); !errors.Is(err, dom.ErrInvalid) {
+			t.Errorf("%q: %v", on, err)
+		}
+	}
+}

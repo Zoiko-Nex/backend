@@ -41,7 +41,7 @@ func (r *lineActionRepository) Line(ctx context.Context, tenantID, customerID, s
 		SELECT l.sim_id::text, l.tenant_id::text, l.brand_id::text, l.assigned_customer_id::text,
 		       COALESCE(l.assigned_account_id::text, ''), COALESCE(l.assigned_subscriber_id::text, ''),
 		       COALESCE(l.order_id::text, ''), COALESCE(l.provisioning_id::text, ''),
-		       l.msisdn, l.iccid, l.sim_type, l.status, COALESCE(a.product_id::text, ''), COALESCE(a.plan_reference, ''),
+		       l.msisdn, l.iccid, l.sim_type, l.status, COALESCE(a.product_id::text, d.product_id::text, ''), COALESCE(a.plan_reference, d.plan_reference, ''),
 		       l.jurisdiction_code, l.data_residency_region,
 		       array_remove(ARRAY[a.activation_id::text, l.provisioning_id::text, NULLIF(l.msisdn, ''),
 		           CASE WHEN l.msisdn ~ '^[0-9]{10}$' THEN '1' || l.msisdn WHEN l.msisdn ~ '^1[0-9]{10}$' THEN substr(l.msisdn, 2) END]
@@ -50,7 +50,8 @@ func (r *lineActionRepository) Line(ctx context.Context, tenantID, customerID, s
 		       COALESCE((SELECT o.line_action_id::text FROM ordering.line_actions o
 		                  WHERE o.tenant_id = $1::uuid AND o.sim_id = l.sim_id AND o.status IN ('REQUESTED','SENT','NEEDS_ATTENTION')), '')
 		  FROM line l
-		  LEFT JOIN ordering.order_activations a ON a.tenant_id = l.tenant_id AND a.sim_id = l.sim_id AND a.status = 'ACTIVE'`,
+		  LEFT JOIN ordering.order_activations a ON a.tenant_id = l.tenant_id AND a.sim_id = l.sim_id AND a.status = 'ACTIVE'
+		  LEFT JOIN ordering.adopted_lines d ON d.tenant_id = l.tenant_id AND d.sim_id = l.sim_id AND d.status = 'ACTIVE'`,
 		tenantID, customerID, simID).Scan(&l.SIMID, &l.TenantID, &l.BrandID, &l.CustomerID, &l.AccountID, &l.SubscriberID,
 		&l.OrderID, &l.ProvisioningID, &l.MSISDN, &l.ICCID, &l.SIMType, &l.Status, &l.ProductID, &l.PlanReference,
 		&l.Jurisdiction, &l.Region, &l.References, &l.OpenAction)
@@ -173,11 +174,15 @@ func (r *lineActionRepository) SetPlan(ctx context.Context, tenantID, simID, pro
 	return r.activation(ctx, `product_id = $4::uuid, plan_reference = $5`, tenantID, simID, actor, productID, planReference)
 }
 
+// activation changes the line's activation, or its adopted line (000016) when
+// it was live before ZoikoNex.
 func (r *lineActionRepository) activation(ctx context.Context, set, tenantID, simID, actor string, args ...any) error {
-	_, err := GetQueryer(ctx, r.pool).Exec(ctx, `UPDATE ordering.order_activations SET `+set+`, updated_by = $3, updated_at = NOW(), version = version + 1
-		WHERE tenant_id = $1::uuid AND sim_id = $2::uuid AND status = 'ACTIVE'`, append([]any{tenantID, simID, actor}, args...)...)
-	if err != nil {
-		return fmt.Errorf("update the line's activation: %w", err)
+	for _, table := range []string{"ordering.order_activations", "ordering.adopted_lines"} {
+		_, err := GetQueryer(ctx, r.pool).Exec(ctx, `UPDATE `+table+` SET `+set+`, updated_by = $3, updated_at = NOW(), version = version + 1
+			WHERE tenant_id = $1::uuid AND sim_id = $2::uuid AND status = 'ACTIVE'`, append([]any{tenantID, simID, actor}, args...)...)
+		if err != nil {
+			return fmt.Errorf("update the line's activation: %w", err)
+		}
 	}
 	return nil
 }

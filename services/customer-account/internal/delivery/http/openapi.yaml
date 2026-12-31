@@ -211,6 +211,10 @@ paths:
       summary: Get an Account
       tags: [Account]
       parameters:
+        - name: brand_id
+          in: query
+          description: Answer 404 when the account is of another brand.
+          schema: { type: string, format: uuid }
         - name: id
           in: path
           required: true

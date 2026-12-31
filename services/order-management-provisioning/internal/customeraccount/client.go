@@ -133,3 +133,30 @@ func (c *HTTPClient) get(ctx context.Context, token, path string, dst any) error
 	}
 	return nil
 }
+
+// Account is what this service needs to know of an account.
+type Account struct {
+	ID                  string `json:"id"`
+	CustomerID          string `json:"customer_id"`
+	Status              string `json:"status"`
+	JurisdictionCode    string `json:"jurisdiction_code"`
+	DataResidencyRegion string `json:"data_residency_region"`
+}
+
+// GetAccount reads an account of the caller's own tenant and the given brand.
+func (c *HTTPClient) GetAccount(ctx context.Context, tenantID, brandID, accountID string) (*Account, error) {
+	if c == nil || c.client == nil || c.baseURL == "" || tenantID == "" || brandID == "" || accountID == "" || bearerToken(ctx) == "" {
+		return nil, ErrLookupUnavailable
+	}
+	if verifiedTenantID(ctx) != normalizeTenantID(tenantID) {
+		return nil, ErrNotOwned
+	}
+	var a Account
+	if err := c.get(ctx, bearerToken(ctx), "/v1/accounts/"+url.PathEscape(accountID)+"?brand_id="+url.QueryEscape(brandID), &a); err != nil {
+		return nil, err
+	}
+	if a.ID != accountID || a.CustomerID == "" {
+		return nil, ErrNotOwned
+	}
+	return &a, nil
+}

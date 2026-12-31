@@ -135,6 +135,20 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("GET /v1/sim-inventory/batches/{id}/rows", inventory(http.HandlerFunc(handler.ListSIMImportRows)))
 	mux.Handle("POST /v1/sim-inventory/batches/{id}/approve", inventory(idemMW(http.HandlerFunc(handler.ApproveSIMImportBatch))))
 	mux.Handle("POST /v1/sim-inventory/batches/{id}/reject", inventory(idemMW(http.HandlerFunc(handler.RejectSIMImportBatch))))
+	// Lines live at the carrier before ZoikoNex (#193): they show customers'
+	// numbers, so the caller must also work on customer records.
+	adoption := func(h http.HandlerFunc) http.Handler { return inventory(seesRecords(h)) }
+	adoptOnce := func(h http.HandlerFunc) http.Handler {
+		return inventory(seesRecords(limitBody(maxReportBody, idemMW(h))))
+	}
+	mux.Handle("POST /v1/line-adoptions", adoptOnce(handler.StageLineAdoption()))
+	mux.Handle("GET /v1/line-adoptions", adoption(handler.ListLineAdoptions()))
+	mux.Handle("GET /v1/line-adoptions/{id}", adoption(handler.GetLineAdoption()))
+	mux.Handle("POST /v1/line-adoptions/{id}/check", adoption(handler.CheckLineAdoption()))
+	mux.Handle("POST /v1/line-adoptions/{id}/lines", adoptOnce(handler.SetLineAdoptionLines()))
+	for _, what := range []string{"adopt", "reject", "undo"} {
+		mux.Handle("POST /v1/line-adoptions/{id}/"+what, adoptOnce(handler.DecideLineAdoption(what)))
+	}
 	// SIM custody (business flows sections 4 and 6): physical custody kept
 	// apart from provider and stock status; lost and returned SIMs quarantined.
 	mux.Handle("POST /v1/sim-inventory/custody", inventory(idemMW(http.HandlerFunc(handler.RecordSIMCustody))))

@@ -155,7 +155,7 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/billing-settings` | `?brand_id` | `200` · `404` never set |
 | `POST /v1/billing-settings` | `{brand_id, timezone, enabled, auto_issue, reason}` | `200`. The person saving it is the recorded approver. `auto_issue: true` issues each month without a person approving · `503 MONTHLY_BILLING_NOT_CONFIGURED` |
 | `GET /v1/signup-quotes` | `?brand_id&product_id&price_rule_id` | `200 {monthly_minor_units, due_now_minor_units, days_charged, days_in_month, next_bill_on}`, before discount and tax |
-| `POST /v1/subscriptions` | `{brand_id, account_id, customer_id, line_reference, product_id, price_rule_id}` | `201`. The price is read from the catalogue · `409` the line already has a plan · `422 PRICE_UNUSABLE`, also when the plan is not cleared for sale (catalogue `sellable`) |
+| `POST /v1/subscriptions` | `{brand_id, account_id, customer_id, line_reference, product_id, price_rule_id, first_bill_on?}` | `201`. The price is read from the catalogue. The first bill is on the next 1st, or on `first_bill_on` (the 1st of a later month, within a year) for a line moved to ZoikoNex (#193) · `409` the line already has a plan · `422 PRICE_UNUSABLE`, also when the plan is not cleared for sale (catalogue `sellable`) |
 | `GET /v1/subscriptions` | `?account_id&limit&offset` | `200 {data}` |
 | `GET /v1/subscriptions/{id}` | — | `200` with its offers and paid cycles |
 | `POST /v1/subscriptions/{id}/change-plan` | `{product_id, price_rule_id}` | `200`. Billed from the next bill on; earlier bills do not change |

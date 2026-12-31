@@ -464,7 +464,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object, required: [account_id, customer_id, line_reference, product_id, price_rule_id], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, customer_id: { type: string, format: uuid }, line_reference: { type: string }, product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid } } }
+            schema: { type: object, required: [account_id, customer_id, line_reference, product_id, price_rule_id], properties: { brand_id: { type: string, format: uuid }, account_id: { type: string, format: uuid }, customer_id: { type: string, format: uuid }, line_reference: { type: string }, product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid }, first_bill_on: { type: string, format: date } } }
       responses:
         "201": { description: OK }
   /v1/subscriptions/{id}:

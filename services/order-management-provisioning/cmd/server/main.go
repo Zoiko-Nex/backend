@@ -18,6 +18,7 @@ import (
 	"go.temporal.io/sdk/worker"
 	googlegrpc "google.golang.org/grpc"
 
+	"zoikonex/order-management-provisioning/internal/billing"
 	"zoikonex/order-management-provisioning/internal/catalogue"
 	"zoikonex/order-management-provisioning/internal/config"
 	"zoikonex/order-management-provisioning/internal/customeraccount"
@@ -29,6 +30,7 @@ import (
 	activationUC "zoikonex/order-management-provisioning/internal/usecase/activation"
 	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
 	lineactionUC "zoikonex/order-management-provisioning/internal/usecase/lineaction"
+	lineadoptionUC "zoikonex/order-management-provisioning/internal/usecase/lineadoption"
 	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -209,8 +211,12 @@ func main() {
 		Outbox: outboxRepo, Tx: txManager,
 	})
 
+	// Lines live at the carrier before ZoikoNex (#193): read and recorded.
+	lineAdoption := lineadoptionUC.New(lineadoptionUC.Deps{Repo: pgstore.NewLineAdoptionRepository(pool), Carrier: gateway,
+		Accounts: ownershipClient, Billing: billing.New(cfg.BillingURL), Evidence: evClient, Outbox: outboxRepo, Tx: txManager})
+
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).
-		WithActivations(activationUsecase).WithLineActions(lineActions).WithSIMImports(simImportUsecase).
+		WithActivations(activationUsecase).WithLineActions(lineActions).WithSIMImports(simImportUsecase).WithLineAdoption(lineAdoption).
 		WithCustody(custodyUC.New(pgstore.NewCustodyRepository(pool), outboxRepo, txManager)).
 		// Physical stock counts (#192): reconciled in one REPEATABLE READ
 		// snapshot; SIMs are only read.

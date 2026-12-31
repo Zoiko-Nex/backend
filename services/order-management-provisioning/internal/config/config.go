@@ -16,6 +16,7 @@ type Config struct {
 	IdentityJWKSURL         string
 	CustomerAccountURL      string
 	CatalogueURL            string
+	BillingURL              string
 	TemporalHostPort        string
 	TemporalTaskQueue       string
 	KafkaBrokers            []string
@@ -63,6 +64,8 @@ func Load() Config {
 		// provisioning record and activation naming a product is refused
 		// unless the catalogue at this URL answers that it is sellable.
 		CatalogueURL: envOrDefault("CATALOGUE_URL", "http://product-catalogue-commercial:8082"),
+		// Asked only before existing lines are taken back out (#193).
+		BillingURL: envOrDefault("BILLING_URL", "http://billing-invoice:8092"),
 		// Temporal connection. Optional in dev: if unreachable the service still
 		// serves HTTP/gRPC and only the saga worker is disabled.
 		TemporalHostPort:         envOrDefault("TEMPORAL_HOSTPORT", "temporal:7233"),

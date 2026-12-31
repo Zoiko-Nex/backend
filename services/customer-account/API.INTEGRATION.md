@@ -262,7 +262,7 @@ in bodies must be **UUIDs**.
 | `GET /v1/customers/{id}/consents` | – | 200 `{terms, outstanding, records}`, newest first. `outstanding`: documents in use whose version the customer has no record of. `terms` is null when they cannot be read. Scope `customer:contact:read` |
 | `POST /v1/customers/{id}/consents` | `{how, proof?, choices: [{topic, action, version?}]}` | 201 `{records}` / 409 `TERMS_CHANGED` / 410 / 503. See Consent below. Scope `customer:contact:manage` |
 | `POST /v1/accounts` | `{customer_id, account_number, account_type, currency_code?, credit_limit_minor_units?, credit_limit_currency_code?, parent_account_id?, jurisdiction_code?, data_residency_region?}` | 201 / 404 `CUSTOMER_NOT_FOUND` / 422 `JURISDICTION_REQUIRED` |
-| `GET /v1/accounts/{id}` | – | 200 / 404 |
+| `GET /v1/accounts/{id}` | `?brand_id` (optional) | 200 / 404, also when `brand_id` is given and the account is of another brand (`ACCOUNT_OF_ANOTHER_BRAND`). The account's brand itself is not returned |
 | `PATCH /v1/accounts/{id}` | `{action, reason?}` | 200 / 409 `ACCOUNT_LOCKED` (`CLOSE` only: the account is locked for now) / 422 |
 | `POST /v1/accounts/{id}/line-protections` | `{msisdn, pin?, port_out_lock?: {locked, reason}, sim_change_lock?: {locked, reason}}` | 201 / 404 account / 409 number already protected. Scope `customer:line-protection:manage`. A lock turned on here also needs `customer:line-protection:lock` |
 | `GET /v1/accounts/{id}/line-protections` | – | 200 `{data:[…]}`. Scope `customer:line-protection:read` |

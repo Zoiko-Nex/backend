@@ -815,6 +815,51 @@ Events (outbox): `ordering.order_activation.{accepted,submitted,activated,failed
 (MSISDN as last four digits only), alongside the existing order, provisioning
 and `sim.record.{assigned,activated,released}.v1` events.
 
+### 6.5 Lines live before ZoikoNex (issue #193)
+
+A line that was live at the carrier before ZoikoNex is **recorded as it is**.
+The carrier is only read; no order, payment, charge or customer message is made.
+
+1. Read the newest daily line report: `GET /v1/connectors/{id}/sftp/lines` on the
+   Integration Ecosystem, and post its answer unchanged to `POST /v1/line-adoptions`.
+2. Call `check` until `to_check` is 0. Each call reads up to 12 lines at the carrier.
+3. Say whose each line is (`account_id`), and answer every exception.
+4. Adopt. All ready lines are recorded at once, or none.
+5. Stage the next report: recorded lines must come back as `ALREADY_HELD`.
+
+| Method & Path | Scope | Idempotency-Key? | Body | Success |
+|---|---|:---:|---|---|
+| `POST /v1/line-adoptions` | `order:sim-inventory` + `customer:record:back-office` | ✅ | `{source_account, line_report{path, report_date, sha256}, lines[{msisdn, iccid, state, billing_code, bundle_id, activation_date}]}` (1-5000) | `201` batch with `lines[]`. The same report again gives the batch under review; a newer one replaces it and keeps owners and answers · `409` older than 2 days, or older than the last one |
+| `GET /v1/line-adoptions` | same | – | – | `200 {data[batch]}` newest first, without lines (`to_check` is not worked out) |
+| `GET /v1/line-adoptions/{id}` | same | – | – | `200` batch with `lines[]` / `404` |
+| `POST /v1/line-adoptions/{id}/check` | same | – | `{row_id?}` (one line again) | `200` batch · `502 CARRIER_READ_REFUSED` · `503 CARRIER_NOT_READ`, `NOT_CONFIGURED` |
+| `POST /v1/line-adoptions/{id}/lines` | same | ✅ | `{row_ids[], account_id?, product_id?, sim_type?, answer?}` | `200` batch · `404 ACCOUNT_NOT_FOUND`, also for another brand's account |
+| `POST /v1/line-adoptions/{id}/adopt` | same | ✅ | `{version, note}` | `200` batch ADOPTED; each recorded line has its `sim_id` · `409` open exceptions, a report older than 2 days, a line last read more than 24 hours ago, or `VERSION_CONFLICT` |
+| `POST /v1/line-adoptions/{id}/reject` | same | ✅ | `{version, note}` | `200` batch REJECTED; nothing recorded |
+| `POST /v1/line-adoptions/{id}/undo` | same | ✅ | `{version, note}` | `200` batch UNDONE · `409` a line was changed since, or has a plan in billing · `503 BILLING_NOT_READ` (the caller also needs billing access) |
+
+Every line has one `outcome`, and `adopt_active + adopt_suspended + already_held +
+deactivated + exceptions = total_lines` is held by the database. Reasons for an
+exception: `INVALID_SIM_NUMBER`, `INVALID_PHONE_NUMBER`, `REPEATED_ON_REPORT`,
+`HELD_BY_ANOTHER_TENANT`, `HELD_BY_ANOTHER_BRAND`, `SIM_IN_USE`,
+`NUMBER_ON_ANOTHER_LINE`, `STATE_DIFFERS_FROM_OURS`, `UNKNOWN_STATE`, `NOT_CHECKED`,
+`NOT_FOUND_AT_CARRIER`, `CARRIER_RECORD_DIFFERS`, `PLAN_NOT_REGISTERED`,
+`PLAN_NOT_CHOSEN`, `SIM_TYPE_UNKNOWN`, `NO_OWNER`. An answer counts only for the
+reason it was given for.
+
+- The plan is the carrier's own, read per line and matched to
+  `ordering.product_fulfilment_routes`; the report's bundle is never used for it.
+- While the brand's carrier connection is in UAT on production, only registered test
+  subscribers can be read, so existing lines stay `NOT_CHECKED` until it goes live.
+- An adopted line behaves like any other: it is on the customer page, takes line
+  changes, and is in `GET /v1/order-activations/active` with its `adopted_line_id`.
+- Billing starts separately: `POST /v1/subscriptions` on billing-invoice with
+  `line_reference` = the line's `sim_id` and `first_bill_on`.
+- Events: `ordering.line_adoption.staged|adopted|rejected|undone.v1` and, per line,
+  `ordering.line.adopted.v1`, `ordering.line.adoption_undone.v1`. They are not
+  activations: no consumer may charge or write to the customer because of them.
+- `BILLING_URL` (default `http://billing-invoice:8092`) is asked before an undo.
+
 ## 7. Saga / orchestration
 
 Order fulfilment crosses domains (catalog → order → provision → activate). Each
