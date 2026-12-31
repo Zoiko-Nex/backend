@@ -197,6 +197,19 @@ func (h *HTTPHandler) writeCanonicalError(w http.ResponseWriter, r *http.Request
 
 // writeCanonicalErrorWith is writeCanonicalError with an optional per-operation
 // status override, consulted before the defaults.
+// canonicalErrorDetails: provider_code and provider_message are diagnostic only
+// and documented as unstable. reason, when present, is stable (issue #230).
+func canonicalErrorDetails(canonical *pc.Error) map[string]any {
+	details := map[string]any{
+		"provider_code":    canonical.ProviderCode,
+		"provider_message": canonical.ProviderMessage,
+	}
+	if canonical.Reason != "" {
+		details["reason"] = canonical.Reason
+	}
+	return details
+}
+
 func (h *HTTPHandler) writeCanonicalErrorWith(w http.ResponseWriter, r *http.Request, op string, err error,
 	override func(pc.ErrorCode) (int, bool)) {
 	var canonical *pc.Error
@@ -251,14 +264,10 @@ func (h *HTTPHandler) writeCanonicalErrorWith(w http.ResponseWriter, r *http.Req
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"code":      string(canonical.Code),
-		"message":   canonical.Message,
-		"retryable": canonical.Retryable,
-		"details": map[string]any{
-			// Diagnostic only. Documented as unstable so no caller branches on it.
-			"provider_code":    canonical.ProviderCode,
-			"provider_message": canonical.ProviderMessage,
-		},
+		"code":           string(canonical.Code),
+		"message":        canonical.Message,
+		"retryable":      canonical.Retryable,
+		"details":        canonicalErrorDetails(canonical),
 		"correlation_id": corrID,
 	})
 }

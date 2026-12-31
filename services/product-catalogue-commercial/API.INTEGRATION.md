@@ -104,6 +104,7 @@ example payloads see [`seed/SEED.md`](seed/SEED.md) §4.
 | `GET /v1/products/{id}/allowances` | ✅ | `catalog` (read) | – | 200 `{allowances: [{service, unlimited, amount?, unit?, after_limit?}], recorded_by?, recorded_at?}` / 404 |
 | `PUT /v1/products/{id}/allowances` | ✅ | `catalog` (write) | `{allowances: [...]}`, the whole list | 200 as GET / 400 / 409 `ALLOWANCES_FIXED`. `service` is `DATA`, `HOTSPOT` (`GB` or `MB`, with `after_limit` `SLOWED` or `STOPS`), `CALLS` (`MINUTES`) or `TEXTS` (`MESSAGES`); one not listed is not included. Amounts stay as advertised, never converted. Withdraws the commercial approval. Fixed once the plan is on sale, except that a plan on sale with none recorded takes them once |
 | `GET /v1/products/{id}/sellability` | ✅ | `catalogue:read` **or** `order:write` | – | 200 `{product_id, status, carrier_mapping_state, sellable, missing_conditions}` / 404 |
+| `GET /v1/products/{id}/verified-carrier-codes` | ✅ | **machine** token with exactly `catalogue:carrier_codes:read` (no admin role or wildcard qualifies) | – | 200 `{product_id, brand_id, status, carrier_mapping_state, carrier_code, billing_code, mapping_verified_at, mapping_fingerprint, fingerprint_version}` / 403 `MACHINE_CREDENTIAL_REQUIRED` \| `UNAUTHORIZED` \| `BRAND_REQUIRED` / 404 / 422 `CARRIER_CODES_NOT_VERIFIED` — see [Verified carrier codes](#verified-carrier-codes-issue-230) |
 | `POST /v1/offers` | ✅ | `catalog` | `{product_id, offer_name, description?, eligibility_rules?, discount_rules?, contract_rules?, validity_days?, country_code?, jurisdiction_code?, catalog_version_id?, policy_version_id?}` | 201 `{id, status, created_at, updated_at, product_id, offer_name, description, eligibility_rules, discount_rules, contract_rules, validity_days, effective_from}` |
 | `GET /v1/offers/{id}` | ✅ | `catalog` | – | 200 OfferResponse / 404 |
 | `PATCH /v1/offers/{id}` | ✅ | `catalog` | `{action: ACTIVATE\|EXPIRE\|RETIRE, reason?}` | 200 `{offer_id, action, updated_at}` / 422 on illegal transition |
@@ -206,3 +207,41 @@ The codes come first: `PUT …/carrier-mapping {internal_sku?, carrier_code, bil
   payload carries `carrier_mapping_state` and the database's `sellable`.
 - Product responses (`GET /v1/products`, `GET /v1/products/{id}`) now include
   `carrier_mapping_state` and `sellable`. Offers and price rules are unchanged.
+
+## Verified carrier codes (issue #230)
+
+`GET /v1/products/{id}/verified-carrier-codes` gives Order Management the codes
+it must expect the provider to receive for a retail activation. It is the only
+route that discloses `carrier_code` and `billing_code` to a service.
+
+- **Who may call it.** Only a machine token (`identity_type: Machine`, a
+  service account's `client_credentials` token) whose roles grant
+  `catalogue:carrier_codes:read` **explicitly**. A person's token is
+  `403 MACHINE_CREDENTIAL_REQUIRED`. `catalogue:*`, `*`, tenant-admin and
+  platform-admin roles do not qualify (`403 UNAUTHORIZED`). Order Management
+  holds one such client per brand, with that scope and nothing else.
+- **Tenant and brand isolation.** The product is read in the token's tenant and
+  must belong to the token's brand; anything else is `404`. A token with no
+  brand is `403 BRAND_REQUIRED`.
+- **Only verified codes.** The answer is `200` only when the mapping is
+  `VERIFIED`, the stored (database-generated) `sellable` is `true`, both codes
+  are recorded and the verification time is known. Otherwise it is
+  `422 CARRIER_CODES_NOT_VERIFIED` with `details.carrier_mapping_state`, and no
+  code is disclosed. `EXEMPT_LEGACY` products therefore have no verified codes.
+  The sellability route never returns codes.
+- **`mapping_fingerprint`** (`"sha256:"` + 64 lower-case hex) identifies the
+  exact mapping, and `fingerprint_version` (`1`) its serialization. Version 1
+  hashes a compact JSON array of `[name, value]` pairs, in this order:
+  `fingerprint_version`, `tenant_id`, `brand_id`, `product_id`, `internal_sku`,
+  `carrier_code`, `billing_code`, `carrier_mapping_state`, `carrier_proof_ref`,
+  `carrier_proof_recorded_at`, `carrier_proof_recorded_by`,
+  `mapping_verified_at`, `mapping_verified_by`, `e2e_test_result`,
+  `e2e_test_ref`, `e2e_test_recorded_at`, `e2e_test_recorded_by`,
+  `commercial_approval_ref`, `commercially_approved_at`,
+  `commercially_approved_by` (20 fields). HTML escaping is off and there is no
+  trailing newline; identifiers are lower-cased; other strings are as stored;
+  an unrecorded value is `null`; times are UTC, truncated to microseconds, as
+  `2006-01-02T15:04:05.000000Z`. Product `status` is not part of it. Any change
+  to a fingerprinted fact changes the fingerprint. The serialization is fixed
+  by a golden test (`internal/domain/product/mapping_fingerprint_test.go`); a
+  different serialization needs a new version.

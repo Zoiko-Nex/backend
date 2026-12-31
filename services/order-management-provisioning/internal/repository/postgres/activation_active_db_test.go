@@ -46,10 +46,14 @@ func TestListActiveReturnsOnlyTheTenantsActiveLines(t *testing.T) {
 		if _, err := pool.Exec(ctx, `INSERT INTO ordering.order_activations (activation_id, tenant_id, brand_id,
 			external_order_reference, request_fingerprint, order_id, provisioning_id, customer_id, account_id, product_id,
 			sim_type, sim_id, plan_reference, billing_reference, postal_code, payment_provider, payment_authorization_ref,
-			payment_amount_minor, payment_currency, status, deadline_at, confirmed_by, msisdn, confirmed_at)
+			payment_amount_minor, payment_currency, status, deadline_at, confirmed_by, msisdn, confirmed_at,
+			carrier_verification, expected_provider_plan, expected_provider_billing_code, catalogue_mapping_fingerprint,
+			catalogue_mapping_verified_at, carrier_codes_verified_at)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, $4, 'fp', $5::uuid, $6::uuid, $7::uuid, $8::uuid, $9::uuid,
 			        'ESIM', $10::uuid, 'DXM0001', '84800011', '10001', 'stripe', $11, 1000, 'USD', $12, NOW() + interval '1 hour',
-			        $13, $14, $15)`,
+			        $13, $14, $15,
+			        -- A VERIFIED carrier snapshot (migration 000016; synthetic codes and fingerprint).
+			        'VERIFIED', 'SYN-IT-PLAN', 'SYN-IT-BILLING', 'sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f', NOW(), NOW())`,
 			id, tenantID, brand, "ext-"+id, uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(),
 			simID, "pay-"+id, status, confirmedBy, msisdn, confirmedAt); err != nil {
 			t.Fatalf("activation: %v", err)

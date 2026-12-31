@@ -36,9 +36,45 @@ type itGateway struct {
 	iccid  map[string]string
 	sends  int
 	calls  []string
+
+	mismatch bool // issue #230: the gateway's mappings disagree with the catalogue
 }
 
 func (g *itGateway) Configured(string, string) bool { return true }
+
+// ValidateActivationMapping (issue #230): the synthetic gateway mappings
+// resolve to exactly the synthetic codes itCarrier vouches for, unless
+// mismatch is set.
+func (g *itGateway) ValidateActivationMapping(_ context.Context, _, _ string, req ucactivation.MappingCheck) (*ucactivation.MappingCheckResult, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.mismatch || req.ExpectedProviderPlan != itPlanCode || req.ExpectedProviderBillingCode != itBillingCode {
+		return &ucactivation.MappingCheckResult{Result: ucactivation.MappingMismatch, MismatchedFields: []string{"plan"}}, nil
+	}
+	return &ucactivation.MappingCheckResult{Result: ucactivation.MappingMatch}, nil
+}
+
+// Synthetic verified carrier codes (issue #230); never real provider codes.
+const (
+	itPlanCode    = "SYN-IT-PLAN"
+	itBillingCode = "SYN-IT-BILLING"
+)
+
+// itCarrier stands for Product Catalogue's verified-carrier-codes read: every
+// product is VERIFIED with the synthetic codes.
+type itCarrier struct{}
+
+func (itCarrier) Configured(string, string) bool { return true }
+
+func (itCarrier) VerifiedCarrierCodes(_ context.Context, _, brandID, productID string) (*ucactivation.VerifiedCarrierCodes, error) {
+	return &ucactivation.VerifiedCarrierCodes{
+		ProductID: productID, BrandID: brandID, Status: "ACTIVE", CarrierMappingState: "VERIFIED",
+		CarrierCode: itPlanCode, BillingCode: itBillingCode, MappingFingerprint: itFingerprint,
+		MappingVerifiedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC),
+	}, nil
+}
+
+const itFingerprint = "sha256:00000000000000000000000000000000000000000000000000000000000000a1"
 
 func (g *itGateway) ActivateSIM(_ context.Context, tenantID, brandID string, req ucactivation.ActivationRequest) (*ucactivation.ActivationAccepted, error) {
 	g.mu.Lock()
@@ -137,7 +173,7 @@ func setupActivation(t *testing.T) activationEnv {
 	gw := &itGateway{claims: map[string]*ucactivation.ProviderStatus{}, iccid: map[string]string{}, perKey: map[string]int{}}
 	deps := ucactivation.Deps{
 		Repo: repo, Orders: ord, Provisioning: prov, Recorder: recorder, Routes: routes,
-		Outbox: outbox, Tx: tx, Gateway: gw, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Outbox: outbox, Tx: tx, Gateway: gw, Carrier: itCarrier{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	return activationEnv{env: base, repo: repo, uc: ucactivation.New(deps), gw: gw, deps: deps}
 }

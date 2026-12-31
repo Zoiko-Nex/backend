@@ -184,6 +184,65 @@ func (a *Adapter) buildDeviceGet(canonical any) (*pc.ProviderCall, error) {
 	return jsonCall(opDeviceInfo, "", body)
 }
 
+// resolveActivationPlan maps a canonical product to the Nexus plan. Shared by
+// the activation build and ResolveSIMActivation, so both resolve alike.
+func (a *Adapter) resolveActivationPlan(ctx context.Context, planReference string) (string, error) {
+	if a.plans == nil {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			"no plan mapping is configured, so a canonical product cannot be resolved to a provider plan (INT-ARC-012)", "", "")
+	}
+	providerPlan, err := a.plans.ToProviderPlan(ctx, planReference)
+	if err != nil || strings.TrimSpace(providerPlan) == "" {
+		// An unmapped product must not fall through to whatever the provider
+		// treats as a default: that activates a subscriber on a plan nobody chose
+		// and bills them for it.
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("no registered plan mapping for product %q", planReference), "", "")
+	}
+	return providerPlan, nil
+}
+
+// resolveActivationBilling maps a canonical billing reference to the Nexus
+// billing code. Shared like resolveActivationPlan.
+func (a *Adapter) resolveActivationBilling(ctx context.Context, billingReference string) (string, error) {
+	if strings.TrimSpace(billingReference) == "" {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest, "billing_reference is required: Nexus refuses an activation without a billing code", "", "")
+	}
+	if a.plans == nil {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			"no plan mapping is configured, so a billing reference cannot be resolved (INT-ARC-012)", "", "")
+	}
+	billingCode, err := a.plans.ToProviderBillingCode(ctx, billingReference)
+	if err != nil || strings.TrimSpace(billingCode) == "" {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("no registered billing code mapping for %q", billingReference), "", "")
+	}
+	return billingCode, nil
+}
+
+// ResolveSIMActivation resolves an activation's references exactly as the
+// activation build does, without building or sending anything (issue #230).
+// Nexus bills by a per-product code, so the billing value is product-specific.
+func (a *Adapter) ResolveSIMActivation(ctx context.Context, planReference, billingReference string) (*pc.SIMActivationResolution, error) {
+	providerPlan, err := a.resolveActivationPlan(ctx, planReference)
+	if err != nil {
+		return nil, err
+	}
+	billingCode, err := a.resolveActivationBilling(ctx, billingReference)
+	if err != nil {
+		return nil, err
+	}
+	return &pc.SIMActivationResolution{
+		ProviderPlan: providerPlan, ProviderBillingCode: billingCode, BillingCodeProductSpecific: true,
+	}, nil
+}
+
+// ExpectedCodeVerification declares, as a fixed property, that Nexus verifies
+// both expected codes per product (issue #230 activation readiness). It agrees
+// with ResolveSIMActivation, which always reports a product-specific billing
+// code.
+func (a *Adapter) ExpectedCodeVerification() string { return pc.ActivationSupported }
+
 func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.ProviderCall, error) {
 	req, err := cast[*pc.SIMActivateRequest](canonical)
 	if err != nil {
@@ -192,7 +251,7 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	providerPlan, err := a.providerPlan(ctx, req.PlanReference)
+	providerPlan, err := a.resolveActivationPlan(ctx, req.PlanReference)
 	if err != nil {
 		return nil, err
 	}
@@ -207,13 +266,17 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 	if zip == "" {
 		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "postal_code is required: Nexus allocates the number from it", "", "")
 	}
-	if strings.TrimSpace(req.BillingReference) == "" {
-		return nil, pc.NewError(pc.ErrCodeInvalidRequest, "billing_reference is required: Nexus refuses an activation without a billing code", "", "")
+	billingCode, err := a.resolveActivationBilling(ctx, req.BillingReference)
+	if err != nil {
+		return nil, err
 	}
-	billingCode, err := a.plans.ToProviderBillingCode(ctx, req.BillingReference)
-	if err != nil || strings.TrimSpace(billingCode) == "" {
-		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			fmt.Sprintf("no registered billing code mapping for %q", req.BillingReference), "", "")
+	// Issue #230: the values just resolved, and nothing else, are compared with
+	// the caller's expected codes. A difference refuses the activation here,
+	// before the invocation gateway claims a key or sends anything.
+	if err := pc.VerifyExpectedCodes(&pc.SIMActivationResolution{
+		ProviderPlan: providerPlan, ProviderBillingCode: billingCode, BillingCodeProductSpecific: true,
+	}, req); err != nil {
+		return nil, err
 	}
 	body := map[string]any{"iccid": iccid, "planId": providerPlan, "billingCode": billingCode, "zip": zip}
 	if ea := req.EmergencyAddress; ea != nil {

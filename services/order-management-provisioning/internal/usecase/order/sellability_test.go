@@ -18,6 +18,20 @@ type fakeCatalogue struct {
 	sellable, unsellable map[string]bool // tenant|product
 	down                 bool
 	asked                []string
+	// status is the catalogue status of a sellable product (issue #230);
+	// ACTIVE when not set.
+	status map[string]string
+}
+
+// CheckOrderable is CheckSellable plus the ACTIVE-only rule (issue #230).
+func (f *fakeCatalogue) CheckOrderable(ctx context.Context, tenantID, productID string) error {
+	if err := f.CheckSellable(ctx, tenantID, productID); err != nil {
+		return err
+	}
+	if s, ok := f.status[tenantID+"|"+productID]; ok && s != catalogue.ProductStatusActive {
+		return catalogue.ErrNotActive
+	}
+	return nil
 }
 
 func (f *fakeCatalogue) CheckSellable(_ context.Context, tenantID, productID string) error {

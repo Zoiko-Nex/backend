@@ -2223,6 +2223,100 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
 
+  /v1/providers/provisioning/sims/activation-readiness:
+    get:
+      summary: Whether this tenant's SIM activation path is ready, without activating anything
+      description: |
+        Issue #230 deployment gate (Order Management's `server preflight` calls it
+        per brand). Read-only: no provider call, no invocation recorded, no
+        Idempotency-Key, and no credential value ever read or returned.
+
+        Reports, for the caller's tenant: whether exactly one SIM activation
+        connector resolves (`connector`), whether its adapter is registered
+        (`adapter`), whether the adapter can verify the expected provider codes
+        (`activation`), and the credential store state for that connector's
+        credential path (`credential_store`). For Vault this is token validity
+        and remaining TTL, a capability check that the token may read the path,
+        and the secret's metadata (exists, current version not deleted or
+        destroyed). The secret's data is never requested.
+
+        | `activation` | Meaning |
+        |---|---|
+        | `SUPPORTED` | The adapter resolves and verifies both expected codes. |
+        | `BILLING_CODE_UNVERIFIABLE` | The provider's billing value is not product-specific (Transatel); retail activation cannot be verified. |
+        | `ACTIVATION_UNSUPPORTED` / `CODE_VERIFICATION_UNSUPPORTED` | The adapter cannot activate, or cannot verify codes. |
+        | `CODE_VERIFICATION_UNDECLARED` | The adapter does not declare its verification capability (a defect). |
+        | `NOT_CHECKED` | An earlier check failed. |
+
+        `ready` is true only when connector and adapter are `OK`, `activation`
+        is `SUPPORTED` and every credential store check is `OK`. A not-ready
+        answer is still `200`. Requires the `integration:provider:invoke` scope.
+      operationId: getProvisioningSIMActivationReadiness
+      tags: [Providers]
+      responses:
+        "200":
+          description: The readiness report.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SIMActivationReadiness" }
+        "403": { description: "Missing `integration:provider:invoke` scope (`FORBIDDEN`)." }
+        "405": { description: Only GET is served on this path. }
+        "503":
+          description: The canonical gateway is not configured on this deployment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /v1/providers/provisioning/sims/activation-mapping/validate:
+    post:
+      summary: Check that a SIM activation's references resolve to the expected provider codes
+      description: |
+        Issue #230. Read-only: nothing is built or sent, no Idempotency-Key is
+        needed or claimed, no invocation is recorded and the provider is not
+        called. The tenant's SIM activation connector resolves `plan_reference`
+        and `billing_reference` through the same adapter logic as
+        `POST /v1/providers/provisioning/sims/activate` and compares the result
+        with the expected codes. The answer never carries a provider value.
+
+        | `result` | Meaning |
+        |---|---|
+        | `MATCH` | Both resolve to exactly the expected codes. |
+        | `MISMATCH` | At least one differs; `mismatched_fields` names `plan` and/or `billing_code`. |
+        | `UNMAPPED` | A reference has no registered mapping on the connector. |
+        | `BILLING_UNVERIFIABLE` | The provider's billing value is not product-specific (Transatel), so it can never be verified. |
+
+        `DXT0001` and `DXT0002` are refused (`400`) as a reference or an expected
+        code. Requires the `integration:provider:invoke` scope.
+      operationId: validateProvisioningSIMActivationMapping
+      tags: [Providers]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SIMActivationMappingCheck" }
+      responses:
+        "200":
+          description: The comparison.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SIMActivationMappingResult" }
+        "400":
+          description: "`INVALID_INPUT` (unreadable JSON or an unknown field) or `INVALID_REQUEST` (a value missing, malformed, or `DXT0001`/`DXT0002`)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "403": { description: "Missing `integration:provider:invoke` scope (`FORBIDDEN`)." }
+        "501":
+          description: "`UNSUPPORTED_OPERATION`: no usable connector, or its adapter cannot resolve without sending."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CanonicalError" }
+        "503":
+          description: The canonical gateway is not configured on this deployment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
 components:
   parameters:
     PathID:
@@ -2344,6 +2438,62 @@ components:
         billing_reference: { type: string, description: "Canonical billing reference; mapped likewise." }
         postal_code: { type: string, example: "98101" }
         emergency_address: { $ref: "#/components/schemas/ActivationEmergencyAddress" }
+        expected_provider_plan:
+          type: string
+          maxLength: 128
+          description: >-
+            Issue #230, optional, given together with expected_provider_billing_code.
+            The provider plan the caller verified. The adapter compares it with
+            what it resolves before anything is claimed or sent; a difference is
+            `400 INVALID_REQUEST` with `details.reason: PROVIDER_CODE_MISMATCH`,
+            and a provider whose billing value is not product-specific refuses
+            with `details.reason: BILLING_CODE_UNVERIFIABLE`. Not part of the
+            idempotency fingerprint.
+        expected_provider_billing_code: { type: string, maxLength: 128, description: "Issue #230: the provider billing code the caller verified; see expected_provider_plan." }
+    SIMActivationMappingCheck:
+      type: object
+      additionalProperties: false
+      required: [plan_reference, billing_reference, expected_provider_plan, expected_provider_billing_code]
+      properties:
+        plan_reference: { type: string }
+        billing_reference: { type: string }
+        expected_provider_plan: { type: string, maxLength: 128 }
+        expected_provider_billing_code: { type: string, maxLength: 128 }
+    SIMActivationMappingResult:
+      type: object
+      properties:
+        result: { type: string, enum: [MATCH, MISMATCH, UNMAPPED, BILLING_UNVERIFIABLE] }
+        mismatched_fields: { type: array, items: { type: string, enum: [plan, billing_code] } }
+        provider: { type: string }
+        contract_version: { type: string }
+    SIMActivationReadiness:
+      type: object
+      required: [ready, connector, adapter, activation, credential_store, contract_version]
+      properties:
+        ready: { type: boolean }
+        connector: { type: string, enum: [OK, NO_CONNECTOR, AMBIGUOUS_CONNECTOR, CONNECTOR_ERROR] }
+        adapter: { type: string, enum: [OK, NO_ADAPTER, NOT_CHECKED] }
+        activation:
+          type: string
+          enum: [SUPPORTED, BILLING_CODE_UNVERIFIABLE, ACTIVATION_UNSUPPORTED, CODE_VERIFICATION_UNSUPPORTED, CODE_VERIFICATION_UNDECLARED, NOT_CHECKED]
+        credential_store: { $ref: "#/components/schemas/CredentialStoreReadiness" }
+        provider: { type: string }
+        contract_version: { type: string }
+    CredentialStoreReadiness:
+      type: object
+      description: No path, token, secret or version number is ever reported.
+      properties:
+        backend: { type: string, description: "`vault`, `dev`, or empty when not checked" }
+        token: { $ref: "#/components/schemas/CredentialStoreCheck" }
+        permission: { $ref: "#/components/schemas/CredentialStoreCheck" }
+        secret: { $ref: "#/components/schemas/CredentialStoreCheck" }
+    CredentialStoreCheck:
+      type: object
+      properties:
+        status: { type: string, enum: [OK, FAILED, NOT_CHECKED] }
+        reason:
+          type: string
+          enum: [NO_CREDENTIAL_PATH, INVALID_CREDENTIAL_PATH, VAULT_UNREACHABLE, VAULT_SEALED, VAULT_ERROR, TOKEN_REJECTED, TOKEN_EXPIRING, TOKEN_CHECK_FAILED, CAPABILITY_CHECK_DENIED, READ_NOT_PERMITTED, METADATA_NOT_PERMITTED, SECRET_NOT_FOUND, SECRET_DELETED, SECRET_DESTROYED, DEV_CREDENTIAL_BACKEND, CREDENTIAL_STORE_NOT_CONFIGURED]
     ActivationEmergencyAddress:
       type: object
       required: [street1, city, state, postal_code]
@@ -2747,6 +2897,10 @@ components:
           properties:
             provider_code: { type: string }
             provider_message: { type: string }
+            reason:
+              type: string
+              enum: [PROVIDER_CODE_MISMATCH, BILLING_CODE_UNVERIFIABLE]
+              description: Stable (issue #230), unlike the rest of details; present only on an expected-code refusal.
         correlation_id: { type: string }
 
     PaymentAuthorizeRequest:

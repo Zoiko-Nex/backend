@@ -380,7 +380,10 @@ func main() {
 			// SIM activation status: what was recorded of an activation by its
 			// key, and the provider notification that completed it, tied to the
 			// SIM by the ICCID's keyed HMAC.
-			providergatewayUC.WithActivationTracking(pgstore.NewInvocationOperationReader(pool), subscriberHasher))
+			providergatewayUC.WithActivationTracking(pgstore.NewInvocationOperationReader(pool), subscriberHasher),
+			// Activation readiness (issue #230 deployment gate): Vault token,
+			// read permission and secret metadata, never the secret's data.
+			providergatewayUC.WithCredentialReadiness(credentialReadiness(cfg.VaultAddr, cfg.VaultToken, cfg.AllowDevCredentials)))
 	}
 
 	var webhookUsecase webhookUC.SubscriptionUsecase
@@ -740,6 +743,29 @@ func main() {
 // newUUID mints identifiers for the aggregates created outside a request context
 // (invocation records, DLQ rows raised by the dispatcher). Matches the v4 layout
 // the delivery layer already uses.
+// credentialReadiness picks the readiness checker matching the credential
+// resolver: Vault when VAULT_ADDR is set, the development answer (which never
+// passes) when only ALLOW_DEV_CREDENTIALS is, otherwise none.
+func credentialReadiness(vaultAddr, vaultToken string, allowDev bool) domcred.ReadinessChecker {
+	if vaultAddr != "" {
+		if c := credstore.NewReadinessChecker(vaultAddr, vaultToken, nil); c != nil {
+			return c
+		}
+		return nil
+	}
+	if allowDev {
+		return devCredentialReadiness{}
+	}
+	return nil
+}
+
+// devCredentialReadiness answers for the environment-variable resolver.
+type devCredentialReadiness struct{}
+
+func (devCredentialReadiness) CheckReadiness(context.Context, string) domcred.StoreReadiness {
+	return domcred.DevReadiness()
+}
+
 func newUUID() string {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {

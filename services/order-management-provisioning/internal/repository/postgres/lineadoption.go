@@ -16,7 +16,7 @@ import (
 type lineAdoptionRepository struct{ pool *pgxpool.Pool }
 
 // NewLineAdoptionRepository keeps lines that were live before ZoikoNex
-// (migration 000016).
+// (migration 000017).
 func NewLineAdoptionRepository(pool *pgxpool.Pool) lineadoption.Repository {
 	return &lineAdoptionRepository{pool: pool}
 }

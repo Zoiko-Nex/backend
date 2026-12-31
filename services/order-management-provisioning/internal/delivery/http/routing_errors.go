@@ -25,6 +25,9 @@ func respondRoutingError(w http.ResponseWriter, r *http.Request, err error) bool
 		writeErrorReq(w, r, http.StatusUnprocessableEntity, "PRODUCT_NOT_IN_CATALOGUE", catalogue.ErrNotInCatalogue.Error())
 	case errors.Is(err, catalogue.ErrSellabilityUnavailable):
 		writeErrorReq(w, r, http.StatusServiceUnavailable, "CATALOGUE_UNAVAILABLE", catalogue.ErrSellabilityUnavailable.Error())
+	// Issue #230: a new order item needs an ACTIVE product.
+	case errors.Is(err, catalogue.ErrNotActive):
+		writeErrorReq(w, r, http.StatusUnprocessableEntity, "PRODUCT_NOT_ACTIVE", catalogue.ErrNotActive.Error())
 	case errors.Is(err, fulfilmentgate.ErrFulfilmentIncomplete):
 		// The wrapped message names the blocking product and record by id only.
 		writeErrorReq(w, r, http.StatusConflict, "FULFILMENT_INCOMPLETE", err.Error())

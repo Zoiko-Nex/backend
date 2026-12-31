@@ -25,7 +25,9 @@ import (
 	grpcDelivery "zoikonex/order-management-provisioning/internal/delivery/grpc"
 	"zoikonex/order-management-provisioning/internal/delivery/grpc/pb"
 	httpDelivery "zoikonex/order-management-provisioning/internal/delivery/http"
+	"zoikonex/order-management-provisioning/internal/integration/catalogueclient"
 	"zoikonex/order-management-provisioning/internal/integration/ieclient"
+	"zoikonex/order-management-provisioning/internal/preflight"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	activationUC "zoikonex/order-management-provisioning/internal/usecase/activation"
 	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
@@ -45,6 +47,12 @@ import (
 )
 
 func main() {
+	// `server preflight` is the retail-activation deployment gate (issue
+	// #230). It runs before anything else: no telemetry, no database, no
+	// listeners.
+	if len(os.Args) > 1 && os.Args[1] == "preflight" {
+		os.Exit(runPreflight())
+	}
 	_ = godotenv.Load()
 
 	// Initialize OpenTelemetry (ZN-ADR-012)
@@ -185,6 +193,32 @@ func main() {
 	if cfg.IntegrationEcosystemURL == "" || cfg.IdentityTokenURL == "" || len(creds) == 0 {
 		logger.Warn("retail order activation: the provider gateway is not configured (ORDERING_INTEGRATION_ECOSYSTEM_URL, ORDERING_IDENTITY_TOKEN_URL, ORDERING_PROVIDER_CREDENTIALS_FILE); submissions are refused")
 	}
+	// Issue #230: each brand's own catalogue credential reads the product's
+	// verified carrier codes before an activation is accepted. It is a separate
+	// identity from the gateway's; the same client may not serve both. Without
+	// it every submission is refused (503) and accepted activations continue.
+	var catalogueCreds []catalogueclient.Credential
+	if cfg.CatalogueCredentialsFile != "" {
+		c, err := catalogueclient.LoadCredentials(cfg.CatalogueCredentialsFile)
+		if err != nil {
+			logger.Error("invalid catalogue credentials", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		gatewayClients := map[string]bool{}
+		for _, g := range creds {
+			gatewayClients[g.ClientID] = true
+		}
+		for _, k := range c {
+			if gatewayClients[k.ClientID] {
+				logger.Error("a catalogue credential reuses a provider gateway client; each must be its own least-privilege identity")
+				os.Exit(1)
+			}
+		}
+		catalogueCreds = c
+	}
+	if cfg.CatalogueURL == "" || cfg.IdentityTokenURL == "" || len(catalogueCreds) == 0 {
+		logger.Warn("retail order activation: carrier-code verification is not configured (CATALOGUE_URL, ORDERING_IDENTITY_TOKEN_URL, ORDERING_CATALOGUE_CREDENTIALS_FILE); new submissions are refused")
+	}
 	recorder, ok := provUC.AsAPIFulfilmentRecorder(provUsecase)
 	if !ok {
 		logger.Error("provisioning usecase cannot record API fulfilment")
@@ -196,6 +230,7 @@ func main() {
 		Repo: activationRepo, Orders: orderUsecase, Provisioning: provUsecase,
 		Recorder: recorder, Routes: pgstore.NewFulfilmentRouteRepository(pool), Outbox: outboxRepo, Tx: txManager,
 		Gateway: gateway,
+		Carrier: catalogueclient.New(cfg.CatalogueURL, cfg.IdentityTokenURL, catalogueCreds, nil),
 		Logger:  logger,
 	})
 	// Changes to lines in service, asked for on the customer page (item 15).
@@ -231,6 +266,13 @@ func main() {
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
 			return pool.Ping(ctx)
 		})
+	// Retail activation readiness (issue #230), from configuration only.
+	// Soft: a missing setting reports the service "degraded" and never stops
+	// it. The deployment's preflight (G1/G2) is the hard gate.
+	healthHandler.AddCheck("retail_activation", healthcheck.Soft, func(context.Context) error {
+		return preflight.ActivationConfigured(cfg.IntegrationEcosystemURL, cfg.IdentityTokenURL, cfg.CatalogueURL,
+			len(creds), len(catalogueCreds))
+	})
 
 	if len(cfg.KafkaBrokers) > 0 {
 		healthHandler.AddCheck("kafka", healthcheck.Soft, func(ctx context.Context) error {

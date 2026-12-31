@@ -109,6 +109,35 @@ func RequireAnyScope(actions ...string) func(http.Handler) http.Handler {
 	}
 }
 
+// RequireMachineExplicitScope admits only a machine identity whose verified
+// roles name action itself (issue #230). No admin role and no wildcard
+// ("*", "catalogue:*") passes: being able to administer the catalogue is not
+// being the service the action was granted to.
+func RequireMachineExplicitScope(action string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims := GetClaims(r.Context())
+			if claims == nil {
+				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", "Access denied – missing subject credentials.")
+				return
+			}
+			if !strings.EqualFold(strings.TrimSpace(claims.IdentityType), machineIdentityType) {
+				respondError(w, r, http.StatusForbidden, "MACHINE_CREDENTIAL_REQUIRED", "This endpoint is for service credentials only.")
+				return
+			}
+			if !authz.AllowsExplicit(claims.Roles, action) {
+				respondError(w, r, http.StatusForbidden, "UNAUTHORIZED", fmt.Sprintf("Access denied – missing required permission: %s", action))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// machineIdentityType is identity-tenancy's identity_type for a service
+// account's client-credentials token.
+const machineIdentityType = "Machine"
+
 func requirePermission(action func(*http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -177,6 +177,8 @@ func grpcErr(err error) error {
 		return status.Error(codes.FailedPrecondition, catalogue.ErrNotInCatalogue.Error())
 	case errors.Is(err, catalogue.ErrSellabilityUnavailable):
 		return status.Error(codes.Unavailable, catalogue.ErrSellabilityUnavailable.Error())
+	case errors.Is(err, catalogue.ErrNotActive):
+		return status.Error(codes.FailedPrecondition, catalogue.ErrNotActive.Error())
 	case errors.Is(err, ucorder.ErrOrderNotFound), err.Error() == "order not found":
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, ucorder.ErrMissingTenant), errors.Is(err, ucprov.ErrMissingTenant):

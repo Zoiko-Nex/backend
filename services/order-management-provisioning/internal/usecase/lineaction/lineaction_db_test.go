@@ -138,10 +138,15 @@ func (b *bench) line() (simID, activationID string) {
 		VALUES ($1,$2,$3,$4,$5,$6,$7,'MOBILE','ACTIVATED')`, prov, order, b.tenant, b.brand, b.customer, account, product)
 	b.exec(`INSERT INTO ordering.sim_records (sim_id, tenant_id, brand_id, iccid, msisdn, sim_type, status, assigned_customer_id, assigned_account_id, order_id, provisioning_id)
 		VALUES ($1,$2,$3,$4,'2065550100','PHYSICAL','ACTIVATED',$5,$6,$7,$8)`, simID, b.tenant, b.brand, iccid(), b.customer, account, order, prov)
+	// A line accepted after migration 000016 carries a VERIFIED carrier snapshot
+	// (synthetic codes and fingerprint; the trigger refuses an insert without one).
 	b.exec(`INSERT INTO ordering.order_activations (activation_id, tenant_id, brand_id, external_order_reference, request_fingerprint, order_id, provisioning_id,
 		customer_id, account_id, product_id, sim_type, sim_id, plan_reference, billing_reference, postal_code, payment_provider, payment_authorization_ref,
-		payment_amount_minor, payment_currency, status, deadline_at, confirmed_by, msisdn, confirmed_at)
-		VALUES ($1::uuid,$2,$3,$1::uuid::text,'fp',$4,$5,$6,$7,$8,'PHYSICAL',$9,'PLAN-old','B1','10001','stripe',$1::uuid::text,1000,'USD','ACTIVE',NOW(),'x','2065550100',NOW())`,
+		payment_amount_minor, payment_currency, status, deadline_at, confirmed_by, msisdn, confirmed_at,
+		carrier_verification, expected_provider_plan, expected_provider_billing_code, catalogue_mapping_fingerprint,
+		catalogue_mapping_verified_at, carrier_codes_verified_at)
+		VALUES ($1::uuid,$2,$3,$1::uuid::text,'fp',$4,$5,$6,$7,$8,'PHYSICAL',$9,'PLAN-old','B1','10001','stripe',$1::uuid::text,1000,'USD','ACTIVE',NOW(),'x','2065550100',NOW(),
+		'VERIFIED','SYN-IT-PLAN','SYN-IT-BILLING','sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f',NOW(),NOW())`,
 		activationID, b.tenant, b.brand, order, prov, b.customer, account, product, simID)
 	return simID, activationID
 }

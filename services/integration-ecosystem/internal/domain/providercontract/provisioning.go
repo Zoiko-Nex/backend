@@ -221,6 +221,13 @@ type SIMActivateRequest struct {
 	// IdempotencyKey is mandatory. An activation is not safe to repeat: a second
 	// one can allocate a second number or bill a second time (INT-API-009).
 	IdempotencyKey string `json:"idempotency_key"`
+	// ExpectedProviderPlan and ExpectedProviderBillingCode (issue #230) are the
+	// provider codes the caller verified the product against. Optional, as a
+	// pair: when present the adapter's resolved values must equal them or the
+	// activation is refused before anything is sent. They never reach the
+	// provider, so they are not part of the provider request or its key.
+	ExpectedProviderPlan        string `json:"expected_provider_plan,omitempty"`
+	ExpectedProviderBillingCode string `json:"expected_provider_billing_code,omitempty"`
 }
 
 // EmergencyAddress is a US street address for emergency calls.
@@ -273,6 +280,9 @@ func (r *SIMActivateRequest) Validate() error {
 	if IsBlockedManualReference(r.PlanReference) || IsBlockedManualReference(r.BillingReference) {
 		return NewError(ErrCodeInvalidRequest,
 			"DXT0001 and DXT0002 are internal SKUs and are never accepted as a plan_reference or billing_reference", "", "")
+	}
+	if err := validateExpectedCodes(r.ExpectedProviderPlan, r.ExpectedProviderBillingCode, false); err != nil {
+		return err
 	}
 	return requireIdempotency(OpSIMActivate, r.IdempotencyKey)
 }
