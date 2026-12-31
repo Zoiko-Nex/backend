@@ -21,11 +21,10 @@ import (
 const maxReason = 500
 
 var (
-	ErrNotFound       = errors.New("No such user in this tenant.")
-	ErrSelf           = errors.New("You cannot do this to your own account. Ask another administrator.")
-	ErrAdministrator  = errors.New("Only an administrator can do this to an administrator.")
-	ErrReason         = errors.New("Give a reason of at most 500 characters.")
-	ErrFactorRequired = errors.New("This tenant requires a second factor, and a person without one cannot sign in to set up a new one. Turn the requirement off first, and on again when they have set up their new authenticator.")
+	ErrNotFound      = errors.New("No such user in this tenant.")
+	ErrSelf          = errors.New("You cannot do this to your own account. Ask another administrator.")
+	ErrAdministrator = errors.New("Only an administrator can do this to an administrator.")
+	ErrReason        = errors.New("Give a reason of at most 500 characters.")
 )
 
 type Users interface {
@@ -44,7 +43,6 @@ type Credentials interface {
 type SecondFactor interface {
 	Disable(ctx context.Context, identityID string) error
 	CancelChallenges(ctx context.Context, identityID string) error
-	RequireMFA(ctx context.Context, tenantID string) (bool, error)
 }
 
 type Sessions interface {
@@ -103,16 +101,10 @@ func (u *Usecase) Restore(ctx context.Context, by Actor, tenantID, id string) (*
 }
 
 // TurnOffSecondFactor removes an authenticator the person has lost, with its
-// recovery codes, and ends their sessions. The caller has checked the
-// administrator's own second factor.
+// recovery codes, and ends their sessions. Where the tenant requires a second
+// factor, they set up a new one at their next sign-in. The caller has checked
+// the administrator's own second factor.
 func (u *Usecase) TurnOffSecondFactor(ctx context.Context, by Actor, tenantID, id string) (*user.User, error) {
-	required, err := u.MFA.RequireMFA(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	if required {
-		return nil, ErrFactorRequired
-	}
 	return u.change(ctx, by, tenantID, id, "STAFF_SECOND_FACTOR_TURNED_OFF", "", func(ctx context.Context) error {
 		if err := u.signOut(ctx, id); err != nil {
 			return err

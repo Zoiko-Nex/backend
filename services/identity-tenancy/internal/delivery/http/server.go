@@ -86,6 +86,8 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// 1. Authentication / Session routes (Aligned with v2.3 Plural Noun Resources)
 	mux.Handle("POST /v1/sessions", TenantContextMiddleware(RequireTenantID(standardChain(http.HandlerFunc(handler.Login)))))
 	mux.Handle("POST /v1/sessions/mfa", standardChain(http.HandlerFunc(handler.VerifyMFA)))
+	mux.Handle("POST /v1/sessions/mfa/enrol", standardChain(http.HandlerFunc(handler.BeginSignInMFASetup)))
+	mux.Handle("POST /v1/sessions/mfa/activate", standardChain(http.HandlerFunc(handler.ConfirmSignInMFASetup)))
 	mux.Handle("POST /v1/sessions/refresh", standardChain(http.HandlerFunc(handler.RefreshToken)))
 
 	// 2. Tenant administration

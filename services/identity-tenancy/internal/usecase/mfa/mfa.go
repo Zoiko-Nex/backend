@@ -72,6 +72,13 @@ type Usecase interface {
 	// and consumes it on success.
 	VerifyChallenge(ctx context.Context, token, code string) (*VerifiedChallenge, error)
 
+	// CreateSetupChallenge, BeginSetup and ConfirmSetup set up a second factor at
+	// sign-in, for someone whose tenant requires one. See setup.go.
+	CreateSetupChallenge(ctx context.Context, identityID, tenantID string) (string, error)
+	SetupIdentity(ctx context.Context, token string) (string, error)
+	BeginSetup(ctx context.Context, token, issuer, account string) (*Enrolment, error)
+	ConfirmSetup(ctx context.Context, token, code string) ([]string, error)
+
 	// StepUp checks the code of someone already signed in, for one action.
 	StepUp(ctx context.Context, identityID, tenantID, purpose, code string) error
 
@@ -287,6 +294,10 @@ func (u *usecase) IsEnrolled(ctx context.Context, identityID string) (bool, erro
 }
 
 func (u *usecase) CreateChallenge(ctx context.Context, identityID, tenantID string) (string, error) {
+	return u.createChallenge(ctx, identityID, tenantID, mfa.ChallengeTTL)
+}
+
+func (u *usecase) createChallenge(ctx context.Context, identityID, tenantID string, ttl time.Duration) (string, error) {
 	token, err := randomToken()
 	if err != nil {
 		return "", err
@@ -296,7 +307,7 @@ func (u *usecase) CreateChallenge(ctx context.Context, identityID, tenantID stri
 		TokenHash:  mfa.HashToken(token),
 		IdentityID: identityID,
 		TenantID:   tenantID,
-		ExpiresAt:  u.now().Add(mfa.ChallengeTTL),
+		ExpiresAt:  u.now().Add(ttl),
 	}
 	if err := u.repo.CreateChallenge(ctx, c); err != nil {
 		return "", err
@@ -316,15 +327,9 @@ func (u *usecase) CreateChallenge(ctx context.Context, identityID, tenantID stri
 // a six-digit TOTP can never collide with the ten-character recovery format,
 // and trying recovery first would burn a code on every mistyped TOTP.
 func (u *usecase) VerifyChallenge(ctx context.Context, token, code string) (*VerifiedChallenge, error) {
-	c, err := u.repo.GetChallenge(ctx, mfa.HashToken(token))
+	c, err := u.openChallenge(ctx, token)
 	if err != nil {
 		return nil, err
-	}
-	if c == nil || c.ConsumedAt != nil || u.now().After(c.ExpiresAt) {
-		return nil, mfa.ErrChallengeNotFound
-	}
-	if c.Attempts >= mfa.MaxChallengeAttempts {
-		return nil, mfa.ErrTooManyAttempts
 	}
 
 	e, err := u.repo.GetEnrolment(ctx, c.IdentityID)
@@ -345,14 +350,7 @@ func (u *usecase) VerifyChallenge(ctx context.Context, token, code string) (*Ver
 			return nil, err
 		}
 		if !ok {
-			attempts, incErr := u.repo.IncrementChallengeAttempts(ctx, c.ID)
-			if incErr != nil {
-				return nil, incErr
-			}
-			if attempts >= mfa.MaxChallengeAttempts {
-				return nil, mfa.ErrTooManyAttempts
-			}
-			return nil, mfa.ErrInvalidCode
+			return nil, u.countWrongCode(ctx, c.ID)
 		}
 		usedRecovery = true
 	}
@@ -368,6 +366,33 @@ func (u *usecase) VerifyChallenge(ctx context.Context, token, code string) (*Ver
 	}
 
 	return &VerifiedChallenge{IdentityID: c.IdentityID, TenantID: c.TenantID, UsedRecovery: usedRecovery}, nil
+}
+
+// openChallenge finds a challenge that can still be answered.
+func (u *usecase) openChallenge(ctx context.Context, token string) (*mfa.Challenge, error) {
+	c, err := u.repo.GetChallenge(ctx, mfa.HashToken(token))
+	if err != nil {
+		return nil, err
+	}
+	if c == nil || c.ConsumedAt != nil || u.now().After(c.ExpiresAt) {
+		return nil, mfa.ErrChallengeNotFound
+	}
+	if c.Attempts >= mfa.MaxChallengeAttempts {
+		return nil, mfa.ErrTooManyAttempts
+	}
+	return c, nil
+}
+
+// countWrongCode records a wrong code and returns the error to answer with.
+func (u *usecase) countWrongCode(ctx context.Context, challengeID string) error {
+	attempts, err := u.repo.IncrementChallengeAttempts(ctx, challengeID)
+	if err != nil {
+		return err
+	}
+	if attempts >= mfa.MaxChallengeAttempts {
+		return mfa.ErrTooManyAttempts
+	}
+	return mfa.ErrInvalidCode
 }
 
 func (u *usecase) CancelChallenges(ctx context.Context, identityID string) error {

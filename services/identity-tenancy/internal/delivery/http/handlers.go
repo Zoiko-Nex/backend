@@ -449,8 +449,7 @@ func (h *HTTPHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if required {
-		h.respondError(w, http.StatusForbidden, "MFA_ENROLMENT_REQUIRED",
-			"This tenant requires two-factor authentication. Ask an administrator for an enrolment link, or sign in where you can complete enrolment.")
+		h.startMFASetup(w, r, u)
 		return
 	}
 
@@ -561,31 +560,8 @@ func (h *HTTPHandler) VerifyMFA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u, err := h.userRepo.GetByID(r.Context(), verified.IdentityID)
-	if err != nil {
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to look up the account.")
-		return
-	}
+	u := h.canStillSignIn(w, r, verified.IdentityID)
 	if u == nil {
-		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "This account no longer exists.")
-		return
-	}
-
-	if reason := accountBlockedReason(u); reason != "" {
-		h.respondError(w, http.StatusForbidden, "ACCOUNT_NOT_ACTIVE", reason)
-		return
-	}
-
-	// The tenant can have been suspended in the seconds between the password
-	// step and this one. Re-checking costs one read and closes the window.
-	blocked, err := h.tenantSignInBlockedReason(r.Context(), u.TenantID)
-	if err != nil {
-		h.logger.Error("failed to read tenant during MFA verification", slog.String("tenant_id", u.TenantID), slog.String("error", err.Error()))
-		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Tenant status check failed.")
-		return
-	}
-	if blocked != "" {
-		h.respondError(w, http.StatusForbidden, "TENANT_NOT_ACTIVE", blocked)
 		return
 	}
 
@@ -598,6 +574,37 @@ func (h *HTTPHandler) VerifyMFA(w http.ResponseWriter, r *http.Request) {
 	// they have one fewer way back in than they think.
 	tokens["used_recovery_code"] = verified.UsedRecovery
 	h.respondJSON(w, http.StatusOK, tokens)
+}
+
+// canStillSignIn reads the person again for the second step of a sign-in. The
+// account or its tenant can have been suspended since the password step. It
+// answers the request itself and returns nil when they may not go on.
+func (h *HTTPHandler) canStillSignIn(w http.ResponseWriter, r *http.Request, identityID string) *user.User {
+	u, err := h.userRepo.GetByID(r.Context(), identityID)
+	if err != nil {
+		h.logger.Error("failed to read the account during the second step of a sign-in", slog.String("user_id", identityID), slog.String("error", err.Error()))
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to look up the account.")
+		return nil
+	}
+	if u == nil {
+		h.respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", "This account no longer exists.")
+		return nil
+	}
+	if reason := accountBlockedReason(u); reason != "" {
+		h.respondError(w, http.StatusForbidden, "ACCOUNT_NOT_ACTIVE", reason)
+		return nil
+	}
+	blocked, err := h.tenantSignInBlockedReason(r.Context(), u.TenantID)
+	if err != nil {
+		h.logger.Error("failed to read the tenant during the second step of a sign-in", slog.String("tenant_id", u.TenantID), slog.String("error", err.Error()))
+		h.respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Tenant status check failed.")
+		return nil
+	}
+	if blocked != "" {
+		h.respondError(w, http.StatusForbidden, "TENANT_NOT_ACTIVE", blocked)
+		return nil
+	}
+	return u
 }
 
 type refreshRequest struct {

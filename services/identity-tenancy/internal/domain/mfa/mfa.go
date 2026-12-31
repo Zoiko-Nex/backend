@@ -27,6 +27,9 @@ const (
 	// to find a phone and open an app, short enough that a token captured
 	// from a log is useless by the time anyone reads it.
 	ChallengeTTL = 5 * time.Minute
+	// SetupTTL is how long a person has to set up an authenticator at sign-in.
+	// Longer than ChallengeTTL: they may first have to install the app.
+	SetupTTL = 15 * time.Minute
 	// MaxChallengeAttempts caps guesses against one challenge. Six digits is
 	// a millionth chance per try; the cap is what keeps that from being
 	// ground down inside the five-minute window.

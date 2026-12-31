@@ -76,10 +76,7 @@ func (h *HTTPHandler) BeginMFAEnrolment(w http.ResponseWriter, r *http.Request) 
 	// The issuer is what shows above the code in the authenticator app, and
 	// the account is what distinguishes two entries from the same issuer. Both
 	// matter to a user holding codes for a dozen services.
-	issuer := h.orgName
-	if issuer == "" {
-		issuer = "ZoikoNex"
-	}
+	issuer := h.mfaIssuer()
 	account := claims.Email
 	if account == "" {
 		account = claims.Sub
@@ -98,9 +95,18 @@ func (h *HTTPHandler) BeginMFAEnrolment(w http.ResponseWriter, r *http.Request) 
 	h.respondJSON(w, http.StatusOK, enrolment)
 }
 
+func (h *HTTPHandler) mfaIssuer() string {
+	if h.orgName == "" {
+		return "ZoikoNex"
+	}
+	return h.orgName
+}
+
 type mfaCodeRequest struct {
 	Code string `json:"code"`
 }
+
+const saveRecoveryCodes = "Save these recovery codes somewhere safe. Each one signs you in once if you lose your phone, and they will not be shown again."
 
 // ConfirmMFAEnrolment proves the pending secret and returns the recovery
 // codes. They are shown once: this response is the only time they exist in
@@ -135,7 +141,7 @@ func (h *HTTPHandler) ConfirmMFAEnrolment(w http.ResponseWriter, r *http.Request
 	h.respondJSON(w, http.StatusOK, map[string]any{
 		"enabled":        true,
 		"recovery_codes": codes,
-		"message":        "Save these recovery codes somewhere safe. Each one signs you in once if you lose your phone, and they will not be shown again.",
+		"message":        saveRecoveryCodes,
 	})
 }
 

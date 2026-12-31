@@ -110,17 +110,14 @@ func TestStaffLostSecondFactor(t *testing.T) {
 	w.want(403, "STEP_UP_REQUIRED", "POST", path, w.tenantID, admin, nil)
 
 	w.stepUp = confirm(boss, stepup.StaffSecondFactor)
-	if err := w.h.mfaUC.SetRequireMFA(context.Background(), w.tenantID, true, boss); err != nil {
-		t.Fatal(err)
-	}
-	w.want(409, "MFA_REQUIRED_BY_TENANT", "POST", path, w.tenantID, admin, nil)
-	if err := w.h.mfaUC.SetRequireMFA(context.Background(), w.tenantID, false, boss); err != nil {
-		t.Fatal(err)
-	}
 	w.login(401, w.tenantID, email, oldPW) // a code is owed
 	w.want(200, "", "POST", path, w.tenantID, admin, nil)
 	w.want(401, "", "POST", "/v1/sessions/refresh", "", "", map[string]any{"refresh_token": open["refresh_token"]})
 	w.login(200, w.tenantID, email, oldPW)
+	if err := w.h.mfaUC.SetRequireMFA(context.Background(), w.tenantID, true, boss); err != nil {
+		t.Fatal(err)
+	}
+	w.login(403, w.tenantID, email, oldPW) // a new one is set up first
 	w.want(409, "MFA_NOT_ENROLLED", "POST", path, w.tenantID, admin, nil)
 	for _, u := range w.want(200, "", "GET", "/v1/users", w.tenantID, admin, nil)["users"].([]any) {
 		if m := u.(map[string]any); m["has_second_factor"] != (m["user_id"] == boss) {
