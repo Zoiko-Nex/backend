@@ -238,6 +238,56 @@ const (
 	settingRatePlan          = "transatel.rate_plan"
 )
 
+// resolveActivationBundle maps a canonical product to its Transatel bundle
+// profile. Shared by the activation build and ResolveSIMActivation.
+func (a *Adapter) resolveActivationBundle(ctx context.Context, planReference string) (string, error) {
+	// An unmapped product must not fall through to a default profile: the
+	// legacy integration sent one fixed tariff, which activated every SIM on the
+	// same product whatever the customer bought.
+	if a.mappings == nil {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			"no plan mapping is configured, so a canonical product cannot be resolved to a transatel service profile (INT-ARC-012)", "", "")
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(planReference)), settingPrefix) {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("product reference must not start with %q: that prefix is reserved for connector settings", settingPrefix), "", "")
+	}
+	// The product must map to its bundle profile even though the bundle is not
+	// sent here: an activation for a product that cannot get its bundle would
+	// leave a live line on no product.
+	bundle, err := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindPlan, planReference)
+	bundle = strings.TrimSpace(bundle)
+	if err != nil || bundle == "" || strings.ContainsAny(bundle, "\r\n") {
+		return "", pc.NewError(pc.ErrCodeInvalidRequest,
+			fmt.Sprintf("no registered transatel service profile for product %q", planReference), "", "")
+	}
+	return bundle, nil
+}
+
+// transatelResolution: the product resolves to its bundle; the billing value
+// is never product-specific on Transatel.
+func transatelResolution(bundle string) *pc.SIMActivationResolution {
+	return &pc.SIMActivationResolution{ProviderPlan: bundle, BillingCodeProductSpecific: false}
+}
+
+// ResolveSIMActivation resolves an activation's product exactly as the
+// activation build does, without building or sending anything (issue #230).
+// billingReference is not used: Transatel's billing values are connector
+// settings, so the result is never product-specific for billing.
+func (a *Adapter) ResolveSIMActivation(ctx context.Context, planReference, _ string) (*pc.SIMActivationResolution, error) {
+	bundle, err := a.resolveActivationBundle(ctx, planReference)
+	if err != nil {
+		return nil, err
+	}
+	return transatelResolution(bundle), nil
+}
+
+// ExpectedCodeVerification declares, as a fixed property, that Transatel's
+// billing value is never product-specific, so a verified activation is always
+// refused (issue #230 activation readiness). It agrees with
+// transatelResolution.
+func (a *Adapter) ExpectedCodeVerification() string { return pc.ActivationBillingCodeUnverifiable }
+
 func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.ProviderCall, error) {
 	req, ok := canonical.(*pc.SIMActivateRequest)
 	if !ok {
@@ -256,25 +306,17 @@ func (a *Adapter) buildSIMActivate(ctx context.Context, canonical any) (*pc.Prov
 			"transatel activation is addressed by ICCID; the request carries none", "", "")
 	}
 
-	// An unmapped product must not fall through to a default profile: the
-	// legacy integration sent one fixed tariff, which activated every SIM on the
-	// same product whatever the customer bought.
-	if a.mappings == nil {
-		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			"no plan mapping is configured, so a canonical product cannot be resolved to a transatel service profile (INT-ARC-012)", "", "")
+	bundle, err := a.resolveActivationBundle(ctx, req.PlanReference)
+	if err != nil {
+		return nil, err
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.PlanReference)), settingPrefix) {
-		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			fmt.Sprintf("product reference must not start with %q: that prefix is reserved for connector settings", settingPrefix), "", "")
-	}
-	// The product must map to its bundle profile even though the bundle is not
-	// sent here: an activation for a product that cannot get its bundle would
-	// leave a live line on no product.
-	bundle, err := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindPlan, req.PlanReference)
-	bundle = strings.TrimSpace(bundle)
-	if err != nil || bundle == "" || strings.ContainsAny(bundle, "\r\n") {
-		return nil, pc.NewError(pc.ErrCodeInvalidRequest,
-			fmt.Sprintf("no registered transatel service profile for product %q", req.PlanReference), "", "")
+	// Issue #230: expected codes are compared before anything is built. The
+	// billing value below (activation profile, rate plan) is connector-wide,
+	// not the product's, so an expected billing code can never be verified
+	// here: the activation is refused (fail closed) until a product-specific
+	// billing mapping exists.
+	if err := pc.VerifyExpectedCodes(transatelResolution(bundle), req); err != nil {
+		return nil, err
 	}
 	profile, err := a.mappings.ResolveForward(ctx, a.connectorID, dommap.KindBillingCode, settingActivationProfile)
 	profile = strings.TrimSpace(profile)

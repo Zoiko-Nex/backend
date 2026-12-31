@@ -169,6 +169,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	mux.Handle("POST /v1/providers/provisioning/sims/activation-status", scoped("integration:provider:invoke", handler.GetSIMActivationStatus))
 	mux.Handle("POST /v1/providers/provisioning/subscribers/change", idem(scoped("integration:provider:invoke", handler.ChangeLine)))
 	mux.Handle("POST /v1/providers/provisioning/subscribers/change-status", scoped("integration:provider:invoke", handler.GetLineChangeStatus))
+	// Read-only check of an activation's provider codes (issue #230): no
+	// Idempotency-Key, nothing sent, nothing recorded.
+	mux.Handle("POST /v1/providers/provisioning/sims/activation-mapping/validate", scoped("integration:provider:invoke", handler.ValidateSIMActivationMapping))
+	// Read-only activation readiness for the caller's brand (issue #230
+	// deployment gate): connector, adapter, code verification and credential
+	// metadata. No body, no Idempotency-Key, nothing sent, nothing recorded.
+	mux.Handle("GET /v1/providers/provisioning/sims/activation-readiness", scoped("integration:provider:invoke", handler.GetSIMActivationReadiness))
 	// Canonical fixed-broadband reads (issue #69). No idem wrapper: they have no
 	// side effect. POST so postcodes and Openreach keys never appear in a URL.
 	// Appointment search, qualification and the broadband writes stay unrouted.

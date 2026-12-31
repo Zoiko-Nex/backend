@@ -1,6 +1,8 @@
 package mapper
 
 import (
+	"time"
+
 	"zoikonex/product-catalogue-commercial/internal/delivery/http/dto"
 	"zoikonex/product-catalogue-commercial/internal/domain/offer"
 	"zoikonex/product-catalogue-commercial/internal/domain/pricerule"
@@ -67,6 +69,26 @@ func MapToCarrierMappingResponse(p *product.Product) dto.CarrierMappingResponse 
 }
 
 // MapToSellabilityResponse maps whether a product may be sold.
+// MapToVerifiedCarrierCodesResponse maps a VERIFIED mapping and its
+// fingerprint (issue #230). The caller has already checked the state.
+func MapToVerifiedCarrierCodesResponse(p *product.Product, fingerprint string) dto.VerifiedCarrierCodesResponse {
+	verifiedAt := ""
+	if p.Mapping.VerifiedAt != nil {
+		verifiedAt = p.Mapping.VerifiedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return dto.VerifiedCarrierCodesResponse{
+		ProductID:           p.ProductID,
+		BrandID:             p.BrandID,
+		Status:              p.Status,
+		CarrierMappingState: p.Mapping.State,
+		CarrierCode:         p.Mapping.CarrierCode,
+		BillingCode:         p.Mapping.BillingCode,
+		MappingVerifiedAt:   verifiedAt,
+		MappingFingerprint:  fingerprint,
+		FingerprintVersion:  product.MappingFingerprintVersion,
+	}
+}
+
 func MapToSellabilityResponse(p *product.Product) dto.SellabilityResponse {
 	if p == nil {
 		return dto.SellabilityResponse{MissingConditions: []string{}}

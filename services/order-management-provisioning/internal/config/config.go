@@ -36,9 +36,13 @@ type Config struct {
 	// Ecosystem's base URL, identity-tenancy's token endpoint, and the file
 	// (a mounted secret) holding each brand's machine credential. With any of
 	// them unset, activation is refused (503) and nothing is created.
-	IntegrationEcosystemURL  string
-	IdentityTokenURL         string
-	ProviderCredentialsFile  string
+	IntegrationEcosystemURL string
+	IdentityTokenURL        string
+	ProviderCredentialsFile string
+	// CatalogueCredentialsFile (issue #230) holds each brand's separate
+	// catalogue machine credential (scope catalogue:carrier_codes:read), a
+	// read-only mounted secret. Never the provider gateway's credentials.
+	CatalogueCredentialsFile string
 	ActivationWorkerInterval time.Duration
 }
 
@@ -76,6 +80,7 @@ func Load() Config {
 		IntegrationEcosystemURL:  os.Getenv("ORDERING_INTEGRATION_ECOSYSTEM_URL"),
 		IdentityTokenURL:         os.Getenv("ORDERING_IDENTITY_TOKEN_URL"),
 		ProviderCredentialsFile:  os.Getenv("ORDERING_PROVIDER_CREDENTIALS_FILE"),
+		CatalogueCredentialsFile: os.Getenv("ORDERING_CATALOGUE_CREDENTIALS_FILE"),
 		ActivationWorkerInterval: durationOrDefault("ORDERING_ACTIVATION_WORKER_INTERVAL", 15*time.Second),
 	}
 }

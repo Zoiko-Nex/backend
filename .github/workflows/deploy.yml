@@ -108,41 +108,34 @@ jobs:
         run: echo "All 18 images built and pushed for ${{ github.event.workflow_run.head_sha }}."
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Apply pending migrations, then VERIFY the resulting schema state and refuse
-  # to activate the release if any service is short of what its code requires.
+  # Migration gate: READ-ONLY. Reads the VM's deployment state (no lock needed
+  # to read; the deploy re-checks everything under the lock) and computes what
+  # only a full git history can tell:
+  #   - the previous release and its ordering schema range (requires..ships),
+  #     which decides whether the previous OMP may ever be restarted;
+  #   - whether this commit descends from an unfinished deployment's target.
+  # Nothing is copied to the VM and no migration runs here. Migrations, the
+  # schema gate and break-glass now run inside the locked deploy session
+  # (scripts/deploy/deploy.sh, phase M), after the Compose drift check.
   #
-  # ED-2026-08 §12.3: "The deployment pipeline refuses activation when production
-  # schema state is outside the declared compatibility." The declaration is
-  # deployments/release-compatibility.yaml, machine-checked in CI so it cannot go
-  # stale.
-  #
-  # Applying and verifying are separate steps on purpose. §12.2 step 7 is
-  # explicit that a migration runner exiting 0 is not evidence the schema is
-  # correct: golang-migrate marks a version `dirty` when a migration fails
-  # part-way, and a dirty version blocks all further migration while leaving the
-  # database in an undefined shape. Only a direct read of version + dirty tells
-  # you where you actually are.
-  #
-  # "Cannot determine the version" is treated as failure, not as success — an
-  # unverifiable deploy is exactly what a fail-closed gate must refuse.
-  #
-  # Break-glass: repository variable BREAK_GLASS_SKIP_SCHEMA_GATE=true proceeds
-  # despite a failed check, logging a warning. It skips the GATE only; it cannot
-  # unwind a migration that already ran, so it is not a route around data-loss or
-  # security controls.
-  #
-  # NOTE (corrected 2026-08-10): an earlier version of this comment claimed
-  # migrations were NOT auto-applied and that the rollout would be blocked. The
-  # step below has always applied them, and the ALLOW_PENDING_MIGRATIONS variable
-  # it referenced was read into the environment and never used. Anyone reviewing
-  # this file was being told the opposite of what it does.
+  # ED-2026-08 §12.3: the pipeline refuses activation when production schema
+  # state is outside deployments/release-compatibility.yaml. Break-glass
+  # (repository variable BREAK_GLASS_SKIP_SCHEMA_GATE=true) still skips that
+  # gate for rolling services only. It never covers the ordering schema or the
+  # rule that the previous OMP is restarted only on a schema it supports.
   # ─────────────────────────────────────────────────────────────────────────
   migration-gate:
-    name: Migration gate
+    name: Migration gate (read-only)
     needs: all-images-built
     if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment: production   # surfaces required reviewers + env vars/secrets
+    outputs:
+      prev_sha: ${{ steps.inputs.outputs.prev_sha }}
+      prev_requires: ${{ steps.inputs.outputs.prev_requires }}
+      prev_ships: ${{ steps.inputs.outputs.prev_ships }}
+      pending_target_seen: ${{ steps.inputs.outputs.pending_target_seen }}
+      resume_ancestry_ok: ${{ steps.inputs.outputs.resume_ancestry_ok }}
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@v4
@@ -150,7 +143,7 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
 
-      - name: Record currently-deployed SHA from the VM
+      - name: Read deployment state from the VM (read-only)
         id: current
         uses: appleboy/ssh-action@v1.2.1
         with:
@@ -159,234 +152,81 @@ jobs:
           key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
           capture_stdout: true
           script: |
-            cat ~/backend/.deployed_sha 2>/dev/null || echo "none"
+            # Only commit SHAs and fixed words leave the VM.
+            printf 'deployed=%s\n' "$(tr -cd '0-9a-f' < ~/backend/.deployed_sha 2>/dev/null | head -c 40)"
+            if [ -f ~/backend/.deploy_state/pending ]; then
+              printf 'pending_target=%s\n' "$(grep -E '^target_sha=[0-9a-f]{40}$' ~/backend/.deploy_state/pending | cut -d= -f2)"
+              printf 'pending_attempted=%s\n' "$(grep -E '^migration_attempted=(true|false)$' ~/backend/.deploy_state/pending | cut -d= -f2)"
+            fi
 
-      - name: Diff migrations between deployed SHA and target SHA
-        id: diff
+      - name: Compute the deploy inputs
+        id: inputs
         env:
           RAW_OUTPUT: ${{ steps.current.outputs.stdout }}
           TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          set -e
-          DEPLOYED_SHA="$(printf '%s' "$RAW_OUTPUT" | grep -Eo '[0-9a-f]{40}' | head -n1)"
-          echo "Deployed SHA: ${DEPLOYED_SHA:-none}"
-          echo "Target SHA:   $TARGET_SHA"
+          set -euo pipefail
+          DEPLOYED_SHA="$(printf '%s\n' "$RAW_OUTPUT" | sed -n 's/^deployed=\([0-9a-f]\{40\}\)$/\1/p' | head -1)"
+          PENDING_TARGET="$(printf '%s\n' "$RAW_OUTPUT" | sed -n 's/^pending_target=\([0-9a-f]\{40\}\)$/\1/p' | head -1)"
+          echo "Deployed: ${DEPLOYED_SHA:-none}  Target: $TARGET_SHA  Pending: ${PENDING_TARGET:-none}"
 
-          if [ -z "$DEPLOYED_SHA" ] || [ "$DEPLOYED_SHA" = "none" ] || ! git cat-file -e "$DEPLOYED_SHA^{commit}" 2>/dev/null; then
-            echo "::warning::No known/valid previously-deployed SHA. Treating ALL migrations as potentially pending — review before approving."
-            CHANGED=$(git ls-files 'services/*/migrations/*.up.sql')
-          else
-            CHANGED=$(git diff --name-only "$DEPLOYED_SHA" "$TARGET_SHA" -- 'services/*/migrations/*.up.sql' || true)
+          if [ -z "$DEPLOYED_SHA" ] || ! git cat-file -e "$DEPLOYED_SHA^{commit}" 2>/dev/null; then
+            echo "::error::No known previously-deployed release. The first deployment under this pipeline needs the Compose sync workflow (approved record) and a recorded ~/backend/.deployed_sha."
+            exit 1
+          fi
+          if ! git show "$DEPLOYED_SHA:deployments/docker-compose.production.yml" >/dev/null 2>&1; then
+            echo "::error::The deployed release has no committed production Compose file; cannot verify drift."
+            exit 1
           fi
 
-          if [ -z "$CHANGED" ]; then
-            echo "No new migrations between deployed and target. Safe to roll out app code."
-            exit 0
-          fi
-
-          echo "::warning::Pending migrations detected:"
-          echo "$CHANGED"
-          echo "pending=true" >> "$GITHUB_OUTPUT"
-
-      # The migrate runners and the schema gate read migration files from
-      # ~/backend/services/*/migrations on the VM, and nothing ever updated that
-      # checkout: new migrations never reached the VM, every run printed
-      # "no change", and production fell behind main (found 2026-12-14:
-      # ordering 3 of 6, usage 4 of 5, evidence 2 of 3, fraud 1 of 2). Ship the
-      # migration files of the tested commit on every deploy instead.
-      - name: Package migrations from the tested commit
-        run: |
-          set -euo pipefail
-          tar -czf migrations.tgz services/*/migrations
-          tar -tzf migrations.tgz | grep -c '\.up\.sql$' | xargs echo "up migrations packaged:"
-
-      - name: Copy migrations to the VM
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VM_HOST }}
-          username: ${{ secrets.VM_USER }}
-          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
-          source: migrations.tgz
-          target: backend/.deploy-incoming
-
-      # Runs on every deploy, not only when the git diff shows new files: a
-      # migration missed by an earlier deploy (as above) is picked up here, and
-      # `migrate up` on a database that is already current prints "no change".
-      # `compose run` returns the runner's exit code, so a failed migration
-      # stops the deploy; `compose up` returned 0 even when the runner failed.
-      - name: Apply migrations on VM
-        uses: appleboy/ssh-action@v1.2.1
-        env:
-          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
-        with:
-          host: ${{ secrets.VM_HOST }}
-          username: ${{ secrets.VM_USER }}
-          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
-          envs: TARGET_SHA
-          command_timeout: 10m
-          script: |
-            set -euo pipefail
-            cd ~/backend
-
-            # Replace each service's migrations directory with the tested
-            # commit's copy, so files removed or renamed on main go away too.
-            STAGE="$(mktemp -d)"
-            tar -xzf .deploy-incoming/migrations.tgz -C "$STAGE"
-            for dir in "$STAGE"/services/*/migrations; do
-              svc_dir="services/$(basename "$(dirname "$dir")")"
-              mkdir -p "$svc_dir"
-              rm -rf "$svc_dir/migrations"
-              cp -r "$dir" "$svc_dir/migrations"
-            done
-            rm -rf "$STAGE" .deploy-incoming/migrations.tgz
-            echo "$TARGET_SHA" > .migrations_sha
-            echo "Migration files synced to ${TARGET_SHA}."
-
-            COMPOSE="docker compose -f deployments/docker-compose.production.yml --env-file deployments/.env.production --profile migrate"
-            for svc in identity customer-account catalogue ordering kyc usage rating billing payments tax partner-settlement finance evidence assurance dunning fraud reporting integration; do
-              echo "Applying migrations for ${svc}..."
-              if ! $COMPOSE run --rm "${svc}-migrate"; then
-                echo "::error::Migrations for ${svc} failed. Stopping before the rollout; check whether its version is now dirty."
-                exit 1
-              fi
-            done
-            echo "All migrations applied."
-
-      # ── ED-2026-08 §12.3 fail-closed schema gate ──────────────────────────
-      # Runs whether or not migrations were pending: the release must be verified
-      # against production reality every time, not only on the deploys that
-      # happen to ship a migration. A hand-applied or half-applied migration from
-      # any earlier intervention is caught here.
-      - name: Read the compatibility declaration
-        id: manifest
-        run: |
-          set -euo pipefail
-          # Flatten the manifest into ONE semicolon-delimited line. Deliberately
-          # not newline-separated: appleboy/ssh-action exports `envs` values into a
-          # remote shell, where a multiline value is easy to mangle. One line
-          # survives that reliably and is split remotely.
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import re
-          services, current = {}, None
-          for raw in open("deployments/release-compatibility.yaml", encoding="utf-8"):
-              line = raw.rstrip("\n")
-              if not line.strip() or line.lstrip().startswith("#"):
-                  continue
+          # The previous release's ordering schema range. A release older than
+          # the recreate strategy declares only requires_schema/ships_schema,
+          # which is all this needs.
+          read -r PREV_REQUIRES PREV_SHIPS < <(git show "$DEPLOYED_SHA:deployments/release-compatibility.yaml" | python3 -c '
+          import re, sys
+          cur, d = None, {}
+          for line in sys.stdin:
               m = re.match(r"^  ([a-z0-9-]+):\s*$", line)
-              if m:
-                  current = m.group(1); services[current] = {}; continue
+              if m: cur = m.group(1); continue
               m = re.match(r"^    ([a-z_]+):\s*(\S+)\s*$", line)
-              if m and current:
-                  services[current][m.group(1)] = m.group(2)
-          if not services:
-              raise SystemExit("release-compatibility.yaml parsed to nothing — refusing to emit an empty gate")
-          rows = [
-              f"{n}|{d['dir']}|{d['table']}|{d['dsn_var']}|{d['requires_schema']}"
-              for n, d in sorted(services.items())
-          ]
-          print("rows=" + ";".join(rows))
-          PY
-
-      - name: Verify production schema meets the declaration
-        id: verify
-        continue-on-error: true
-        uses: appleboy/ssh-action@v1.2.1
-        with:
-          host: ${{ secrets.VM_HOST }}
-          username: ${{ secrets.VM_USER }}
-          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
-          envs: SCHEMA_ROWS
-          command_timeout: 5m
-          script: |
-            set -uo pipefail
-            cd ~/backend
-            ENV_FILE=deployments/.env.production
-            FAILED=0
-            CHECKED=0
-
-            # The DSNs name the database by its compose service name
-            # ("postgres"), which only resolves on the compose network, so the
-            # version reader joins that network. With --network host every
-            # lookup failed (2026-12-14), which the old first-integer parse hid.
-            PG_NET=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' zoikonex-prod-postgres 2>/dev/null | head -1)
-            PG_NET=${PG_NET:-zoikonex-prod-net}
-
-            printf '%-22s %-10s %-10s %s\n' SERVICE REQUIRED ACTUAL RESULT
-            while IFS='|' read -r svc dir table dsn_var required; do
-              [ -z "${svc:-}" ] && continue
-              CHECKED=$((CHECKED + 1))
-
-              DSN=$(grep -E "^${dsn_var}=" "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
-              if [ -z "$DSN" ]; then
-                printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "-" "FAIL (no $dsn_var in $ENV_FILE)"
-                FAILED=1
-                continue
-              fi
-
-              # A direct read of golang-migrate's own version table.
-              OUT=$(docker run --rm --network "$PG_NET" \
-                      -v "$PWD/services/${dir}/migrations:/migrations:ro" \
-                      migrate/migrate:v4.18.1 \
-                      -path=/migrations \
-                      -database="${DSN}&x-migrations-table=${table}" \
-                      version 2>&1) || true
-
-              # `migrate version` prints exactly "<n>" or "<n> (dirty)" on its own
-              # line. Taking the first integer anywhere in the output read "95"
-              # for all 18 services (2026-12-14), so every deploy passed while
-              # four databases were behind. Accept only that exact line.
-              # Error text is never echoed raw: this repository's logs are
-              # public, and a connection error can quote the DSN.
-              VLINE=$(printf '%s\n' "$OUT" | grep -E '^[0-9]+( \(dirty\))?$' | tail -1)
-              ACTUAL=$(printf '%s' "$VLINE" | grep -oE '^[0-9]+')
-              OUT=$(printf '%s' "$OUT" | sed -E 's#://[^@ ]*@#://***@#g' | cut -c1-160)
-              if printf '%s' "$VLINE" | grep -q dirty; then
-                printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "${ACTUAL:-?}" "FAIL (DIRTY — migration failed part-way)"
-                FAILED=1
-                continue
-              fi
-              if [ -z "$ACTUAL" ]; then
-                # Unverifiable is not the same as fine.
-                printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "?" "FAIL (could not read version: $(printf '%s' "$OUT" | head -1))"
-                FAILED=1
-                continue
-              fi
-              if [ "$ACTUAL" -lt "$required" ]; then
-                printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "$ACTUAL" "FAIL (behind declaration)"
-                FAILED=1
-                continue
-              fi
-              printf '%-22s %-10s %-10s %s\n' "$svc" "$required" "$ACTUAL" "ok"
-            done <<< "$(printf '%s' "$SCHEMA_ROWS" | tr ';' '\n')"
-
-            # An empty manifest would otherwise "pass" by checking nothing, which
-            # is the failure mode a fail-closed gate exists to prevent.
-            if [ "$CHECKED" -eq 0 ]; then
-              echo "Schema verification FAILED — no services were checked. The declaration did not reach this step."
-              exit 1
-            fi
-            if [ "$FAILED" -ne 0 ]; then
-              echo "Schema verification FAILED — production is outside the declared compatibility."
-              exit 1
-            fi
-            echo "Schema verification passed for all $CHECKED declared services."
-        env:
-          SCHEMA_ROWS: ${{ steps.manifest.outputs.rows }}
-
-      - name: Enforce the schema gate
-        if: steps.verify.outcome == 'failure'
-        env:
-          BREAK_GLASS: ${{ vars.BREAK_GLASS_SKIP_SCHEMA_GATE }}
-        run: |
-          if [ "${BREAK_GLASS:-}" = "true" ]; then
-            echo "::warning::Schema gate FAILED but BREAK_GLASS_SKIP_SCHEMA_GATE=true — proceeding. This must be justified through the standing break-glass process (ED-2026-08 §12.3). It does not unwind any migration that already ran."
-            exit 0
+              if m and cur == "ordering": d[m.group(1)] = m.group(2)
+          print(d.get("requires_schema", ""), d.get("ships_schema", ""))
+          ')
+          if ! [[ "$PREV_REQUIRES" =~ ^[0-9]+$ && "$PREV_SHIPS" =~ ^[0-9]+$ ]]; then
+            echo "::error::Cannot read the previous release's ordering schema range."
+            exit 1
           fi
-          echo "::error::Refusing to activate: production schema state is outside deployments/release-compatibility.yaml (ED-2026-08 §12.3). Review the verification table above. To override deliberately, set repository variable BREAK_GLASS_SKIP_SCHEMA_GATE=true."
-          exit 1
+
+          ANCESTRY=false
+          if [ -n "$PENDING_TARGET" ] && [ "$PENDING_TARGET" != "$TARGET_SHA" ]; then
+            echo "::warning::An unfinished deployment of $PENDING_TARGET is recorded on the VM."
+            if git cat-file -e "$PENDING_TARGET^{commit}" 2>/dev/null && git merge-base --is-ancestor "$PENDING_TARGET" "$TARGET_SHA"; then
+              ANCESTRY=true
+            fi
+          fi
+
+          CHANGED=$(git diff --name-only "$DEPLOYED_SHA" "$TARGET_SHA" -- 'services/*/migrations/*.up.sql' || true)
+          if [ -n "$CHANGED" ]; then echo "::warning::Migrations in this release:"; echo "$CHANGED"; fi
+
+          {
+            echo "prev_sha=$DEPLOYED_SHA"
+            echo "prev_requires=$PREV_REQUIRES"
+            echo "prev_ships=$PREV_SHIPS"
+            echo "pending_target_seen=${PENDING_TARGET:-none}"
+            echo "resume_ancestry_ok=$ANCESTRY"
+          } >> "$GITHUB_OUTPUT"
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Deploy: pin the tested SHA, pull by immutable tag, health-gate, auto-rollback.
+  # Deploy: ONE locked ssh session runs scripts/deploy/deploy.sh, which does
+  # every server-side mutation under an exclusive flock: migration files,
+  # migrations + schema gate, the Compose file switch, Catalogue + IE, the
+  # other services, the OMP preflight, the OMP recreate around the ordering
+  # migrations, and the deployment state. See
+  # services/order-management-provisioning/API.INTEGRATION.md §6.5.1 for the
+  # phases, the state files and the recovery rules.
+  #
+  # Image tags are passed per compose call through the shell environment; the
+  # env file's IMAGE_TAG is rewritten (atomically) only when a release completes.
   # ─────────────────────────────────────────────────────────────────────────
   deploy:
     name: Deploy to VM
@@ -395,120 +235,64 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     env:
-      AR_HOST: us-central1-docker.pkg.dev
-      GCP_PROJECT_ID: project-4b10b0ae-f69d-47e2-90d
-      AR_REPO: zoikonex-images
-      IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+      TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+      # Same value as AR_HOST/GCP_PROJECT_ID/AR_REPO above (job env cannot read env).
+      IMAGE_REGISTRY: us-central1-docker.pkg.dev/project-4b10b0ae-f69d-47e2-90d/zoikonex-images
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      EXPECTED_PREV_SHA: ${{ needs.migration-gate.outputs.prev_sha }}
+      PREV_REQUIRES: ${{ needs.migration-gate.outputs.prev_requires }}
+      PREV_SHIPS: ${{ needs.migration-gate.outputs.prev_ships }}
+      PENDING_TARGET_SEEN: ${{ needs.migration-gate.outputs.pending_target_seen }}
+      RESUME_ANCESTRY_OK: ${{ needs.migration-gate.outputs.resume_ancestry_ok }}
+      BREAK_GLASS: ${{ vars.BREAK_GLASS_SKIP_SCHEMA_GATE == 'true' && 'true' || 'false' }}
     steps:
-      - name: SSH into VM and roll out (SHA-pinned, health-gated, auto-rollback)
-        uses: appleboy/ssh-action@v1.0.3
+      - name: Checkout tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Build the deploy bundle
+        run: |
+          set -euo pipefail
+          B="bundle/$RUN_ID-$RUN_ATTEMPT"
+          mkdir -p "$B/scripts/deploy" "$B/compose"
+          cp scripts/deploy/deploy.sh scripts/deploy/deploy_lib.sh "$B/scripts/deploy/"
+          cp deployments/docker-compose.production.yml "$B/compose/target.yml"
+          git show "$EXPECTED_PREV_SHA:deployments/docker-compose.production.yml" > "$B/compose/prev.yml"
+          cp deployments/release-compatibility.yaml "$B/release-compatibility.yaml"
+          tar -czf "$B/migrations.tgz" services/*/migrations
+          tar -czf "bundle-$RUN_ID-$RUN_ATTEMPT.tgz" -C bundle "$RUN_ID-$RUN_ATTEMPT"
+          tar -tzf "bundle-$RUN_ID-$RUN_ATTEMPT.tgz"
+
+      - name: Copy the bundle to the VM
+        uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VM_HOST }}
           username: ${{ secrets.VM_USER }}
           key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
-          envs: AR_HOST,GCP_PROJECT_ID,AR_REPO,IMAGE_TAG
-          command_timeout: 20m
+          source: bundle-${{ github.run_id }}-${{ github.run_attempt }}.tgz
+          target: backend/.deploy-incoming
+
+      # Unpacking into this run's own staging directory changes nothing the
+      # running system reads; deploy.sh takes the lock before anything else.
+      - name: Deploy (one locked session)
+        uses: appleboy/ssh-action@v1.2.1
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          envs: TARGET_SHA,IMAGE_REGISTRY,RUN_ID,RUN_ATTEMPT,EXPECTED_PREV_SHA,PREV_REQUIRES,PREV_SHIPS,PENDING_TARGET_SEEN,RESUME_ANCESTRY_OK,BREAK_GLASS
+          command_timeout: 40m
           script: |
-            set -euo pipefail
-            cd ~/backend
-
-            COMPOSE_FILE="deployments/docker-compose.production.yml"
-            ENV_FILE="deployments/.env.production"
-            REGISTRY="${AR_HOST}/${GCP_PROJECT_ID}/${AR_REPO}"
-
-            SERVICES="identity-tenancy customer-account product-catalogue-commercial \
-                      order-management-provisioning custmr-lfc-kyc usage-ingestion-mediation \
-                      rating-charging billing-invoice payments tax-jurisdiction \
-                      partner-settlement finance-fabric-ledger evidence-ledger \
-                      revenue-assurance dunning-collections-disputes fraud-risk \
-                      reporting-regulatory integration-ecosystem"
-
-            # Remember the SHA we are replacing, for rollback + the migration gate.
-            PREV_SHA="$(cat .deployed_sha 2>/dev/null || echo "")"
-            echo "Rolling out ${IMAGE_TAG} (previous: ${PREV_SHA:-none})"
-
-            # Compose reads IMAGE_REGISTRY/IMAGE_TAG from the env file; pin this rollout.
-            grep -q '^IMAGE_REGISTRY=' "$ENV_FILE" || echo "IMAGE_REGISTRY=${REGISTRY}" >> "$ENV_FILE"
-            sed -i "s|^IMAGE_REGISTRY=.*|IMAGE_REGISTRY=${REGISTRY}|" "$ENV_FILE"
-            sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=${IMAGE_TAG}|" "$ENV_FILE"
-            grep -q '^IMAGE_TAG=' "$ENV_FILE" || echo "IMAGE_TAG=${IMAGE_TAG}" >> "$ENV_FILE"
-
-            COMPOSE="docker compose -f ${COMPOSE_FILE} --env-file ${ENV_FILE}"
-
-            # Pull every service image by its immutable SHA tag (NOT :latest).
-            for svc in $SERVICES; do
-              echo "Pulling ${REGISTRY}/${svc}:${IMAGE_TAG}"
-              docker pull "${REGISTRY}/${svc}:${IMAGE_TAG}"
-            done
-
-            # Bring up app services (migrations are a separate, gated step — the
-            # migrate profile is intentionally not activated here).
-            $COMPOSE up -d --no-build $SERVICES
-
-            # ── Health gate ──────────────────────────────────────────────────
-            # Poll docker healthchecks. Fail (and roll back) if any service isn't
-            # healthy within the budget.
-            echo "Waiting for services to become healthy..."
-            DEADLINE=$(( $(date +%s) + 180 ))
-            unhealthy=""
-            while :; do
-              unhealthy=""
-              for svc in $SERVICES; do
-                cid="$($COMPOSE ps -q "$svc" || true)"
-                if [ -z "$cid" ]; then unhealthy="$unhealthy $svc(missing)"; continue; fi
-                status="$(docker inspect -f '{{ if .State.Health }}{{ .State.Health.Status }}{{ else }}{{ .State.Status }}{{ end }}' "$cid" 2>/dev/null || echo unknown)"
-                case "$status" in
-                  healthy|running) ;;  # running = no healthcheck defined but up
-                  *) unhealthy="$unhealthy $svc($status)";;
-                esac
-              done
-              [ -z "$unhealthy" ] && { echo "All services healthy."; break; }
-              if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-                echo "::error::Unhealthy after timeout:${unhealthy}"
-                break
-              fi
-              sleep 5
-            done
-
-            if [ -n "$unhealthy" ]; then
-              echo "::error::Deploy failed health gate. Rolling back."
-              if [ -n "$PREV_SHA" ]; then
-                sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=${PREV_SHA}|" "$ENV_FILE"
-                for svc in $SERVICES; do
-                  docker pull "${REGISTRY}/${svc}:${PREV_SHA}" || true
-                done
-                $COMPOSE up -d --no-build $SERVICES
-                echo "Rolled back to ${PREV_SHA}."
-              else
-                echo "::error::No previous SHA recorded — cannot auto-rollback. Manual intervention required."
-              fi
-              exit 1
-            fi
-
-            # Success — record the SHA now serving as the rollback baseline.
-            echo "${IMAGE_TAG}" > .deployed_sha
-            $COMPOSE ps
-            echo "Deploy of ${IMAGE_TAG} complete."
-
-            # ── Image cleanup ────────────────────────────────────────────────
-            # Every deploy pulls 18 images tagged with a new SHA and nothing ever
-            # removed the old ones, so the VM disk kept filling. Keep this release
-            # and the previous one (the auto-rollback target above); remove every
-            # other tag of our service images, then dangling layers. Runs only
-            # after a healthy rollout, never on the rollback path, and a cleanup
-            # failure never fails the deploy. Infrastructure images (postgres,
-            # kafka, migrate...) are not touched.
-            set +e
-            echo "Disk before cleanup:"; df -h / | tail -1
-            KEEP_TAGS=" ${IMAGE_TAG} ${PREV_SHA} "
-            docker images --filter "reference=${REGISTRY}/*" --format '{{.Repository}}:{{.Tag}}' \
-              | while read -r ref; do
-                  tag="${ref##*:}"
-                  case "$KEEP_TAGS" in
-                    *" ${tag} "*) ;;
-                    *) echo "Removing old image ${ref}"; docker rmi "$ref" >/dev/null ;;
-                  esac
-                done
-            docker image prune -f >/dev/null
-            echo "Disk after cleanup:"; df -h / | tail -1
-            set -e
+            set -uo pipefail
+            umask 077
+            IN=~/backend/.deploy-incoming
+            ST="$IN/$RUN_ID-$RUN_ATTEMPT"
+            if [ -e "$ST" ]; then echo "::error::staging directory for this run already exists"; exit 1; fi
+            tar -xzf "$IN/bundle-$RUN_ID-$RUN_ATTEMPT.tgz" -C "$IN" && rm -f "$IN/bundle-$RUN_ID-$RUN_ATTEMPT.tgz" || exit 1
+            bash "$ST/scripts/deploy/deploy.sh"
+            rc=$?
+            rm -rf "$ST"
+            exit $rc

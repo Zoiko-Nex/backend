@@ -267,6 +267,16 @@ func (h *HTTPHandler) respondActivationError(w http.ResponseWriter, r *http.Requ
 		writeErrorReq(w, r, http.StatusConflict, "SIM_NOT_AVAILABLE", domain.ErrSIMNotAvailable.Error())
 	case errors.Is(err, domain.ErrUnavailable):
 		writeErrorReq(w, r, http.StatusServiceUnavailable, "ACTIVATION_UNAVAILABLE", domain.ErrUnavailable.Error())
+	// Issue #230: carrier-code verification. Fixed messages: no code, provider
+	// value or dependency detail is echoed.
+	case errors.Is(err, domain.ErrCarrierCodesNotVerified):
+		writeErrorReq(w, r, http.StatusUnprocessableEntity, "PRODUCT_CARRIER_CODES_NOT_VERIFIED", domain.ErrCarrierCodesNotVerified.Error())
+	case errors.Is(err, domain.ErrProviderMappingMismatch):
+		writeErrorReq(w, r, http.StatusUnprocessableEntity, "PROVIDER_MAPPING_MISMATCH", domain.ErrProviderMappingMismatch.Error())
+	case errors.Is(err, domain.ErrProviderBillingUnverifiable):
+		writeErrorReq(w, r, http.StatusUnprocessableEntity, "PROVIDER_BILLING_UNVERIFIABLE", domain.ErrProviderBillingUnverifiable.Error())
+	case errors.Is(err, domain.ErrCarrierVerificationUnavailable):
+		writeErrorReq(w, r, http.StatusServiceUnavailable, "CARRIER_VERIFICATION_UNAVAILABLE", domain.ErrCarrierVerificationUnavailable.Error())
 	case errors.Is(err, ucorder.ErrCustomerAccountNotOwned):
 		writeErrorReq(w, r, http.StatusUnprocessableEntity, "CUSTOMER_ACCOUNT_NOT_OWNED", ucorder.ErrCustomerAccountNotOwned.Error())
 	case errors.Is(err, ucorder.ErrOwnershipLookupUnavailable):

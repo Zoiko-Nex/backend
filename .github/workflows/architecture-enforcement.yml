@@ -71,6 +71,13 @@ jobs:
       - name: Validate schema-compatibility declaration
         run: bash scripts/ci/check-release-compatibility.sh
 
+      # The production deploy and Compose sync scripts, against a fake docker
+      # and the real util-linux flock: state transitions, crash recovery at
+      # every named point, rollback protection, break-glass limits, locking
+      # and log hygiene (services/order-management-provisioning/API.INTEGRATION.md §6.5.1).
+      - name: Deploy script tests
+        run: bash scripts/ci/test-deploy-lib.sh
+
   # ─── Job 5: Go Build & Test ──────────────────────────────────────────────────
   go-build:
     name: "Go Build & Unit Tests"
@@ -227,6 +234,10 @@ jobs:
   # OMP_INTEGRATION_DSN in setup() and skip without it, so this job sets it,
   # applies the service's migrations exactly as production does (golang-migrate,
   # same version table), and FAILS if any of them skips instead of running.
+  # The line-action usecase tests and the active-lines repository test read
+  # INTEGRATION_TEST_DSN instead (and carry no `integration` tag); the job points
+  # it at the same migrated database and runs them in their own step, which also
+  # fails on a skip or a missing test.
   omp-postgres-integration:
     name: "Order Management · PostgreSQL Integration Tests"
     runs-on: ubuntu-latest
@@ -249,6 +260,8 @@ jobs:
     env:
       PG_ADMIN_DSN: postgres://omp_it:omp_it_ci_only@localhost:5432/postgres?sslmode=disable
       OMP_INTEGRATION_DSN: postgres://omp_it:omp_it_ci_only@localhost:5432/omp_integration?sslmode=disable
+      # Same database: read by the line-action and active-lines tests.
+      INTEGRATION_TEST_DSN: postgres://omp_it:omp_it_ci_only@localhost:5432/omp_integration?sslmode=disable
       MIGRATIONS_DIR: services/order-management-provisioning/migrations
     steps:
       - uses: actions/checkout@v4
@@ -305,6 +318,45 @@ jobs:
             fi
           done
           echo "PASSED: integration tests ran against PostgreSQL."
+
+      - name: Run line-action and active-lines database tests (fail on skip)
+        working-directory: services/order-management-provisioning
+        run: |
+          set -euo pipefail
+          # These tests skip without INTEGRATION_TEST_DSN; refuse to run without it.
+          if [ -z "${INTEGRATION_TEST_DSN:-}" ]; then
+            echo "FAILED: INTEGRATION_TEST_DSN is not set."
+            exit 1
+          fi
+          # The database must be reachable and at the newest migration, clean.
+          expected=0
+          for f in "$GITHUB_WORKSPACE/$MIGRATIONS_DIR"/*.up.sql; do
+            n=$(basename "$f")
+            n=$((10#${n%%_*}))
+            if [ "$n" -gt "$expected" ]; then
+              expected=$n
+            fi
+          done
+          actual=$(psql "$INTEGRATION_TEST_DSN" -v ON_ERROR_STOP=1 -tAc "SELECT version FROM ordering_schema_migrations WHERE NOT dirty")
+          echo "expected schema ${expected}, database at ${actual:-<none>}"
+          if [ "$actual" != "$expected" ]; then
+            echo "FAILED: the test database is not at the newest migration."
+            exit 1
+          fi
+          go test -count=1 -v ./internal/usecase/lineaction/ 2>&1 | tee db-tests.log
+          go test -count=1 -v ./internal/repository/postgres/ -run '^TestListActiveReturnsOnlyTheTenantsActiveLines$' 2>&1 | tee -a db-tests.log
+          if grep -q -- '--- SKIP' db-tests.log; then
+            echo "FAILED: a database test skipped instead of running against PostgreSQL."
+            exit 1
+          fi
+          required="TestWhatIsNotAccepted TestSuspendResumeAndTurnOffFollowTheCarrier TestChangeSIMMovesTheLine TestChangeSIMOfASuspendedLineStaysSuspended TestChangePlanIsRecordedOnlyWhenItHappened TestARefusedChangeLeavesTheLineAndGivesTheSIMBack TestAChangeIsNeverSentTwice TestNoAnswerAsksAPersonAndAChangeNeverSentIsRefused TestListActiveReturnsOnlyTheTenantsActiveLines"
+          for t in $required; do
+            if ! grep -q -- "--- PASS: ${t} " db-tests.log; then
+              echo "FAILED: ${t} did not run and pass."
+              exit 1
+            fi
+          done
+          echo "PASSED: line-action and active-lines tests ran against PostgreSQL at schema ${actual}."
 
   # ─── Job 8: Integration Ecosystem PostgreSQL Integration Tests ───────────────
   # The integration-ecosystem database tests (issue #71's two-tenant isolation

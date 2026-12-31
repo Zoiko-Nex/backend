@@ -1,0 +1,171 @@
+name: Production Compose sync
+
+# The only route, besides a deployment, that changes the VM's live
+# deployments/docker-compose.production.yml. It makes the live file equal to
+# the file committed at the release that is currently deployed, and records it
+# as approved, so the deploy's drift check (phase P2) has a trusted baseline.
+#
+#   inspect           read-only: live hash, committed hash, approved record.
+#   apply             replace the live file with the committed one. Needs the
+#                     live hash from inspect as expected_original_hash, and a
+#                     DevOps approval on the production-compose-sync environment.
+#   restore-approved  put back the file the approved record names (after a hand
+#                     edit or an interrupted sync). Same approval.
+#
+# Shares the deploy's concurrency group, and on the VM takes the same flock,
+# so it never runs during a deployment; it refuses while one is pending.
+# services/order-management-provisioning/API.INTEGRATION.md §6.5.1.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "inspect, apply or restore-approved"
+        required: true
+        default: inspect
+        type: choice
+        options: [inspect, apply, restore-approved]
+      expected_original_hash:
+        description: "apply only: the live_compose_hash that inspect reported (64 hex, or 'absent')"
+        required: false
+        default: ""
+
+concurrency:
+  group: zoikonex-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    name: Inspect (read-only)
+    if: inputs.mode == 'inspect'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: deployed
+        name: Read the deployed release
+        uses: appleboy/ssh-action@v1.2.1
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          capture_stdout: true
+          script: printf 'deployed=%s\n' "$(tr -cd '0-9a-f' < ~/backend/.deployed_sha 2>/dev/null | head -c 40)"
+      - name: Build the sync bundle
+        env:
+          RAW: ${{ steps.deployed.outputs.stdout }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          SHA="$(printf '%s\n' "$RAW" | sed -n 's/^deployed=\([0-9a-f]\{40\}\)$/\1/p' | head -1)"
+          if [ -z "$SHA" ] || ! git cat-file -e "$SHA^{commit}"; then
+            echo "::error::no valid deployed release recorded on the VM"; exit 1
+          fi
+          echo "DEPLOYED_SHA_SEEN=$SHA" >> "$GITHUB_ENV"
+          B="bundle/$RUN_ID-$RUN_ATTEMPT"
+          mkdir -p "$B/scripts/deploy" "$B/compose"
+          cp scripts/deploy/compose_sync.sh scripts/deploy/deploy_lib.sh "$B/scripts/deploy/"
+          git show "$SHA:deployments/docker-compose.production.yml" > "$B/compose/deployed.yml"
+          tar -czf "sync-$RUN_ID-$RUN_ATTEMPT.tgz" -C bundle "$RUN_ID-$RUN_ATTEMPT"
+      - name: Copy the bundle to the VM
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          source: sync-${{ github.run_id }}-${{ github.run_attempt }}.tgz
+          target: backend/.deploy-incoming
+      - name: Inspect (locked, read-only)
+        uses: appleboy/ssh-action@v1.2.1
+        env:
+          SYNC_MODE: inspect
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          envs: SYNC_MODE,RUN_ID,RUN_ATTEMPT,DEPLOYED_SHA_SEEN
+          command_timeout: 20m
+          script: |
+            set -uo pipefail
+            umask 077
+            IN=~/backend/.deploy-incoming
+            ST="$IN/$RUN_ID-$RUN_ATTEMPT"
+            if [ -e "$ST" ]; then echo "::error::staging directory for this run already exists"; exit 1; fi
+            tar -xzf "$IN/sync-$RUN_ID-$RUN_ATTEMPT.tgz" -C "$IN" && rm -f "$IN/sync-$RUN_ID-$RUN_ATTEMPT.tgz" || exit 1
+            bash "$ST/scripts/deploy/compose_sync.sh"
+            rc=$?
+            rm -rf "$ST"
+            exit $rc
+
+  apply:
+    name: Apply (DevOps approval)
+    if: inputs.mode == 'apply' || inputs.mode == 'restore-approved'
+    runs-on: ubuntu-latest
+    # Required reviewers: DevOps. Must hold the same VM_* secrets as production.
+    environment: production-compose-sync
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: deployed
+        name: Read the deployed release
+        uses: appleboy/ssh-action@v1.2.1
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          capture_stdout: true
+          script: printf 'deployed=%s\n' "$(tr -cd '0-9a-f' < ~/backend/.deployed_sha 2>/dev/null | head -c 40)"
+      - name: Build the sync bundle
+        env:
+          RAW: ${{ steps.deployed.outputs.stdout }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          SHA="$(printf '%s\n' "$RAW" | sed -n 's/^deployed=\([0-9a-f]\{40\}\)$/\1/p' | head -1)"
+          if [ -z "$SHA" ] || ! git cat-file -e "$SHA^{commit}"; then
+            echo "::error::no valid deployed release recorded on the VM"; exit 1
+          fi
+          echo "DEPLOYED_SHA_SEEN=$SHA" >> "$GITHUB_ENV"
+          B="bundle/$RUN_ID-$RUN_ATTEMPT"
+          mkdir -p "$B/scripts/deploy" "$B/compose"
+          cp scripts/deploy/compose_sync.sh scripts/deploy/deploy_lib.sh "$B/scripts/deploy/"
+          git show "$SHA:deployments/docker-compose.production.yml" > "$B/compose/deployed.yml"
+          tar -czf "sync-$RUN_ID-$RUN_ATTEMPT.tgz" -C bundle "$RUN_ID-$RUN_ATTEMPT"
+      - name: Copy the bundle to the VM
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          source: sync-${{ github.run_id }}-${{ github.run_attempt }}.tgz
+          target: backend/.deploy-incoming
+      - name: Apply (locked)
+        uses: appleboy/ssh-action@v1.2.1
+        env:
+          SYNC_MODE: ${{ inputs.mode }}
+          EXPECTED_ORIGINAL_HASH: ${{ inputs.expected_original_hash }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_PRIVATE_KEY }}
+          envs: SYNC_MODE,EXPECTED_ORIGINAL_HASH,RUN_ID,RUN_ATTEMPT,DEPLOYED_SHA_SEEN
+          command_timeout: 20m
+          script: |
+            set -uo pipefail
+            umask 077
+            IN=~/backend/.deploy-incoming
+            ST="$IN/$RUN_ID-$RUN_ATTEMPT"
+            if [ -e "$ST" ]; then echo "::error::staging directory for this run already exists"; exit 1; fi
+            tar -xzf "$IN/sync-$RUN_ID-$RUN_ATTEMPT.tgz" -C "$IN" && rm -f "$IN/sync-$RUN_ID-$RUN_ATTEMPT.tgz" || exit 1
+            bash "$ST/scripts/deploy/compose_sync.sh"
+            rc=$?
+            rm -rf "$ST"
+            exit $rc

@@ -995,6 +995,18 @@ services:
       TEMPORAL_HOSTPORT:  temporal:7233
       TEMPORAL_TASK_QUEUE: ORDER_TASK_QUEUE
       KAFKA_BROKERS:      kafka:29092
+      # Issue #230: Order Management's own Product Catalogue credentials (one
+      # machine client per brand, scope catalogue:carrier_codes:read only),
+      # read from the read-only mount below. Never the provider-gateway
+      # credentials: the service refuses to start if a client_id is shared.
+      # Unset = not configured: new retail activations are refused (503
+      # CARRIER_VERIFICATION_UNAVAILABLE); nothing else changes.
+      # services/order-management-provisioning/API.INTEGRATION.md §6.5.1.
+      ORDERING_CATALOGUE_CREDENTIALS_FILE: ${ORDERING_CATALOGUE_CREDENTIALS_FILE:-}
+    volumes:
+      # Host directory (gitignored: secrets/) holding the credentials file,
+      # e.g. catalogue-credentials.json -> /run/secrets/ordering/catalogue-credentials.json
+      - ${ORDERING_SECRETS_DIR:-./secrets/ordering}:/run/secrets/ordering:ro
     ports:
       - "8083:8083"   # HTTP REST Gateway
       - "50054:50054" # gRPC

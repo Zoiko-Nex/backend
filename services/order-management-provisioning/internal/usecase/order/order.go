@@ -269,8 +269,11 @@ func (u *orderUsecase) AddOrderItem(ctx context.Context,
 	// whoever the caller and whatever product id they supply. Asked before
 	// the transaction so no lock is held during the call. An empty product id
 	// is left to domain validation (ErrMissingProductID).
+	// Issue #230: a new order item also needs the product to be ACTIVE in the
+	// catalogue. Only here: provisioning keeps the sellability check alone, so
+	// an order accepted before its product was retired is still provisioned.
 	if productID != "" {
-		if err := catalogue.Check(ctx, u.sellability, tenantID, productID); err != nil {
+		if err := catalogue.CheckOrder(ctx, u.sellability, tenantID, productID); err != nil {
 			return nil, err
 		}
 	}

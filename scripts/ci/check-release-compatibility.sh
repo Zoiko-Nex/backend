@@ -17,6 +17,9 @@
 #   5. Every .up.sql has a matching .down.sql, and numbering has no gaps or
 #      duplicates — a gap means a migration was deleted after being applied
 #      somewhere, which makes the version number meaningless.
+#   6. deploy_strategy is rolling (default) or recreate; recreate is only
+#      implemented for ordering and needs deploy_depends_on naming existing
+#      rolling services.
 #
 set -euo pipefail
 
@@ -180,6 +183,27 @@ for name, decl in sorted(services.items()):
             f"({decl['ships_schema']}). Correct for an EXPAND release whose code still runs "
             f"on the older schema; raise it when the code starts depending on the new shape."
         )
+
+    # 6. Rollout strategy (scripts/deploy/deploy.sh). recreate is implemented
+    # only for ordering, and must name the services it depends on.
+    strategy = decl.get("deploy_strategy", "rolling")
+    if strategy not in ("rolling", "recreate"):
+        errors.append(f"{name}: deploy_strategy '{strategy}' is not rolling or recreate")
+    deps = decl.get("deploy_depends_on")
+    if strategy == "recreate":
+        if name != "ordering":
+            errors.append(f"{name}: deploy_strategy recreate is only implemented for ordering")
+        if not deps:
+            errors.append(f"{name}: deploy_strategy recreate requires deploy_depends_on")
+    elif deps:
+        errors.append(f"{name}: deploy_depends_on is only meaningful with deploy_strategy recreate")
+    for dep in (str(deps).split(",") if deps else []):
+        if dep not in services:
+            errors.append(f"{name}: deploy_depends_on names unknown service '{dep}'")
+        elif dep == name:
+            errors.append(f"{name}: deploy_depends_on names itself")
+        elif services[dep].get("deploy_strategy", "rolling") != "rolling":
+            errors.append(f"{name}: deploy_depends_on '{dep}' must be a rolling service")
 
     # 4. The deploy-time lookup must target the same table and DSN.
     actual = compose_migrate.get(name, {})

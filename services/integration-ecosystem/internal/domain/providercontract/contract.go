@@ -158,6 +158,9 @@ type Error struct {
 	Retryable       bool      `json:"retryable"`
 	ProviderCode    string    `json:"provider_code,omitempty"`
 	ProviderMessage string    `json:"provider_message,omitempty"`
+	// Reason is a stable, documented refinement of Code that callers may branch
+	// on (issue #230: PROVIDER_CODE_MISMATCH, BILLING_CODE_UNVERIFIABLE).
+	Reason string `json:"reason,omitempty"`
 }
 
 func (e *Error) Error() string {

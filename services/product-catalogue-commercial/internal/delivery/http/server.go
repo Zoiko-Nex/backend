@@ -29,6 +29,13 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 		scope := RequireDomain("catalogue")
 		return standard(auth(scope(RequireTenantID(h))))
 	}
+	// Verified carrier and billing codes (issue #230): machine credentials
+	// holding exactly catalogue:carrier_codes:read; nothing broader passes.
+	carrierCodes := func(h http.Handler) http.Handler {
+		auth := AuthMiddleware(verifier)
+		scope := RequireMachineExplicitScope(CarrierCodesReadScope)
+		return standard(auth(scope(RequireTenantID(h))))
+	}
 	sellability := func(h http.Handler) http.Handler {
 		auth := AuthMiddleware(verifier)
 		scope := RequireAnyScope("catalogue:read", "order:write")
@@ -62,6 +69,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	// creates an order item, provisioning record or activation. An order:write
 	// token is enough; it reveals no more than whether the product may be sold.
 	mux.Handle("GET /v1/products/{id}/sellability", sellability(http.HandlerFunc(handler.GetSellability)))
+	// Order Management's own catalogue credential reads the verified codes
+	// before it accepts a retail activation (issue #230).
+	mux.Handle("GET /v1/products/{id}/verified-carrier-codes", carrierCodes(http.HandlerFunc(handler.GetVerifiedCarrierCodes)))
 
 	// Offers — top-level and nested under product
 	mux.Handle("POST /v1/offers", tenant(http.HandlerFunc(handler.CreateOffer)))
