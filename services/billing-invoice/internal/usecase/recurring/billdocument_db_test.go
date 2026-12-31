@@ -3,7 +3,10 @@ package recurring
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
@@ -318,4 +321,28 @@ func TestDBDraftBillPDFIsNotKept(t *testing.T) {
 	if kept != nil {
 		t.Fatal("a copy of an unapproved bill was kept")
 	}
+}
+
+// The logo is kept with its version, cleaned, and the event does not carry it.
+func TestDBBillLogo(t *testing.T) {
+	b := newBench(t, true)
+	var raw bytes.Buffer
+	b.must(png.Encode(&raw, image.NewGray(image.Rect(0, 0, 30, 10))))
+	d := dom.BillDetails{TenantID: b.tenant, BrandID: b.brand, BrandName: "Example Mobile", LegalName: "Example Inc.",
+		Address: "1 Example Street", SupportEmail: "help@example.com", PublishedBy: "owner", Reason: "logo", Logo: raw.Bytes()}
+	_, err := b.PublishBillDetails(b.ctx, d)
+	b.must(err)
+	list, err := b.BillDetails(b.ctx, b.tenant, b.brand)
+	b.must(err)
+	if _, err := png.Decode(bytes.NewReader(list[0].Logo)); err != nil {
+		t.Fatalf("the kept logo: %v", err)
+	}
+	var payload string
+	b.must(b.pool.QueryRow(b.ctx, `SELECT payload_json::text FROM billing.outbox WHERE aggregate_id = $1`, list[0].ID).Scan(&payload))
+	if !strings.Contains(payload, `"logo_sha256"`) || strings.Contains(payload, base64.StdEncoding.EncodeToString(list[0].Logo)) {
+		t.Fatalf("event: %s", payload)
+	}
+	d.Logo = []byte("not a picture")
+	_, err = b.PublishBillDetails(b.ctx, d)
+	b.wants("a text as logo", err, dom.ErrInvalid)
 }

@@ -48,6 +48,7 @@ func (h *RecurringHandler) PublishBillDetails(w http.ResponseWriter, r *http.Req
 		SupportEmail string `json:"support_email"`
 		Website      string `json:"website"`
 		Note         string `json:"note"`
+		Logo         []byte `json:"logo"`
 		Reason       string `json:"reason"`
 	}
 	if !decode(w, r, &b) {
@@ -59,7 +60,7 @@ func (h *RecurringHandler) PublishBillDetails(w http.ResponseWriter, r *http.Req
 	}
 	d, err := h.uc.PublishBillDetails(r.Context(), dom.BillDetails{TenantID: tenantID(r), BrandID: brand, BrandName: b.BrandName,
 		LegalName: b.LegalName, Address: b.Address, SupportPhone: b.SupportPhone, SupportEmail: b.SupportEmail, Website: b.Website,
-		Note: b.Note, Reason: b.Reason, PublishedBy: person(r)})
+		Note: b.Note, Logo: b.Logo, Reason: b.Reason, PublishedBy: person(r)})
 	reply(w, http.StatusCreated, d, err)
 }
 

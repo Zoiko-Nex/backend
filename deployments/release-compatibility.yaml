@@ -302,8 +302,9 @@ services:
     # 000014 adds the line changes taken over from ordering; the event feed
     # reads it.
     # 000015 adds how the email of each credit note stands.
-    requires_schema: 15
-    ships_schema: 15
+    # 000016 adds the logo to the bill details; every bill reads it.
+    requires_schema: 16
+    ships_schema: 16
 
   # ── Domain 9 ──────────────────────────────────────────────────────────────
   payments:

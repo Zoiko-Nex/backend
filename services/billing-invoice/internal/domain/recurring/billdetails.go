@@ -21,6 +21,7 @@ type BillDetails struct {
 	SupportEmail string    `json:"support_email"`
 	Website      string    `json:"website"`
 	Note         string    `json:"note"`
+	Logo         []byte    `json:"logo"` // a PNG, or empty
 	PublishedBy  string    `json:"published_by"`
 	Reason       string    `json:"reason"`
 	CreatedAt    time.Time `json:"created_at"`

@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +35,8 @@ func sample(lines int) *Bill {
 func TestRender(t *testing.T) {
 	for _, n := range []int{1, 40} {
 		b := sample(n)
+		b.Logo = logo(t, 1200, 300)
+		b.Note = strings.Repeat("A long note about how to pay. ", 60)
 		pdf, err := Render(b)
 		if err != nil || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
 			t.Fatalf("%d lines: %v", n, err)
@@ -97,6 +103,52 @@ func TestTaxes(t *testing.T) {
 	for bps, want := range map[int64]string{0: "T", 400: "T (4%)", 888: "T (8.88%)", 850: "T (8.5%)", 1000: "T (10%)", 5: "T (0.05%)"} {
 		if got := label(billing.TaxPart{Name: "T", RateBps: bps}); got != want {
 			t.Errorf("%d: %q, want %q", bps, got, want)
+		}
+	}
+}
+
+func logo(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for x := range w {
+		for y := range h {
+			img.Set(x, y, color.NRGBA{R: 10, G: 110, B: 90, A: uint8(255 * x / w)})
+		}
+	}
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, img); err != nil {
+		t.Fatal(err)
+	}
+	clean, err := CleanLogo(raw.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clean
+}
+
+func TestCleanLogoRefuses(t *testing.T) {
+	var wide bytes.Buffer
+	if err := png.Encode(&wide, image.NewGray(image.Rect(0, 0, logoWide+1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"text": []byte("<svg/>"), "too wide": wide.Bytes(), "too big": make([]byte, logoBytes+1), "cut off": wide.Bytes()[:20]} {
+		if _, err := CleanLogo(data); !errors.Is(err, ErrLogo) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Every piece drawn has one owner, and the parts a screen reader reads are there.
+func TestBillIsTagged(t *testing.T) {
+	b := sample(40)
+	b.Logo = logo(t, 40, 10)
+	pdf, err := Render(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, want := range map[string]int{"/S /Document ": 1, "/S /H1 ": 1, "/S /Figure ": 1, "/S /Table ": 3, "/S /TR ": 4 + 1 + 80 + 5, "/Marked true": 1, "/Lang (en)": 2} {
+		if got := bytes.Count(pdf, []byte(what)); got != want {
+			t.Errorf("%s: %d, want %d", what, got, want)
 		}
 	}
 }
