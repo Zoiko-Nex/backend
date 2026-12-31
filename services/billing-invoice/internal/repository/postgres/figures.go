@@ -35,9 +35,9 @@ func (r *recurringRepository) Figures(ctx context.Context, tenantID, brandID str
 		return nil, err
 	}
 	rows, err = r.q(ctx).Query(ctx, `
-		WITH owed AS (SELECT currency_code, due - settled - written_off AS amount, COALESCE(due_date, issue_date) < $3::date AS late
-			FROM (SELECT i.currency_code, i.due_date, i.issue_date, `+balanceColumns+` FROM billing.invoices i
-				WHERE i.tenant_id = $1::uuid AND i.brand_id = $2::uuid AND i.status = 'ISSUED') b
+		WITH bills AS (SELECT * FROM billing.invoices WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ISSUED'),
+		owed AS (SELECT currency_code, due - settled - written_off AS amount, COALESCE(due_date, issue_date) < $3::date AS late
+			FROM (SELECT i.currency_code, i.due_date, i.issue_date, `+balanceColumns+` FROM bills i) b
 			WHERE due - settled - written_off > 0),
 		stands (currency_code, outstanding, overdue, unpaid, plans, monthly) AS (
 			SELECT currency_code, amount, CASE WHEN late THEN amount ELSE 0 END, 1, 0, 0 FROM owed
