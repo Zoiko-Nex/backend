@@ -298,7 +298,7 @@ No route reads `X-Tenant-ID` — tenant/brand come from the JWT. See
 | `POST /v1/sims` | ✅ | ✅ | `{iccid, eid, imsi, msisdn, sim_type, jurisdiction_code, trace_id}` | 201 SIM |
 | `GET /v1/sims/{id}` | ✅ | – | – | 200 SIM / 404 |
 | `PATCH /v1/sims/{id}` | ✅ | ✅ | `{action: ASSIGN\|ACTIVATE\|SUSPEND\|REACTIVATE\|TERMINATE\|REPLACE, customer_id?, account_id?, subscriber_id?, order_id?, msisdn?, reason?}`. `ASSIGN` requires `order_id`, and its parties must match the order (§6.1) | 200 `{id, status, updated_at, msisdn}` / 400 / 404 / 422 / 503 |
-| `GET /v1/order-figures` | ✅ | – | query `brand_id,from,to` | 200 `{months[{month, orders, new_lines}], lines_active, lines_suspended, sims_in_stock}`. Months are `YYYY-MM` in UTC, 24 at most; `new_lines` are activations the carrier confirmed |
+| `GET /v1/order-figures` | ✅ | – | query `brand_id,from,to` | 200 `{months[{month, orders, new_lines}], lines_active, lines_suspended, lines_internal, sims_in_stock}`. Internal lines are only in `lines_internal`. Months are `YYYY-MM` in UTC, 24 at most; `new_lines` are activations the carrier confirmed |
 | `POST /v1/holder-lookups` | – | – | `{by: SIM\|PHONE\|ORDER, value}`: ICCID, line number (live lines only), order id or external reference | 200 `{customer_ids:[…]}`, 50 at most. **Service only**, scope `platform:order:holder`, tenant in `X-Tenant-ID` |
 | `GET /v1/customer-records/{id}/orders`, `…/sims` | – | – | query `limit,offset` | As `/v1/customers/{id}/orders` and `/sims`. **Service only**, scope `platform:order:customer-record`, tenant in `X-Tenant-ID` |
 | `GET /v1/customer-records/{id}/lines/{sim}` | – | – | – | 200 `{sim_id, msisdn, iccid, sim_type, status, product_id?, line_references, open_action?}`. `line_references` is all that billing may have filed the line's plan under, earlier SIMs too. **Service only**, scope `platform:order:line-action` |
@@ -1181,6 +1181,24 @@ reason it was given for.
   `ordering.line.adopted.v1`, `ordering.line.adoption_undone.v1`. They are not
   activations: no consumer may charge or write to the customer because of them.
 - `BILLING_URL` (default `http://billing-invoice:8092`) is asked before an undo.
+
+#### Internal lines
+
+Lines the company group uses itself. They are customers' lines in every other way:
+same customer page, same line changes.
+
+| Method & Path | Scope | Idempotency-Key? | Body | Success |
+|---|---|:---:|---|---|
+| `GET /v1/line-allocations` | as above | – | – | `200 {data[{sim_id, msisdn, iccid, status, customer_id, account_id, plan_reference, use_code, company, cost_center, assigned_user, reason, updated_by, updated_at}]}` |
+| `POST /v1/line-allocations` | as above | ✅ | `{sim_ids[] (1-500), use_code?, company?, cost_center?, assigned_user?, reason}`, or `{sim_ids[], remove: true, reason}` | `200`, the list as it is now. A field left out keeps its value · `404 LINE_NOT_FOUND` when one is not a live line of the brand; then none is changed |
+
+- `use_code`: `INT-CORP`, `INT-EXEC`, `INT-STAFF`, `INT-BRAND`, `INT-SUPPORT`, `INT-QA`,
+  `INT-DEV`, `INT-DEMO`, or `INT-UNASSIGNED` (used when none is given).
+- Each change writes evidence and `ordering.line_allocation.changed.v1`
+  `{sim_id, internal, use_code, changed_by, changed_at}`. The assigned user's name is in neither.
+- billing-invoice follows the event: it holds the line's bills and leaves it out of the
+  customer figures. `GET /v1/order-figures` leaves it out too.
+- The mark moves with the line to a new SIM, and ends when the adoption is undone.
 
 ## 7. Saga / orchestration
 

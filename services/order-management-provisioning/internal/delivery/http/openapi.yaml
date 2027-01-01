@@ -27,7 +27,7 @@ paths:
         - { name: from, in: query, required: true, schema: { type: string, example: "2026-11" } }
         - { name: to, in: query, required: true, schema: { type: string, example: "2026-12" } }
       responses:
-        "200": { description: "{months, lines_active, lines_suspended, sims_in_stock}" }
+        "200": { description: "{months, lines_active, lines_suspended, lines_internal, sims_in_stock}" }
         "400": { description: "Not months, or more than 24" }
   /v1/customer-records/{id}/lines/{sim}:
     get:
@@ -1008,6 +1008,21 @@ paths:
         "200": { description: "{data: [{line_number, submitted_iccid, iccid, outcome}]}" }
         "400": { description: "BRAND_REQUIRED, or INVALID_INPUT for an unknown outcome" }
         "404": { description: "Not found: no such count, or another tenant's or brand's count." }
+  /v1/line-allocations:
+    get:
+      summary: "The brand's internal lines and who carries them"
+      responses:
+        "200": { description: OK }
+    post:
+      summary: "Mark lines as internal, change who carries them, or end the mark"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [sim_ids, reason], properties: { sim_ids: { type: array, items: { type: string, format: uuid } }, use_code: { type: string, enum: [INT-CORP, INT-EXEC, INT-STAFF, INT-BRAND, INT-SUPPORT, INT-QA, INT-DEV, INT-DEMO, INT-UNASSIGNED] }, company: { type: string }, cost_center: { type: string }, assigned_user: { type: string }, remove: { type: boolean }, reason: { type: string } } }
+      responses:
+        "200": { description: The internal lines as they are now }
+        "404": { description: One is not a live line of the brand; none was changed }
   /v1/line-adoptions:
     post:
       summary: Stage a carrier line report for review (issue #193)

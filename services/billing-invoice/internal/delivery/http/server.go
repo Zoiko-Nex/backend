@@ -116,6 +116,9 @@ func NewHTTPServer(cfg config.Config, logger *slog.Logger, handler *HTTPHandler,
 	for _, to := range []string{"suspend", "resume", "cancel"} {
 		mux.Handle("POST /v1/subscriptions/{id}/"+to, actingOnce(monthly.PlanStatus(to)))
 	}
+	mux.Handle("POST /v1/subscriptions/{id}/hold", actingOnce(monthly.HoldBilling))
+	mux.Handle("POST /v1/subscriptions/{id}/end-hold", actingOnce(monthly.ReleaseBilling))
+	mux.Handle("GET /v1/trial-bills", records(http.HandlerFunc(monthly.TrialBills)))
 	mux.Handle("POST /v1/subscriptions/{id}/promotions", actingOnce(monthly.Enrol))
 	mux.Handle("POST /v1/promotions", actingOnce(monthly.CreatePromotion))
 	mux.Handle("GET /v1/promotions", acting(http.HandlerFunc(monthly.ListPromotions)))

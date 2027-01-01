@@ -29,4 +29,7 @@ type NowFigures struct {
 type Figures struct {
 	Months []MonthFigures `json:"months"`
 	Now    []NowFigures   `json:"now"`
+	// InternalPlans are the group's own running plans. They and their bills are
+	// in no other figure.
+	InternalPlans int64 `json:"internal_plans"`
 }

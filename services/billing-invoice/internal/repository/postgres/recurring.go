@@ -98,25 +98,25 @@ func collect[T any](rows pgx.Rows, err error, scan func(rowScanner) (T, error)) 
 const subscriptionColumns = `subscription_id, tenant_id, brand_id, data_residency_region, jurisdiction_code,
 	account_id, customer_id, line_reference, product_id, price_rule_id, plan_name, amount_minor_units,
 	currency_code, tax_category, status, status_reason, started_on, next_bill_on, cancelled_at, version,
-	correlation_id, created_by, updated_by`
+	correlation_id, created_by, updated_by, internal, billing_hold, hold_reason, billed_elsewhere_to`
 
 func scanSubscription(row rowScanner) (dom.Subscription, error) {
 	var s dom.Subscription
 	err := row.Scan(&s.ID, &s.TenantID, &s.BrandID, &s.DataResidencyRegion, &s.JurisdictionCode,
 		&s.AccountID, &s.CustomerID, &s.LineReference, &s.ProductID, &s.PriceRuleID, &s.PlanName, &s.AmountMinorUnits,
 		&s.CurrencyCode, &s.TaxCategory, &s.Status, &s.StatusReason, &s.StartedOn, &s.NextBillOn, &s.CancelledAt, &s.Version,
-		&s.CorrelationID, &s.CreatedBy, &s.UpdatedBy)
+		&s.CorrelationID, &s.CreatedBy, &s.UpdatedBy, &s.Internal, &s.BillingHold, &s.HoldReason, &s.BilledElsewhereTo)
 	return s, err
 }
 
 func (r *recurringRepository) CreateSubscription(ctx context.Context, s *dom.Subscription) error {
 	_, err := r.q(ctx).Exec(ctx, `
 		INSERT INTO billing.subscriptions (`+subscriptionColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
 		s.ID, s.TenantID, s.BrandID, s.DataResidencyRegion, s.JurisdictionCode,
 		s.AccountID, s.CustomerID, s.LineReference, s.ProductID, s.PriceRuleID, s.PlanName, s.AmountMinorUnits,
 		s.CurrencyCode, s.TaxCategory, s.Status, s.StatusReason, s.StartedOn, s.NextBillOn, s.CancelledAt, s.Version,
-		s.CorrelationID, s.CreatedBy, s.UpdatedBy)
+		s.CorrelationID, s.CreatedBy, s.UpdatedBy, s.Internal, s.BillingHold, s.HoldReason, s.BilledElsewhereTo)
 	if isUnique(err) {
 		return fmt.Errorf("%w: this line already has a running plan", dom.ErrConflict)
 	}
@@ -146,10 +146,11 @@ func (r *recurringRepository) UpdateSubscription(ctx context.Context, s *dom.Sub
 	tag, err := r.q(ctx).Exec(ctx, `
 		UPDATE billing.subscriptions SET product_id = $4, price_rule_id = $5, plan_name = $6, amount_minor_units = $7,
 			tax_category = $8, status = $9, status_reason = $10, next_bill_on = $11, cancelled_at = $12,
-			updated_by = $13, version = version + 1, updated_at = NOW()
+			updated_by = $13, internal = $14, billing_hold = $15, hold_reason = $16, billed_elsewhere_to = $17, version = version + 1, updated_at = NOW()
 		WHERE tenant_id = $1 AND subscription_id = $2 AND version = $3`,
 		s.TenantID, s.ID, s.Version, s.ProductID, s.PriceRuleID, s.PlanName, s.AmountMinorUnits,
-		s.TaxCategory, s.Status, s.StatusReason, s.NextBillOn, s.CancelledAt, s.UpdatedBy)
+		s.TaxCategory, s.Status, s.StatusReason, s.NextBillOn, s.CancelledAt, s.UpdatedBy,
+		s.Internal, s.BillingHold, s.HoldReason, s.BilledElsewhereTo)
 	if err = one(tag, err, dom.ErrVersionConflict); err == nil {
 		s.Version++
 	}
@@ -158,13 +159,13 @@ func (r *recurringRepository) UpdateSubscription(ctx context.Context, s *dom.Sub
 
 func (r *recurringRepository) DuePeriods(ctx context.Context, tenantID, brandID string, upTo time.Time) ([]time.Time, error) {
 	rows, err := r.q(ctx).Query(ctx, `SELECT DISTINCT next_bill_on FROM billing.subscriptions
-		WHERE tenant_id = $1 AND brand_id = $2 AND status = 'ACTIVE' AND next_bill_on <= $3 ORDER BY 1`, tenantID, brandID, upTo)
+		WHERE tenant_id = $1 AND brand_id = $2 AND status = 'ACTIVE' AND NOT billing_hold AND next_bill_on <= $3 ORDER BY 1`, tenantID, brandID, upTo)
 	return collect(rows, err, func(row rowScanner) (t time.Time, err error) { err = row.Scan(&t); return })
 }
 
 func (r *recurringRepository) DueSubscriptions(ctx context.Context, tenantID, brandID string, period time.Time) ([]dom.Subscription, error) {
 	rows, err := r.q(ctx).Query(ctx, `SELECT `+subscriptionColumns+` FROM billing.subscriptions
-		WHERE tenant_id = $1 AND brand_id = $2 AND status = 'ACTIVE' AND next_bill_on = $3
+		WHERE tenant_id = $1 AND brand_id = $2 AND status = 'ACTIVE' AND NOT billing_hold AND next_bill_on = $3
 		ORDER BY account_id, currency_code, created_at, subscription_id`, tenantID, brandID, period)
 	return collect(rows, err, scanSubscription)
 }

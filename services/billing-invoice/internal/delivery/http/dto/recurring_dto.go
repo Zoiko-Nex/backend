@@ -23,6 +23,9 @@ type SubscriptionResponse struct {
 	StartedOn        string                `json:"started_on"`
 	NextBillOn       string                `json:"next_bill_on"`
 	CancelledAt      *time.Time            `json:"cancelled_at,omitempty"`
+	Internal         bool                  `json:"internal"`
+	BillingHold      bool                  `json:"billing_hold"`
+	HoldReason       string                `json:"hold_reason,omitempty"`
 	Offers           []recurring.Enrolment `json:"offers,omitempty"`
 }
 

@@ -285,6 +285,8 @@ type Figures struct {
 	LinesActive    int64         `json:"lines_active"`
 	LinesSuspended int64         `json:"lines_suspended"`
 	SIMsInStock    int64         `json:"sims_in_stock"`
+	// LinesInternal are the group's own lines; the other figures leave them out.
+	LinesInternal int64 `json:"lines_internal"`
 }
 
 // InventorySummary counts a brand's SIMs by status and verification.

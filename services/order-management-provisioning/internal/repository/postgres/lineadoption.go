@@ -280,6 +280,9 @@ func (r *lineAdoptionRepository) Undo(ctx context.Context, b *lineadoption.Batch
 		WITH undone AS (
 			UPDATE ordering.adopted_lines SET status = 'UNDONE', updated_by = $3, updated_at = NOW(), version = version + 1
 			 WHERE tenant_id = $1::uuid AND batch_id = $2::uuid AND status = 'ACTIVE' RETURNING sim_id
+		), unmarked AS (
+			UPDATE ordering.line_allocations l SET deleted_at = NOW(), deleted_by = $3, updated_by = $3, updated_at = NOW(), version = l.version + 1
+			  FROM undone WHERE l.tenant_id = $1::uuid AND l.sim_id = undone.sim_id AND l.deleted_at IS NULL
 		)
 		UPDATE ordering.sim_records s SET status = 'INVENTORY', provider_verification = 'UNVERIFIED', provider_verified_at = NULL, msisdn = '',
 		       assigned_customer_id = NULL, assigned_account_id = NULL, deleted_at = NOW(), updated_by = $3, updated_at = NOW(), version = s.version + 1

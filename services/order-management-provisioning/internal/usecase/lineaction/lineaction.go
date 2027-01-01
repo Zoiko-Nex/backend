@@ -22,11 +22,13 @@ import (
 
 	activationdom "zoikonex/order-management-provisioning/internal/domain/activation"
 	dom "zoikonex/order-management-provisioning/internal/domain/lineaction"
+	allocationdom "zoikonex/order-management-provisioning/internal/domain/lineallocation"
 	"zoikonex/order-management-provisioning/internal/domain/outbox"
 	"zoikonex/order-management-provisioning/internal/domain/provisioning"
 	"zoikonex/order-management-provisioning/internal/domain/sim"
 	pgstore "zoikonex/order-management-provisioning/internal/repository/postgres"
 	"zoikonex/order-management-provisioning/internal/usecase/activation"
+	"zoikonex/order-management-provisioning/internal/usecase/lineallocation"
 )
 
 // Gateway is the Integration Ecosystem's line change and its status read.
@@ -51,8 +53,14 @@ type Plans interface {
 	PlanReference(ctx context.Context, tenantID, brandID, productID string) (string, error)
 }
 
+// Allocations knows which lines are the group's own.
+type Allocations interface {
+	Move(ctx context.Context, tenantID, simID, newSIMID, actor string) (*allocationdom.Changed, error)
+}
+
 type Deps struct {
 	Repo         dom.Repository
+	Allocations  Allocations // nil: no line is internal
 	SIMs         sim.SIMRepository
 	Provisioning provisioning.ProvisioningRepository
 	Stock        SIMStock
@@ -606,7 +614,15 @@ func (u *Usecase) replace(ctx context.Context, a *dom.Action, l *dom.Line) error
 			return err
 		}
 	}
-	return u.Repo.MoveActivation(ctx, a.TenantID, a.SIMID, a.NewSIMID, a.CreatedBy)
+	if err := u.Repo.MoveActivation(ctx, a.TenantID, a.SIMID, a.NewSIMID, a.CreatedBy); err != nil || u.Allocations == nil {
+		return err
+	}
+	// An internal line stays internal on its new SIM.
+	moved, err := u.Allocations.Move(ctx, a.TenantID, a.SIMID, a.NewSIMID, a.CreatedBy)
+	if err != nil || moved == nil {
+		return err
+	}
+	return lineallocation.Announce(ctx, u.Outbox, a.TenantID, a.BrandID, a.CreatedBy, *moved)
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────

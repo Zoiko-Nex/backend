@@ -9,7 +9,7 @@ import (
 
 func (r *recurringRepository) Figures(ctx context.Context, tenantID, brandID string, start, end, today time.Time) (*dom.Figures, error) {
 	rows, err := r.q(ctx).Query(ctx, `
-		WITH bills AS (SELECT * FROM billing.invoices WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ISSUED'),
+		WITH bills AS (SELECT * FROM billing.invoices i WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ISSUED' AND NOT `+internalBill("i")+`),
 		facts (at, currency_code, bills, billed, tax, credited, debited, paid, paid_back, written_off) AS (
 			SELECT issued_at, currency_code, 1, total_minor_units, tax_amount_minor_units, 0, 0, 0, 0, 0 FROM bills
 			UNION ALL
@@ -35,7 +35,7 @@ func (r *recurringRepository) Figures(ctx context.Context, tenantID, brandID str
 		return nil, err
 	}
 	rows, err = r.q(ctx).Query(ctx, `
-		WITH bills AS (SELECT * FROM billing.invoices WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ISSUED'),
+		WITH bills AS (SELECT * FROM billing.invoices i WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ISSUED' AND NOT `+internalBill("i")+`),
 		owed AS (SELECT currency_code, due - settled - written_off AS amount, COALESCE(due_date, issue_date) < $3::date AS late
 			FROM (SELECT i.currency_code, i.due_date, i.issue_date, `+balanceColumns+` FROM bills i) b
 			WHERE due - settled - written_off > 0),
@@ -43,11 +43,17 @@ func (r *recurringRepository) Figures(ctx context.Context, tenantID, brandID str
 			SELECT currency_code, amount, CASE WHEN late THEN amount ELSE 0 END, 1, 0, 0 FROM owed
 			UNION ALL
 			SELECT currency_code, 0, 0, 0, 1, amount_minor_units FROM billing.subscriptions
-			 WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ACTIVE')
+			 WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ACTIVE' AND NOT internal)
 		SELECT currency_code, SUM(outstanding)::bigint, SUM(overdue)::bigint, SUM(unpaid)::bigint, SUM(plans)::bigint, SUM(monthly)::bigint
 		FROM stands GROUP BY 1 ORDER BY 1`, tenantID, brandID, today)
 	now, err := collect(rows, err, func(row rowScanner) (n dom.NowFigures, err error) {
 		return n, row.Scan(&n.Currency, &n.Outstanding, &n.Overdue, &n.UnpaidBills, &n.Plans, &n.Monthly)
 	})
-	return &dom.Figures{Months: append([]dom.MonthFigures{}, months...), Now: append([]dom.NowFigures{}, now...)}, err
+	if err != nil {
+		return nil, err
+	}
+	f := &dom.Figures{Months: append([]dom.MonthFigures{}, months...), Now: append([]dom.NowFigures{}, now...)}
+	err = r.q(ctx).QueryRow(ctx, `SELECT COUNT(*) FROM billing.subscriptions WHERE tenant_id = $1::uuid AND brand_id = $2::uuid AND status = 'ACTIVE' AND internal`,
+		tenantID, brandID).Scan(&f.InternalPlans)
+	return f, err
 }

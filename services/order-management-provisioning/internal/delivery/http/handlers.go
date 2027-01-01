@@ -15,6 +15,7 @@ import (
 	ucactivation "zoikonex/order-management-provisioning/internal/usecase/activation"
 	uclineaction "zoikonex/order-management-provisioning/internal/usecase/lineaction"
 	uclineadoption "zoikonex/order-management-provisioning/internal/usecase/lineadoption"
+	uclineallocation "zoikonex/order-management-provisioning/internal/usecase/lineallocation"
 	ucmanual "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	ucorder "zoikonex/order-management-provisioning/internal/usecase/order"
 	ucprov "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -37,6 +38,7 @@ type HTTPHandler struct {
 	// lineAdoption records lines live before ZoikoNex, attached with
 	// WithLineAdoption.
 	lineAdoption *uclineadoption.Usecase
+	lineAllocations *uclineallocation.Usecase
 	// simImportUC stages and publishes SIM import batches (#192), attached
 	// with WithSIMImports.
 	simImportUC *ucsimimport.Usecase

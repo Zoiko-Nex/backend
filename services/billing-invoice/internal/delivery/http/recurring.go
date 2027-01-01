@@ -185,7 +185,8 @@ func subscriptionDTO(s *dom.Subscription) dto.SubscriptionResponse {
 	return dto.SubscriptionResponse{ID: s.ID, BrandID: s.BrandID, AccountID: s.AccountID, CustomerID: s.CustomerID,
 		LineReference: s.LineReference, ProductID: s.ProductID, PriceRuleID: s.PriceRuleID, PlanName: s.PlanName,
 		AmountMinorUnits: s.AmountMinorUnits, CurrencyCode: s.CurrencyCode, Status: s.Status, StatusReason: s.StatusReason,
-		StartedOn: s.StartedOn.Format(time.DateOnly), NextBillOn: s.NextBillOn.Format(time.DateOnly), CancelledAt: s.CancelledAt}
+		StartedOn: s.StartedOn.Format(time.DateOnly), NextBillOn: s.NextBillOn.Format(time.DateOnly), CancelledAt: s.CancelledAt,
+		Internal: s.Internal, BillingHold: s.BillingHold, HoldReason: s.HoldReason}
 }
 
 func replyPlan(w http.ResponseWriter, status int, s *dom.Subscription, err error) {

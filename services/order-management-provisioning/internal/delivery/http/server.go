@@ -155,6 +155,9 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	for _, what := range []string{"adopt", "reject", "undo"} {
 		mux.Handle("POST /v1/line-adoptions/{id}/"+what, adoptOnce(handler.DecideLineAdoption(what)))
 	}
+	// Lines the company group uses itself: their use and who carries them.
+	mux.Handle("GET /v1/line-allocations", adoption(handler.LineAllocations(false)))
+	mux.Handle("POST /v1/line-allocations", adoptOnce(handler.LineAllocations(true)))
 	// SIM custody (business flows sections 4 and 6): physical custody kept
 	// apart from provider and stock status; lost and returned SIMs quarantined.
 	mux.Handle("POST /v1/sim-inventory/custody", inventory(idemMW(http.HandlerFunc(handler.RecordSIMCustody))))
