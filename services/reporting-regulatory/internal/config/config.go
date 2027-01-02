@@ -25,6 +25,14 @@ type Config struct {
 	CustomerAccountURL string
 	IntegrationURL     string
 	FraudRiskURL       string
+
+	// The monthly figures email (issue #114) reads billing and ordering as this
+	// service's own account. Nothing is sent while one of these is empty.
+	BillingURL       string
+	OrderURL         string
+	IdentityTokenURL string
+	ClientID         string
+	ClientSecret     string
 }
 
 func Load() Config {
@@ -49,6 +57,11 @@ func Load() Config {
 		CustomerAccountURL:      os.Getenv("CUSTOMER_ACCOUNT_URL"),
 		IntegrationURL:          os.Getenv("INTEGRATION_URL"),
 		FraudRiskURL:            os.Getenv("FRAUD_RISK_URL"),
+		BillingURL:              os.Getenv("BILLING_URL"),
+		OrderURL:                os.Getenv("ORDER_URL"),
+		IdentityTokenURL:        os.Getenv("IDENTITY_TOKEN_URL"),
+		ClientID:                os.Getenv("REPORTING_CLIENT_ID"),
+		ClientSecret:            os.Getenv("REPORTING_CLIENT_SECRET"),
 	}
 }
 

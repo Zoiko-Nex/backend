@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"zoikonex/reporting-regulatory/internal/usecase/fccmetrics"
+	"zoikonex/reporting-regulatory/internal/usecase/monthlymail"
 
 	"zoikonex/reporting-regulatory/internal/delivery/http/mapper"
 	exportUC "zoikonex/reporting-regulatory/internal/usecase/export"
@@ -17,6 +18,8 @@ type HTTPHandler struct {
 	exportUC exportUC.Usecase
 	// fccUC is nil until its sources are configured.
 	fccUC fccmetrics.Usecase
+	// MonthlyMail keeps who gets a brand's monthly figures.
+	MonthlyMail *monthlymail.Usecase
 }
 
 func NewHTTPHandler(logger *slog.Logger, exportUC exportUC.Usecase, fccUC fccmetrics.Usecase) *HTTPHandler {

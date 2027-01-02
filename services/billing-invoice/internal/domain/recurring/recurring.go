@@ -74,6 +74,12 @@ type Subscription struct {
 	CorrelationID string
 	CreatedBy     string
 	UpdatedBy     string
+	// Internal: a line the company group uses itself.
+	Internal bool
+	// BillingHold: the plan runs, but no bill is made from it.
+	BillingHold       bool
+	HoldReason        string
+	BilledElsewhereTo *time.Time
 }
 
 // FirstOfMonth is the 1st of t's month, as a date (UTC midnight).

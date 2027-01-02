@@ -2,6 +2,9 @@ package http
 
 import "net/http"
 
+// ScopeFigures lets a platform service read a brand's totals.
+const ScopeFigures = "platform:billing:figures"
+
 // Figures answers GET /v1/billing-figures?brand_id=&from=&to=: sums only, no
 // customer's own data.
 func (h *RecurringHandler) Figures(w http.ResponseWriter, r *http.Request) {

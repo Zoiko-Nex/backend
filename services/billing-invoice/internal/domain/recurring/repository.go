@@ -23,6 +23,16 @@ type Repository interface {
 	LineActionSeen(ctx context.Context, a LineAction) (known, overtaken bool, err error)
 	SaveLineAction(ctx context.Context, a LineAction, region, jurisdiction string, applied bool) error
 
+	// LockLine lets one transaction at a time work on a line, and answers
+	// whether ordering says it is internal.
+	LockLine(ctx context.Context, tenantID, line string) (internal bool, err error)
+	// SaveInternalLine answers false when a later word is recorded already.
+	SaveInternalLine(ctx context.Context, l InternalLine) (bool, error)
+	// LivePlanOfLine locks the line's running plan, nil when it has none, and
+	// answers whether it was ever billed.
+	LivePlanOfLine(ctx context.Context, tenantID, line string) (*Subscription, bool, error)
+	HeldPlans(ctx context.Context, tenantID, brandID string) ([]Subscription, error)
+
 	SaveSettings(ctx context.Context, s *Settings) error
 	GetSettings(ctx context.Context, tenantID, brandID string) (*Settings, error)
 	EnabledSettings(ctx context.Context) ([]Settings, error)
@@ -34,6 +44,7 @@ type Repository interface {
 	// UpdateSubscription fails with ErrVersionConflict when it changed meanwhile.
 	UpdateSubscription(ctx context.Context, s *Subscription) error
 	// DuePeriods lists the months up to and including upTo with an unbilled plan.
+	// A plan on hold is never due.
 	DuePeriods(ctx context.Context, tenantID, brandID string, upTo time.Time) ([]time.Time, error)
 	DueSubscriptions(ctx context.Context, tenantID, brandID string, period time.Time) ([]Subscription, error)
 

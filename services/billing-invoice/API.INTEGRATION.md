@@ -160,6 +160,9 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `GET /v1/subscriptions/{id}` | — | `200` with its offers and paid cycles |
 | `POST /v1/subscriptions/{id}/change-plan` | `{product_id, price_rule_id}` | `200`. Billed from the next bill on; earlier bills do not change |
 | `POST /v1/subscriptions/{id}/suspend`, `/resume`, `/cancel` | `{reason}` | `200`. Months begun while suspended are not billed later |
+| `POST /v1/subscriptions/{id}/hold` | `{reason}` | `200`. The plan runs on, but no bill and no fee is made from it until the hold is ended · `409` held already, or cancelled |
+| `POST /v1/subscriptions/{id}/end-hold` | `{reason, first_bill_on, billed_elsewhere_to or never_billed_elsewhere: true}` | `200`. Bills are made from `first_bill_on` (the 1st of a later month) on; the months held are never billed · `400` when neither or both of the last two are given, or a day would be billed by both systems · `409` not held |
+| `GET /v1/trial-bills?brand_id=&month=YYYY-MM` | — | `200 {month, tax_included: false, lines[{subscription_id, line_reference, account_id, plan_name, monthly_, net_minor_units, discounts[], internal, hold_reason}], totals[]}`: what the held plans would be billed, before tax. Nothing is stored, numbered, sent or posted. Needs `customer:record:back-office` |
 | `POST /v1/subscriptions/{id}/promotions` | `{promotion_id}` | `201` · `422 NOT_ELIGIBLE` |
 | `GET /v1/promotions` | — | `200 {data}` |
 | `POST /v1/promotions` | `{brand_id, code, name, percent_bps, max_paid_cycles, product_ids, combinable, enrol_from, enrol_until, terms_reference}` | `201` DRAFT; the same `code` again makes the next version |
@@ -175,7 +178,8 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/write-offs/{id}/reject` | `{note}` | `200` REJECTED. The bill is unchanged |
 | `GET /v1/bill-details` | `?brand_id` | `200 {data}`, newest version first |
 | `POST /v1/bill-details` | `{brand_id, brand_name, legal_name, address, support_phone?, support_email?, website?, note?, logo?, reason}` | `201`. `logo` is a PNG or JPEG in base64, at most 200 KB and 1600 by 800 pixels; leave it out for none. Who bills issued from now on come from. A phone or an email is required. Needs a tenant admin or `billing:bill-details:manage` |
-| `GET /v1/billing-figures?brand_id=&from=&to=` | — | `200 {months[{month, currency_code, bills, billed_, tax_, credited_, debited_, paid_, paid_back_, written_off_minor_units}], now[{currency_code, outstanding_, overdue_minor_units, unpaid_bills, active_plans, active_plans_minor_units}]}`. Months are `YYYY-MM` in UTC, 24 at most. Counted from the bills each time; cancelled bills and voided notes are left out |
+| `GET /v1/billing-figures?brand_id=&from=&to=` | — | `200 {internal_plans, months[{month, currency_code, bills, billed_, tax_, credited_, debited_, paid_, paid_back_, written_off_minor_units}], now[{currency_code, outstanding_, overdue_minor_units, unpaid_bills, active_plans, active_plans_minor_units}]}`. Months are `YYYY-MM` in UTC, 24 at most. Counted from the bills each time; cancelled bills and voided notes are left out |
+| `GET /v1/billing-month?brand_id=&from=&to=` | — | The same answer for a platform service with scope `platform:billing:figures`; `X-Tenant-ID` names the tenant |
 | `GET /v1/invoices/{id}/pdf` | — | `200 application/pdf`, tagged for screen readers · `409 BILL_DETAILS_MISSING` the brand has none yet · `409 CONFLICT` the lines do not add up, or a character cannot be printed |
 | `POST /v1/invoices/{id}/email` | — | `200 {message_id, status, reason?, accepted_at?}`: emails an issued bill now, however old. One already sent is not sent again: resend it in customer-account · `409` not issued · `503 EMAIL_UNAVAILABLE` |
 | `POST /v1/holder-lookups` | `{by: "BILL", value}` | `200 {customer_ids}`: whose bill has this number. **Service only**, scope `platform:billing:holder`, tenant in `X-Tenant-ID` |
@@ -203,6 +207,8 @@ remaining days at sign-up (`signup-quotes`); their first full bill is the next 1
 | `POST /v1/fee-events` | `{fee_type, event_reference, subscription_id, occurred_at, no_hold}`, or for LATE_PAYMENT `{fee_type, invoice_id, no_hold}` | `200 {charged, reason?, fee?}`. **Service only**: scope `platform:billing:fee-event`, tenant in `X-Tenant-ID` |
 | `GET /v1/write-off-settings` | — | `200 {approval_mode, super_admin_allowed, super_admin_until}`. `approval_mode` is empty until the tenant chooses |
 | `POST /v1/write-off-settings` | `{approval_mode, super_admin_allowed?, super_admin_until?, reason}` | `200`. Needs a tenant admin or `billing:write-off-settings:manage`; `billing:write` is not enough · `403 TENANT_DECISION` for a super admin |
+
+**Internal lines (#193).** Ordering says which lines the company group uses itself (`ordering.line_allocation.changed.v1`, consumer group `billing-invoice-internal-lines`). Their plan is marked `internal`, and one that was never billed is put on hold, whether it was started before or after the line was marked. Only a person ends a hold. Internal plans and the bills that charge them are in no figure except `internal_plans`. Events: `billing.subscription.held.v1`, `billing.subscription.hold_ended.v1`, `billing.subscription.internal_changed.v1`. An event that cannot be applied raises the log alert `INTERNAL_LINE_NOT_APPLIED`.
 
 **Who may write off a bill.** The tenant decides (ZN-CLO-61-DEC-001, section 6). Until
 its admin sends `approval_mode`, nobody can: `WRITE_OFFS_OFF`. `SINGLE_AUTHORIZED` posts

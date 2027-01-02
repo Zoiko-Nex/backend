@@ -212,6 +212,16 @@ func (u *Usecase) StartPlan(ctx context.Context, in Start) (*dom.Subscription, e
 		Price: price, Status: dom.SubActive, StartedOn: today, NextBillOn: first, Version: 1,
 		CorrelationID: correlation(ctx), CreatedBy: in.Actor, UpdatedBy: in.Actor}
 	err = u.Tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		// The group's own line is never billed without somebody's word for it.
+		var err error
+		if s.Internal, err = u.Repo.LockLine(ctx, s.TenantID, s.LineReference); err != nil {
+			return err
+		}
+		if s.Internal {
+			if err := s.Hold(dom.HoldInternal, in.Actor); err != nil {
+				return err
+			}
+		}
 		if err := u.Repo.CreateSubscription(ctx, s); err != nil {
 			return err
 		}
@@ -225,7 +235,7 @@ func (u *Usecase) emitPlan(ctx context.Context, s *dom.Subscription, event strin
 		"subscription_id": s.ID, "tenant_id": s.TenantID, "brand_id": s.BrandID, "account_id": s.AccountID,
 		"customer_id": s.CustomerID, "line_reference": s.LineReference, "product_id": s.ProductID,
 		"amount_minor_units": s.AmountMinorUnits, "currency_code": s.CurrencyCode, "status": s.Status,
-		"reason": s.StatusReason, "next_bill_on": s.NextBillOn.Format(time.DateOnly), "updated_by": s.UpdatedBy,
+		"reason": s.StatusReason, "internal": s.Internal, "billing_hold": s.BillingHold, "next_bill_on": s.NextBillOn.Format(time.DateOnly), "updated_by": s.UpdatedBy,
 		"data_residency_region": s.DataResidencyRegion, "correlation_id": correlation(ctx), "timestamp": u.Now().UTC(),
 	})
 }

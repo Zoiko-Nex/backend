@@ -35,6 +35,7 @@ import (
 	"zoikonex/order-management-provisioning/internal/usecase/fulfilmentgate"
 	lineactionUC "zoikonex/order-management-provisioning/internal/usecase/lineaction"
 	lineadoptionUC "zoikonex/order-management-provisioning/internal/usecase/lineadoption"
+	lineallocationUC "zoikonex/order-management-provisioning/internal/usecase/lineallocation"
 	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -243,8 +244,9 @@ func main() {
 		Logger:  logger,
 	})
 	// Changes to lines in service, asked for on the customer page (item 15).
+	lineAllocations := pgstore.NewLineAllocationRepository(pool)
 	lineActions := lineactionUC.New(lineactionUC.Deps{
-		Repo: pgstore.NewLineActionRepository(pool), SIMs: simRepo, Provisioning: provRepo, Stock: activationRepo,
+		Repo: pgstore.NewLineActionRepository(pool), Allocations: lineAllocations, SIMs: simRepo, Provisioning: provRepo, Stock: activationRepo,
 		Plans: activationUsecase, Gateway: gateway, Evidence: evClient, Outbox: outboxRepo, Tx: txManager, Logger: logger,
 	})
 
@@ -261,6 +263,7 @@ func main() {
 
 	httpHandler := httpDelivery.NewHTTPHandler(orderUsecase, provUsecase).WithManualTasks(manualUsecase).
 		WithActivations(activationUsecase).WithLineActions(lineActions).WithSIMImports(simImportUsecase).WithLineAdoption(lineAdoption).
+		WithLineAllocations(lineallocationUC.New(lineallocationUC.Deps{Repo: lineAllocations, Evidence: evClient, Outbox: outboxRepo, Tx: txManager})).
 		WithShipments(shipmentUC.New(shipmentUC.Deps{Repo: pgstore.NewShipmentRepository(pool), Custody: pgstore.NewCustodyRepository(pool),
 			Evidence: evClient, Outbox: outboxRepo, Tx: txManager})).
 		WithCustody(custodyUC.New(pgstore.NewCustodyRepository(pool), outboxRepo, txManager)).

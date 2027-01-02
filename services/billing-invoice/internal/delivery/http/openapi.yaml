@@ -488,6 +488,42 @@ paths:
             schema: { type: object, required: [product_id, price_rule_id], properties: { product_id: { type: string, format: uuid }, price_rule_id: { type: string, format: uuid } } }
       responses:
         "200": { description: OK }
+  /v1/subscriptions/{id}/hold:
+    post:
+      summary: "Hold the bills of a plan"
+      operationId: holdSubscriptionBilling
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string } } }
+      responses:
+        "200": { description: OK }
+  /v1/subscriptions/{id}/end-hold:
+    post:
+      summary: "End the hold and bill from a later month on"
+      operationId: endSubscriptionHold
+      tags: [Monthly billing]
+      parameters: [{ $ref: "#/components/parameters/PathID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason, first_bill_on], properties: { reason: { type: string }, first_bill_on: { type: string, format: date }, billed_elsewhere_to: { type: string, format: date }, never_billed_elsewhere: { type: boolean } } }
+      responses:
+        "200": { description: OK }
+  /v1/trial-bills:
+    get:
+      summary: "What the held plans would be billed for a month, before tax; nothing is stored"
+      operationId: trialBills
+      tags: [Monthly billing]
+      parameters:
+        - { name: brand_id, in: query, required: false, schema: { type: string, format: uuid } }
+        - { name: month, in: query, required: true, schema: { type: string, example: "2027-02" } }
+      responses:
+        "200": { description: OK }
   /v1/subscriptions/{id}/suspend:
     post:
       summary: "Suspend a plan"
@@ -725,6 +761,15 @@ paths:
         "200": { description: "{customer_ids}" }
         "400": { description: "No bill number" }
         "403": { description: "Not a platform service with the scope" }
+  /v1/billing-month:
+    get:
+      summary: "A brand's totals for a platform service (scope platform:billing:figures)"
+      parameters:
+        - { name: brand_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, example: "2027-01" } }
+        - { name: to, in: query, required: true, schema: { type: string, example: "2027-01" } }
+      responses:
+        "200": { description: OK }
   /v1/billing-figures:
     get:
       summary: "A brand's sums per month and currency, and how it stands now"

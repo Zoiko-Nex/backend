@@ -191,6 +191,10 @@ func (u *Usecase) ChargeFee(ctx context.Context, e FeeEvent) (*dom.FeeOutcome, e
 			if err != nil {
 				return err
 			}
+			if plan.BillingHold {
+				out = &dom.FeeOutcome{Reason: dom.NoFeeOnHold}
+				return nil
+			}
 			r, why, on, err := u.feeFor(ctx, plan, e)
 			if err != nil {
 				return err
