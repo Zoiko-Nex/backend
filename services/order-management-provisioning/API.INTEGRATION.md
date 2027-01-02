@@ -1182,6 +1182,9 @@ reason it was given for.
   activations: no consumer may charge or write to the customer because of them.
 - `BILLING_URL` (default `http://billing-invoice:8092`) is asked before an undo.
 
+`GET /v1/order-month?brand_id=&from=&to=` gives a platform service with scope
+`platform:order:figures` the same answer as `GET /v1/order-figures`; `X-Tenant-ID` names the tenant.
+
 #### Internal lines
 
 Lines the company group uses itself. They are customers' lines in every other way:

@@ -761,6 +761,15 @@ paths:
         "200": { description: "{customer_ids}" }
         "400": { description: "No bill number" }
         "403": { description: "Not a platform service with the scope" }
+  /v1/billing-month:
+    get:
+      summary: "A brand's totals for a platform service (scope platform:billing:figures)"
+      parameters:
+        - { name: brand_id, in: query, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, required: true, schema: { type: string, example: "2027-01" } }
+        - { name: to, in: query, required: true, schema: { type: string, example: "2027-01" } }
+      responses:
+        "200": { description: OK }
   /v1/billing-figures:
     get:
       summary: "A brand's sums per month and currency, and how it stands now"

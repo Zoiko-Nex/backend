@@ -31,6 +31,8 @@ The service is configured entirely via environment variables (see `.env.example`
 | `IDENTITY_JWKS_URL` | No | *(empty — dev fallback)* | JWKS endpoint of `identity-tenancy` used to verify inbound JWTs. Must be set explicitly outside local dev. |
 | `KAFKA_BROKERS` | No | *(empty — outbox publishing disabled)* | Comma-separated Kafka broker list for the transactional outbox relay that publishes regulatory export events. |
 | `CUSTOMER_ACCOUNT_URL`, `INTEGRATION_URL`, `FRAUD_RISK_URL` | For the FCC record | *(empty — `POST /v1/fcc/sim-change-metrics` answers 503)* | Where the FCC SIM-change record's figures are read from, with the caller's token. |
+| `BILLING_URL`, `ORDER_URL`, `IDENTITY_TOKEN_URL`, `REPORTING_CLIENT_ID`, `REPORTING_CLIENT_SECRET` | For the monthly email | *(empty: nothing is sent)* | A service account in the platform tenant with only the scopes `platform:billing:figures` and `platform:order:figures`. Never commit the secret. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USE_TLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_ADDRESS`, `SMTP_FROM_NAME` | For the monthly email | *(empty: nothing is sent)* | The same mail settings customer-account uses. The production Compose file must pass all of these to this service; it does not yet. |
 
 ---
 
@@ -90,6 +92,8 @@ All paths are relative to the service's base URL (`http://localhost:8098`).
 | `POST /v1/exports/{id}/fail` | ✅ | – | Transition export status to `FAILED` (terminal) | `200 OK` |
 | `GET /v1/exports/{id}/content` | ✅ | – | The stored content of a generated export, byte for byte; `X-Content-SHA256` carries its hash. `reporting:read` | `200` / `404` |
 | `POST /v1/fcc/sim-change-metrics` | ✅ | `{from, to}` (RFC 3339) | Generate the FCC SIM-change record for the caller's tenant (see below). `reporting:write` | `201 {export, content_sha256, content}` / `502 SOURCE_UNAVAILABLE` / `503 NOT_CONFIGURED` |
+| `GET /v1/monthly-mail?brand_id=` | ✅ | – | Who gets the brand's monthly figures: `{ready, settings{recipients, enabled}, mails[{month, recipient, status, attempts}]}`. `ready` is false while the settings above are missing. `reporting:read` | `200` |
+| `POST /v1/monthly-mail` | ✅ | ✅ | `{brand_id, brand_name, recipients[] (up to 10), enabled}`; replaces what was there. `reporting:write` | `200`, as above / `400 INVALID_INPUT` |
 
 ---
 
@@ -193,6 +197,22 @@ with the **caller's own token**, for the caller's tenant:
   deleted (the rule asks for at least three years).
 - **Not signed yet**: the platform has no export signing key, so `signature` is empty.
 - Period: requests and calls created, and fraud cases detected, in `[from, to)`.
+
+## Monthly figures by email (issue #114)
+
+From the 2nd of each month (UTC) the service looks every hour for brands with the
+email on, reads last month from billing (`GET /v1/billing-month`) and ordering
+(`GET /v1/order-month`), and sends each address one zip with `money-YYYY-MM.csv` and
+`orders-YYYY-MM.csv`. Totals only; the group's own lines are left out.
+
+- One row per month and address, so nobody gets a month twice.
+- `FAILED` is tried again, 5 times at most. `REFUSED` (the mail server said no for good)
+  and `UNKNOWN` (it did not say, so the message may have arrived) are not.
+- Nothing is sent when a figure cannot be read: log alert `MONTHLY_MAIL_NOT_SENT`, tried
+  again in an hour. A month missed for a whole month is not caught up; download it in the
+  console.
+- Events: `reporting.monthly_mail.settings_changed.v1`, `reporting.monthly_mail.attempted.v1`.
+  Neither names an address.
 
 ## Permissions
 

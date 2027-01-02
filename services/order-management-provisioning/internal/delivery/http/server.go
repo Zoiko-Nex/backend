@@ -70,6 +70,7 @@ func NewRouter(logger *slog.Logger, handler *HTTPHandler, verifier *JWTVerifier,
 	mux.Handle("POST /v1/orders", idempotent(handler.CreateOrder))
 	mux.Handle("GET /v1/orders", records(handler.ListOrders))
 	mux.Handle("GET /v1/order-figures", tenant(http.HandlerFunc(handler.GetOrderFigures)))
+	mux.Handle("GET /v1/order-month", standard(AuthMiddleware(verifier)(requirePlatformService(ScopeFigures, handler.GetOrderFigures))))
 	mux.Handle("GET /v1/orders/{id}", records(handler.GetOrder))
 	mux.Handle("PATCH /v1/orders/{id}", idempotent(handler.UpdateOrder))
 	mux.Handle("POST /v1/orders/{id}/items", idempotent(handler.AddOrderItem))

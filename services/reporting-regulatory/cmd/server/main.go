@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"zoikonex/reporting-regulatory/internal/repository/figures"
 	"zoikonex/reporting-regulatory/internal/repository/sources"
 	"zoikonex/reporting-regulatory/internal/usecase/fccmetrics"
+	"zoikonex/reporting-regulatory/internal/usecase/monthlymail"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -26,6 +28,8 @@ import (
 	"zoikonex/reporting-regulatory/internal/domain/outbox"
 
 	"github.com/zoiko/zoikonex/packages/platform/healthcheck"
+	"github.com/zoiko/zoikonex/packages/platform/mailer"
+	"github.com/zoiko/zoikonex/packages/platform/serviceclient"
 	"github.com/zoiko/zoikonex/packages/platform/telemetry"
 	"time"
 )
@@ -106,6 +110,19 @@ func main() {
 	}
 	httpHandler := httpDelivery.NewHTTPHandler(logger, exportUsecase, fccUsecase)
 
+	// The monthly figures by email (issue #114).
+	monthly := &monthlymail.Usecase{Repo: pgstore.NewMonthlyMailRepository(pool), Outbox: outboxRepository, Tx: txManager, Now: time.Now, Log: logger}
+	account := serviceclient.Config{BaseURL: cfg.BillingURL, TokenURL: cfg.IdentityTokenURL, ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret}
+	ordering := account
+	ordering.BaseURL = cfg.OrderURL
+	if account.Complete() && ordering.Complete() {
+		monthly.Figures = figures.Client{Billing: serviceclient.New(account, nil), Ordering: serviceclient.New(ordering, nil)}
+	}
+	if mailCfg, ok := mailer.ConfigFromEnv(); ok {
+		monthly.Mail = mailer.NewSender(mailCfg, logger)
+	}
+	httpHandler.MonthlyMail = monthly
+
 	// ─── Shared Health Check ──────────────────────────────────────────────────
 	healthHandler := healthcheck.New("reporting-regulatory").
 		AddCheck("postgres", healthcheck.Hard, func(ctx context.Context) error {
@@ -150,6 +167,11 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+	if monthly.Ready() {
+		go monthly.Start(outboxCtx, time.Hour)
+	} else {
+		logger.Warn("monthly figures email OFF: set BILLING_URL, ORDER_URL, IDENTITY_TOKEN_URL, REPORTING_CLIENT_ID, REPORTING_CLIENT_SECRET, SMTP_HOST and SMTP_FROM_ADDRESS")
+	}
 
 	// ─── Net Listener ─────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)

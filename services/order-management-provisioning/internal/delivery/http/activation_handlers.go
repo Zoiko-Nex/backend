@@ -230,6 +230,9 @@ func (h *HTTPHandler) RecordSIMVerifications(w http.ResponseWriter, r *http.Requ
 	respondJSON(w, http.StatusOK, out)
 }
 
+// ScopeFigures lets a platform service read a brand's totals.
+const ScopeFigures = "platform:order:figures"
+
 // GetOrderFigures answers GET /v1/order-figures?brand_id=&from=&to=: counts only,
 // no customer's own data.
 func (h *HTTPHandler) GetOrderFigures(w http.ResponseWriter, r *http.Request) {
