@@ -1203,6 +1203,17 @@ same customer page, same line changes.
   customer figures. `GET /v1/order-figures` leaves it out too.
 - The mark moves with the line to a new SIM, and ends when the adoption is undone.
 
+#### Daily usage reading (issue #114)
+
+Once a day, just after midnight UTC, each `ACTIVATED` line with a number is read at the
+carrier (read only, two lines a second at most) and `ordering.line.usage_read.v1`
+`{sim_id, internal, read_at, buckets[]}` is published, without the number. It uses the
+provider gateway settings above; a brand without a gateway credential is not read.
+
+- A line that cannot be read waits for the next day; the carrier's count then holds both days.
+- After 3 failures in a row the brand is left alone until the next hour, with the log alert
+  `LINE_USAGE_NOT_READ`.
+
 ## 7. Saga / orchestration
 
 Order fulfilment crosses domains (catalog → order → provision → activate). Each

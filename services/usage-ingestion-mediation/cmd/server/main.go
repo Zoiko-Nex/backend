@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/zoiko/zoikonex/packages/platform/eventfeed"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"zoikonex/usage-ingestion-mediation/internal/delivery/kafka"
 	"zoikonex/usage-ingestion-mediation/internal/repository/integration"
 	carrierusageUC "zoikonex/usage-ingestion-mediation/internal/usecase/carrierusage"
+	lineusageUC "zoikonex/usage-ingestion-mediation/internal/usecase/lineusage"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	googlegrpc "google.golang.org/grpc"
@@ -134,7 +137,8 @@ func main() {
 	} else {
 		logger.Warn("carrier usage DISABLED: set INTEGRATION_URL")
 	}
-	httpServer := httpDelivery.NewServer(cfg, logger, pool, ingestUsecase, rateUsecase, suspUsecase, carrierUsecase, jwtVerifier, idempotencyRepo, healthHandler)
+	lineUsage := &lineusageUC.Usecase{Repo: pgRepo.NewLineUsageRepository(pool), Tx: txMgr, Logger: logger}
+	httpServer := httpDelivery.NewServer(cfg, logger, pool, ingestUsecase, rateUsecase, suspUsecase, carrierUsecase, lineUsage, jwtVerifier, idempotencyRepo, healthHandler)
 
 	// ─── gRPC Server ─────────────────────────────────────────────────────────
 	interceptorChain := grpcDelivery.ChainUnaryInterceptors(
@@ -160,6 +164,9 @@ func main() {
 	outboxCtx, cancelOutbox := context.WithCancel(context.Background())
 	defer cancelOutbox()
 	go relay.Start(outboxCtx)
+	if len(cfg.KafkaBrokers) > 0 {
+		go eventfeed.Run(outboxCtx, cfg.KafkaBrokers, kafka.LineUsage(lineUsage), logger)
+	}
 
 	// ─── Net Listener ─────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)

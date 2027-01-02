@@ -36,6 +36,7 @@ import (
 	lineactionUC "zoikonex/order-management-provisioning/internal/usecase/lineaction"
 	lineadoptionUC "zoikonex/order-management-provisioning/internal/usecase/lineadoption"
 	lineallocationUC "zoikonex/order-management-provisioning/internal/usecase/lineallocation"
+	lineusageUC "zoikonex/order-management-provisioning/internal/usecase/lineusage"
 	manualtaskuc "zoikonex/order-management-provisioning/internal/usecase/manualtask"
 	orderUC "zoikonex/order-management-provisioning/internal/usecase/order"
 	provUC "zoikonex/order-management-provisioning/internal/usecase/provisioning"
@@ -250,6 +251,9 @@ func main() {
 		Plans: activationUsecase, Gateway: gateway, Evidence: evClient, Outbox: outboxRepo, Tx: txManager, Logger: logger,
 	})
 
+	// What the carrier counted on each line, once a day, for the usage reports.
+	lineUsage := &lineusageUC.Usecase{Repo: pgstore.NewLineUsageRepository(pool), Gateway: gateway, Outbox: outboxRepo, Logger: logger, Now: time.Now}
+
 	// SIM import batches (#192): staged with every row's outcome, published
 	// through the SIM import above only on approval.
 	simImportUsecase := simimportUC.New(simimportUC.Deps{
@@ -417,6 +421,7 @@ func main() {
 	}()
 
 	go lineActions.Run(outboxCtx, cfg.ActivationWorkerInterval)
+	go lineUsage.Start(outboxCtx, time.Hour)
 
 	// ─── Net Listener ────────────────────────────────────────────────────────
 	lis, err := net.Listen("tcp", cfg.GRPCAddr)

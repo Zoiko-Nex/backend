@@ -37,7 +37,7 @@ type HTTPHandler struct {
 	shipments *ucshipment.Usecase
 	// lineAdoption records lines live before ZoikoNex, attached with
 	// WithLineAdoption.
-	lineAdoption *uclineadoption.Usecase
+	lineAdoption    *uclineadoption.Usecase
 	lineAllocations *uclineallocation.Usecase
 	// simImportUC stages and publishes SIM import batches (#192), attached
 	// with WithSIMImports.
