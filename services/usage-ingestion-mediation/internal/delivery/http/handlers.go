@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	carrierusageUC "zoikonex/usage-ingestion-mediation/internal/usecase/carrierusage"
+	lineusageUC "zoikonex/usage-ingestion-mediation/internal/usecase/lineusage"
 
 	"github.com/google/uuid"
 
@@ -27,6 +28,7 @@ type Handler struct {
 	// carrierUC is nil until INTEGRATION_URL is set.
 	carrierUC carrierusageUC.Usecase
 	version   string
+	LineUsage *lineusageUC.Usecase
 }
 
 func NewHandler(logger *slog.Logger, iUC ingestionUC.Usecase, rUC ratingUC.Usecase, sUC suspenseUC.Usecase, cUC carrierusageUC.Usecase) *Handler {

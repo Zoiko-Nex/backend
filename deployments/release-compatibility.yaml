@@ -250,8 +250,11 @@ services:
     #
     # 20 adds the internal lines. The order figures read that table, so
     # requires_schema moves with it. Code from 19 runs unchanged on 20.
-    requires_schema: 20
-    ships_schema: 20
+    #
+    # 21 adds the day each line's usage was last read; the daily reading needs
+    # it. Code from 20 runs unchanged on 21.
+    requires_schema: 21
+    ships_schema: 21
     # How the pipeline rolls this service out (scripts/deploy/deploy.sh).
     # recreate: its migrations are not run with the rolling services; the
     # deploy first moves the services named in deploy_depends_on (by manifest
@@ -277,8 +280,10 @@ services:
     table: usage_schema_migrations
     dsn_var: USAGE_MIGRATE_DSN
     # requires 6: carrier usage snapshots (000006)
-    requires_schema: 6
-    ships_schema: 6
+    # 7 adds what each line used a day, from ordering's readings. 6 runs
+    # unchanged on 7.
+    requires_schema: 7
+    ships_schema: 7
 
   # ── Domain 7 ──────────────────────────────────────────────────────────────
   rating:

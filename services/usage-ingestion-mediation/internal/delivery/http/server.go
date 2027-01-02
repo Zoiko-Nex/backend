@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 	carrierusageUC "zoikonex/usage-ingestion-mediation/internal/usecase/carrierusage"
+	lineusageUC "zoikonex/usage-ingestion-mediation/internal/usecase/lineusage"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -32,10 +33,12 @@ func NewServer(
 	rUC ratingUC.Usecase,
 	sUC suspenseUC.Usecase,
 	cUC carrierusageUC.Usecase,
+	lineUsage *lineusageUC.Usecase,
 	verifier *JWTVerifier, // This remains as verifier implementation
 	idempotency IdempotencyStore,
 	health http.Handler) *Server {
 	h := NewHandler(logger, iUC, rUC, sUC, cUC)
+	h.LineUsage = lineUsage
 
 	mux := http.NewServeMux()
 
@@ -70,6 +73,9 @@ func NewServer(
 	// Carrier usage (MVNO-C business flows, section 6).
 	mux.Handle("POST /v1/usage/carrier-usage/refresh", requireAction("usage:write", h.RefreshCarrierUsage))
 	mux.Handle("GET /v1/usage/carrier-usage", records(h.GetCarrierUsage))
+
+	// Totals of ordering's daily readings (issue #114).
+	mux.Handle("GET /v1/usage/figures", requireAction("usage:read", h.UsageFigures))
 
 	// ── Middleware Chain ────────────────────────────────────────────────────────
 	// Sequence: Security -> CorrelationID -> Gzip -> Auth -> TenantGuard -> Handler

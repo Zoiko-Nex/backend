@@ -289,6 +289,24 @@ Snapshot: `{snapshot_id, msisdn, iccid_last4, provider, provider_invocation_id, 
 - Not rated or billed: reconciling to subscriptions and retail rating is a separate,
   undecided step.
 
+### Usage by month (issue #114)
+
+`GET /v1/usage/figures?brand_id=&from=YYYY-MM&to=YYYY-MM` (up to 24 months, `usage:read`):
+`200 {months[{month, category: DATA|VOICE|SMS, unit: MB|MINUTE|MESSAGE, amount, lines, internal}]}`.
+Totals only, no line's own usage.
+
+ordering reads each active line once a day at the carrier, just after midnight UTC, and
+publishes `ordering.line.usage_read.v1` (consumer group `usage-ingestion-line-usage`). The
+carrier gives a running count per allowance, so the use of a day is the difference between
+two readings. It is for reports and checks only: nothing is charged from it.
+
+- **How exact it is:** use before a line's first reading is not counted, nor is use between
+  the last reading and a renewal. The use since the last reading belongs to the day before.
+- A count lower than the last one began again at zero (renewal), so all of it is new.
+- A GB is 1024 MB: the carrier's own limits show it (an allowance of 6 GB has a limit of 6144).
+- An unknown unit or category is left out, with the log alert `LINE_USAGE_UNIT_UNKNOWN`. A
+  reading that can never be stored raises `LINE_USAGE_NOT_RECORDED`.
+
 ## 9. Events emitted (transactional outbox)
 
 Each successful state change writes an event in the same DB transaction (P0-4),

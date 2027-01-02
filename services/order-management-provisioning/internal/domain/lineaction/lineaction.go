@@ -133,6 +133,8 @@ type Allowance struct {
 	Remaining Quantity   `json:"remaining"`
 	Blocked   bool       `json:"blocked"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// ProviderReference tells two allowances of one kind apart.
+	ProviderReference string `json:"provider_reference,omitempty"`
 }
 
 // Usage is what the carrier counted on a line at ReadAt. It is shown to staff,
